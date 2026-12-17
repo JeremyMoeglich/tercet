@@ -530,7 +530,7 @@ fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
 }
 
 #[test]
-fn moves_keep_diff_colors_and_label_each_direction_once() -> Result<()> {
+fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
     use crate::{document::Mode, search::Hit, view::View};
     use eframe::egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
     let dir = init();
@@ -571,25 +571,18 @@ fn moves_keep_diff_colors_and_label_each_direction_once() -> Result<()> {
                 view.show(ui, &t, &Hit::file("active.rs"), "active.rs", links, false);
             });
             let mut colors = vec![];
-            let mut notes = vec![];
+            let mut text = vec![];
             for shape in &output.shapes {
                 match &shape.shape {
                     Shape::Rect(r) if r.fill != Color32::TRANSPARENT => colors.push(r.fill),
-                    Shape::Text(s)
-                        if s.galley.text().starts_with("To ")
-                            || s.galley.text().starts_with("From ") =>
-                    {
-                        notes.push(s.galley.text().to_owned())
-                    }
+                    Shape::Text(s) => text.push((s.pos, s.galley.text().to_owned())),
                     _ => {}
                 }
             }
             output.drop_without_applying_deltas();
-            (colors, notes)
+            (colors, text)
         };
-        let (colors, notes) = draw(links);
-        assert_eq!(notes, ["To destination.rs", "From source.rs"]);
-        assert_eq!(colors, draw(&[]).0);
+        assert_eq!(draw(links), draw(&[]));
     }
     Ok(())
 }

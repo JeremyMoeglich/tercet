@@ -46,7 +46,7 @@ Ctrl+F highlights exact occurrences and counts unchanged context once in a split
 
 ## Following moved code
 
-Moved code keeps the usual diff colors. A red **To** label beside the line numbers shows where a deletion went. A green **From** label shows where an addition came from. Each label names the other file and line. Hover over the gutter to see the full path and both ranges. Click beside any marked line to visit its counterpart, then press Alt+Left to return.
+A thin bar beside the line numbers marks moved code. Hover over the code or its line number to see where a deletion went or where an addition came from. The tooltip shows the other file, the corresponding line and both ranges. Click the line number to follow the move. Alt+Left returns to the previous view.
 
 The tree marks files with linked ranges and keeps Git’s original counts and rename pairs. Open **Moves** in the header to browse all linked ranges, including those edited during the move.
 
