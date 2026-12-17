@@ -1,5 +1,5 @@
 use crate::{
-    document::{Line, Picture, Text},
+    document::{Line, Mode, Picture, Text},
     lsp::Position,
     search::Hit,
 };
@@ -76,6 +76,7 @@ pub fn fonts(ctx: &Context) {
 }
 #[derive(Default)]
 pub struct View {
+    pub mode: Mode,
     pub split: bool,
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
@@ -91,13 +92,17 @@ impl View {
         (self.scroll.y / HEIGHT) as usize
     }
     pub fn rows<'a>(&self, t: &'a Text) -> &'a [crate::document::Row] {
-        if self.split { &t.split } else { &t.unified }
+        if self.split && self.mode == Mode::Compare {
+            &t.split
+        } else {
+            &t.unified
+        }
     }
     pub fn jump(&mut self, t: &Text, line: Option<usize>, deleted: bool) {
         let rows = self.rows(t);
         self.focus = if let Some(n) = line {
             rows.iter().position(|r| {
-                if deleted {
+                if deleted || self.mode == Mode::Previous {
                     r.a == Some(n)
                 } else {
                     r.b == Some(n)
@@ -146,17 +151,19 @@ impl View {
             ui.centered_and_justified(|ui| ui.label("Empty file"));
             return None;
         }
+        let split = self.split && self.mode == Mode::Compare;
+        let unified = !split && self.mode == Mode::Compare;
         let w = ui.available_width();
         let left = ui.available_rect_before_wrap().left();
         let mut scroll = ScrollArea::both()
             .auto_shrink([false, false])
-            .id_salt(("code", &hit.path, hit.base));
+            .id_salt(("code", &hit.path, self.mode));
         if let Some(i) = self.offset.take() {
             scroll = scroll.scroll_offset(i);
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let half = w / 2.;
-        let width = if self.split {
+        let width = if split {
             w.max(half + 70. + t.max_width as f32 * 8.6)
         } else {
             w.max(108. + t.max_width as f32 * 8.6)
@@ -167,7 +174,7 @@ impl View {
                 let row = rows[i];
                 let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
                 let painter = ui.painter();
-                let sides = if self.split {
+                let sides = if split {
                     0..2
                 } else if row.b.is_some() {
                     1..2
@@ -178,7 +185,7 @@ impl View {
                     let n = if side == 0 { row.a } else { row.b };
                     let dx = left - rect.left();
                     let mut r = Rect::from_min_size(pos2(left, rect.top()), vec2(w, HEIGHT));
-                    if self.split {
+                    if split {
                         r.min.x += side as f32 * half;
                         r.max.x = r.min.x + half;
                     }
@@ -205,19 +212,19 @@ impl View {
                             ACCENT,
                         );
                     }
-                    if self.split && side == 1 {
+                    if split && side == 1 {
                         painter.vline(r.left(), r.y_range(), Stroke::new(1., BORDER));
                     }
                     let Some(n) = n else { continue };
-                    let gutter = if self.split { 65. } else { 111. };
+                    let gutter = if unified { 111. } else { 65. };
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if self.split && j != side {
+                        if split && j != side {
                             continue;
                         }
                         if let Some(m) = m {
                             painter.text(
-                                at(44. + if self.split { 0. } else { 46. * j as f32 }),
+                                at(44. + if unified { 46. * j as f32 } else { 0. }),
                                 Align2::RIGHT_CENTER,
                                 (m + 1).to_string(),
                                 FontId::monospace(11.5),
@@ -252,7 +259,7 @@ impl View {
                             if cmd {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let base = hit.base || side == 0;
+                            let base = side == 0;
                             let p = Position {
                                 line: n,
                                 column,

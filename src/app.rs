@@ -1,6 +1,6 @@
 use crate::icons::Icons;
 use crate::{
-    document::{Document, extension},
+    document::{Document, Mode, extension},
     git::{self, Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query, Request},
     search::Hit,
@@ -61,6 +61,7 @@ struct Visit {
     hit: Hit,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(Vec2, Option<usize>)>,
+    mode: Mode,
     split: bool,
     source: bool,
 }
@@ -223,7 +224,8 @@ impl App {
             self.loading = true;
             self.jobs.load(Request {
                 snapshot: s.clone(),
-                hit: hit.clone(),
+                path: hit.path.clone(),
+                mode: self.view.mode,
                 force,
                 source: self.view.source,
             });
@@ -236,14 +238,29 @@ impl App {
                 self.view.offset.unwrap_or(self.view.scroll),
                 self.view.focus,
             )),
+            mode: self.view.mode,
             split: self.view.split,
             source: self.view.source,
         })
     }
-    fn open(&mut self, hit: Hit, record: bool) {
-        if record && let Some(previous) = self.visit() {
-            if hit.line.is_none() && previous.hit.path == hit.path && previous.hit.base == hit.base
+    fn open(&mut self, mut hit: Hit, record: bool) {
+        let mode = if hit.base {
+            // Search hits from the left revision use the pre-rename path.
+            if let Some(s) = &self.s
+                && let Some((path, _)) = s
+                    .changes
+                    .iter()
+                    .find(|(_, ch)| ch.old.as_ref() == Some(&hit.path))
             {
+                hit.path.clone_from(path);
+            }
+            hit.base = false;
+            Mode::Previous
+        } else {
+            self.view.mode
+        };
+        if record && let Some(previous) = self.visit() {
+            if hit.line.is_none() && previous.hit.path == hit.path && previous.mode == mode {
                 self.close();
                 return;
             }
@@ -253,6 +270,7 @@ impl App {
         self.restore(Visit {
             hit,
             viewport: None,
+            mode,
             split: self.view.split,
             source: false,
         });
@@ -262,6 +280,7 @@ impl App {
         self.current = Some(visit.hit);
         self.doc = None;
         self.pending = visit.viewport.is_none();
+        self.view.mode = visit.mode;
         self.view.split = visit.split;
         self.view.source = visit.source;
         self.view.caret = None;
@@ -313,10 +332,11 @@ impl App {
             self.searching = true;
             self.hits.clear();
             self.search_error.clear();
+            let base = self.view.mode == Mode::Previous;
             let q = if self.dialog == Some(Dialog::Paths) {
-                Query::Paths(self.query.clone())
+                Query::Paths(self.query.clone(), base)
             } else {
-                Query::Content(self.query.clone(), self.fuzzy)
+                Query::Content(self.query.clone(), self.fuzzy, base)
             };
             self.jobs.search(s.clone(), q);
         }
@@ -671,11 +691,8 @@ impl App {
                     let row = &self.rows[i];
                     let (r, res) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
-                    let active = !row.folder
-                        && self
-                            .current
-                            .as_ref()
-                            .is_some_and(|h| h.path == row.path && !h.base);
+                    let active =
+                        !row.folder && self.current.as_ref().is_some_and(|h| h.path == row.path);
                     let paint = ui.painter();
                     if active || res.hovered() {
                         paint.rect_filled(r, 0, if active { SELECT } else { BORDER });
@@ -844,44 +861,49 @@ impl App {
             .as_ref()
             .and_then(|s| s.changes.get(&hit.path))
             .and_then(|c| c.old.clone())
-            .filter(|_| !hit.base)
             .unwrap_or(hit.path.clone());
         let mut toggle_source = false;
+        let mut mode = self.view.mode;
+        let path = if mode == Mode::Previous {
+            &old
+        } else {
+            &hit.path
+        };
+        let p = if mode == Mode::Compare && old != hit.path {
+            format!("{}   (from {old})", hit.path)
+        } else {
+            path.clone()
+        };
+        let compact = ui.available_width() < 720.;
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 43.),
-            Layout::left_to_right(Align::Center),
+            Layout::right_to_left(Align::Center),
             |ui| {
-                ui.add_space(10.);
-                let p = if hit.base {
-                    format!("Base   /   {}", hit.path)
-                } else if old != hit.path {
-                    format!("{}   (from {old})", hit.path)
-                } else {
-                    hit.path.clone()
-                };
-                let width = (ui.available_width() - 315.).max(60.);
-                let copied = ui
-                    .add(
-                        Label::new(RichText::new(short(&p, (width / 7.8) as usize)).size(13.5))
-                            .truncate()
-                            .sense(Sense::click()),
-                    )
-                    .on_hover_text(format!("{p}\nClick to copy path"));
-                if copied.clicked() {
-                    ui.ctx().copy_text(hit.path.clone());
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(8.);
-                    if extension(&hit.path) == "svg"
-                        && self
-                            .icons
-                            .button(ui, Icon::CodeXml, "", self.view.source)
-                            .on_hover_text("SVG source")
-                            .clicked()
-                    {
-                        toggle_source = true;
+                ui.add_space(8.);
+                ui.spacing_mut().item_spacing.x = 2.;
+                for (choice, title) in [
+                    (Mode::Current, "Current"),
+                    (Mode::Compare, "Compare"),
+                    (Mode::Previous, "Previous"),
+                ] {
+                    if button(ui, title, mode == choice).clicked() {
+                        mode = choice;
                     }
-                    if let Some(Ok(Document::Text(t))) = &self.doc {
+                }
+                ui.add_space(10.);
+                if extension(path) == "svg"
+                    && self
+                        .icons
+                        .button(ui, Icon::CodeXml, "", self.view.source)
+                        .on_hover_text("SVG source")
+                        .clicked()
+                {
+                    toggle_source = true;
+                }
+                if self.view.mode == Mode::Compare
+                    && let Some(Ok(Document::Text(t))) = &self.doc
+                {
+                    if !compact {
                         if self
                             .icons
                             .button(ui, Icon::ArrowDown, "", false)
@@ -898,41 +920,85 @@ impl App {
                         {
                             self.view.step(t, true, false);
                         }
-                        for (split, title) in [(true, "Split"), (false, "Unified")] {
-                            if self
-                                .icons
-                                .button(
-                                    ui,
-                                    if split { Icon::Columns2 } else { Icon::Rows2 },
-                                    title,
-                                    self.view.split == split,
+                    }
+                    for (split, title) in [(true, "Split"), (false, "Unified")] {
+                        if self
+                            .icons
+                            .button(
+                                ui,
+                                if split { Icon::Columns2 } else { Icon::Rows2 },
+                                if compact { "" } else { title },
+                                self.view.split == split,
+                            )
+                            .on_hover_text(title)
+                            .clicked()
+                            && self.view.split != split
+                        {
+                            let line = self
+                                .view
+                                .rows(t)
+                                .get(self.view.focus.unwrap_or(self.view.top()))
+                                .and_then(|r| r.b.or(r.a));
+                            self.view.split = split;
+                            self.view.jump(t, line, false);
+                        }
+                    }
+                }
+                if let Some(Ok(Document::Images(pics))) = &self.doc
+                    && pics.iter().all(Option::is_some)
+                {
+                    if button(ui, "Wipe", self.view.wipe).clicked() {
+                        self.view.wipe = true;
+                    }
+                    if button(ui, "Side by side", !self.view.wipe).clicked() {
+                        self.view.wipe = false;
+                    }
+                }
+                if ui.available_width() > 25. {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_space(10.);
+                        let width = ui.available_width();
+                        let copied = ui
+                            .add(
+                                Label::new(
+                                    RichText::new(short(&p, (width / 7.8) as usize)).size(13.5),
                                 )
-                                .clicked()
-                            {
-                                let line = self
-                                    .view
-                                    .rows(t)
-                                    .get(self.view.focus.unwrap_or(self.view.top()))
-                                    .and_then(|r| r.b.or(r.a));
-                                self.view.split = split;
-                                self.view.jump(t, line, false);
-                            }
+                                .truncate()
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text(format!("{p}\nClick to copy path"));
+                        if copied.clicked() {
+                            ui.ctx().copy_text(path.clone());
                         }
-                    }
-                    if let Some(Ok(Document::Images(pics))) = &self.doc
-                        && pics.iter().all(Option::is_some)
-                    {
-                        if button(ui, "Wipe", self.view.wipe).clicked() {
-                            self.view.wipe = true;
-                        }
-                        if button(ui, "Side by side", !self.view.wipe).clicked() {
-                            self.view.wipe = false;
-                        }
-                    }
-                });
+                    });
+                }
             },
         );
-        if toggle_source {
+        if mode != self.view.mode {
+            self.close();
+            // Anchor the new view to a nearby source line instead of jumping
+            // back to the first change every time the mode changes.
+            if let Some(Ok(Document::Text(t))) = &self.doc
+                && let Some(file) = &mut self.current
+            {
+                let rows = self.view.rows(t);
+                let top = self.view.top();
+                file.line = rows
+                    .get((top + 6).min(rows.len().saturating_sub(1)))
+                    .and_then(|row| {
+                        if mode == Mode::Previous {
+                            row.a.or(row.b)
+                        } else {
+                            row.b.or(row.a)
+                        }
+                    });
+            }
+            self.view.mode = mode;
+            self.view.caret = None;
+            self.doc = None;
+            self.pending = true;
+            self.load(false);
+        } else if toggle_source {
             self.view.source = !self.view.source;
             self.doc = None;
             self.pending = true;
@@ -1000,7 +1066,21 @@ impl App {
                             }
                         }
                         Some(Ok(Document::Binary([a, b]))) => {
-                            ui.label(format!("Binary file    {a} to {b} bytes"));
+                            ui.label(match self.view.mode {
+                                Mode::Compare => format!("Binary file    {a} to {b} bytes"),
+                                Mode::Previous => format!("Binary file    {a} bytes"),
+                                Mode::Current => format!("Binary file    {b} bytes"),
+                            });
+                        }
+                        Some(Ok(Document::Missing)) => {
+                            ui.label(label(
+                                if self.view.mode == Mode::Previous {
+                                    "Added file · No previous version"
+                                } else {
+                                    "Deleted file · No current version"
+                                },
+                                DIM,
+                            ));
                         }
                         _ => {}
                     }

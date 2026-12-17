@@ -29,7 +29,7 @@ impl Hit {
     }
 }
 
-pub fn files(s: &Snapshot, query: &str, cancel: impl Fn() -> bool) -> Vec<Hit> {
+pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
     let (query, line) = query
         .rsplit_once(':')
         .and_then(|(q, n)| Some((q, n.parse::<usize>().ok()?.saturating_sub(1))))
@@ -43,10 +43,27 @@ pub fn files(s: &Snapshot, query: &str, cancel: impl Fn() -> bool) -> Vec<Hit> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = vec![];
     let mut scored = vec![];
-    for (i, p) in s.files.iter().enumerate() {
+    let deleted = s
+        .changes
+        .iter()
+        .filter(|(_, c)| c.kind == 'D')
+        .map(|(p, _)| p);
+    let paths = s
+        .files
+        .iter()
+        .chain(base.then_some(deleted).into_iter().flatten());
+    for (i, p) in paths.enumerate() {
         if i % 1024 == 0 && cancel() {
             return vec![];
         }
+        let p = if base && let Some(ch) = s.changes.get(p) {
+            if ch.kind == 'A' {
+                continue;
+            }
+            ch.old.as_ref().unwrap_or(p)
+        } else {
+            p
+        };
         if let Some(score) = pattern.score(Utf32Str::new(p, &mut buf), &mut matcher) {
             scored.push((std::cmp::Reverse(score), p.len(), p));
             if query.is_empty() && scored.len() == 200 {
@@ -63,6 +80,7 @@ pub fn files(s: &Snapshot, query: &str, cancel: impl Fn() -> bool) -> Vec<Hit> {
         .into_iter()
         .map(|(_, _, p)| Hit {
             line,
+            base,
             ..Hit::file(p)
         })
         .collect()

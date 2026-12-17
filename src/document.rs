@@ -12,7 +12,24 @@ use std::{
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    Previous,
+    #[default]
+    Compare,
+    Current,
+}
+impl Mode {
+    pub fn sides(self, kind: char) -> [bool; 2] {
+        let before =
+            self != Self::Current && kind != 'A' && (kind != '=' || self == Self::Previous);
+        let after = self != Self::Previous && kind != 'D';
+        [before, after]
+    }
+}
+
 pub enum Document {
+    Missing,
     Text(Arc<Text>),
     Images([Option<Picture>; 2]),
     Large(u64),
@@ -161,23 +178,23 @@ impl Loader {
         &mut self,
         s: &Snapshot,
         path: &str,
-        base_only: bool,
+        mode: Mode,
         force: bool,
         source: bool,
     ) -> Result<Document> {
-        let ch = (!base_only).then(|| s.changes.get(path)).flatten();
+        let ch = s.changes.get(path);
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
-        let right = if base_only {
-            Some(s.left.as_str())
-        } else {
-            s.right.as_deref()
-        };
+        let right = s.right.as_deref();
+        let [read_old, read_new] = mode.sides(kind);
+        if !read_old && !read_new {
+            return Ok(Document::Missing);
+        }
         let mut sizes = [0; 2];
-        if kind != 'A' && kind != '=' {
+        if read_old {
             sizes[0] = git::size(&s.root, Some(&s.left), old)?;
         }
-        if kind != 'D' {
+        if read_new {
             sizes[1] = git::size(&s.root, right, path)?;
         }
         let max = sizes[0].max(sizes[1]);
@@ -185,17 +202,17 @@ impl Loader {
             return Ok(Document::Large(max));
         }
         ensure!(max <= 64 << 20, "File exceeds the 64 MiB review limit");
-        let before = if kind != 'A' && kind != '=' {
+        let before = if read_old {
             git::contents(&s.root, Some(&s.left), old)?
         } else {
             vec![]
         };
-        let after = if kind != 'D' {
+        let after = if read_new {
             git::contents(&s.root, right, path)?
         } else {
             vec![]
         };
-        let ext = extension(path);
+        let ext = extension(if mode == Mode::Previous { old } else { path });
         if !source
             && matches!(
                 ext.as_str(),
@@ -219,11 +236,11 @@ impl Loader {
             a.bytes().chain(b.bytes()).filter(|&b| b == b'\n').count() <= 1_000_000,
             "Over one million lines"
         );
-        Ok(Document::Text(Arc::new(Text::new(
-            if kind == '=' { &b } else { &a },
-            &b,
-            &ext,
-        ))))
+        Ok(Document::Text(Arc::new(match mode {
+            Mode::Previous => Text::single(&a, &ext, 0),
+            Mode::Current => Text::single(&b, &ext, 1),
+            Mode::Compare => Text::new(if kind == '=' { &b } else { &a }, &b, &ext),
+        })))
     }
 }
 
@@ -389,6 +406,27 @@ impl Text {
                 }
             }
         }
+        Self::finish(lines, unified, split, ext, a.len() + b.len())
+    }
+    pub fn single(data: &str, ext: &str, side: usize) -> Self {
+        let mut source = [vec![], vec![]];
+        source[side] = lines(data);
+        let rows = (0..source[side].len())
+            .map(|i| Row {
+                a: (side == 0).then_some(i),
+                b: (side == 1).then_some(i),
+                changed: false,
+            })
+            .collect();
+        Self::finish(source, rows, vec![], ext, data.len())
+    }
+    fn finish(
+        lines: [Vec<Line>; 2],
+        unified: Vec<Row>,
+        split: Vec<Row>,
+        ext: &str,
+        bytes: usize,
+    ) -> Self {
         let max_width = lines
             .iter()
             .flatten()
@@ -398,9 +436,8 @@ impl Text {
             })
             .max()
             .unwrap_or_default();
-        let syntax = (a.len() + b.len() <= 700_000
-            && lines.iter().flatten().all(|l| l.raw.len() < 3000))
-        .then(|| ext.to_owned());
+        let syntax = (bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000))
+            .then(|| ext.to_owned());
         Self {
             syntax,
             lines,

@@ -118,7 +118,7 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert!(old[0].base);
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
-    assert_eq!(search::files(&s, "srs:2", || false)[0].line, Some(1));
+    assert_eq!(search::files(&s, "srs:2", false, || false)[0].line, Some(1));
     Ok(())
 }
 #[test]
@@ -351,4 +351,38 @@ fn syntax_does_not_block_the_document() {
     assert!(line.colors.get().is_none());
     t.colorize(|| false, || {});
     assert!(!line.colors.get().unwrap().is_empty());
+}
+
+#[test]
+fn single_revision_skips_other_side_and_alignment() {
+    use crate::document::Mode::*;
+    for kind in ['=', 'M', 'R', 'A', 'D'] {
+        assert_eq!(Previous.sides(kind), [kind != 'A', false]);
+        assert_eq!(Current.sides(kind), [false, kind != 'D']);
+    }
+    assert_eq!(Compare.sides('R'), [true, true]);
+    for side in 0..2 {
+        let t = Text::single("a\nb\n", "rs", side);
+        assert!(t.split.is_empty());
+        assert!(t.lines[1 - side].is_empty());
+        assert_eq!(t.unified.len(), 2);
+        for (i, row) in t.unified.iter().enumerate() {
+            assert_eq!([row.a, row.b][side], Some(i));
+            assert!(!row.changed);
+        }
+    }
+}
+
+#[test]
+fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    fs::remove_file(root.join("src/same.rs"))?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    let old = search::files(&s, "", true, || false);
+    assert!(old.iter().all(|h| h.base));
+    let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
+    assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
+    assert!(!names.contains(&"src/new.rs") && !names.contains(&"moved \t[1].txt"));
+    Ok(())
 }

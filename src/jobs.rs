@@ -1,5 +1,5 @@
 use crate::{
-    document::{Document, Loader},
+    document::{Document, Loader, Mode},
     git::{self, Compare, Snapshot, Stats, Worktree},
     lsp::{self, Position},
     search::{self, Hit},
@@ -31,12 +31,13 @@ pub enum Event {
     Summary(PathBuf, String),
 }
 pub enum Query {
-    Paths(String),
-    Content(String, bool),
+    Paths(String, bool),
+    Content(String, bool, bool),
 }
 pub struct Request {
     pub snapshot: Arc<Snapshot>,
-    pub hit: Hit,
+    pub path: String,
+    pub mode: Mode,
     pub force: bool,
     pub source: bool,
 }
@@ -157,12 +158,12 @@ impl Jobs {
                     cache.clear();
                     snapshot = next;
                 }
-                let key = (r.hit.path.clone(), r.hit.base, r.source);
+                let key = (r.path.clone(), r.mode, r.source);
                 let result = if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
                     loader
-                        .load(&r.snapshot, &r.hit.path, r.hit.base, r.force, r.source)
+                        .load(&r.snapshot, &r.path, r.mode, r.force, r.source)
                         .map_err(|e| format!("{e:#}"))
                 };
                 if let Ok(Document::Text(t)) = &result {
@@ -187,13 +188,13 @@ impl Jobs {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(p) => Ok(search::files(&s, &p, cancel)),
-                    Query::Content(p, fuzzy) => {
+                    Query::Paths(p, base) => Ok(search::files(&s, &p, base, cancel)),
+                    Query::Content(p, fuzzy, base) => {
                         thread::sleep(Duration::from_millis(130));
                         if cancel() {
                             continue;
                         }
-                        search::grep(&s, &p, false, false, fuzzy, cancel)
+                        search::grep(&s, &p, base, false, fuzzy, cancel)
                     }
                 };
                 if !cancel() {
