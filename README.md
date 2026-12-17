@@ -1,21 +1,33 @@
+<p align="center"><img src="assets/icon/128.png" width="80" alt=""></p>
+
 # Tercet
 
-A native, read-only Git review window for Linux. It uses wgpu with the Vulkan backend. A WGSL shader draws the active file, picker selections and tab highlights. Vello renders the icon atlas and supported SVG paths on the GPU. SVGs with text, embedded images, filters, masks or complex compositing use resvg on CPU workers. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
+A native, read-only Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
+
+- Switch between worktrees, filter the file tree or compare any two commits without changing your checkout.
+- Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
+- Search a project, inspect binary data in hex or compare images and SVGs with linked zoom and a wipe divider.
+
+## Install
+
+Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet/releases). Install a recent Git on your PATH. Tercet uses wgpu and requires a hardware GPU. It runs locally without a webview, account or remote service.
+
+- **Windows x64** · Install Git for Windows, then run the per-user installer or extract the portable ZIP and open `tercet.exe`. The builds are unsigned. SmartScreen may show a warning or block them. Requires DirectX 12 or Vulkan.
+- **macOS** · Extract the universal ZIP and drag `tercet.app` to Applications. This Metal build supports Apple silicon and Intel. It is ad hoc signed and unnotarized, so Gatekeeper may block it. For the CLI, add `/Applications/tercet.app/Contents/MacOS` to PATH.
+- **Linux** · Extract the x64 or ARM64 tarball. Run `./tercet` directly or `./install.sh` for a desktop entry, icons and a binary in `~/.local/bin`. Requires glibc, Vulkan, and a Wayland or X11 desktop. Install `wl-clipboard` for large copies on Wayland.
 
 ## Run
 
 ```sh
-~/dev/tercet/tercet ~/dev/example-project
-~/dev/tercet/tercet . --base main
-~/dev/tercet/tercet . --base HEAD~5 --target HEAD
-~/dev/tercet/tercet . --base HEAD --direct
+tercet /path/to/project
+tercet . --base main
+tercet . --base HEAD~5 --target HEAD
+tercet . --base HEAD --direct
 ```
 
-With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory. The launcher builds a missing release binary. Rebuild after source edits with `cargo build --release --locked` in the project directory. Rust 1.95 or later is required to build.
+With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory.
 
-Run `./tools/install-desktop` from the checkout to add Tercet to your application menu and register its Wayland icon. This uses `desktop-file-utils` and installs the launcher and icons under `$XDG_DATA_HOME` (normally `~/.local/share`). The launcher points to this checkout, so rerun the installer if you move it. X11 windows also use an icon embedded in the binary.
-
-The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Tercet remembers successful changes per worktree in `$XDG_CONFIG_HOME/tercet/reviews.json` (normally under `~/.config`).
+The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Tercet remembers successful changes per worktree in `tercet/reviews.json` under the system configuration directory.
 
 ## Controls
 
@@ -38,7 +50,7 @@ The default live comparison starts at the merge base of HEAD and the first avail
 
 Choose **Changes** or **All files** above the filter. Hover over **Changes** to see how many files contributed to the line totals and whether Git excluded untracked files from rename detection. The refresh button sits at the right of the tree header. All files keeps deleted paths visible for review. Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
 
-Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage and serves it via X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
+Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage. Windows and macOS then load the text for the native clipboard. Linux streams it over X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste on Linux. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
 **Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
@@ -64,24 +76,35 @@ Historical revisions and failed server lookups use a declaration search in the r
 
 ## Large repositories
 
-- The tree and code panes only draw visible rows. Live mode coalesces inotify events in known project and Git directories. Use Ctrl+R for missed events, including files added under previously empty unwatched paths.
+- The tree and code panes only draw visible rows. Live mode coalesces native file notifications in known project and Git directories. Use Ctrl+R for missed events, including files added under previously empty unwatched paths.
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
 - Automatic move analysis runs separately from file loading and uses one Git batch reader. It skips deferred files, binary and image previews, and files over 16 MiB. It skips the analysis for comparisons above 5,000 eligible files or a million nonblank lines across both sides. These budgets apply only to move discovery.
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. Binary files and files over 4 MiB on either side also skip automatic counts.
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
 - The scrollbar covers the indexed file and grows its range as indexing progresses. Drag it to jump, scroll continuously between blocks, or use Ctrl+F to search the whole file. Very long lines are displayed in segments. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation is local to the active block. Syntax coloring runs on the active block and its neighbors. A match spanning two display segments is not found.
 - Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
-- SVG previews use embedded data and local fonts. External image references are ignored. Vello redraws the visible region on zoom. For resvg, the last preview stays visible while a worker renders a sharper image. The texture limit is 2,048 pixels along the longest edge of the visible region for Vello or the whole image for resvg.
+- SVG previews use embedded data and local fonts. External image references are ignored. Vello redraws the visible region on the GPU. SVGs with text, embedded images, filters, masks or complex compositing use resvg. For resvg, the last preview stays visible while a worker renders a sharper image. The texture limit is 2,048 pixels along the longest edge of the visible region for Vello or the whole image for resvg.
 - `./tercet /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
 ## Development
 
+Install Rust with rustup and your platform build tools. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libxkbcommon-dev libwayland-dev`. The repository pins its Rust toolchain. On Linux, `./tools/install-desktop` registers the checkout launcher using `desktop-file-utils`. Rebuild after source changes.
+
 ```sh
+cargo build --locked --release
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 # Includes the local clangd, rust-analyzer and TypeScript integration tests
 cargo test --release -- --include-ignored
 ```
+
+## Releases
+
+A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) packages and tests all platforms without publishing. Pushing a tag matching the package version, such as `v0.1.0`, publishes the five downloads and `SHA256SUMS` after verification.
+
+## License
+
+Tercet is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 Controls and status icons use [Lucide](https://lucide.dev/) under the [Lucide and Feather licenses](assets/LICENSE-Lucide). File types use [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0 under its [MIT license](assets/LICENSE-Material). The checked-in bundle contains only SVG data and file associations. Run `python3 tools/import-icons.py` to recreate it from the pinned, checksum-verified npm archive. Neither builds nor launches need the importer.
