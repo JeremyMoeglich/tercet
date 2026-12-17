@@ -2,6 +2,7 @@ use crate::{
     document::{Line, Mode, Picture, Text},
     lsp::Position,
     search::Hit,
+    selection::Selection,
 };
 use eframe::egui::{text::LayoutJob, *};
 
@@ -87,6 +88,7 @@ pub struct View {
     pub wipe: bool,
     pub fraction: f32,
     pub caret: Option<Position>,
+    pub selection: Option<Selection>,
 }
 impl View {
     pub fn top(&self) -> usize {
@@ -170,6 +172,10 @@ impl View {
         } else {
             w.max(108. + t.max_width as f32 * 8.6)
         };
+        let viewport = ui.available_rect_before_wrap();
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let pressing = ui.input(|i| i.pointer.primary_pressed());
+        let down = ui.input(|i| i.pointer.primary_down());
         let out = scroll.show_rows(ui, HEIGHT, rows.len(), |ui, range| {
             ui.set_min_width(width);
             for i in range {
@@ -245,7 +251,40 @@ impl View {
                         r.left() + gutter + 4. - dx,
                         r.center().y - galley.size().y * 0.5,
                     );
-                    let response = ui.interact(r, ui.scope_id().with((i, side)), Sense::click());
+                    let response = ui
+                        .interact(r, ui.scope_id().with((i, side)), Sense::click_and_drag())
+                        .on_hover_cursor(CursorIcon::Text);
+                    let column = |p: Pos2| -> usize {
+                        galley
+                            .cursor_from_pos(vec2(p.x - origin.x, galley.size().y / 2.))
+                            .index
+                            .into()
+                    };
+                    if pressing
+                        && (response.is_pointer_button_down_on() || response.clicked())
+                        && !ui.input(|s| s.modifiers.command)
+                        && let Some(ptr) = ui.input(|s| s.pointer.press_origin()).or(pointer)
+                    {
+                        self.caret = None;
+                        self.selection =
+                            Some(Selection::start(split.then_some(side), (i, column(ptr))));
+                    }
+                    if let Some(sel) = &mut self.selection
+                        && sel.dragging
+                        && sel.pane.is_none_or(|s| s == side)
+                        && let Some(ptr) = pointer
+                    {
+                        let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
+                        if r.top() <= y && y < r.bottom() {
+                            sel.head = (i, column(ptr));
+                            if response.triple_clicked() {
+                                sel.anchor.1 = 0;
+                                sel.head.1 = usize::MAX;
+                            } else if response.double_clicked() {
+                                sel.word(&line.raw);
+                            }
+                        }
+                    }
                     if response.hovered()
                         && let Some(ptr) = response.hover_pos()
                         && ptr.x >= r.left() + gutter
@@ -284,10 +323,14 @@ impl View {
                     let mut clip = r;
                     clip.min.x += gutter;
                     let code = painter.with_clip_rect(clip);
-                    if let Some((from, to)) = line.highlight {
-                        let x = |index: usize| {
+                    let x = |index: usize| {
+                        if index == usize::MAX {
+                            origin.x + galley.size().x + 5.
+                        } else {
                             origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
-                        };
+                        }
+                    };
+                    if let Some((from, to)) = line.highlight {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
                             2,
@@ -298,6 +341,13 @@ impl View {
                             },
                         );
                     }
+                    if let Some(span) = self.selection.as_ref().and_then(|s| s.range(i, side)) {
+                        code.rect_filled(
+                            Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
+                            0,
+                            Color32::from_rgb(50, 81, 135),
+                        );
+                    }
                     code.galley(origin, galley, FG);
                 }
             }
@@ -305,6 +355,42 @@ impl View {
         self.scroll = out.state.clamped_offset();
         if split {
             divider(ui, out.inner_rect, split_at, &mut self.split_fraction);
+        }
+        if let Some(sel) = &mut self.selection
+            && sel.dragging
+        {
+            if !down {
+                sel.dragging = false;
+                ui.ctx().request_repaint();
+            } else if let Some(ptr) = pointer {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                let dy = ptr.y - ptr.y.clamp(viewport.top(), viewport.bottom());
+                if dy != 0. {
+                    self.offset = Some(vec2(
+                        self.scroll.x,
+                        (self.scroll.y + dy.clamp(-HEIGHT * 3., HEIGHT * 3.)).max(0.),
+                    ));
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        if !ui.ctx().egui_wants_keyboard_input() {
+            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
+                let side = self.selection.as_ref().and_then(|s| s.pane).unwrap_or(1);
+                self.selection = Some(Selection {
+                    pane: split.then_some(side),
+                    anchor: (0, 0),
+                    head: (rows.len() - 1, usize::MAX),
+                    dragging: false,
+                });
+                ui.ctx().request_repaint();
+            }
+            if ui.input(|i| i.events.contains(&Event::Copy))
+                && let Some(sel) = &self.selection
+                && sel.anchor != sel.head
+            {
+                ui.ctx().copy_text(sel.text(t, rows));
+            }
         }
         if jump.is_none() && ui.input(|s| s.key_pressed(Key::F12)) {
             jump = self.caret.take();

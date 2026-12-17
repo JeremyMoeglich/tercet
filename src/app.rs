@@ -413,6 +413,7 @@ impl App {
                     }
                     self.pending = false;
                     self.loading = false;
+                    self.view.selection = None;
                     self.doc = Some(doc);
                 }
                 Event::Results(id, hits, definition)
@@ -940,6 +941,7 @@ impl App {
                                 .rows(t)
                                 .get(self.view.focus.unwrap_or(self.view.top()))
                                 .and_then(|r| r.b.or(r.a));
+                            self.view.selection = None;
                             self.view.split = split;
                             self.view.jump(t, line, false);
                         }

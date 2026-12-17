@@ -5,6 +5,7 @@ mod icons;
 mod jobs;
 mod lsp;
 mod search;
+mod selection;
 mod tree;
 mod view;
 mod watch;
