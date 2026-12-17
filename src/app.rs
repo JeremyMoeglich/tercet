@@ -151,6 +151,7 @@ impl App {
             doc: None,
             view: View {
                 fraction: 0.5,
+                split_fraction: 0.5,
                 ..Default::default()
             },
             history: vec![],

@@ -78,6 +78,7 @@ pub fn fonts(ctx: &Context) {
 pub struct View {
     pub mode: Mode,
     pub split: bool,
+    pub split_fraction: f32,
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub focus: Option<usize>,
@@ -162,9 +163,10 @@ impl View {
             scroll = scroll.scroll_offset(i);
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let half = w / 2.;
+        let split_at = divider_position(ui.available_rect_before_wrap(), self.split_fraction);
+        let pane_width = (split_at - left).min(left + w - split_at);
         let width = if split {
-            w.max(half + 70. + t.max_width as f32 * 8.6)
+            w.max(w - pane_width + 70. + t.max_width as f32 * 8.6)
         } else {
             w.max(108. + t.max_width as f32 * 8.6)
         };
@@ -186,8 +188,7 @@ impl View {
                     let dx = left - rect.left();
                     let mut r = Rect::from_min_size(pos2(left, rect.top()), vec2(w, HEIGHT));
                     if split {
-                        r.min.x += side as f32 * half;
-                        r.max.x = r.min.x + half;
+                        r = pane(r, split_at, side);
                     }
                     if row.changed {
                         painter.rect_filled(
@@ -211,9 +212,6 @@ impl View {
                             0,
                             ACCENT,
                         );
-                    }
-                    if split && side == 1 {
-                        painter.vline(r.left(), r.y_range(), Stroke::new(1., BORDER));
                     }
                     let Some(n) = n else { continue };
                     let gutter = if unified { 111. } else { 65. };
@@ -305,6 +303,9 @@ impl View {
             }
         });
         self.scroll = out.state.clamped_offset();
+        if split {
+            divider(ui, out.inner_rect, split_at, &mut self.split_fraction);
+        }
         if jump.is_none() && ui.input(|s| s.key_pressed(Key::F12)) {
             jump = self.caret.take();
         }
@@ -354,6 +355,46 @@ pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
     ))
 }
 
+fn divider_position(r: Rect, fraction: f32) -> f32 {
+    let edge = 140_f32.min(r.width() / 2.);
+    r.left() + (fraction * r.width()).clamp(edge, r.width() - edge)
+}
+
+fn pane(mut r: Rect, x: f32, side: usize) -> Rect {
+    if side == 0 {
+        r.max.x = x;
+    } else {
+        r.min.x = x;
+    }
+    r
+}
+
+fn divider(ui: &Ui, r: Rect, x: f32, fraction: &mut f32) {
+    let handle = Rect::from_x_y_ranges(x - 5. ..=x + 5., r.y_range());
+    let res = ui
+        .interact(
+            handle,
+            ui.scope_id().with("split-divider"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+    if res.double_clicked() {
+        *fraction = 0.5;
+        ui.ctx().request_repaint();
+    } else if res.dragged()
+        && let Some(ptr) = res.interact_pointer_pos()
+    {
+        *fraction = (divider_position(r, (ptr.x - r.left()) / r.width()) - r.left()) / r.width();
+        ui.ctx().request_repaint();
+    }
+    let stroke = if res.hovered() || res.dragged() {
+        Stroke::new(2., ACCENT)
+    } else {
+        Stroke::new(1., BORDER)
+    };
+    ui.painter().vline(x, r.y_range(), stroke);
+}
+
 pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
     let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let p = ui.painter();
@@ -363,6 +404,12 @@ pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
         view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
     }
     let x = r.left() + r.width() * view.fraction;
+    let split_at = divider_position(r, view.split_fraction);
+    let width = if both && !wipe {
+        (split_at - r.left()).min(r.right() - split_at)
+    } else {
+        r.width()
+    };
     let max = pics
         .iter()
         .flatten()
@@ -372,10 +419,9 @@ pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
         let Some(pic) = pic else { continue };
         let mut cell = r;
         if both && !wipe {
-            cell.min.x += r.width() * 0.5 * i as f32;
-            cell.max.x = cell.min.x + r.width() * 0.5;
+            cell = pane(r, split_at, i);
         }
-        let scale = ((cell.width() - 48.) / max.x)
+        let scale = ((width - 48.) / max.x)
             .min((cell.height() - 90.) / max.y)
             .clamp(0.01, 6.);
         let image = Rect::from_center_size(cell.center(), pic.size * scale);
@@ -421,6 +467,6 @@ pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
         p.vline(x, r.y_range(), Stroke::new(2., ACCENT));
         response.on_hover_cursor(CursorIcon::ResizeHorizontal);
     } else if both {
-        p.vline(r.center().x, r.y_range(), Stroke::new(1., BORDER));
+        divider(ui, r, split_at, &mut view.split_fraction);
     }
 }
