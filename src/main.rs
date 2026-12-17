@@ -1,0 +1,112 @@
+mod app;
+mod document;
+mod git;
+mod icons;
+mod jobs;
+mod lsp;
+mod search;
+mod tree;
+mod view;
+mod watch;
+
+use anyhow::{Result, bail};
+use eframe::{egui, egui_wgpu};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+fn root(path: &Path) -> Result<PathBuf> {
+    Ok(git::line(path, &["rev-parse", "--show-toplevel"])?.into())
+}
+
+fn main() -> Result<()> {
+    let mut repo = std::env::current_dir()?;
+    let mut base = None;
+    let mut target = String::new();
+    let mut direct = false;
+    let mut inspect = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--base" => {
+                base = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("Expected a base revision"))?,
+                )
+            }
+            "--target" => {
+                target = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Expected a target revision"))?
+            }
+            "--direct" => direct = true,
+            "--inspect" => inspect = true,
+            "-h" | "--help" => {
+                println!("bough [repository] [--base REF] [--target REF] [--direct] [--inspect]");
+                return Ok(());
+            }
+            _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
+            _ => repo = arg.into(),
+        }
+    }
+    let repo = root(&repo).unwrap_or(repo);
+    let mut cmp = app::remembered(&repo);
+    if base.is_some() || !target.is_empty() || direct {
+        cmp.base = base.unwrap_or(cmp.base);
+        cmp.merge = !direct && target.is_empty();
+        cmp.target = target;
+    }
+    if inspect {
+        let start = std::time::Instant::now();
+        let s = git::index(&repo, &cmp)?;
+        let t = tree::Tree::build(&s, false, "");
+        let all = tree::Tree::build(&s, true, "");
+        println!(
+            "{} files, {} changes, {} changed rows / {} full rows in {:.2?}",
+            s.files.len(),
+            s.changes.len(),
+            t.rows(&Default::default(), false).len(),
+            all.rows(&Default::default(), true).len(),
+            start.elapsed()
+        );
+        let stats = git::stats(&s)?;
+        println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
+        return Ok(());
+    }
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+    setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .filter(|a| {
+                matches!(
+                    a.get_info().device_type,
+                    wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+                )
+            })
+            .min_by_key(|a| a.get_info().device_type != wgpu::DeviceType::DiscreteGpu)
+            .cloned()
+            .ok_or_else(|| "Bough needs a hardware Vulkan adapter".into())
+    }));
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1370., 860.])
+            .with_min_inner_size([850., 480.]),
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Bough",
+        opts,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, repo, cmp)?))),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests;

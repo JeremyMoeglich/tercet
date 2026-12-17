@@ -1,0 +1,342 @@
+use crate::{
+    document::Text,
+    git::{self, Compare},
+    lsp, search,
+    tree::Tree,
+    view::identifier,
+};
+use anyhow::Result;
+use std::{fs, path::Path};
+use tempfile::TempDir;
+
+fn run(root: &Path, args: &[&str]) {
+    let out = git::git(root)
+        .args([
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "user.name=Bough",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+fn init() -> TempDir {
+    let t = tempfile::tempdir().unwrap();
+    run(t.path(), &["init", "-b", "main"]);
+    t
+}
+fn commit(root: &Path) {
+    run(root, &["add", "."]);
+    run(root, &["commit", "-qm", "fixture"]);
+}
+fn sample() -> TempDir {
+    let t = init();
+    let dir = t.path();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn alpha() {}\nfn main(){alpha();}\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/same.rs"), "// unchanged\n").unwrap();
+    fs::write(dir.join("former.txt"), "move me\n").unwrap();
+    fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+    fs::write(
+        dir.join(".gitattributes"),
+        "*.bulk linguist-generated=true\n",
+    )
+    .unwrap();
+    commit(dir);
+    run(dir, &["switch", "-qc", "feature"]);
+    fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn beta() {}\nfn main(){beta();}\n",
+    )
+    .unwrap();
+    commit(dir);
+    fs::write(dir.join("src/new.rs"), "// staged\n").unwrap();
+    run(dir, &["add", "src/new.rs"]);
+    fs::write(dir.join("src/new.rs"), "// staged\n// unstaged\n").unwrap();
+    fs::rename(dir.join("former.txt"), dir.join("moved \t[1].txt")).unwrap();
+    fs::write(dir.join("src/data.bulk"), "data").unwrap();
+    fs::create_dir(dir.join("ignored")).unwrap();
+    fs::write(dir.join("ignored/secret"), "ignored").unwrap();
+    t
+}
+
+#[test]
+fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let index = fs::read(root.join(".git/index"))?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert_eq!(s.changes.len(), 4);
+    let renamed = &s.changes["moved \t[1].txt"];
+    assert_eq!(renamed.kind, 'R');
+    assert_eq!(renamed.old.as_deref(), Some("former.txt"));
+    assert!(s.changes["src/data.bulk"].deferred);
+    assert!(
+        !s.files
+            .iter()
+            .any(|p| p == "former.txt" || p.starts_with("ignored"))
+    );
+    let stats = git::stats(&s)?;
+    assert_eq!(stats["src/new.rs"].plus, 2);
+    assert_eq!(stats["src/lib.rs"].minus, 2);
+    assert_eq!(stats["moved \t[1].txt"].minus, 0);
+    assert!(!stats.contains_key("src/data.bulk"));
+    assert_eq!(index, fs::read(root.join(".git/index"))?);
+    Ok(())
+}
+#[test]
+fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let cmp = Compare {
+        base: "HEAD".into(),
+        target: "main".into(),
+        merge: false,
+    };
+    let s = git::index(root, &cmp)?;
+    assert_eq!(s.changes.len(), 1);
+    assert!(!s.files.iter().any(|p| p == "src/new.rs"));
+    let hits = search::grep(&s, "alpha", false, true, false, || false)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "src/lib.rs");
+    assert_eq!(hits[0].line, Some(0));
+    let old = search::grep(&s, "beta", true, true, false, || false)?;
+    assert!(old[0].base);
+    assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
+    assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
+    assert_eq!(search::files(&s, "srs:2", || false)[0].line, Some(1));
+    Ok(())
+}
+#[test]
+fn filter_file_folder_and_path_across_modes() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let s = git::index(root, &Compare::default_for(root))?;
+    for (all, q, count) in [
+        (false, "Src", 3),
+        (true, "SRC", 4),
+        (true, "sRc/NE", 1),
+        (true, "same", 1),
+        (false, "same", 0),
+        (true, ".bulk", 1),
+    ] {
+        let tree = Tree::build(&s, all, q);
+        let rows = tree.rows(&Default::default(), all);
+        assert_eq!(tree.total, count);
+        assert_eq!(rows.iter().filter(|r| !r.folder).count(), count);
+        if count > 0 {
+            assert!(rows[0].open);
+        }
+    }
+    let fuzzy = search::grep(&s, "sagD", false, false, true, || false)?;
+    assert!(fuzzy.iter().any(|hit| hit.path == "src/new.rs"));
+    Ok(())
+}
+#[test]
+fn diverged_branch_and_worktree() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let other = tempfile::tempdir()?;
+    run(
+        root,
+        &["worktree", "add", other.path().to_str().unwrap(), "main"],
+    );
+    fs::write(other.path().join("unrelated"), "only main")?;
+    commit(other.path());
+    let mut cmp = Compare::default_for(root);
+    let s = git::index(root, &cmp)?;
+    assert!(!s.changes.contains_key("unrelated"));
+    cmp.merge = false;
+    assert_eq!(git::index(root, &cmp)?.changes["unrelated"].kind, 'D');
+    assert_eq!(git::worktrees(root)?.len(), 2);
+    assert_eq!(
+        git::index(other.path(), &Compare::default_for(other.path()))?
+            .changes
+            .len(),
+        0
+    );
+    Ok(())
+}
+#[test]
+fn initial_commit_and_empty_files() -> Result<()> {
+    let t = init();
+    let root = t.path();
+    fs::write(root.join("blank"), "")?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert_eq!(s.changes["blank"].kind, 'A');
+    assert_eq!(git::stats(&s)?["blank"].plus, 0);
+    Ok(())
+}
+#[test]
+fn split_and_unified_keep_line_numbers() {
+    let t = Text::new(
+        "one\nfoo_bar\nthree\n",
+        "one\nfoo_baz\nextra\nthree\n",
+        "txt",
+    );
+    assert_eq!(t.unified.len(), 5);
+    assert_eq!(t.split.len(), 4);
+    assert_eq!(t.lines[1][1].highlight, Some((6, 7)));
+    assert_eq!(t.split[2].a, None);
+    assert_eq!(t.split[2].b, Some(2));
+    assert_eq!(t.split[3].a, Some(2));
+    assert_eq!(t.split[3].b, Some(3));
+    assert_eq!(identifier("\t𐐒 hello", 8), Some((6, "hello".into())));
+}
+
+#[test]
+#[ignore = "uses locally installed clangd"]
+fn semantic_navigation() -> Result<()> {
+    let t = init();
+    let root = t.path();
+    fs::write(root.join("sum.h"), "int sum(int a,int b){return a+b;}\n")?;
+    fs::write(
+        root.join("main.cpp"),
+        "#include \"sum.h\"\nint main(){return sum(3,4);}\n",
+    )?;
+    commit(root);
+    let s = git::index(root, &Compare::default_for(root))?;
+    let jump = lsp::lookup(
+        &mut None,
+        &s,
+        &lsp::Position {
+            path: "main.cpp".into(),
+            line: 1,
+            column: 19,
+            word: "sum".into(),
+            base: false,
+        },
+        || false,
+    )?;
+    assert_eq!(jump.path, "sum.h");
+    assert_eq!(jump.line, Some(0));
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses locally installed rust-analyzer"]
+fn rust_definition_across_modules() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::create_dir(root.join("src"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"fixture\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod math;\npub fn result() -> i32 { math::sum(3, 5) }\n",
+    )?;
+    fs::write(
+        root.join("src/math.rs"),
+        "pub fn sum(a:i32,b:i32)->i32 { a+b }\n",
+    )?;
+    commit(root);
+    let s = git::index(root, &Compare::default_for(root))?;
+    let jump = lsp::lookup(
+        &mut None,
+        &s,
+        &lsp::Position {
+            path: "src/lib.rs".into(),
+            line: 1,
+            column: 32,
+            word: "sum".into(),
+            base: false,
+        },
+        || false,
+    )?;
+    assert_eq!(jump.path, "src/math.rs");
+    assert_eq!(jump.line, Some(0));
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses locally installed typescript language server"]
+fn ts_definition_across_modules() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("tsconfig.json"), "{}")?;
+    fs::write(
+        root.join("main.ts"),
+        "import {sum} from './math';\nconsole.log(sum(3, 5));\n",
+    )?;
+    fs::write(
+        root.join("math.ts"),
+        "export function sum(a:number,b:number) { return a+b; }\n",
+    )?;
+    commit(root);
+    let s = git::index(root, &Compare::default_for(root))?;
+    let jump = lsp::lookup(
+        &mut None,
+        &s,
+        &lsp::Position {
+            path: "main.ts".into(),
+            line: 1,
+            column: 13,
+            word: "sum".into(),
+            base: false,
+        },
+        || false,
+    )?;
+    assert_eq!(jump.path, "math.ts");
+    assert_eq!(jump.line, Some(0));
+    Ok(())
+}
+
+#[test]
+fn live_notifications_coalesce_writes() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let s = git::index(root, &Compare::default_for(root))?;
+    let mut watch = crate::watch::Watch::new();
+    watch.update(&s);
+    for _ in 0..15 {
+        fs::write(root.join("src/Cargo.lock"), "x")?;
+    }
+    assert!(!watch.due());
+    std::thread::sleep(std::time::Duration::from_millis(310));
+    assert!(watch.due());
+    assert!(!watch.due());
+    Ok(())
+}
+
+#[test]
+fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join(".gitattributes"), "*.data generated\n")?;
+    fs::write(root.join("old.data"), "first\n")?;
+    commit(root);
+    fs::create_dir(root.join("gen"))?;
+    fs::rename(root.join("old.data"), root.join("gen/new.data"))?;
+    for i in 0..4096 {
+        fs::write(root.join(format!("gen/{i}.data")), "")?;
+    }
+    fs::write(root.join("source.txt"), "count me\n")?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert!(s.bulk);
+    assert_eq!(s.changes.len(), 4099);
+    assert_eq!(s.changes["gen/new.data"].kind, 'A');
+    assert_eq!(s.changes["old.data"].kind, 'D');
+    let stats = git::stats(&s)?;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats["source.txt"].plus, 1);
+    let tree = Tree::build(&s, false, "");
+    assert!(!tree.rows(&Default::default(), false)[0].open);
+    assert_eq!(Tree::build(&s, false, "gen/4095").total, 1);
+    Ok(())
+}

@@ -1,0 +1,544 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+};
+
+pub fn git(root: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(root)
+        .args([
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    c
+}
+
+pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    c.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let writer = stdin.map(|data| {
+        let mut input = child.stdin.take().unwrap();
+        std::thread::spawn(move || input.write_all(&data))
+    });
+    let out = child.wait_with_output()?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(out.stdout)
+}
+
+pub fn line(root: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(run(git(root).args(args), None)?)?
+        .trim_end_matches('\n')
+        .to_owned())
+}
+
+fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
+    data.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| std::str::from_utf8(s).ok())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Compare {
+    pub base: String,
+    pub target: String,
+    pub merge: bool,
+}
+impl Compare {
+    pub fn default_for(root: &Path) -> Self {
+        let base = ["main", "master", "origin/HEAD"]
+            .into_iter()
+            .find(|r| resolve(root, r).is_ok())
+            .unwrap_or("HEAD");
+        Self {
+            base: base.into(),
+            target: String::new(),
+            merge: true,
+        }
+    }
+    pub fn live(&self) -> bool {
+        self.target.is_empty()
+    }
+}
+
+pub fn resolve(root: &Path, rev: &str) -> Result<String> {
+    line(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )
+    .with_context(|| format!("Can't resolve {rev:?} to a commit"))
+}
+
+#[derive(Debug, Clone)]
+pub struct Worktree {
+    pub root: PathBuf,
+    pub branch: String,
+    pub summary: String,
+}
+
+pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
+    let raw = run(
+        git(root).args(["worktree", "list", "--porcelain", "-z"]),
+        None,
+    )?;
+    let mut result = Vec::<Worktree>::new();
+    for field in fields(&raw) {
+        if let Some(dir) = field.strip_prefix("worktree ") {
+            result.push(Worktree {
+                root: dir.into(),
+                branch: String::new(),
+                summary: String::new(),
+            });
+        } else if let Some(w) = result.last_mut() {
+            if let Some(b) = field.strip_prefix("branch refs/heads/") {
+                w.branch = b.into()
+            }
+            if let Some(hash) = field.strip_prefix("HEAD ") {
+                w.branch = format!("detached · {}", &hash[..8])
+            }
+        }
+    }
+    result.retain(|w| !w.branch.is_empty() && w.root.exists());
+    Ok(result)
+}
+
+pub fn summary(root: &Path) -> Result<String> {
+    let s = run(
+        git(root).args(["status", "--short", "--branch", "--no-renames", "-z"]),
+        None,
+    )?;
+    let mut it = fields(&s);
+    let branch = it.next().unwrap_or_default();
+    let upstream = branch
+        .split_once(" [")
+        .map(|(_, x)| x.trim_end_matches(']'))
+        .unwrap_or_default();
+    let n = it.count();
+    Ok(format!(
+        "{}  {upstream}",
+        if n == 0 {
+            "Clean".into()
+        } else {
+            format!("{n} changes")
+        }
+    ))
+}
+
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub kind: char,
+    pub old: Option<String>,
+    pub deferred: bool,
+}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Counts {
+    pub plus: usize,
+    pub minus: usize,
+}
+pub type Stats = HashMap<String, Counts>;
+#[derive(Debug)]
+pub struct Snapshot {
+    pub root: PathBuf,
+    pub left: String,
+    pub right: Option<String>,
+    pub branch: String,
+    pub changes: BTreeMap<String, Change>,
+    pub files: Vec<String>,
+    pub dirs: HashSet<PathBuf>,
+    pub bulk: bool,
+}
+
+pub struct Index {
+    pub snapshot: Arc<Snapshot>,
+    temp: Option<tempfile::TempDir>,
+}
+impl std::ops::Deref for Index {
+    type Target = Snapshot;
+    fn deref(&self) -> &Snapshot {
+        &self.snapshot
+    }
+}
+
+fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
+    let mut out = BTreeMap::new();
+    let mut parts = std::str::from_utf8(data)
+        .context("Non-UTF-8 Git path")?
+        .split_terminator('\0');
+    while let Some(header) = parts.next() {
+        let kind = header
+            .split_whitespace()
+            .last()
+            .and_then(|s| s.chars().next())
+            .context("Missing diff status")?;
+        let mut path = parts.next().context("Missing diff path")?;
+        let mut old = None;
+        if matches!(kind, 'R' | 'C') {
+            old = Some(path.to_owned());
+            path = parts.next().context("Missing rename path")?;
+        }
+        out.insert(
+            path.to_owned(),
+            Change {
+                kind,
+                old,
+                deferred: false,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
+    let mut c = git(root);
+    c.args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-z",
+        "-M",
+        "-l250",
+        format,
+        left,
+    ])
+    .args(right)
+    .arg("--");
+    c
+}
+
+fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
+    paths.flat_map(|x| x.bytes().chain([0])).collect()
+}
+
+fn generated(
+    root: &Path,
+    right: Option<&str>,
+    changes: &mut BTreeMap<String, Change>,
+) -> Result<()> {
+    let mut c = git(root);
+    c.arg("check-attr");
+    if let Some(hash) = right {
+        c.arg(format!("--source={hash}"));
+    }
+    let data = run(
+        c.args(["--stdin", "-z", "linguist-generated", "generated"]),
+        Some(nul(changes.keys().map(String::as_str))),
+    )?;
+    let mut it = fields(&data);
+    while let (Some(name), Some(_), Some(value)) = (it.next(), it.next(), it.next()) {
+        if matches!(value, "set" | "true" | "1")
+            && let Some(ch) = changes.get_mut(name)
+        {
+            ch.deferred = true;
+        }
+    }
+    Ok(())
+}
+
+pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
+    let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .unwrap_or_else(|_| "detached".into());
+    let right = if compare.live() {
+        None
+    } else {
+        Some(resolve(root, &compare.target)?)
+    };
+    let unborn = compare.live() && compare.base == "HEAD" && resolve(root, "HEAD").is_err();
+    let mut left = if unborn {
+        String::from_utf8(run(
+            git(root).args(["hash-object", "-t", "tree", "--stdin"]),
+            Some(vec![]),
+        )?)?
+        .trim()
+        .to_owned()
+    } else {
+        resolve(root, &compare.base)?
+    };
+    if compare.merge && !unborn {
+        left = line(
+            root,
+            &["merge-base", &left, right.as_deref().unwrap_or("HEAD")],
+        )
+        .context("No common ancestor")?;
+    }
+    let listing = if let Some(r) = &right {
+        run(
+            git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
+            None,
+        )?
+    } else {
+        run(
+            git(root).args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ]),
+            None,
+        )?
+    };
+    let mut files: Vec<_> = std::str::from_utf8(&listing)
+        .context("Non-UTF-8 Git path")?
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    drop(listing);
+    let mut cmd = diff(root, &left, right.as_deref(), "--raw");
+    let mut temp = None;
+    // Include new paths in rename detection without staging content. Avoid
+    // building a huge second index for mass imports.
+    let mut new = vec![];
+    if right.is_none() {
+        let tracked = run(git(root).args(["ls-files", "-z", "--cached"]), None)?;
+        let known: HashSet<_> = fields(&tracked).collect();
+        new = files
+            .iter()
+            .filter(|s| !known.contains(s.as_str()))
+            .cloned()
+            .collect();
+        if !new.is_empty() && new.len() <= 4096 {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::Builder::new()
+                .prefix("bough-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()?;
+            let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
+            let dst = dir.path().join("index");
+            if src.is_file() {
+                fs::copy(src, &dst)?;
+            }
+            let mut add = git(root);
+            add.env("GIT_INDEX_FILE", &dst).args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "add",
+                "-N",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]);
+            if run(&mut add, Some(nul(new.iter().map(String::as_str)))).is_ok() {
+                cmd.env("GIT_INDEX_FILE", dst);
+                new.clear();
+            }
+            if new.is_empty() {
+                temp = Some(dir);
+            }
+        }
+    }
+    let mut changes = raw(&run(&mut cmd, None)?)?;
+
+    let bulk = !new.is_empty();
+    for file in new {
+        changes
+            .entry(file)
+            .and_modify(|ch| ch.kind = 'M')
+            .or_insert(Change {
+                kind: 'A',
+                old: None,
+                deferred: false,
+            });
+    }
+    if right.is_none() {
+        files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
+        let deleted = run(git(root).args(["ls-files", "-z", "--deleted"]), None)?;
+        if !deleted.is_empty() {
+            let del: HashSet<_> = fields(&deleted).collect();
+            files.retain(|p| !del.contains(p.as_str()));
+        }
+    }
+    files.sort_unstable();
+    files.dedup();
+    let mut dirs = HashSet::from([root.to_owned()]);
+    if right.is_none() {
+        for p in &files {
+            for parent in Path::new(p).ancestors().skip(1) {
+                if !dirs.insert(root.join(parent)) {
+                    break;
+                }
+            }
+        }
+        for arg in ["--git-dir", "--git-common-dir"] {
+            let d = root.join(line(root, &["rev-parse", arg])?);
+            dirs.insert(d.join("refs/heads"));
+            dirs.insert(d.join("logs"));
+            dirs.insert(d);
+        }
+    }
+    if !changes.is_empty() {
+        generated(root, right.as_deref(), &mut changes)?;
+    }
+    if changes.len() > 5000 {
+        let mut freq = HashMap::<_, usize>::new();
+        let ext = |p: &String| Path::new(p).extension().unwrap_or_default().to_owned();
+        for p in changes.keys() {
+            *freq.entry(ext(p)).or_default() += 1;
+        }
+        for (p, c) in &mut changes {
+            c.deferred |= freq[&ext(p)] > 1000;
+        }
+    }
+    Ok(Index {
+        snapshot: Arc::new(Snapshot {
+            root: root.into(),
+            left,
+            right,
+            branch,
+            changes,
+            files,
+            dirs,
+            bulk,
+        }),
+        temp,
+    })
+}
+
+pub fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
+    if let Some(hash) = rev {
+        Ok(line(root, &["cat-file", "-s", &format!("{hash}:{path}")])?.parse()?)
+    } else {
+        Ok(fs::symlink_metadata(root.join(path))?.len())
+    }
+}
+
+pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
+    if let Some(hash) = rev {
+        return run(
+            git(root).args(["cat-file", "blob", &format!("{hash}:{path}")]),
+            None,
+        );
+    }
+    let file = root.join(path);
+    let meta = fs::symlink_metadata(&file)?;
+    if meta.is_symlink() {
+        return Ok(fs::read_link(file)?.as_os_str().as_encoded_bytes().to_vec());
+    }
+    if !meta.is_file() {
+        bail!("Not a regular file (directory or submodule)")
+    }
+    Ok(fs::read(file)?)
+}
+
+// Do not ask Git to decompress giant blobs just to fill in the sidebar.
+fn bounded(s: &Snapshot, paths: &[&str], left: bool) -> Result<HashSet<String>> {
+    let mut keep = HashSet::new();
+    let rev = if left {
+        Some(&s.left)
+    } else {
+        s.right.as_ref()
+    };
+    let mut names = vec![];
+    let mut queries = vec![];
+    for &p in paths {
+        let change = &s.changes[p];
+        if (left && change.kind == 'A') || (!left && change.kind == 'D') {
+            keep.insert(p.to_owned());
+            continue;
+        }
+        if let Some(rev) = rev {
+            let path = if left {
+                change.old.as_deref().unwrap_or(p)
+            } else {
+                p
+            };
+            names.push(p);
+            queries.push(format!("{rev}:{path}"));
+        } else if size(&s.root, None, p).is_ok_and(|n| n <= 4 * 1024 * 1024) {
+            keep.insert(p.to_owned());
+        }
+    }
+    if !names.is_empty() {
+        let data = run(
+            git(&s.root).args(["cat-file", "-Z", "--batch-check=%(objectsize)"]),
+            Some(nul(queries.iter().map(String::as_str))),
+        )?;
+        for (p, n) in names.into_iter().zip(fields(&data)) {
+            if n.parse::<u64>().is_ok_and(|n| n <= 4 * 1024 * 1024) {
+                keep.insert(p.to_owned());
+            }
+        }
+    }
+    Ok(keep)
+}
+
+pub fn stats(s: &Index) -> Result<Stats> {
+    let mut paths: Vec<_> = s
+        .changes
+        .iter()
+        .filter(|(_, ch)| !ch.deferred)
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if paths.len() > 5000 {
+        return Ok(Stats::new());
+    }
+    for left in [false, true] {
+        let keep = bounded(s, &paths, left)?;
+        paths.retain(|p| keep.contains(*p));
+    }
+    let mut stats = Stats::new();
+    for chunk in paths.chunks(512) {
+        let mut c = diff(&s.root, &s.left, s.right.as_deref(), "--numstat");
+        if let Some(dir) = &s.temp {
+            c.env("GIT_INDEX_FILE", dir.path().join("index"));
+        }
+        for &p in chunk {
+            c.arg(p).args(&s.changes[p].old);
+        }
+        let data = run(&mut c, None)?;
+        let mut it = fields(&data);
+        while let Some(record) = it.next() {
+            let mut fields = record.splitn(3, '\t');
+            let a = fields.next().unwrap();
+            let b = fields.next().context("Malformed numstat")?;
+            let mut path = fields.next().context("Malformed numstat path")?;
+            if path.is_empty() {
+                it.next();
+                path = it.next().context("Missing rename target")?;
+            }
+            if let (Ok(plus), Ok(minus)) = (a.parse(), b.parse()) {
+                stats.insert(path.into(), Counts { plus, minus });
+            }
+        }
+        // git diff with the real index cannot see untracked additions.
+        if s.right.is_none() {
+            for &p in chunk {
+                if !stats.contains_key(p)
+                    && s.changes[p].kind == 'A'
+                    && let Ok(data) = contents(&s.root, None, p)
+                    && !data.contains(&0)
+                {
+                    let plus = data.iter().filter(|&&b| b == b'\n').count()
+                        + usize::from(!data.is_empty() && !data.ends_with(b"\n"));
+                    stats.insert(p.into(), Counts { plus, minus: 0 });
+                }
+            }
+        }
+    }
+    Ok(stats)
+}

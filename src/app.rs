@@ -1,0 +1,1260 @@
+use crate::icons::Icons;
+use crate::{
+    document::{Document, extension},
+    git::{self, Compare, Snapshot, Stats, Worktree},
+    jobs::{Event, Jobs, Query, Request},
+    search::Hit,
+    tree::{self, Tree},
+    view::*,
+};
+use eframe::egui::{Frame, *};
+use lucide_static_svg::Icon;
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
+};
+
+fn config() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        })
+        .join("bough/reviews.json")
+}
+fn settings() -> BTreeMap<PathBuf, Compare> {
+    fs::read(config())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+pub fn remembered(root: &Path) -> Compare {
+    settings()
+        .remove(root)
+        .unwrap_or_else(|| Compare::default_for(root))
+}
+fn remember(root: &Path, cmp: &Compare) -> anyhow::Result<()> {
+    let mut map = settings();
+    map.insert(root.into(), cmp.clone());
+    let path = config();
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let f = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(f.as_file(), &map)?;
+    f.persist(path)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Paths,
+    Content,
+    Definition,
+    Review,
+    Trees,
+    Open,
+}
+pub struct App {
+    root: PathBuf,
+    cmp: Compare,
+    draft: Compare,
+    icons: Icons,
+    jobs: Jobs,
+    s: Option<Arc<Snapshot>>,
+    tree: Tree,
+    filter: String,
+    filtering: bool,
+    focus_filter: bool,
+    reset_scroll: bool,
+    collapsed: HashSet<String>,
+    rows: Vec<tree::Row>,
+    all: bool,
+    toggled: HashSet<String>,
+    stats: Stats,
+    totals: git::Counts,
+    trees_list: Vec<Worktree>,
+    busy: bool,
+    problem: String,
+    current: Option<Hit>,
+    doc: Option<Result<Document, String>>,
+    view: View,
+    history: Vec<Hit>,
+    pending: bool,
+    loading: bool,
+    dialog: Option<Dialog>,
+    focus: bool,
+    query: String,
+    hits: Vec<Hit>,
+    chosen: usize,
+    fuzzy: bool,
+    searching: bool,
+    search_error: String,
+    finding: bool,
+    focus_find: bool,
+    save: bool,
+}
+impl App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        root: PathBuf,
+        cmp: Compare,
+    ) -> anyhow::Result<Self> {
+        fonts(&cc.egui_ctx);
+        let gpu = cc.wgpu_render_state.clone().unwrap();
+        eprintln!("Vulkan · {}", gpu.adapter.get_info().name);
+        let mut loader = crate::document::Loader { gpu, svg: None };
+        let icons = Icons::new(&mut loader)?;
+        let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
+        let mut a = Self {
+            root,
+            cmp: cmp.clone(),
+            draft: cmp,
+            jobs,
+            icons,
+            s: None,
+            tree: Default::default(),
+            filter: String::new(),
+            filtering: false,
+            focus_filter: false,
+            reset_scroll: false,
+            collapsed: HashSet::new(),
+            rows: vec![],
+            all: false,
+            toggled: HashSet::new(),
+            stats: Default::default(),
+            totals: Default::default(),
+            trees_list: vec![],
+            busy: false,
+            problem: String::new(),
+            current: None,
+            doc: None,
+            view: View {
+                fraction: 0.5,
+                ..Default::default()
+            },
+            history: vec![],
+            pending: false,
+            loading: false,
+            dialog: None,
+            focus: false,
+            query: String::new(),
+            hits: vec![],
+            chosen: 0,
+            fuzzy: false,
+            searching: false,
+            search_error: String::new(),
+            finding: false,
+            focus_find: false,
+            save: false,
+        };
+        if crate::root(&a.root).is_err() {
+            a.dialog(Dialog::Open)
+        } else {
+            a.refresh()
+        }
+        Ok(a)
+    }
+    fn refresh(&mut self) {
+        self.busy = true;
+        self.problem.clear();
+        self.jobs.scan(self.root.clone(), self.cmp.clone());
+    }
+    fn switch(&mut self, root: PathBuf, cmp: Compare) {
+        self.close();
+        self.jobs.file += 1;
+        self.root = root;
+        self.cmp = cmp;
+        self.s = None;
+        self.history.clear();
+        self.toggled.clear();
+        self.tree = Default::default();
+        self.jobs.filter_id += 1;
+        self.filter.clear();
+        self.collapsed.clear();
+        self.filtering = false;
+        self.reset_scroll = true;
+        self.rows.clear();
+        self.doc = None;
+        self.current = None;
+        self.stats.clear();
+        self.totals = Default::default();
+        self.finding = false;
+        self.loading = false;
+        self.refresh();
+    }
+    fn filter(&mut self) {
+        if let Some(s) = &self.s {
+            let toggled = if self.filter.trim().is_empty() {
+                &self.toggled
+            } else {
+                &self.collapsed
+            };
+            self.filtering = true;
+            self.jobs
+                .filter(s.clone(), self.all, self.filter.clone(), toggled.clone());
+        }
+    }
+    fn load(&mut self, force: bool) {
+        if let (Some(s), Some(hit)) = (&self.s, &self.current) {
+            self.loading = true;
+            self.jobs.load(Request {
+                snapshot: s.clone(),
+                hit: hit.clone(),
+                force,
+                source: self.view.source,
+            });
+        }
+    }
+    fn open(&mut self, hit: Hit, record: bool) {
+        self.close();
+        if record && let Some(mut prev) = self.current.take() {
+            if let Some(Ok(Document::Text(t))) = &self.doc {
+                prev.line = self
+                    .view
+                    .rows(t)
+                    .get(self.view.top + 6)
+                    .and_then(|r| r.b.or(r.a));
+            }
+            self.history.push(prev);
+        }
+        self.current = Some(hit);
+        self.doc = None;
+        self.pending = true;
+        self.view.source = false;
+        self.view.caret = None;
+        self.view.focus = None;
+        self.finding = false;
+        self.load(false);
+    }
+    fn back(&mut self) {
+        if let Some(h) = self.history.pop() {
+            self.open(h, false);
+        }
+    }
+    fn close(&mut self) {
+        self.dialog = None;
+        self.jobs.cancel();
+        self.searching = false;
+    }
+    fn dialog(&mut self, d: Dialog) {
+        self.close();
+        self.dialog = Some(d);
+        self.focus = true;
+        self.chosen = 0;
+        self.query.clear();
+        self.hits.clear();
+        self.search_error.clear();
+        match d {
+            Dialog::Review => self.draft = self.cmp.clone(),
+            Dialog::Open => self.query = self.root.to_string_lossy().to_string(),
+            Dialog::Trees => {
+                self.trees_list.clear();
+                self.jobs.worktrees(self.root.clone());
+            }
+            Dialog::Paths => self.search(),
+            _ => {}
+        }
+    }
+    fn search(&mut self) {
+        if let Some(s) = &self.s {
+            self.chosen = 0;
+            self.searching = true;
+            self.hits.clear();
+            self.search_error.clear();
+            let q = if self.dialog == Some(Dialog::Paths) {
+                Query::Paths(self.query.clone())
+            } else {
+                Query::Content(self.query.clone(), self.fuzzy)
+            };
+            self.jobs.search(s.clone(), q);
+        }
+    }
+    fn receive(&mut self) {
+        while let Ok(event) = self.jobs.events.try_recv() {
+            match event {
+                Event::Busy => self.busy = true,
+                Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
+                    self.tree = tree;
+                    self.rows = rows;
+                    self.filtering = false;
+                }
+                Event::Snapshot(id, s) if id == self.jobs.generation => {
+                    self.problem.clear();
+
+                    self.stats.clear();
+                    self.totals = Default::default();
+                    self.s = Some(s.clone());
+                    self.filter();
+                    if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
+                        self.search();
+                    }
+                    if self.save {
+                        if let Err(e) = remember(&self.root, &self.cmp) {
+                            self.problem = e.to_string();
+                        }
+                        self.save = false;
+                    }
+                    if self.current.is_none() {
+                        let first = s
+                            .changes
+                            .iter()
+                            .find(|(p, c)| {
+                                !c.deferred
+                                    && c.kind == 'M'
+                                    && matches!(
+                                        extension(p).as_str(),
+                                        "rs" | "ts" | "cpp" | "py" | "js" | "c" | "go" | "tsx"
+                                    )
+                            })
+                            .or_else(|| s.changes.iter().find(|(_, c)| !c.deferred));
+                        if let Some((p, _)) = first
+                            && self.dialog.is_none()
+                        {
+                            self.open(Hit::file(p), false);
+                        }
+                    } else {
+                        self.load(false);
+                    }
+                }
+                Event::Stats(id, stats) if id == self.jobs.generation => {
+                    self.totals = git::Counts::default();
+                    for c in stats.values() {
+                        self.totals.plus += c.plus;
+                        self.totals.minus += c.minus;
+                    }
+                    self.stats = stats;
+                }
+                Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
+                Event::Done(id) if id == self.jobs.generation => self.busy = false,
+                Event::File(id, doc) if id == self.jobs.file => {
+                    if let Ok(Document::Text(t)) = &doc
+                        && let Some(hit) = &self.current
+                        && self.pending
+                    {
+                        let deleted = self
+                            .s
+                            .as_ref()
+                            .and_then(|s| s.changes.get(&hit.path))
+                            .is_some_and(|c| c.kind == 'D');
+                        self.view.jump(t, hit.line, deleted);
+                    }
+                    self.pending = false;
+                    self.loading = false;
+                    self.doc = Some(doc);
+                }
+                Event::Results(id, hits, definition)
+                    if id == self.jobs.query.load(Ordering::Relaxed) =>
+                {
+                    self.searching = false;
+                    match hits {
+                        Ok(mut h) if definition && h.len() == 1 => {
+                            self.open(h.pop().unwrap(), true)
+                        }
+                        Ok(h) => self.hits = h,
+                        Err(e) => self.search_error = e,
+                    }
+                }
+                Event::Worktrees(root, list) if root == self.root => self.trees_list = list,
+                Event::Summary(root, status) => {
+                    if let Some(w) = self.trees_list.iter_mut().find(|w| w.root == root) {
+                        w.summary = status
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn shortcuts(&mut self, ctx: &Context) {
+        let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.dialog.is_some() {
+            return;
+        }
+        if key(Modifiers::CTRL, Key::L) {
+            self.focus_filter = true;
+        } else if key(Modifiers::CTRL, Key::O) {
+            self.dialog(Dialog::Open);
+        } else if key(Modifiers::CTRL, Key::P) {
+            self.dialog(Dialog::Paths);
+        } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::F) {
+            self.dialog(Dialog::Content);
+        } else if key(Modifiers::CTRL, Key::F) {
+            self.finding = true;
+            self.focus_find = true;
+        } else if key(Modifiers::CTRL, Key::W) {
+            self.dialog(Dialog::Trees);
+        } else if key(Modifiers::CTRL, Key::R) {
+            self.refresh();
+        } else if key(Modifiers::CTRL, Key::D) {
+            self.dialog(Dialog::Review);
+        } else if key(Modifiers::ALT, Key::ArrowLeft)
+            || ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra1))
+        {
+            self.back();
+        } else if !self.finding && !self.filter.is_empty() && key(Modifiers::NONE, Key::Escape) {
+            self.filter.clear();
+            self.collapsed.clear();
+            self.reset_scroll = true;
+            self.filter();
+        } else if key(Modifiers::NONE, Key::Escape) {
+            self.finding = false;
+        } else if let Some(Ok(Document::Text(t))) = &self.doc {
+            if key(Modifiers::ALT, Key::ArrowDown) {
+                self.view.step(t, false, false);
+            }
+            if key(Modifiers::ALT, Key::ArrowUp) {
+                self.view.step(t, true, false);
+            }
+        }
+    }
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            let compact = ui.available_width() < 1100.;
+            let repo = short(
+                &self.root.file_name().unwrap_or_default().to_string_lossy(),
+                if compact { 12 } else { 20 },
+            );
+            if self
+                .icons
+                .button(ui, Icon::FolderOpen, &repo, false)
+                .on_hover_text("Open repository   Ctrl+O")
+                .clicked()
+            {
+                self.dialog(Dialog::Open)
+            }
+            let branch = self.s.as_ref().map_or("Worktrees", |s| &s.branch);
+            if self
+                .icons
+                .button(
+                    ui,
+                    Icon::GitBranch,
+                    &short(branch, if compact { 14 } else { 28 }),
+                    true,
+                )
+                .on_hover_text("Switch worktree   Ctrl+W")
+                .clicked()
+            {
+                self.dialog(Dialog::Trees)
+            }
+            ui.separator();
+            let target = if self.cmp.live() {
+                "Working tree"
+            } else {
+                &self.cmp.target
+            };
+            let from = if self.cmp.merge {
+                format!("{} (base)", self.cmp.base)
+            } else {
+                self.cmp.base.clone()
+            };
+            let limit = if compact { 12 } else { 22 };
+            let text = format!("{}   to   {}", short(&from, limit), short(target, limit));
+            if self
+                .icons
+                .button(ui, Icon::GitCompare, &text, false)
+                .on_hover_text("Comparison   Ctrl+D")
+                .clicked()
+            {
+                self.dialog(Dialog::Review)
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self
+                    .icons
+                    .button(ui, Icon::Search, if compact { "" } else { "Search" }, false)
+                    .on_hover_text("Search in files   Ctrl+Shift+F")
+                    .clicked()
+                {
+                    self.dialog(Dialog::Content)
+                }
+                if self
+                    .icons
+                    .button(
+                        ui,
+                        Icon::FileSearch,
+                        if compact { "" } else { "Files   Ctrl P" },
+                        false,
+                    )
+                    .on_hover_text("Go to file   Ctrl+P")
+                    .clicked()
+                {
+                    self.dialog(Dialog::Paths)
+                }
+                if self
+                    .icons
+                    .button(ui, Icon::ArrowLeft, "", false)
+                    .on_hover_text("Back   Alt+Left")
+                    .clicked()
+                {
+                    self.back();
+                }
+            });
+        });
+    }
+    fn sidebar(&mut self, ui: &mut Ui) {
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 43.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add_space(6.);
+                for (all, name) in [(false, "Changes"), (true, "All files")] {
+                    if button(ui, name, self.all == all).clicked() {
+                        self.all = all;
+                        self.toggled.clear();
+                        self.collapsed.clear();
+                        self.reset_scroll = true;
+                        self.filter();
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(10.);
+                    if self.filtering {
+                        ui.add(Spinner::new().size(13.));
+                    } else {
+                        ui.label(label(self.tree.total.to_string(), DIM));
+                    }
+                });
+            },
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(7.);
+            Frame::new()
+                .fill(BG)
+                .corner_radius(5)
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 12.);
+                    ui.horizontal(|ui| {
+                        ui.add(self.icons.image(Icon::ListFilter, DIM))
+                            .on_hover_text("Filter tree   Ctrl+L");
+                        let response = ui.add(
+                            TextEdit::singleline(&mut self.filter)
+                                .frame(Frame::NONE)
+                                .id(Id::unique("filter"))
+                                .hint_text("Filter files and folders")
+                                .desired_width((ui.available_width() - 32.).max(40.)),
+                        );
+                        if self.focus_filter {
+                            response.request_focus();
+                            self.focus_filter = false;
+                        }
+                        let clear = !self.filter.is_empty()
+                            && ui
+                                .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
+                                .on_hover_text("Clear filter")
+                                .clicked();
+                        if clear {
+                            self.filter.clear();
+                        }
+                        if clear || response.changed() {
+                            self.collapsed.clear();
+                            self.reset_scroll = true;
+                            self.filter();
+                        }
+                    });
+                });
+        });
+        ui.add_space(5.);
+        let mut selected = None;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let Some(s) = &self.s else { return };
+        if self.rows.is_empty() && !self.filtering {
+            ui.add_space(16.);
+            ui.horizontal(|ui| {
+                ui.add_space(12.);
+                ui.label(label(
+                    if self.filter.trim().is_empty() {
+                        "No changes in this comparison"
+                    } else {
+                        "No matching files"
+                    },
+                    DIM,
+                ));
+            });
+        }
+        let mut area =
+            ScrollArea::vertical().id_salt(("tree", self.all, !self.filter.trim().is_empty()));
+        if self.reset_scroll && !self.filtering {
+            area = area.vertical_scroll_offset(0.);
+            self.reset_scroll = false;
+        }
+        area.auto_shrink([false, false])
+            .show_rows(ui, 27., self.rows.len(), |ui, range| {
+                for i in range {
+                    let row = &self.rows[i];
+                    let (r, res) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+                    let active = !row.folder
+                        && self
+                            .current
+                            .as_ref()
+                            .is_some_and(|h| h.path == row.path && !h.base);
+                    let paint = ui.painter();
+                    if active || res.hovered() {
+                        paint.rect_filled(r, 0, if active { SELECT } else { BORDER });
+                    }
+                    let at = |x| pos2(r.left() + x, r.center().y);
+                    let x = 14. + 14. * row.indent.min(10) as f32;
+                    let ch = s.changes.get(&row.path);
+                    if !row.folder {
+                        self.icons.file(paint, &row.path, at(x + 4.));
+                    }
+                    let mut end = r.right() - 12.;
+                    if row.folder {
+                        self.icons.paint(
+                            paint,
+                            if row.open {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            at(x + 4.),
+                            15.,
+                            DIM,
+                        );
+                        let count = if self.all && row.changed > 0 {
+                            format!("{}/{}", row.changed, row.count)
+                        } else {
+                            row.count.to_string()
+                        };
+                        end = paint
+                            .text(
+                                pos2(end, r.center().y),
+                                Align2::RIGHT_CENTER,
+                                count,
+                                FontId::monospace(11.5),
+                                if row.changed > 0 { ACCENT } else { DIM },
+                            )
+                            .left()
+                            - 8.;
+                    } else if let Some(ch) = ch {
+                        let color = match ch.kind {
+                            'D' => MINUS,
+                            'A' => PLUS,
+                            'R' => Color32::from_rgb(204, 166, 255),
+                            _ => ACCENT,
+                        };
+                        let icon = match ch.kind {
+                            'D' => Icon::Minus,
+                            'A' => Icon::Plus,
+                            'R' => Icon::ArrowRightLeft,
+                            _ => Icon::Pencil,
+                        };
+                        self.icons
+                            .paint(paint, icon, pos2(end - 6., r.center().y), 13., color);
+                        end -= 22.;
+                        if let Some(c) = self.stats.get(&row.path) {
+                            for (n, sign, col) in [(c.minus, "−", MINUS), (c.plus, "+", PLUS)] {
+                                if n > 0 {
+                                    end = paint
+                                        .text(
+                                            pos2(end, r.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            format!("{sign}{n}"),
+                                            FontId::monospace(11.5),
+                                            col,
+                                        )
+                                        .left()
+                                        - 6.;
+                                }
+                            }
+                        } else if ch.deferred {
+                            self.icons.paint(
+                                paint,
+                                Icon::Ellipsis,
+                                pos2(end - 8., r.center().y),
+                                14.,
+                                DIM,
+                            );
+                            end -= 22.;
+                        }
+                    }
+                    let color = if active {
+                        Color32::WHITE
+                    } else if ch.is_some() || row.changed > 0 {
+                        FG
+                    } else {
+                        DIM
+                    };
+                    let mut clip = r;
+                    clip.max.x = end;
+                    paint.with_clip_rect(clip).text(
+                        at(x + 18.),
+                        Align2::LEFT_CENTER,
+                        &row.name,
+                        FontId::proportional(13.5),
+                        color,
+                    );
+                    if res.clicked() {
+                        selected = Some((row.path.clone(), row.folder));
+                    }
+                    res.on_hover_text(if let Some(c) = ch {
+                        let state = match c.kind {
+                            'A' => "Added",
+                            'D' => "Deleted",
+                            'R' => "Renamed",
+                            'M' => "Modified",
+                            'U' => "Unmerged",
+                            _ => "Changed",
+                        };
+                        format!("{state}   {}", row.path)
+                    } else {
+                        row.path.clone()
+                    });
+                }
+            });
+        if let Some((p, folder)) = selected {
+            if folder {
+                let toggled = if self.filter.trim().is_empty() {
+                    &mut self.toggled
+                } else {
+                    &mut self.collapsed
+                };
+                if !toggled.insert(p.clone()) {
+                    toggled.remove(&p);
+                }
+                if self.filtering {
+                    self.filter();
+                } else {
+                    self.rows = self.tree.rows(toggled, self.all);
+                }
+            } else {
+                self.open(Hit::file(p), true);
+            }
+        }
+    }
+    fn viewer(&mut self, ui: &mut Ui) {
+        let Some(hit) = self.current.clone() else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.38);
+                if self.busy {
+                    ui.spinner();
+                    ui.label(label("Reading changes…", DIM));
+                } else if !self.problem.is_empty() {
+                    ui.label(label(&self.problem, MINUS));
+                    if button(ui, "Edit comparison", true).clicked() {
+                        self.dialog(Dialog::Review)
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(if self.s.as_ref().is_some_and(|s| s.changes.is_empty()) {
+                            "No changes"
+                        } else {
+                            "Select a file"
+                        })
+                        .size(20.),
+                    );
+                    ui.add_space(8.);
+                    if button(ui, "Open file   Ctrl P", true).clicked() {
+                        self.dialog(Dialog::Paths)
+                    }
+                }
+            });
+            return;
+        };
+        let old = self
+            .s
+            .as_ref()
+            .and_then(|s| s.changes.get(&hit.path))
+            .and_then(|c| c.old.clone())
+            .filter(|_| !hit.base)
+            .unwrap_or(hit.path.clone());
+        let mut toggle_source = false;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 43.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add_space(10.);
+                let p = if hit.base {
+                    format!("Base   /   {}", hit.path)
+                } else if old != hit.path {
+                    format!("{}   (from {old})", hit.path)
+                } else {
+                    hit.path.clone()
+                };
+                let width = (ui.available_width() - 315.).max(60.);
+                let copied = ui
+                    .add(
+                        Label::new(RichText::new(short(&p, (width / 7.8) as usize)).size(13.5))
+                            .truncate()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text(format!("{p}\nClick to copy path"));
+                if copied.clicked() {
+                    ui.ctx().copy_text(hit.path.clone());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(8.);
+                    if extension(&hit.path) == "svg"
+                        && self
+                            .icons
+                            .button(ui, Icon::CodeXml, "", self.view.source)
+                            .on_hover_text("SVG source")
+                            .clicked()
+                    {
+                        toggle_source = true;
+                    }
+                    if let Some(Ok(Document::Text(t))) = &self.doc {
+                        if self
+                            .icons
+                            .button(ui, Icon::ArrowDown, "", false)
+                            .on_hover_text("Next change   Alt+Down")
+                            .clicked()
+                        {
+                            self.view.step(t, false, false);
+                        }
+                        if self
+                            .icons
+                            .button(ui, Icon::ArrowUp, "", false)
+                            .on_hover_text("Previous change   Alt+Up")
+                            .clicked()
+                        {
+                            self.view.step(t, true, false);
+                        }
+                        for (split, title) in [(true, "Split"), (false, "Unified")] {
+                            if self
+                                .icons
+                                .button(
+                                    ui,
+                                    if split { Icon::Columns2 } else { Icon::Rows2 },
+                                    title,
+                                    self.view.split == split,
+                                )
+                                .clicked()
+                            {
+                                let line = self
+                                    .view
+                                    .rows(t)
+                                    .get(self.view.focus.unwrap_or(self.view.top))
+                                    .and_then(|r| r.b.or(r.a));
+                                self.view.split = split;
+                                self.view.jump(t, line, false);
+                            }
+                        }
+                    }
+                    if let Some(Ok(Document::Images(pics))) = &self.doc
+                        && pics.iter().all(Option::is_some)
+                    {
+                        if button(ui, "Wipe", self.view.wipe).clicked() {
+                            self.view.wipe = true;
+                        }
+                        if button(ui, "Side by side", !self.view.wipe).clicked() {
+                            self.view.wipe = false;
+                        }
+                    }
+                });
+            },
+        );
+        if toggle_source {
+            self.view.source = !self.view.source;
+            self.doc = None;
+            self.pending = true;
+            self.load(true);
+        }
+        ui.separator();
+        if self.finding
+            && let Some(Ok(Document::Text(t))) = &self.doc
+        {
+            ui.horizontal(|ui| {
+                ui.add_space(12.);
+                let res =
+                    ui.add(TextEdit::singleline(&mut self.view.find).hint_text("Find in file"));
+                if self.focus_find {
+                    res.request_focus();
+                    self.focus_find = false;
+                }
+                if (res.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                    || button(ui, "Next", false).clicked()
+                {
+                    self.view.step(t, ui.input(|s| s.modifiers.shift), true);
+                    res.request_focus();
+                }
+                if button(ui, "Close", false).clicked() {
+                    self.finding = false;
+                }
+            });
+        }
+        let mut load = false;
+        match &self.doc {
+            Some(Ok(Document::Text(t))) => {
+                if let Some(pos) = self.view.show(ui, t, &hit, &old)
+                    && let Some(s) = self.s.clone()
+                {
+                    self.dialog(Dialog::Definition);
+                    self.query = pos.word.clone();
+                    self.searching = true;
+                    self.jobs.definition(s, pos);
+                }
+            }
+            Some(Ok(Document::Images(pics))) => images(ui, pics, &mut self.view),
+            other => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.35);
+                    match other {
+                        None => {
+                            ui.spinner();
+                        }
+                        Some(Err(e)) => {
+                            ui.label(label(e, MINUS));
+                        }
+                        Some(Ok(Document::Large(bytes))) => {
+                            ui.label(format!(
+                                "{:.1} MiB   ·   Large file",
+                                *bytes as f64 / 1048576.
+                            ));
+                            if *bytes <= 64 << 20 {
+                                load = button(ui, "Load this file", true).clicked();
+                            } else {
+                                ui.label(label("Over the 64 MiB limit", DIM));
+                            }
+                        }
+                        Some(Ok(Document::Binary([a, b]))) => {
+                            ui.label(format!("Binary file    {a} to {b} bytes"));
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        }
+        if load {
+            self.doc = None;
+            self.load(true);
+        }
+    }
+
+    fn modal(&mut self, ctx: &Context, d: Dialog) {
+        let mut close = false;
+        let mut pick = None;
+        let mut switch = None;
+        let mut apply = false;
+        let key = |k| ctx.input(|i| i.key_pressed(k));
+        let resp = Modal::new(Id::unique("chooser"))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(18)
+                    .corner_radius(10)
+                    .stroke(Stroke::new(1., BORDER)),
+            )
+            .show(ctx, |ui| {
+                let width = (ctx.content_rect().width() - 90.).clamp(420., 700.);
+                ui.set_width(width);
+                let title = match d {
+                    Dialog::Review => "Compare revisions",
+                    Dialog::Trees => "Switch worktree",
+                    Dialog::Open => "Open repository",
+                    Dialog::Paths => "Go to file",
+                    Dialog::Content => "Search in files",
+                    Dialog::Definition => "Go to definition",
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(17.).strong());
+                    if d == Dialog::Content && ui.checkbox(&mut self.fuzzy, "Fuzzy").changed() {
+                        self.search();
+                    }
+                    if d == Dialog::Definition {
+                        ui.label(label(&self.query, ACCENT));
+                    }
+                    if self.searching {
+                        ui.spinner();
+                    }
+                });
+                ui.add_space(6.);
+                if d == Dialog::Review {
+                    ui.label(label("Base branch, tag or commit", DIM));
+                    let base =
+                        ui.add(TextEdit::singleline(&mut self.draft.base).desired_width(width));
+                    if self.focus {
+                        base.request_focus();
+                        self.focus = false;
+                    }
+                    ui.add_space(4.);
+                    ui.label(label("Target branch, tag or commit", DIM));
+                    ui.add(
+                        TextEdit::singleline(&mut self.draft.target)
+                            .hint_text("Working tree   ·   includes untracked files")
+                            .desired_width(width),
+                    );
+                    ui.add_space(4.);
+                    ui.checkbox(&mut self.draft.merge, "Start at the merge base");
+                    ui.horizontal(|ui| {
+                        if button(ui, "Working changes", false).clicked() {
+                            self.draft = Compare {
+                                base: "HEAD".into(),
+                                target: String::new(),
+                                merge: false,
+                            };
+                        }
+                        if button(ui, "Last commit", false).clicked() {
+                            self.draft = Compare {
+                                base: "HEAD~1".into(),
+                                target: "HEAD".into(),
+                                merge: false,
+                            };
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            apply = self.icons.button(ui,Icon::CornerDownLeft,"Compare",true).clicked() || key(Key::Enter);
+                        });
+                    });
+                    return;
+                }
+                if d != Dialog::Definition {
+                    let hint = match d {
+                        Dialog::Paths => "File name or path, optionally :line",
+                        Dialog::Open => "Repository directory",
+                        Dialog::Trees => "Branch or path",
+                        _ => "Search this revision",
+                    };
+                    let r = ui.add(
+                        TextEdit::singleline(&mut self.query)
+                            .desired_width(width)
+                            .hint_text(hint)
+                            .margin(8),
+                    );
+                    if self.focus {
+                        r.request_focus();
+                        self.focus = false;
+                    }
+                    if r.changed() {
+                        self.chosen = 0;
+                        if matches!(d, Dialog::Content | Dialog::Paths) {
+                            self.search();
+                        }
+                    }
+                    if d == Dialog::Open {
+                        if self.icons.button(ui,Icon::CornerDownLeft,"Open",true).clicked() || key(Key::Enter) {
+                            let input = if let Some(rest) = self.query.strip_prefix("~/") {
+                                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                                    .join(rest)
+                            } else {
+                                PathBuf::from(&self.query)
+                            };
+                            match crate::root(&input) {
+                                Ok(p) => switch = Some(p),
+                                Err(e) => self.search_error = e.to_string(),
+                            }
+                        }
+                        if !self.search_error.is_empty() {
+                            ui.label(label(&self.search_error, MINUS));
+                        }
+                        return;
+                    }
+                }
+                let matching: Vec<_> = self
+                    .trees_list
+                    .iter()
+                    .filter(|w| {
+                        format!("{} {}", w.branch, w.root.display())
+                            .to_lowercase()
+                            .contains(&self.query.to_lowercase())
+                    })
+                    .collect();
+                let count = if d == Dialog::Trees {
+                    matching.len()
+                } else {
+                    self.hits.len()
+                };
+                let nav = key(Key::ArrowDown) || key(Key::ArrowUp);
+                if key(Key::ArrowDown) {
+                    self.chosen += 1;
+                }
+                if key(Key::ArrowUp) {
+                    self.chosen = self.chosen.saturating_sub(1);
+                }
+                self.chosen = self.chosen.min(count.saturating_sub(1));
+                if !self.search_error.is_empty() {
+                    ui.label(label(&self.search_error, MINUS));
+                } else if count == 0 && !self.searching && !self.query.is_empty() {
+                    ui.label(label("No matches", DIM));
+                }
+                let height = if d == Dialog::Paths { 30. } else { 48. };
+                ui.spacing_mut().item_spacing.y = 0.;
+                let mut list = ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 225.).min(480.))
+                    .id_salt("hits");
+                if nav || self.chosen == 0 {
+                    list =
+                        list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
+                }
+                list.show_rows(ui, height, count, |ui, range| {
+                    for i in range {
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::click(),
+                        );
+                        let painter = ui.painter().with_clip_rect(rect);
+                        if self.chosen == i || response.hovered() {
+                            painter.rect_filled(
+                                rect,
+                                4,
+                                if self.chosen == i { SELECT } else { BORDER },
+                            );
+                        }
+                        let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
+                        let (top, bottom) = if d == Dialog::Trees {
+                            let w = matching[i];
+                            if chosen {
+                                switch = Some(w.root.clone());
+                            }
+                            (
+                                format!("{}     {}", w.branch, w.summary),
+                                w.root.display().to_string(),
+                            )
+                        } else {
+                            let h = &self.hits[i];
+                            if chosen {
+                                pick = Some(h.clone());
+                            }
+                            let name = if let Some(n) = h.line {
+                                format!("{}:{}", h.path, n + 1)
+                            } else {
+                                h.path.clone()
+                            };
+                            if d == Dialog::Paths {
+                                (short(&name, (width / 8.) as usize), String::new())
+                            } else {
+                                (h.preview.clone(), name)
+                            }
+                        };
+                        painter.text(
+                            rect.left_top() + vec2(10., 14.),
+                            Align2::LEFT_CENTER,
+                            top,
+                            FontId::monospace(13.),
+                            FG,
+                        );
+                        painter.text(
+                            rect.left_top() + vec2(10., 34.),
+                            Align2::LEFT_CENTER,
+                            short(&bottom, 88),
+                            FontId::proportional(12.),
+                            DIM,
+                        );
+                    }
+                });
+                if count > 0 {
+                    ui.add_space(7.);
+                    ui.label(label(
+                        format!(
+                            "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
+                            self.chosen + 1,
+                            count
+                        ),
+                        DIM,
+                    ));
+                }
+            });
+        if resp.should_close() {
+            close = true;
+        }
+        if let Some(path) = switch {
+            let cmp = remembered(&path);
+            self.switch(path, cmp);
+        } else if apply {
+            self.save = true;
+            self.draft.base = self.draft.base.trim().into();
+            self.draft.target = self.draft.target.trim().into();
+            self.switch(self.root.clone(), self.draft.clone());
+        } else if let Some(hit) = pick {
+            self.open(hit, true)
+        } else if close {
+            self.close();
+        }
+    }
+}
+fn short(s: &str, n: usize) -> String {
+    let count = s.chars().count();
+    if count <= n {
+        s.into()
+    } else {
+        format!(
+            "…{}",
+            s.chars()
+                .skip(count - n.saturating_sub(1))
+                .collect::<String>()
+        )
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive();
+        self.shortcuts(&ctx);
+        Panel::top("bar")
+            .exact_size(48.)
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(13, 0)),
+            )
+            .show(ui, |ui| self.toolbar(ui));
+        Panel::bottom("status")
+            .exact_size(28.)
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(13, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if self.busy || self.loading {
+                        ui.add(Spinner::new().size(13.));
+                    }
+                    if !self.problem.is_empty() {
+                        ui.label(label(short(&self.problem, 100), MINUS))
+                            .on_hover_text(&self.problem);
+                    } else if let Some(s) = &self.s {
+                        let source = if self.cmp.merge { "Merge base" } else { "Base" };
+                        ui.label(label(format!("{source}   {}", &s.left[..8]), DIM));
+                        if let Some(r) = &s.right {
+                            ui.add(self.icons.image(Icon::ArrowRight, DIM));
+                            ui.label(label(&r[..8], DIM));
+                        } else {
+                            ui.add(self.icons.image(Icon::Radio, PLUS));
+                            ui.label(label("Live", PLUS));
+                        }
+                        ui.separator();
+                        ui.label(label(format!("+{}", self.totals.plus), PLUS));
+                        ui.label(label(format!("−{}", self.totals.minus), MINUS));
+                        if self.stats.len() < s.changes.len() {
+                            ui.label(label(format!("{} counted", self.stats.len()), DIM))
+                                .on_hover_text(
+                                    "Generated, binary and large files may be omitted from totals.",
+                                );
+                        }
+                        if s.bulk {
+                            ui.label(label("Bulk import", DIM)).on_hover_text(
+                                "Untracked files listed separately. Rename detection is limited.",
+                            );
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self
+                            .icons
+                            .button(ui, Icon::RefreshCw, "", false)
+                            .on_hover_text("Refresh   Ctrl+R")
+                            .clicked()
+                        {
+                            self.refresh();
+                        }
+                        ui.label(label(
+                            "Ctrl+click   Definition     ·     Alt+Up / Down   Changes",
+                            DIM,
+                        ));
+                    });
+                });
+            });
+        Panel::left("sidebar")
+            .default_size(314.)
+            .size_range(220.0..=560.)
+            .frame(Frame::new().fill(PANEL))
+            .show(ui, |ui| self.sidebar(ui));
+        CentralPanel::no_frame()
+            .frame(Frame::new().fill(BG))
+            .show(ui, |ui| self.viewer(ui));
+        if let Some(d) = self.dialog {
+            self.modal(&ctx, d);
+        }
+    }
+}

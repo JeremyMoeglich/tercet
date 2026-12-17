@@ -1,0 +1,189 @@
+use crate::{
+    document::{Loader, Picture},
+    view::{ACCENT, FG, SELECT, label},
+};
+use eframe::egui::{Image, *};
+use lucide_static_svg::Icon;
+use std::collections::HashMap;
+use vello_svg::{kurbo::Affine, usvg};
+
+// One GPU texture for all chrome, including the virtualized tree. A tile is
+// rendered at 32 px, so controls stay sharp on high-density displays.
+const ICONS: &[Icon] = &[
+    Icon::GitBranch,
+    Icon::GitCompare,
+    Icon::ChevronDown,
+    Icon::ChevronRight,
+    Icon::ArrowLeft,
+    Icon::ArrowUp,
+    Icon::ArrowDown,
+    Icon::ArrowRight,
+    Icon::FileSearch,
+    Icon::Search,
+    Icon::FolderOpen,
+    Icon::RefreshCw,
+    Icon::Radio,
+    Icon::Ellipsis,
+    Icon::File,
+    Icon::Plus,
+    Icon::Minus,
+    Icon::Pencil,
+    Icon::ArrowRightLeft,
+    Icon::CornerDownLeft,
+    Icon::Columns2,
+    Icon::Rows2,
+    Icon::CodeXml,
+    Icon::X,
+    Icon::ListFilter,
+];
+
+const COLS: usize = 32;
+const TILE: u32 = 32;
+
+#[derive(serde::Deserialize)]
+struct FileTypes {
+    names: HashMap<String, usize>,
+    extensions: HashMap<String, usize>,
+    svgs: Vec<String>,
+}
+impl FileTypes {
+    fn lookup(&self, path: &str) -> Option<usize> {
+        let lower = path.to_lowercase();
+        let name = lower.rsplit('/').next()?;
+        let pair = lower
+            .rmatch_indices('/')
+            .nth(1)
+            .map_or(lower.as_str(), |(i, _)| &lower[i + 1..]);
+        if let Some(&v) = self.names.get(pair).or_else(|| self.names.get(name)) {
+            return Some(v);
+        }
+        // Prefer declaration and test suffixes such as d.ts over plain ts.
+        name.match_indices('.')
+            .find_map(|(i, _)| self.extensions.get(&name[i + 1..]).copied())
+    }
+}
+pub struct Icons {
+    atlas: Picture,
+    types: FileTypes,
+    rows: usize,
+}
+impl Icons {
+    pub fn new(loader: &mut Loader) -> anyhow::Result<Self> {
+        let mut types: FileTypes = serde_json::from_str(include_str!("../assets/material.json"))?;
+        let rows = (types.svgs.len() + ICONS.len()).div_ceil(COLS);
+        let mut scene = vello::Scene::new();
+        let opts = usvg::Options::default();
+        let controls = ICONS
+            .iter()
+            .map(|icon| icon.svg_str().replace("currentColor", "white"));
+        for (i, svg) in controls.chain(std::mem::take(&mut types.svgs)).enumerate() {
+            let tree = usvg::Tree::from_str(&svg, &opts)?;
+            let sz = tree.size();
+            let tile = TILE as f64;
+            let scale = tile / (sz.width().max(sz.height()) as f64);
+            let x = (i % COLS) as f64 * tile + (tile - sz.width() as f64 * scale) / 2.;
+            let y = (i / COLS) as f64 * tile + (tile - sz.height() as f64 * scale) / 2.;
+            vello_svg::append_tree_with_transform(
+                &mut scene,
+                &tree,
+                Affine::translate((x, y)) * Affine::scale(scale),
+            );
+        }
+        let (w, h) = (COLS as u32 * TILE, rows as u32 * TILE);
+        let atlas = loader.upload(w, h, vec2(w as f32, h as f32), None, Some(scene))?;
+        Ok(Self { atlas, types, rows })
+    }
+    fn tile(&self, i: usize) -> Rect {
+        let w = 1. / COLS as f32;
+        let h = 1. / self.rows as f32;
+        Rect::from_min_size(
+            pos2((i % COLS) as f32 * w, (i / COLS) as f32 * h),
+            vec2(w, h),
+        )
+    }
+    fn uv(&self, icon: Icon) -> Rect {
+        self.tile(
+            ICONS
+                .iter()
+                .position(|v| *v == icon)
+                .expect("Missing Lucide icon"),
+        )
+    }
+    pub fn file(&self, p: &Painter, path: &str, center: Pos2) {
+        if let Some(i) = self.types.lookup(path) {
+            p.image(
+                self.atlas.id,
+                Rect::from_center_size(center, Vec2::splat(16.)),
+                self.tile(i + ICONS.len()),
+                Color32::WHITE,
+            );
+        } else {
+            self.paint(p, Icon::File, center, 15., crate::view::DIM);
+        }
+    }
+    pub fn paint(&self, p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
+        p.image(
+            self.atlas.id,
+            Rect::from_center_size(center, Vec2::splat(size)),
+            self.uv(icon),
+            color,
+        );
+    }
+    pub fn image(&self, icon: Icon, color: Color32) -> Image<'static> {
+        Image::new((self.atlas.id, Vec2::splat(16.)))
+            .uv(self.uv(icon))
+            .tint(color)
+    }
+    pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
+        let color = if active { ACCENT } else { FG };
+        let image = self.image(icon, color);
+        let mut btn = if title.is_empty() {
+            Button::image(image)
+        } else {
+            Button::image_and_text(image, label(title, color))
+        };
+        if matches!(icon, Icon::GitBranch | Icon::GitCompare) {
+            btn = btn.right_text(self.image(Icon::ChevronDown, color));
+        }
+        ui.add(
+            btn.min_size(vec2(28., 27.))
+                .fill(if active { SELECT } else { Color32::TRANSPARENT })
+                .stroke(Stroke::NONE),
+        )
+    }
+}
+
+#[test]
+fn material_catalog() {
+    let types: FileTypes = serde_json::from_str(include_str!("../assets/material.json")).unwrap();
+    let opts = usvg::Options::default();
+    for svg in &types.svgs {
+        usvg::Tree::from_str(svg, &opts).unwrap();
+    }
+    for &index in types.names.values().chain(types.extensions.values()) {
+        assert!(index < types.svgs.len());
+    }
+    for path in [
+        "main.rs",
+        "App.tsx",
+        "src/index.js",
+        "x.py",
+        "module.cpp",
+        "a.swift",
+        "foo.zig",
+        "x.go",
+        "image.svg",
+        "README.md",
+        "Dockerfile",
+        "package.json",
+        ".gitignore",
+    ] {
+        assert!(types.lookup(path).is_some(), "{path}");
+    }
+    assert_eq!(types.lookup("SRC/main.RS"), types.lookup("main.rs"));
+    assert_ne!(
+        types.lookup("settings.json"),
+        types.lookup("sub/package.json")
+    );
+    assert_eq!(types.lookup("new.unknownxyz"), None);
+}

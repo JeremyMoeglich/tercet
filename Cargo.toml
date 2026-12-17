@@ -1,0 +1,29 @@
+[package]
+name = "bough"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[dependencies]
+anyhow = "1"
+inotify = { version = "0.11", default-features = false }
+lucide-static-svg = "1.94"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "clipboard", "wayland", "x11", "wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
+vello = { version = "0.12", default-features = false, features = ["wgpu"] }
+vello_svg = "0.12"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif","bmp","ico"] }
+nucleo-matcher = "0.3"
+imara-diff = { version = "0.2", default-features = false }
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+url = "2"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

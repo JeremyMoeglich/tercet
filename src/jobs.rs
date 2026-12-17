@@ -1,0 +1,265 @@
+use crate::{
+    document::{Document, Loader},
+    git::{self, Compare, Snapshot, Stats, Worktree},
+    lsp::{self, Position},
+    search::{self, Hit},
+    tree::Tree,
+    watch::Watch,
+};
+use eframe::egui;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::Duration,
+};
+
+pub enum Event {
+    Busy,
+    Snapshot(u64, Arc<Snapshot>),
+    Filtered(u64, Tree, Vec<crate::tree::Row>),
+    Stats(u64, Stats),
+    Done(u64),
+    Error(u64, String),
+    File(u64, Result<Document, String>),
+    Results(u64, Result<Vec<Hit>, String>, bool),
+    Worktrees(PathBuf, Vec<Worktree>),
+    Summary(PathBuf, String),
+}
+pub enum Query {
+    Paths(String),
+    Content(String, bool),
+}
+pub struct Request {
+    pub snapshot: Arc<Snapshot>,
+    pub hit: Hit,
+    pub force: bool,
+    pub source: bool,
+}
+struct Filter {
+    id: u64,
+    snapshot: Arc<Snapshot>,
+    all: bool,
+    query: String,
+    toggled: std::collections::HashSet<String>,
+}
+pub struct Jobs {
+    pub events: Receiver<Event>,
+    filter: Sender<Filter>,
+    pub filter_id: u64,
+    scan: Sender<(u64, PathBuf, Compare)>,
+    load: Sender<(u64, Request)>,
+    search: Sender<(u64, Arc<Snapshot>, Query)>,
+    definitions: Sender<(u64, Arc<Snapshot>, Position)>,
+    pub generation: u64,
+    pub file: u64,
+    pub query: Arc<AtomicU64>,
+    send: Arc<dyn Fn(Event) + Send + Sync>,
+}
+impl Jobs {
+    pub fn new(ctx: egui::Context, mut loader: Loader) -> Self {
+        let (tx, events) = mpsc::channel();
+        let send = Arc::new(move |e| {
+            if tx.send(e).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
+        let emit = send.clone();
+        thread::spawn(move || {
+            let mut watch = Watch::new();
+            let mut last = None;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(job) => {
+                        last = Some(rx.try_iter().last().unwrap_or(job));
+                        watch = Watch::new();
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(_) => {
+                        if !watch.due() {
+                            continue;
+                        }
+                    }
+                }
+                let Some((id, root, cmp)) = &last else {
+                    continue;
+                };
+                emit(Event::Busy);
+                let start = std::time::Instant::now();
+                match git::index(root, cmp) {
+                    Ok(s) => {
+                        watch.update(&s);
+
+                        eprintln!(
+                            "{} changes · {} files · Git scan in {:.2?}",
+                            s.changes.len(),
+                            s.files.len(),
+                            start.elapsed()
+                        );
+                        emit(Event::Snapshot(*id, s.snapshot.clone()));
+                        match git::stats(&s) {
+                            Ok(stats) => emit(Event::Stats(*id, stats)),
+                            Err(e) => emit(Event::Error(*id, format!("Counts: {e:#}"))),
+                        }
+                    }
+                    Err(e) => emit(Event::Error(*id, format!("{e:#}"))),
+                }
+                emit(Event::Done(*id));
+            }
+        });
+        let (filter, rx) = mpsc::channel::<Filter>();
+        let emit = send.clone();
+        thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                if !job.query.is_empty() {
+                    thread::sleep(Duration::from_millis(55));
+                }
+                let f = rx.try_iter().last().unwrap_or(job);
+                let tree = Tree::build(&f.snapshot, f.all, &f.query);
+                let rows = tree.rows(&f.toggled, f.all);
+                emit(Event::Filtered(f.id, tree, rows));
+            }
+        });
+        let (load, rx) = mpsc::channel::<(u64, Request)>();
+        let emit = send.clone();
+        thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let (id, r) = rx.try_iter().last().unwrap_or(job);
+                let result = loader
+                    .load(&r.snapshot, &r.hit.path, r.hit.base, r.force, r.source)
+                    .map_err(|e| format!("{e:#}"));
+                emit(Event::File(id, result));
+            }
+        });
+        let (search, rx) = mpsc::channel::<(u64, Arc<Snapshot>, Query)>();
+        let emit = send.clone();
+        let query = Arc::new(AtomicU64::new(0));
+        let current = query.clone();
+        thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let (id, s, q) = rx.try_iter().last().unwrap_or(job);
+                let cancel = || current.load(Ordering::Relaxed) != id;
+                if cancel() {
+                    continue;
+                }
+                let hits = match q {
+                    Query::Paths(p) => Ok(search::files(&s, &p, cancel)),
+                    Query::Content(p, fuzzy) => {
+                        thread::sleep(Duration::from_millis(130));
+                        if cancel() {
+                            continue;
+                        }
+                        search::grep(&s, &p, false, false, fuzzy, cancel)
+                    }
+                };
+                if !cancel() {
+                    emit(Event::Results(
+                        id,
+                        hits.map_err(|e| format!("{e:#}")),
+                        false,
+                    ));
+                }
+            }
+        });
+        let (definitions, rx) = mpsc::channel::<(u64, Arc<Snapshot>, Position)>();
+        let current = query.clone();
+        let emit = send.clone();
+        thread::spawn(move || {
+            let mut server = None;
+            loop {
+                let job = match rx.recv_timeout(Duration::from_secs(90)) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        server = None;
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let (id, s, pos) = rx.try_iter().last().unwrap_or(job);
+                let cancel = || current.load(Ordering::Relaxed) != id;
+                if cancel() {
+                    continue;
+                }
+                let hits = match lsp::lookup(&mut server, &s, &pos, cancel) {
+                    Ok(hit) => Ok(vec![hit]),
+                    Err(_) => {
+                        if cancel() {
+                            continue;
+                        }
+                        search::grep(&s, &pos.word, pos.base, true, false, cancel)
+                    }
+                };
+                if !cancel() {
+                    emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
+                }
+            }
+        });
+        Self {
+            events,
+            filter,
+            filter_id: 0,
+            scan,
+            load,
+            search,
+            definitions,
+            generation: 0,
+            file: 0,
+            query,
+            send,
+        }
+    }
+    pub fn filter(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        all: bool,
+        query: String,
+        toggled: std::collections::HashSet<String>,
+    ) {
+        self.filter_id += 1;
+        let _ = self.filter.send(Filter {
+            id: self.filter_id,
+            snapshot,
+            all,
+            query,
+            toggled,
+        });
+    }
+    pub fn scan(&mut self, root: PathBuf, cmp: Compare) {
+        self.generation += 1;
+        let _ = self.scan.send((self.generation, root, cmp));
+    }
+    pub fn load(&mut self, r: Request) {
+        self.file += 1;
+        let _ = self.load.send((self.file, r));
+    }
+    pub fn cancel(&self) {
+        self.query.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn search(&self, s: Arc<Snapshot>, q: Query) {
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.search.send((id, s, q));
+    }
+    pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.definitions.send((id, s, pos));
+    }
+    pub fn worktrees(&self, root: PathBuf) {
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            if let Ok(trees) = git::worktrees(&root) {
+                let paths: Vec<_> = trees.iter().map(|w| w.root.clone()).collect();
+                emit(Event::Worktrees(root, trees));
+                for path in paths {
+                    if let Ok(status) = git::summary(&path) {
+                        emit(Event::Summary(path, status));
+                    }
+                }
+            }
+        });
+    }
+}

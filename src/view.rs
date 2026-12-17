@@ -1,0 +1,408 @@
+use crate::{
+    document::{Line, Picture, Text},
+    lsp::Position,
+    search::Hit,
+};
+use eframe::egui::{text::LayoutJob, *};
+
+pub const BG: Color32 = Color32::from_rgb(19, 22, 28);
+pub const PANEL: Color32 = Color32::from_rgb(25, 29, 36);
+pub const BORDER: Color32 = Color32::from_rgb(46, 52, 63);
+pub const FG: Color32 = Color32::from_rgb(220, 225, 236);
+pub const DIM: Color32 = Color32::from_rgb(145, 156, 175);
+pub const ACCENT: Color32 = Color32::from_rgb(158, 181, 255);
+pub const SELECT: Color32 = Color32::from_rgb(43, 55, 80);
+pub const PLUS: Color32 = Color32::from_rgb(111, 217, 169);
+pub const MINUS: Color32 = Color32::from_rgb(255, 144, 148);
+pub const HEIGHT: f32 = 22.;
+pub fn label(t: impl Into<String>, c: Color32) -> RichText {
+    RichText::new(t).color(c).size(13.)
+}
+pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
+    ui.add(
+        Button::new(label(t, if on { ACCENT } else { FG }))
+            .fill(if on { SELECT } else { Color32::TRANSPARENT })
+            .stroke(Stroke::NONE)
+            .min_size(vec2(0., 27.)),
+    )
+}
+pub fn fonts(ctx: &Context) {
+    let mut defs = FontDefinitions::default();
+    for (family, path, key) in [
+        (
+            FontFamily::Monospace,
+            "/usr/share/fonts/TTF/Hack-Regular.ttf",
+            "Hack",
+        ),
+        (
+            FontFamily::Proportional,
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "Noto",
+        ),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            defs.font_data
+                .insert(key.into(), std::sync::Arc::new(FontData::from_owned(bytes)));
+            defs.families
+                .get_mut(&family)
+                .unwrap()
+                .insert(0, key.into());
+        }
+    }
+    ctx.set_fonts(defs);
+    ctx.set_theme(Theme::Dark);
+    ctx.global_style_mut(|s| {
+        s.visuals.panel_fill = BG;
+        s.visuals.window_fill = PANEL;
+        s.visuals.extreme_bg_color = BG;
+        s.visuals.override_text_color = Some(FG);
+        s.visuals.selection.bg_fill = SELECT;
+        s.visuals.selection.stroke.color = ACCENT;
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., BORDER);
+        s.visuals.widgets.hovered.weak_bg_fill = BORDER;
+        s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        s.visuals.widgets.inactive.weak_bg_fill = BORDER;
+        s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        s.spacing.button_padding = vec2(9., 4.);
+        s.spacing.item_spacing = vec2(6., 5.);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(14.));
+    });
+}
+#[derive(Default)]
+pub struct View {
+    pub split: bool,
+    pub offset: Option<usize>,
+    pub top: usize,
+    pub focus: Option<usize>,
+    pub find: String,
+    pub source: bool,
+    pub wipe: bool,
+    pub fraction: f32,
+    pub caret: Option<Position>,
+}
+impl View {
+    pub fn rows<'a>(&self, t: &'a Text) -> &'a [crate::document::Row] {
+        if self.split { &t.split } else { &t.unified }
+    }
+    pub fn jump(&mut self, t: &Text, line: Option<usize>, deleted: bool) {
+        let rows = self.rows(t);
+        self.focus = if let Some(n) = line {
+            rows.iter().position(|r| {
+                if deleted {
+                    r.a == Some(n)
+                } else {
+                    r.b == Some(n)
+                }
+            })
+        } else {
+            rows.iter().position(|r| r.changed)
+        };
+        self.offset = Some(self.focus.unwrap_or(0).saturating_sub(6));
+    }
+    pub fn step(&mut self, t: &Text, back: bool, find: bool) {
+        let rows = self.rows(t);
+        if rows.is_empty() {
+            return;
+        }
+        let q = self.find.to_lowercase();
+        let pos = self.focus.unwrap_or(self.top).min(rows.len() - 1);
+        for k in 1..=rows.len() {
+            let i = if back {
+                (pos + rows.len() - k) % rows.len()
+            } else {
+                (pos + k) % rows.len()
+            };
+            let r = rows[i];
+            if if find {
+                [r.a, r.b]
+                    .iter()
+                    .enumerate()
+                    .any(|(s, n)| n.is_some_and(|n| t.lines[s][n].raw.to_lowercase().contains(&q)))
+            } else {
+                r.changed && (i == 0 || !rows[i - 1].changed)
+            } {
+                self.focus = Some(i);
+                self.offset = Some(i.saturating_sub(6));
+                break;
+            }
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui, t: &Text, hit: &Hit, old: &str) -> Option<Position> {
+        let mut jump = None;
+        let rows = self.rows(t);
+        if rows.is_empty() {
+            ui.centered_and_justified(|ui| ui.label("Empty file"));
+            return None;
+        }
+        let w = ui.available_width();
+        let left = ui.available_rect_before_wrap().left();
+        let mut scroll = ScrollArea::both()
+            .auto_shrink([false, false])
+            .id_salt(("code", &hit.path, hit.base));
+        if let Some(i) = self.offset.take() {
+            scroll = scroll.vertical_scroll_offset(i as f32 * HEIGHT);
+        }
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let half = w / 2.;
+        let width = if self.split {
+            w.max(half + 70. + t.max_width as f32 * 8.6)
+        } else {
+            w.max(108. + t.max_width as f32 * 8.6)
+        };
+        let out = scroll.show_rows(ui, HEIGHT, rows.len(), |ui, range| {
+            ui.set_min_width(width);
+            for i in range {
+                let row = rows[i];
+                let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+                let painter = ui.painter();
+                let sides = if self.split {
+                    0..2
+                } else if row.b.is_some() {
+                    1..2
+                } else {
+                    0..1
+                };
+                for side in sides {
+                    let n = if side == 0 { row.a } else { row.b };
+                    let dx = left - rect.left();
+                    let mut r = Rect::from_min_size(pos2(left, rect.top()), vec2(w, HEIGHT));
+                    if self.split {
+                        r.min.x += side as f32 * half;
+                        r.max.x = r.min.x + half;
+                    }
+                    if row.changed {
+                        painter.rect_filled(
+                            r,
+                            0,
+                            match (n, side) {
+                                (None, _) => PANEL,
+                                (_, 0) => Color32::from_rgb(56, 33, 40),
+                                _ => Color32::from_rgb(22, 51, 43),
+                            },
+                        );
+                    }
+                    if self.focus == Some(i) {
+                        painter.rect_filled(
+                            r,
+                            0,
+                            Color32::from_rgba_unmultiplied(133, 160, 240, 20),
+                        );
+                        painter.rect_filled(
+                            Rect::from_min_size(r.min, vec2(2., HEIGHT)),
+                            0,
+                            ACCENT,
+                        );
+                    }
+                    if self.split && side == 1 {
+                        painter.vline(r.left(), r.y_range(), Stroke::new(1., BORDER));
+                    }
+                    let Some(n) = n else { continue };
+                    let gutter = if self.split { 65. } else { 111. };
+                    let at = |x: f32| pos2(r.left() + x, r.center().y);
+                    for (j, m) in [row.a, row.b].into_iter().enumerate() {
+                        if self.split && j != side {
+                            continue;
+                        }
+                        if let Some(m) = m {
+                            painter.text(
+                                at(44. + if self.split { 0. } else { 46. * j as f32 }),
+                                Align2::RIGHT_CENTER,
+                                (m + 1).to_string(),
+                                FontId::monospace(11.5),
+                                Color32::from_rgb(116, 129, 150),
+                            );
+                        }
+                    }
+                    if row.changed {
+                        painter.text(
+                            at(gutter - 10.),
+                            Align2::CENTER_CENTER,
+                            if side == 0 { "−" } else { "+" },
+                            FontId::monospace(14.),
+                            if side == 0 { MINUS } else { PLUS },
+                        );
+                    }
+                    let line = &t.lines[side][n];
+                    let galley = painter.layout_job(layout(line));
+                    let origin = pos2(
+                        r.left() + gutter + 4. - dx,
+                        r.center().y - galley.size().y * 0.5,
+                    );
+                    let response = ui.interact(r, ui.scope_id().with((i, side)), Sense::click());
+                    if response.hovered()
+                        && let Some(ptr) = response.hover_pos()
+                        && ptr.x >= r.left() + gutter
+                        && ptr.x < origin.x + galley.size().x
+                    {
+                        let idx = galley.cursor_from_pos(ptr - origin).index;
+                        if let Some((column, word)) = identifier(&line.raw, idx.into()) {
+                            let cmd = ui.input(|s| s.modifiers.command);
+                            if cmd {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let base = hit.base || side == 0;
+                            let p = Position {
+                                line: n,
+                                column,
+                                word,
+                                base,
+                                path: if base {
+                                    old.to_owned()
+                                } else {
+                                    hit.path.clone()
+                                },
+                            };
+                            if (cmd && response.clicked()) || ui.input(|s| s.key_pressed(Key::F12))
+                            {
+                                jump = Some(p)
+                            } else if response.clicked() {
+                                self.caret = Some(p);
+                                self.focus = Some(i);
+                            }
+                        }
+                    }
+                    if response.secondary_clicked() {
+                        ui.ctx().copy_text(line.raw.clone());
+                    }
+                    let mut clip = r;
+                    clip.min.x += gutter;
+                    let code = painter.with_clip_rect(clip);
+                    if let Some((from, to)) = line.highlight {
+                        let x = |index: usize| {
+                            origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
+                        };
+                        code.rect_filled(
+                            Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
+                            2,
+                            if side == 0 {
+                                Color32::from_rgb(99, 47, 54)
+                            } else {
+                                Color32::from_rgb(31, 83, 62)
+                            },
+                        );
+                    }
+                    code.galley(origin, galley, FG);
+                }
+            }
+        });
+        self.top = (out.state.clamped_offset().y / HEIGHT) as usize;
+        if jump.is_none() && ui.input(|s| s.key_pressed(Key::F12)) {
+            jump = self.caret.take();
+        }
+        jump
+    }
+}
+
+fn layout(line: &Line) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let raw = &line.raw[..line.raw.floor_char_boundary(16384.min(line.raw.len()))];
+    let mut append = |s: &str, c: Color32| {
+        job.append(
+            &s.replace('\t', "    "),
+            0.,
+            TextFormat::simple(FontId::monospace(14.), c),
+        )
+    };
+    let mut start = 0;
+    for &(end, color) in &line.colors {
+        let end = end.min(raw.len());
+        append(&raw[start..end], color);
+        start = end;
+    }
+    append(&raw[start..], FG);
+    if raw.len() < line.raw.len() {
+        append("   … [line clipped]", DIM);
+    }
+    job
+}
+pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
+    let mut offset = 0;
+    let (byte, c) = line.char_indices().find(|(_, c)| {
+        offset += if *c == '\t' { 4 } else { 1 };
+        offset > index
+    })?;
+    let valid = |c: char| c.is_alphanumeric() || c == '_';
+    if !valid(c) {
+        return None;
+    }
+    let start = line[..byte].trim_end_matches(valid).len();
+    let end = line[byte..]
+        .find(|c| !valid(c))
+        .map_or(line.len(), |i| byte + i);
+    Some((
+        line[..byte].encode_utf16().count(),
+        line[start..end].to_owned(),
+    ))
+}
+
+pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
+    let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let p = ui.painter();
+    let both = pics.iter().all(Option::is_some);
+    let wipe = view.wipe && both;
+    if wipe && let Some(pos) = response.interact_pointer_pos() {
+        view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
+    }
+    let x = r.left() + r.width() * view.fraction;
+    let max = pics
+        .iter()
+        .flatten()
+        .map(|pic| pic.size)
+        .fold(Vec2::ZERO, |a, b| a.max(b));
+    for (i, pic) in pics.iter().enumerate() {
+        let Some(pic) = pic else { continue };
+        let mut cell = r;
+        if both && !wipe {
+            cell.min.x += r.width() * 0.5 * i as f32;
+            cell.max.x = cell.min.x + r.width() * 0.5;
+        }
+        let scale = ((cell.width() - 48.) / max.x)
+            .min((cell.height() - 90.) / max.y)
+            .clamp(0.01, 6.);
+        let image = Rect::from_center_size(cell.center(), pic.size * scale);
+        let mut clip = cell;
+        if wipe {
+            if i == 0 {
+                clip.max.x = x
+            } else {
+                clip.min.x = x
+            }
+        }
+        let layer = p.with_clip_rect(clip);
+        layer.rect_filled(image, 3, Color32::from_rgb(44, 49, 58));
+        layer.image(
+            pic.id,
+            image,
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        let caption = format!(
+            "{}    {} × {}",
+            if i == 0 { "Before" } else { "After" },
+            pic.size.x,
+            pic.size.y
+        );
+        p.text(
+            if wipe && i == 1 {
+                cell.right_top() + vec2(-20., 22.)
+            } else {
+                cell.left_top() + vec2(20., 22.)
+            },
+            if wipe && i == 1 {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            },
+            caption,
+            FontId::proportional(13.),
+            DIM,
+        );
+    }
+    if wipe {
+        p.vline(x, r.y_range(), Stroke::new(2., ACCENT));
+        response.on_hover_cursor(CursorIcon::ResizeHorizontal);
+    } else if both {
+        p.vline(r.center().x, r.y_range(), Stroke::new(1., BORDER));
+    }
+}
