@@ -140,6 +140,8 @@ pub struct App {
     search_error: String,
     save: bool,
     projects: Vec<PathBuf>,
+    project_button: Rect,
+    hover_projects: bool,
     recent_pending: bool,
 }
 impl App {
@@ -201,6 +203,8 @@ impl App {
             search_error: String::new(),
             save: false,
             projects: vec![],
+            project_button: Rect::NOTHING,
+            hover_projects: false,
             recent_pending: true,
         };
         if crate::root(&a.root).is_err() {
@@ -352,6 +356,7 @@ impl App {
     }
     fn close(&mut self) {
         self.dialog = None;
+        self.hover_projects = false;
         self.lookup = None;
         self.jobs.cancel();
         self.searching = false;
@@ -546,7 +551,7 @@ impl App {
     }
     fn shortcuts(&mut self, ctx: &Context) {
         let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
-        if self.dialog.is_some() {
+        if self.dialog.is_some() && !self.hover_projects {
             return;
         }
         if self.lookup.is_some() && key(Modifiers::NONE, Key::Escape) {
@@ -614,13 +619,26 @@ impl App {
                 &self.root.file_name().unwrap_or_default().to_string_lossy(),
                 if compact { 12 } else { 20 },
             );
-            if self
-                .icons
-                .button(ui, Icon::FolderOpen, &repo, false)
-                .on_hover_text("Switch project   Ctrl+O")
-                .clicked()
+            let project = self.icons.button(
+                ui,
+                Icon::FolderOpen,
+                &repo,
+                self.dialog == Some(Dialog::Projects),
+            );
+            self.project_button = project.rect;
+            if project.clicked() {
+                if self.dialog == Some(Dialog::Projects) && !self.hover_projects {
+                    self.close();
+                } else {
+                    self.dialog(Dialog::Projects);
+                }
+            } else if project.hovered()
+                && self.dialog.is_none()
+                && !ui.input(|i| i.pointer.any_down())
             {
-                self.dialog(Dialog::Projects)
+                self.dialog(Dialog::Projects);
+                self.focus = false;
+                self.hover_projects = true;
             }
             let branch = self.s.as_ref().map_or("Worktrees", |s| &s.branch);
             if self
@@ -1298,231 +1316,291 @@ impl App {
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
-        let mut close = false;
+        let close;
         let mut pick = None;
         let mut switch = None;
         let mut apply = false;
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let id = Id::unique("chooser");
         let definitions = d == Dialog::Definition;
-        let resp = Modal::new(id)
-            .area(Modal::default_area(id).fade_in(false))
-            .backdrop_color(Color32::from_black_alpha(if definitions{24}else{100}))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(18)
-                    .corner_radius(10)
-                    .stroke(Stroke::new(1., BORDER)),
-            )
-            .show(ctx, |ui| {
-                let width = (ctx.content_rect().width() - 90.).clamp(420., if definitions || d == Dialog::Projects {480.}else{700.});
-                ui.set_width(width);
-                let title = match d {
-                    Dialog::Review => "Compare revisions",
-                    Dialog::Trees => "Switch worktree",
-                    Dialog::Projects => "Recent projects",
-                    Dialog::Paths => "Go to file",
-                    Dialog::Content => "Search in files",
-                    Dialog::Definition => "Go to definition",
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(17.).strong());
-                    if d == Dialog::Content && ui.checkbox(&mut self.fuzzy, "Fuzzy").changed() {
-                        self.search();
-                    }
-                    if d == Dialog::Definition {
-                        ui.label(label(&self.query, ACCENT));
-                    }
-                    if self.searching {
-                        ui.spinner();
-                    }
-                });
-                ui.add_space(6.);
-                if d == Dialog::Review {
-                    ui.label(label("Base branch, tag or commit", DIM));
-                    let base =
-                        ui.add(TextEdit::singleline(&mut self.draft.base).desired_width(width));
-                    if self.focus {
-                        base.request_focus();
-                        self.focus = false;
-                    }
-                    ui.add_space(4.);
-                    ui.label(label("Target branch, tag or commit", DIM));
-                    ui.add(
-                        TextEdit::singleline(&mut self.draft.target)
-                            .hint_text("Working tree   ·   includes untracked files")
-                            .desired_width(width),
-                    );
-                    ui.add_space(4.);
-                    ui.checkbox(&mut self.draft.merge, "Start at the merge base");
-                    ui.horizontal(|ui| {
-                        if button(ui, "Working changes", false).clicked() {
-                            self.draft = Compare {
-                                base: "HEAD".into(),
-                                target: String::new(),
-                                merge: false,
-                            };
-                        }
-                        if button(ui, "Last commit", false).clicked() {
-                            self.draft = Compare {
-                                base: "HEAD~1".into(),
-                                target: "HEAD".into(),
-                                merge: false,
-                            };
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            apply = self.icons.button(ui,Icon::CornerDownLeft,"Compare",true).clicked() || key(Key::Enter);
-                        });
-                    });
-                    return;
-                }
-                if d != Dialog::Definition {
-                    let hint = match d {
-                        Dialog::Paths => "File name or path, optionally :line",
-                        Dialog::Projects => "Filter projects",
-                        Dialog::Trees => "Branch or path",
-                        _ => "Search this revision",
-                    };
-                    let r = ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .desired_width(width)
-                            .hint_text(hint)
-                            .margin(8),
-                    );
-                    if self.focus {
-                        r.request_focus();
-                        self.focus = false;
-                    }
-                    if r.changed() {
-                        self.chosen = 0;
-                        if matches!(d, Dialog::Content | Dialog::Paths) {
-                            self.search();
-                        }
-                    }
-                }
-                let query = self.query.to_lowercase();
-                let projects: Vec<_> = self.projects.iter().filter(|p| p.to_string_lossy().to_lowercase().contains(&query)).collect();
-                if d == Dialog::Projects && !self.searching &&
-                    (self.icons.button(ui,Icon::FolderOpen,"Open folder…",false).clicked() ||
-                     (projects.is_empty() && key(Key::Enter))) {
-                    self.search_error.clear();
-                    self.searching = true;
-                    self.jobs.folder(self.root.parent().unwrap_or(&self.root).to_owned());
-                }
-                let matching: Vec<_> = self
-                    .trees_list
-                    .iter()
-                    .filter(|w| {
-                        format!("{} {}", w.branch, w.root.display())
-                            .to_lowercase()
-                            .contains(&self.query.to_lowercase())
-                    })
-                    .collect();
-                let count = if d == Dialog::Projects { projects.len() } else if d == Dialog::Trees {
-                    matching.len()
+        let frame = Frame::new()
+            .fill(PANEL)
+            .inner_margin(if d == Dialog::Projects { 10 } else { 18 })
+            .corner_radius(10)
+            .stroke(Stroke::new(1., BORDER));
+        let projects = d == Dialog::Projects;
+        let anchor = self.project_button;
+        let contents = |ui: &mut Ui| {
+            let width = (ctx.content_rect().width() - 90.).clamp(
+                360.,
+                if projects {
+                    400.
+                } else if definitions {
+                    480.
                 } else {
-                    self.hits.len()
-                };
-                let nav = key(Key::ArrowDown) || key(Key::ArrowUp);
-                if key(Key::ArrowDown) {
-                    self.chosen += 1;
+                    700.
+                },
+            );
+            ui.set_width(width);
+            let title = match d {
+                Dialog::Review => "Compare revisions",
+                Dialog::Trees => "Switch worktree",
+                Dialog::Projects => "Recent projects",
+                Dialog::Paths => "Go to file",
+                Dialog::Content => "Search in files",
+                Dialog::Definition => "Go to definition",
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(17.).strong());
+                if d == Dialog::Content && ui.checkbox(&mut self.fuzzy, "Fuzzy").changed() {
+                    self.search();
                 }
-                if key(Key::ArrowUp) {
-                    self.chosen = self.chosen.saturating_sub(1);
+                if d == Dialog::Definition {
+                    ui.label(label(&self.query, ACCENT));
                 }
-                self.chosen = self.chosen.min(count.saturating_sub(1));
-                if !self.search_error.is_empty() {
-                    ui.label(label(&self.search_error, MINUS));
-                } else if count == 0 && !self.searching && !self.query.is_empty() {
-                    ui.label(label("No matches", DIM));
-                }
-                let height = if d == Dialog::Paths { 30. } else { 48. };
-                ui.spacing_mut().item_spacing.y = 0.;
-                let mut list = ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 225.).min(if definitions{240.}else{480.}))
-                    .id_salt(("hits",d as u8));
-                if nav {
-                    list =
-                        list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
-                }
-                list.show_rows(ui, height, count, |ui, range| {
-                    for i in range {
-                        let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), height),
-                            Sense::click(),
-                        );
-                        let painter = ui.painter().with_clip_rect(rect);
-                        if self.chosen == i || response.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                4,
-                                if self.chosen == i { SELECT } else { BORDER },
-                            );
-                        }
-                        let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
-                        let (top, bottom) = if d == Dialog::Projects {
-                            let path = projects[i];
-                            if chosen && !self.searching {
-                                if path.is_dir() { switch = Some(path.clone()); }
-                                else { self.search_error = "Project folder is no longer available".into(); }
-                            }
-                            (path.file_name().unwrap_or_default().to_string_lossy().to_string(), path.display().to_string())
-                        } else if d == Dialog::Trees {
-                            let w = matching[i];
-                            if chosen {
-                                switch = Some(w.root.clone());
-                            }
-                            (
-                                format!("{}     {}", w.branch, w.summary),
-                                w.root.display().to_string(),
-                            )
-                        } else {
-                            let h = &self.hits[i];
-                            if chosen {
-                                pick = Some(h.clone());
-                            }
-                            let name = if let Some(n) = h.line {
-                                format!("{}:{}", h.path, n + 1)
-                            } else {
-                                h.path.clone()
-                            };
-                            if d == Dialog::Paths {
-                                (short(&name, (width / 8.) as usize), String::new())
-                            } else {
-                                (h.preview.clone(), name)
-                            }
-                        };
-                        painter.text(
-                            rect.left_top() + vec2(10., 14.),
-                            Align2::LEFT_CENTER,
-                            top,
-                            FontId::monospace(13.),
-                            FG,
-                        );
-                        painter.text(
-                            rect.left_top() + vec2(10., 34.),
-                            Align2::LEFT_CENTER,
-                            short(&bottom, 88),
-                            FontId::proportional(12.),
-                            DIM,
-                        );
-                    }
-                });
-                if count > 0 {
-                    ui.add_space(7.);
-                    ui.label(label(
-                        format!(
-                            "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
-                            self.chosen + 1,
-                            count
-                        ),
-                        DIM,
-                    ));
+                if self.searching {
+                    ui.spinner();
                 }
             });
-        if resp.should_close() {
-            close = true;
+            ui.add_space(6.);
+            if d == Dialog::Review {
+                ui.label(label("Base branch, tag or commit", DIM));
+                let base = ui.add(TextEdit::singleline(&mut self.draft.base).desired_width(width));
+                if self.focus {
+                    base.request_focus();
+                    self.focus = false;
+                }
+                ui.add_space(4.);
+                ui.label(label("Target branch, tag or commit", DIM));
+                ui.add(
+                    TextEdit::singleline(&mut self.draft.target)
+                        .hint_text("Working tree   ·   includes untracked files")
+                        .desired_width(width),
+                );
+                ui.add_space(4.);
+                ui.checkbox(&mut self.draft.merge, "Start at the merge base");
+                ui.horizontal(|ui| {
+                    if button(ui, "Working changes", false).clicked() {
+                        self.draft = Compare {
+                            base: "HEAD".into(),
+                            target: String::new(),
+                            merge: false,
+                        };
+                    }
+                    if button(ui, "Last commit", false).clicked() {
+                        self.draft = Compare {
+                            base: "HEAD~1".into(),
+                            target: "HEAD".into(),
+                            merge: false,
+                        };
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        apply = self
+                            .icons
+                            .button(ui, Icon::CornerDownLeft, "Compare", true)
+                            .clicked()
+                            || key(Key::Enter);
+                    });
+                });
+                return;
+            }
+            if d != Dialog::Definition {
+                let hint = match d {
+                    Dialog::Paths => "File name or path, optionally :line",
+                    Dialog::Projects => "Filter projects",
+                    Dialog::Trees => "Branch or path",
+                    _ => "Search this revision",
+                };
+                let r = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .margin(8),
+                );
+                if self.focus {
+                    r.request_focus();
+                    self.focus = false;
+                }
+                if projects && r.has_focus() {
+                    self.hover_projects = false;
+                }
+                if r.changed() {
+                    self.chosen = 0;
+                    if matches!(d, Dialog::Content | Dialog::Paths) {
+                        self.search();
+                    }
+                }
+            }
+            let query = self.query.to_lowercase();
+            let projects: Vec<_> = self
+                .projects
+                .iter()
+                .filter(|p| p.to_string_lossy().to_lowercase().contains(&query))
+                .collect();
+            if d == Dialog::Projects
+                && !self.searching
+                && (self
+                    .icons
+                    .button(ui, Icon::FolderOpen, "Open folder…", false)
+                    .clicked()
+                    || (projects.is_empty() && key(Key::Enter)))
+            {
+                self.search_error.clear();
+                self.searching = true;
+                self.hover_projects = false;
+                self.jobs
+                    .folder(self.root.parent().unwrap_or(&self.root).to_owned());
+            }
+            let matching: Vec<_> = self
+                .trees_list
+                .iter()
+                .filter(|w| {
+                    format!("{} {}", w.branch, w.root.display())
+                        .to_lowercase()
+                        .contains(&self.query.to_lowercase())
+                })
+                .collect();
+            let count = if d == Dialog::Projects {
+                projects.len()
+            } else if d == Dialog::Trees {
+                matching.len()
+            } else {
+                self.hits.len()
+            };
+            let nav = key(Key::ArrowDown) || key(Key::ArrowUp);
+            if key(Key::ArrowDown) {
+                self.chosen += 1;
+            }
+            if key(Key::ArrowUp) {
+                self.chosen = self.chosen.saturating_sub(1);
+            }
+            self.chosen = self.chosen.min(count.saturating_sub(1));
+            if !self.search_error.is_empty() {
+                ui.label(label(&self.search_error, MINUS));
+            } else if count == 0 && !self.searching && !self.query.is_empty() {
+                ui.label(label("No matches", DIM));
+            }
+            let height = if d == Dialog::Paths { 30. } else { 48. };
+            ui.spacing_mut().item_spacing.y = 0.;
+            let mut list = ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 225.).min(if definitions {
+                    240.
+                } else {
+                    480.
+                }))
+                .id_salt(("hits", d as u8));
+            if nav {
+                list = list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
+            }
+            list.show_rows(ui, height, count, |ui, range| {
+                for i in range {
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+                    let painter = ui.painter().with_clip_rect(rect);
+                    if self.chosen == i || response.hovered() {
+                        painter.rect_filled(
+                            rect,
+                            4,
+                            if self.chosen == i { SELECT } else { BORDER },
+                        );
+                    }
+                    let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
+                    let (top, bottom) = if d == Dialog::Projects {
+                        let path = projects[i];
+                        if chosen && !self.searching {
+                            if path.is_dir() {
+                                switch = Some(path.clone());
+                            } else {
+                                self.search_error = "Project folder is no longer available".into();
+                            }
+                        }
+                        (
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                            path.display().to_string(),
+                        )
+                    } else if d == Dialog::Trees {
+                        let w = matching[i];
+                        if chosen {
+                            switch = Some(w.root.clone());
+                        }
+                        (
+                            format!("{}     {}", w.branch, w.summary),
+                            w.root.display().to_string(),
+                        )
+                    } else {
+                        let h = &self.hits[i];
+                        if chosen {
+                            pick = Some(h.clone());
+                        }
+                        let name = if let Some(n) = h.line {
+                            format!("{}:{}", h.path, n + 1)
+                        } else {
+                            h.path.clone()
+                        };
+                        if d == Dialog::Paths {
+                            (short(&name, (width / 8.) as usize), String::new())
+                        } else {
+                            (h.preview.clone(), name)
+                        }
+                    };
+                    painter.text(
+                        rect.left_top() + vec2(10., 14.),
+                        Align2::LEFT_CENTER,
+                        top,
+                        FontId::monospace(13.),
+                        FG,
+                    );
+                    painter.text(
+                        rect.left_top() + vec2(10., 34.),
+                        Align2::LEFT_CENTER,
+                        short(&bottom, 88),
+                        FontId::proportional(12.),
+                        DIM,
+                    );
+                }
+            });
+            if count > 0 && d != Dialog::Projects {
+                ui.add_space(7.);
+                ui.label(label(
+                    format!(
+                        "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
+                        self.chosen + 1,
+                        count
+                    ),
+                    DIM,
+                ));
+            }
+        };
+        if projects {
+            let menu = Area::new(Id::unique("recent-projects"))
+                .order(Order::Foreground)
+                .movable(false)
+                .fade_in(false)
+                .fixed_pos(anchor.left_bottom() + vec2(0., 3.))
+                .show(ctx, |ui| frame.show(ui, contents))
+                .response;
+            let (pointer, pressed) =
+                ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
+            let inside = pointer
+                .is_some_and(|p| anchor.expand(4.).contains(p) || menu.rect.expand(4.).contains(p));
+            if menu.contains_pointer() && pressed {
+                self.hover_projects = false;
+            }
+            close = key(Key::Escape) || (!inside && (self.hover_projects || pressed));
+        } else {
+            close = Modal::new(id)
+                .area(Modal::default_area(id).fade_in(false))
+                .backdrop_color(Color32::from_black_alpha(if definitions {
+                    24
+                } else {
+                    100
+                }))
+                .frame(frame)
+                .show(ctx, contents)
+                .should_close();
         }
         if let Some(path) = switch {
             let cmp = remembered(&path);
