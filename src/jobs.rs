@@ -57,15 +57,17 @@ pub struct Jobs {
     definitions: Sender<(u64, Arc<Snapshot>, Position)>,
     pub generation: u64,
     pub file: u64,
+    active_file: Arc<AtomicU64>,
     pub query: Arc<AtomicU64>,
     send: Arc<dyn Fn(Event) + Send + Sync>,
 }
 impl Jobs {
     pub fn new(ctx: egui::Context, mut loader: Loader) -> Self {
         let (tx, events) = mpsc::channel();
+        let wake = ctx.clone();
         let send = Arc::new(move |e| {
             if tx.send(e).is_ok() {
-                ctx.request_repaint();
+                wake.request_repaint();
             }
         });
         let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
@@ -125,14 +127,46 @@ impl Jobs {
                 emit(Event::Filtered(f.id, tree, rows));
             }
         });
+        let active_file = Arc::new(AtomicU64::new(0));
+        let current = active_file.clone();
+        let repaint = ctx.clone();
+        let (highlight, rx) = mpsc::channel::<(u64, Arc<crate::document::Text>)>();
+        thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let (id, doc) = rx.try_iter().last().unwrap_or(job);
+                doc.colorize(
+                    || current.load(Ordering::Relaxed) != id,
+                    || repaint.request_repaint(),
+                );
+            }
+        });
         let (load, rx) = mpsc::channel::<(u64, Request)>();
         let emit = send.clone();
         thread::spawn(move || {
+            let mut snapshot = std::sync::Weak::new();
+            let mut cache = std::collections::VecDeque::new();
             while let Ok(job) = rx.recv() {
                 let (id, r) = rx.try_iter().last().unwrap_or(job);
-                let result = loader
-                    .load(&r.snapshot, &r.hit.path, r.hit.base, r.force, r.source)
-                    .map_err(|e| format!("{e:#}"));
+                let next = Arc::downgrade(&r.snapshot);
+                if !snapshot.ptr_eq(&next) {
+                    cache.clear();
+                    snapshot = next;
+                }
+                let key = (r.hit.path.clone(), r.hit.base, r.source);
+                let result = if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
+                    Ok(Document::Text(cache.remove(index).unwrap().1))
+                } else {
+                    loader
+                        .load(&r.snapshot, &r.hit.path, r.hit.base, r.force, r.source)
+                        .map_err(|e| format!("{e:#}"))
+                };
+                if let Ok(Document::Text(t)) = &result {
+                    if t.cacheable() {
+                        cache.push_front((key, t.clone()));
+                        cache.truncate(8);
+                    }
+                    let _ = highlight.send((id, t.clone()));
+                }
                 emit(Event::File(id, result));
             }
         });
@@ -209,6 +243,7 @@ impl Jobs {
             definitions,
             generation: 0,
             file: 0,
+            active_file,
             query,
             send,
         }
@@ -235,6 +270,7 @@ impl Jobs {
     }
     pub fn load(&mut self, r: Request) {
         self.file += 1;
+        self.active_file.store(self.file, Ordering::Relaxed);
         let _ = self.load.send((self.file, r));
     }
     pub fn cancel(&self) {

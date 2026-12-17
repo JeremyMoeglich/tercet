@@ -340,3 +340,15 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     assert_eq!(Tree::build(&s, false, "gen/4095").total, 1);
     Ok(())
 }
+
+#[test]
+fn syntax_does_not_block_the_document() {
+    let t = Text::new("fn original() {}", "fn changed() {}", "rs");
+    let line = &t.lines[1][0];
+    assert_eq!(line.raw, "fn changed() {}");
+    assert!(line.colors.get().is_none());
+    t.colorize(|| true, || {});
+    assert!(line.colors.get().is_none());
+    t.colorize(|| false, || {});
+    assert!(!line.colors.get().unwrap().is_empty());
+}

@@ -5,11 +5,15 @@ use eframe::{
     egui_wgpu::RenderState,
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
-use std::{io::Cursor, path::Path, sync::LazyLock};
+use std::{
+    io::Cursor,
+    path::Path,
+    sync::{Arc, LazyLock, OnceLock},
+};
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
 pub enum Document {
-    Text(Text),
+    Text(Arc<Text>),
     Images([Option<Picture>; 2]),
     Large(u64),
     Binary([u64; 2]),
@@ -215,11 +219,11 @@ impl Loader {
             a.bytes().chain(b.bytes()).filter(|&b| b == b'\n').count() <= 1_000_000,
             "Over one million lines"
         );
-        Ok(Document::Text(Text::new(
+        Ok(Document::Text(Arc::new(Text::new(
             if kind == '=' { &b } else { &a },
             &b,
             &ext,
-        )))
+        ))))
     }
 }
 
@@ -239,48 +243,74 @@ pub struct Row {
 pub struct Line {
     pub raw: String,
     pub highlight: Option<(usize, usize)>,
-    pub colors: Vec<(usize, Color32)>,
+    pub colors: OnceLock<Vec<(usize, Color32)>>,
 }
 pub struct Text {
     pub lines: [Vec<Line>; 2],
     pub unified: Vec<Row>,
     pub split: Vec<Row>,
     pub max_width: usize,
+    syntax: Option<String>,
 }
-fn lines(data: &str, ext: &str) -> Vec<Line> {
-    static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-    static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
-    let mut hl = (data.len() < 350_000 && data.lines().all(|l| l.len() < 3000))
-        .then(|| {
-            SYNTAX.find_syntax_by_extension(match ext {
-                "ts" | "tsx" | "jsx" => "js",
-                e => e,
-            })
-        })
-        .flatten()
-        .map(|syntax| HighlightLines::new(syntax, &THEMES.themes["base16-ocean.dark"]));
-    data.split_inclusive('\n')
-        .map(|s| {
-            let mut colors = vec![];
-            if let Some(hl) = hl.as_mut()
-                && let Ok(parts) = hl.highlight_line(s, &SYNTAX)
-            {
-                let mut len = 0;
-                for (style, part) in parts {
-                    let c = style.foreground;
-                    len += part.len();
-                    colors.push((len, Color32::from_rgb(c.r, c.g, c.b)));
-                }
-            }
-            Line {
-                raw: s.trim_end_matches(['\r', '\n']).to_owned(),
-                highlight: None,
-                colors,
-            }
+fn lines(data: &str) -> Vec<Line> {
+    data.lines()
+        .map(|s| Line {
+            raw: s.to_owned(),
+            highlight: None,
+            colors: OnceLock::new(),
         })
         .collect()
 }
 impl Text {
+    pub fn cacheable(&self) -> bool {
+        self.syntax.is_some() && self.unified.len() < 8000
+    }
+
+    // Only the syntax worker writes colors. The UI can paint the same lines
+    // immediately and keep selection and scroll state as spans become ready.
+    pub fn colorize(&self, cancel: impl Fn() -> bool, repaint: impl Fn()) {
+        static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+        static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+        let Some(ext) = self.syntax.as_deref() else {
+            return;
+        };
+        let Some(syntax) = SYNTAX.find_syntax_by_extension(match ext {
+            "ts" | "tsx" | "jsx" => "js",
+            e => e,
+        }) else {
+            return;
+        };
+        let mut line_buf = String::new();
+        for side in [1, 0] {
+            let lines = &self.lines[side];
+            if lines.last().is_none_or(|l| l.colors.get().is_some()) {
+                continue;
+            }
+            let mut hl = HighlightLines::new(syntax, &THEMES.themes["base16-ocean.dark"]);
+            for (i, line) in lines.iter().enumerate() {
+                if cancel() {
+                    return;
+                }
+                line_buf.clear();
+                line_buf.push_str(&line.raw);
+                line_buf.push('\n');
+                let mut spans = vec![];
+                if let Ok(parts) = hl.highlight_line(&line_buf, &SYNTAX) {
+                    let mut len = 0;
+                    for (style, part) in parts {
+                        let c = style.foreground;
+                        len += part.len();
+                        spans.push((len, Color32::from_rgb(c.r, c.g, c.b)));
+                    }
+                }
+                let _ = line.colors.set(spans);
+                if i % 256 == 63 {
+                    repaint();
+                }
+            }
+            repaint();
+        }
+    }
     pub fn new(a: &str, b: &str, ext: &str) -> Self {
         let input = InternedInput::new(a, b);
         let mut diff = Diff::compute(Algorithm::Histogram, &input);
@@ -328,7 +358,7 @@ impl Text {
             j = r.end;
         }
         equal(i, j, input.before.len() - i, &mut unified, &mut split);
-        let mut lines = [lines(a, ext), lines(b, ext)];
+        let mut lines = [lines(a), lines(b)];
         for row in &split {
             if !row.changed {
                 continue;
@@ -368,7 +398,11 @@ impl Text {
             })
             .max()
             .unwrap_or_default();
+        let syntax = (a.len() + b.len() <= 700_000
+            && lines.iter().flatten().all(|l| l.raw.len() < 3000))
+        .then(|| ext.to_owned());
         Self {
+            syntax,
             lines,
             unified,
             split,

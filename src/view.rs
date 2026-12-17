@@ -316,7 +316,7 @@ fn layout(line: &Line) -> LayoutJob {
         )
     };
     let mut start = 0;
-    for &(end, color) in &line.colors {
+    for &(end, color) in line.colors.get().into_iter().flatten() {
         let end = end.min(raw.len());
         append(&raw[start..end], color);
         start = end;
