@@ -11,7 +11,6 @@ use eframe::egui::*;
 use std::{
     fs::File,
     io::{self, Seek, Write},
-    process::{Child, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -126,7 +125,11 @@ impl Drop for Task {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
+#[cfg(target_os = "linux")]
+use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 struct Owner(Child);
+#[cfg(target_os = "linux")]
 impl Drop for Owner {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -139,6 +142,7 @@ pub struct Transfer {
     task: Option<Task>,
     confirm: Option<(Request, Option<u64>)>,
     error: Option<String>,
+    #[cfg(target_os = "linux")]
     owner: Option<Owner>,
 }
 impl Transfer {
@@ -181,6 +185,7 @@ impl Transfer {
         self.error = None;
     }
     pub fn receive(&mut self, ctx: &Context) {
+        #[cfg(target_os = "linux")]
         if let Some(owner) = &mut self.owner
             && let Ok(Some(status)) = owner.0.try_wait()
         {
@@ -208,6 +213,17 @@ impl Transfer {
                 }
             }
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
+            #[cfg(not(target_os = "linux"))]
+            Ok(Prepared::Large(file)) => {
+                self.spawn(ctx, move |stop| {
+                    let text = io::read_to_string(file)?;
+                    if !stop.load(Ordering::Relaxed) {
+                        arboard::Clipboard::new()?.set_text(text)?;
+                    }
+                    Ok(Prepared::Saved)
+                });
+            }
+            #[cfg(target_os = "linux")]
             Ok(Prepared::Large(file)) => {
                 let result = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     Command::new("wl-copy")

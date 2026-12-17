@@ -10,11 +10,15 @@ use std::{
     fmt::Write as _,
     fs::{self, File},
     io::{self, Cursor, Read, Write},
-    os::unix::fs::FileExt,
     path::Path,
     process::{Child, Stdio},
     sync::{Arc, Mutex, Weak},
 };
+
+#[cfg(windows)]
+use crate::windows_file::FileExt;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 pub const ROWS: usize = 1024;
 const HEX_BYTES: usize = ROWS * 16;
@@ -52,7 +56,7 @@ pub struct Options {
 }
 
 pub enum Input {
-    File(File),
+    File(File, u64),
     Git(Child),
     Bytes(Cursor<Vec<u8>>),
 }
@@ -74,7 +78,7 @@ impl Input {
             )));
         }
         ensure!(meta.is_file(), "Not a regular file");
-        Ok(Self::File(File::open(file)?))
+        Ok(Self::File(File::open(file)?, 0))
     }
 }
 impl Read for Input {
@@ -87,7 +91,13 @@ impl Read for Input {
                 }
                 Ok(n)
             }
-            Self::File(f) => f.read(buf),
+            Self::File(f, offset) => {
+                // Cloned file handles share a cursor. Always pass the offset,
+                // including while indexing and viewing the same live file.
+                let n = f.read_at(buf, *offset)?;
+                *offset += n as u64;
+                Ok(n)
+            }
             Self::Bytes(b) => b.read(buf),
         }
     }
@@ -202,9 +212,7 @@ struct Side {
     index: Arc<Mutex<Index>>,
 }
 pub fn scratch() -> Result<File> {
-    let dir = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
+    let dir = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("tercet");
     fs::create_dir_all(&dir)?;
@@ -212,7 +220,7 @@ pub fn scratch() -> Result<File> {
 }
 impl Side {
     fn new(source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
-        if hex && let Input::File(f) = &source.input {
+        if hex && let Input::File(f, _) = &source.input {
             return Ok(Self {
                 file: f.try_clone()?,
                 direct: Some(source.size),
@@ -220,7 +228,7 @@ impl Side {
             });
         }
         let (file, mut writer) = match &source.input {
-            Input::File(f) if encoding == UTF_8 => (f.try_clone()?, None),
+            Input::File(f, _) if encoding == UTF_8 => (f.try_clone()?, None),
             _ => {
                 let output = scratch()?;
                 (output.try_clone()?, Some(output))
@@ -368,7 +376,7 @@ fn stream(
         if !block.is_empty()
             && let Some(index) = weak.upgrade()
         {
-            file.write_all(block)?;
+            file.write_all_at(block, offset)?;
             let mut index = index.lock().unwrap();
             index.blocks.push((offset, block.len(), line));
             index.tail_rows = rows + usize::from(!block.ends_with(b"\n"));

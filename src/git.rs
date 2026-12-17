@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn git(root: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut c = crate::command("git");
     c.current_dir(root)
         .args([
             "--no-optional-locks",
@@ -322,11 +322,14 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
             .cloned()
             .collect();
         if !new.is_empty() && new.len() <= 4096 {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = tempfile::Builder::new()
-                .prefix("tercet-")
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir()?;
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("tercet-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder.tempdir()?;
             let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
             let dst = dir.path().join("index");
             if src.is_file() {

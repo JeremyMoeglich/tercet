@@ -27,11 +27,8 @@ pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
 }
 
 fn config() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        })
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
         .join("tercet/reviews.json")
 }
 fn settings() -> BTreeMap<PathBuf, Compare> {
@@ -166,7 +163,8 @@ impl App {
     ) -> anyhow::Result<Self> {
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
-        eprintln!("Vulkan · {}", gpu.adapter.get_info().name);
+        let info = gpu.adapter.get_info();
+        eprintln!("{:?} · {}", info.backend, info.name);
         let foil = Foil::new(&gpu);
         let loader = crate::document::Loader::new(gpu);
         let mut vectors = loader.vectors()?;

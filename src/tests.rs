@@ -33,12 +33,20 @@ fn run(root: &Path, args: &[&str]) {
 fn init() -> TempDir {
     let t = tempfile::tempdir().unwrap();
     run(t.path(), &["init", "-b", "main"]);
+    run(t.path(), &["config", "core.autocrlf", "false"]);
     t
 }
 fn commit(root: &Path) {
     run(root, &["add", "."]);
     run(root, &["commit", "-qm", "fixture"]);
 }
+// Windows rejects control characters in file names.
+const RENAMED: &str = if cfg!(windows) {
+    "moved [1].txt"
+} else {
+    "moved \t[1].txt"
+};
+
 fn sample() -> TempDir {
     let t = init();
     let dir = t.path();
@@ -67,7 +75,7 @@ fn sample() -> TempDir {
     fs::write(dir.join("src/new.rs"), "// staged\n").unwrap();
     run(dir, &["add", "src/new.rs"]);
     fs::write(dir.join("src/new.rs"), "// staged\n// unstaged\n").unwrap();
-    fs::rename(dir.join("former.txt"), dir.join("moved \t[1].txt")).unwrap();
+    fs::rename(dir.join("former.txt"), dir.join(RENAMED)).unwrap();
     fs::write(dir.join("src/data.bulk"), "data").unwrap();
     fs::create_dir(dir.join("ignored")).unwrap();
     fs::write(dir.join("ignored/secret"), "ignored").unwrap();
@@ -81,7 +89,7 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     let index = fs::read(root.join(".git/index"))?;
     let s = git::index(root, &Compare::default_for(root))?;
     assert_eq!(s.changes.len(), 4);
-    let renamed = &s.changes["moved \t[1].txt"];
+    let renamed = &s.changes[RENAMED];
     assert_eq!(renamed.kind, 'R');
     assert_eq!(renamed.old.as_deref(), Some("former.txt"));
     assert!(s.changes["src/data.bulk"].deferred);
@@ -93,7 +101,7 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     let stats = git::stats(&s)?;
     assert_eq!(stats["src/new.rs"].plus, 2);
     assert_eq!(stats["src/lib.rs"].minus, 2);
-    assert_eq!(stats["moved \t[1].txt"].minus, 0);
+    assert_eq!(stats[RENAMED].minus, 0);
     assert!(!stats.contains_key("src/data.bulk"));
     assert_eq!(index, fs::read(root.join(".git/index"))?);
     Ok(())
@@ -308,8 +316,13 @@ fn live_notifications_coalesce_writes() -> Result<()> {
         fs::write(root.join("src/Cargo.lock"), "x")?;
     }
     assert!(!watch.due());
-    std::thread::sleep(std::time::Duration::from_millis(310));
-    assert!(watch.due());
+    // Native notification delivery is asynchronous, especially on macOS.
+    let start = std::time::Instant::now();
+    while !watch.due() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(start.elapsed() >= std::time::Duration::from_millis(200));
     assert!(!watch.due());
     Ok(())
 }
@@ -392,7 +405,7 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
     assert!(old.iter().all(|h| h.base));
     let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
     assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
-    assert!(!names.contains(&"src/new.rs") && !names.contains(&"moved \t[1].txt"));
+    assert!(!names.contains(&"src/new.rs") && !names.contains(&RENAMED));
     Ok(())
 }
 

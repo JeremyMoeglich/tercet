@@ -406,7 +406,7 @@ impl Jobs {
         }
     }
     pub fn shutdown(&mut self) {
-        // Loader owns a Vulkan device handle. Drop it before eframe destroys
+        // The loader owns a GPU device handle. Drop it before eframe destroys
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
         self.active_file.store(u64::MAX, Ordering::Relaxed);

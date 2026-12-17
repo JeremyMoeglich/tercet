@@ -1,27 +1,43 @@
 use crate::git::Snapshot;
-use inotify::{Inotify, WatchMask};
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use notify::{PathOp, RecommendedWatcher, Watcher};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 pub struct Watch {
-    inner: Option<Inotify>,
+    inner: Option<RecommendedWatcher>,
     dirs: HashSet<PathBuf>,
-    first: Option<Instant>,
-    last: Instant,
+    changes: Arc<Mutex<Option<(Instant, Instant)>>>,
     fallback: bool,
+    last_scan: Instant,
 }
 
 impl Watch {
     pub fn new() -> Self {
+        // Keep only the timestamps of the first and most recent change.
+        // A checkout can generate thousands of native events at once.
+        let changes = Arc::new(Mutex::new(None));
+        let pending = changes.clone();
+        let inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|e| e.kind.is_access()) {
+                return;
+            }
+            let now = Instant::now();
+            pending.lock().unwrap().get_or_insert((now, now)).1 = now;
+        })
+        .ok();
         Self {
-            inner: Inotify::init().ok(),
+            inner,
             dirs: HashSet::new(),
-            first: None,
-            last: Instant::now(),
+            changes,
             fallback: false,
+            last_scan: Instant::now(),
         }
     }
+
     pub fn update(&mut self, s: &Snapshot) {
         if s.right.is_some() {
             *self = Self::new();
@@ -31,45 +47,38 @@ impl Watch {
             self.fallback = true;
             return;
         };
-        for dir in s.dirs.difference(&self.dirs) {
-            if dir.is_dir()
-                && inner
-                    .watches()
-                    .add(
-                        dir,
-                        WatchMask::CLOSE_WRITE
-                            | WatchMask::MOVED_TO
-                            | WatchMask::MOVED_FROM
-                            | WatchMask::DELETE
-                            | WatchMask::CREATE
-                            | WatchMask::ATTRIB,
-                    )
-                    .is_err()
-            {
-                self.fallback = true;
-            }
-        }
-        self.dirs = s.dirs.clone();
-    }
-    pub fn due(&mut self) -> bool {
-        if self.dirs.is_empty() && !self.fallback {
-            return false;
-        }
-        if let Some(inner) = &mut self.inner {
-            let mut buf = [0; 65536];
-            while let Ok(events) = inner.read_events(&mut buf) {
-                if events.into_iter().next().is_some() {
-                    self.last = Instant::now();
-                    self.first.get_or_insert(self.last);
+        let mut batch = self
+            .dirs
+            .difference(&s.dirs)
+            .map(PathOp::unwatch)
+            .chain(
+                s.dirs
+                    .difference(&self.dirs)
+                    .filter(|p| p.is_dir())
+                    .map(PathOp::watch_non_recursive),
+            )
+            .collect::<Vec<_>>();
+        while !batch.is_empty() {
+            match inner.update_paths(batch) {
+                Ok(()) => break,
+                Err(err) => {
+                    self.fallback = true;
+                    batch = err.remaining;
                 }
             }
         }
-        if self.first.is_some_and(|t| {
-            t.elapsed() > Duration::from_secs(2) || self.last.elapsed() > Duration::from_millis(240)
-        }) || (self.fallback && self.last.elapsed() > Duration::from_secs(12))
+        self.dirs.clone_from(&s.dirs);
+    }
+
+    pub fn due(&mut self) -> bool {
+        let mut changes = self.changes.lock().unwrap();
+        if changes.is_some_and(|(first, last)| {
+            first.elapsed() >= Duration::from_secs(2)
+                || last.elapsed() >= Duration::from_millis(240)
+        }) || (self.fallback && self.last_scan.elapsed() >= Duration::from_secs(12))
         {
-            self.first = None;
-            self.last = Instant::now();
+            *changes = None;
+            self.last_scan = Instant::now();
             true
         } else {
             false

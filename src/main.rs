@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod document;
 mod find;
@@ -16,6 +18,9 @@ mod transfer;
 mod tree;
 mod view;
 mod watch;
+#[cfg(windows)]
+mod windows_file;
+#[cfg(target_os = "linux")]
 mod xclipboard;
 
 use anyhow::{Result, bail};
@@ -29,6 +34,18 @@ fn root(path: &Path) -> Result<PathBuf> {
     Ok(git::line(path, &["rev-parse", "--show-toplevel"])?.into())
 }
 
+// Prevent console windows from flashing for background Git and LSP commands.
+fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
 fn main() -> Result<()> {
     let mut repo = std::env::current_dir()?;
     let mut base = None;
@@ -38,6 +55,10 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--version" | "-V" => {
+                println!("tercet {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "--base" => {
                 base = Some(
                     args.next()
@@ -52,7 +73,9 @@ fn main() -> Result<()> {
             "--direct" => direct = true,
             "--inspect" => inspect = true,
             "-h" | "--help" => {
-                println!("tercet [repository] [--base REF] [--target REF] [--direct] [--inspect]");
+                println!(
+                    "tercet [repository] [--base REF] [--target REF] [--direct] [--inspect] [--version]"
+                );
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
@@ -84,7 +107,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+    setup.instance_descriptor.backends = wgpu::Backends::PRIMARY;
     setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
         adapters
             .iter()
@@ -97,7 +120,9 @@ fn main() -> Result<()> {
             })
             .min_by_key(|a| a.get_info().device_type != wgpu::DeviceType::DiscreteGpu)
             .cloned()
-            .ok_or_else(|| "Tercet needs a hardware Vulkan adapter".into())
+            .ok_or_else(|| {
+                "Tercet needs a hardware graphics adapter (Vulkan, DirectX 12 or Metal)".into()
+            })
     }));
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))?;
     let opts = eframe::NativeOptions {

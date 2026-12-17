@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -39,8 +39,9 @@ fn executable(name: &str) -> PathBuf {
     {
         return program.into();
     }
-    let zed = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        .join(".local/share/zed/languages");
+    let zed = dirs::data_local_dir()
+        .unwrap_or_default()
+        .join("zed/languages");
     // Distributions may expose a rustup proxy with no installed component.
     if name == "rust-analyzer"
         && let Ok(entries) = std::fs::read_dir(zed.join(name))
@@ -60,7 +61,10 @@ fn executable(name: &str) -> PathBuf {
         return p;
     }
     if let Ok(path) = std::env::var("PATH")
-        && std::env::split_paths(&path).any(|p| p.join(name).is_file())
+        && std::env::split_paths(&path).any(|p| {
+            p.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        })
     {
         return name.into();
     }
@@ -88,7 +92,7 @@ impl Drop for Server {
 }
 impl Server {
     fn start(root: &Path, name: &str) -> Result<Self> {
-        let mut cmd = Command::new(executable(name));
+        let mut cmd = crate::command(executable(name));
         match name {
             "clangd" => {
                 cmd.args(["--background-index=false", "--enable-config=false"]);
@@ -264,7 +268,12 @@ pub fn lookup(
                     }
                     found = Some(Hit {
                         line: Some(line as usize),
-                        ..Hit::file(rel.to_string_lossy())
+                        ..Hit::file(
+                            rel.iter()
+                                .map(|c| c.to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join("/"),
+                        )
                     });
                     break;
                 }
