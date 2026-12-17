@@ -1,3 +1,5 @@
+pub mod svg;
+
 use crate::{
     git::Snapshot,
     pages::{Book, Format, Options, Source, is_svg},
@@ -40,148 +42,99 @@ impl Mode {
 
 pub enum Document {
     Text(Arc<Text>),
-    Images([Option<Picture>; 2]),
+    Images([Option<Arc<Picture>>; 2]),
 }
 pub struct Picture {
-    pub id: TextureId,
     pub size: egui::Vec2,
+    pub pixels: Pixels,
+}
+
+pub enum Pixels {
+    Bitmap(Texture),
+    Vector(vello::Scene),
+    Preview(svg::Preview),
+}
+
+pub struct Texture {
+    pub id: TextureId,
     state: RenderState,
 }
-impl Drop for Picture {
+
+impl Drop for Texture {
     fn drop(&mut self) {
         self.state.renderer.write().free_texture(&self.id);
     }
 }
 
-pub struct Loader {
-    gpu: RenderState,
-    svg: Option<vello::Renderer>,
-    premultiply: wgpu::RenderPipeline,
+impl Texture {
+    fn register(gpu: &RenderState, view: &wgpu::TextureView) -> Self {
+        let id = gpu.renderer.write().register_native_texture(
+            &gpu.device,
+            view,
+            wgpu::FilterMode::Linear,
+        );
+        Self {
+            id,
+            state: gpu.clone(),
+        }
+    }
 }
 
-impl Loader {
-    pub fn new(gpu: RenderState) -> Self {
-        let premultiply = crate::paint::premultiply(&gpu.device);
-        Self {
-            gpu,
-            svg: None,
-            premultiply,
-        }
-    }
+fn texture(gpu: &RenderState, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    let extent = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("review image"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        view_formats: &[],
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
+    })
+}
 
-    fn picture(&mut self, data: &[u8], svg: bool) -> Result<Picture> {
-        let mut raster = None;
-        let mut scene = None;
-        let (w, h, size) = if svg {
-            use vello_svg::usvg;
-            let mut opts = usvg::Options::default();
-            opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
-            opts.fontdb_mut().load_system_fonts();
-            let tree = usvg::Tree::from_data(data, &opts)?;
-            let sz = tree.size();
-            let scale = (2048.0 / sz.width().max(sz.height())).min(6.0);
-            let mut drawing = vello::Scene::new();
-            vello_svg::append_tree_with_transform(
-                &mut drawing,
-                &tree,
-                vello::kurbo::Affine::scale(scale as f64),
-            );
-            scene = Some(drawing);
-            (
-                (sz.width() * scale).ceil() as u32,
-                (sz.height() * scale).ceil() as u32,
-                egui::vec2(sz.width(), sz.height()),
-            )
-        } else {
-            let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(192 << 20);
-            reader.limits(limits);
-            let img = reader.decode()?.into_rgba8();
-            let (w, h) = img.dimensions();
-            raster = Some(img);
-            (w, h, egui::vec2(w as f32, h as f32))
-        };
-        self.upload(w, h, size, raster, scene)
-    }
+fn rgba(
+    gpu: &RenderState,
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    let texture = texture(gpu, w, h, wgpu::TextureUsages::COPY_DST | usage);
+    gpu.queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * w),
+            rows_per_image: None,
+        },
+        texture.size(),
+    );
+    texture.create_view(&Default::default())
+}
 
-    pub fn upload(
-        &mut self,
-        w: u32,
-        h: u32,
-        size: egui::Vec2,
-        raster: Option<image::RgbaImage>,
-        scene: Option<vello::Scene>,
-    ) -> Result<Picture> {
+#[derive(Clone)]
+struct Textures {
+    gpu: RenderState,
+    premultiply: wgpu::RenderPipeline,
+}
+impl Textures {
+    // Vello and bitmap decoders need this pass. resvg
+    // already produces the premultiplied RGBA that egui samples.
+    fn premultiply(&self, view: &wgpu::TextureView) {
         let gpu = &self.gpu;
-        ensure!(
-            w > 0 && h > 0 && w <= 8192 && h <= 8192,
-            "Unsupported image dimensions"
-        );
-        let extent = wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        };
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("review image"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            view_formats: &[],
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-        });
-        let view = texture.create_view(&Default::default());
-        if let Some(img) = raster {
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                &img,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * w),
-                    rows_per_image: None,
-                },
-                extent,
-            );
-        } else if let Some(scene) = scene {
-            if self.svg.is_none() {
-                self.svg = Some(vello::Renderer::new(
-                    &gpu.device,
-                    vello::RendererOptions {
-                        use_cpu: false,
-                        antialiasing_support: vello::AaSupport::area_only(),
-                        ..Default::default()
-                    },
-                )?);
-            }
-            self.svg.as_mut().unwrap().render_to_texture(
-                &gpu.device,
-                &gpu.queue,
-                &scene,
-                &view,
-                &vello::RenderParams {
-                    width: w,
-                    height: h,
-                    base_color: vello::peniko::Color::TRANSPARENT,
-                    antialiasing_method: vello::AaConfig::Area,
-                },
-            )?;
-        }
-        // Vello and the image decoders both produce straight alpha. Convert
-        // once before egui samples the texture, including at antialiased edges.
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Premultiply image"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -195,16 +148,55 @@ impl Loader {
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([encoder.finish()]);
-        let id = gpu.renderer.write().register_native_texture(
-            &gpu.device,
-            &view,
-            wgpu::FilterMode::Linear,
+    }
+}
+
+pub struct Loader {
+    textures: Textures,
+    svgs: svg::Cache,
+}
+
+impl Loader {
+    pub fn new(gpu: RenderState) -> Self {
+        let premultiply = crate::paint::premultiply(&gpu.device);
+        Self {
+            textures: Textures { gpu, premultiply },
+            svgs: svg::Cache::default(),
+        }
+    }
+
+    pub fn vectors(&self) -> Result<svg::Vectors> {
+        svg::Vectors::new(self.textures.clone())
+    }
+
+    fn picture(&mut self, data: Vec<u8>) -> Result<Arc<Picture>> {
+        if is_svg(&data) {
+            return self.svgs.open(&self.textures.gpu, data);
+        }
+        let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(192 << 20);
+        reader.limits(limits);
+        let img = reader.decode()?.into_rgba8();
+        let (w, h) = img.dimensions();
+        ensure!(
+            w > 0 && h > 0 && w <= 8192 && h <= 8192,
+            "Unsupported image dimensions"
         );
-        Ok(Picture {
-            id,
-            size,
-            state: gpu.clone(),
-        })
+        let view = rgba(
+            &self.textures.gpu,
+            w,
+            h,
+            &img,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        self.textures.premultiply(&view);
+        Ok(Arc::new(Picture {
+            size: egui::vec2(w as f32, h as f32),
+            pixels: Pixels::Bitmap(Texture::register(&self.textures.gpu, &view)),
+        }))
     }
 
     pub fn load(
@@ -256,7 +248,7 @@ impl Loader {
                         && src.size > 0
                     {
                         let data = src.all()?;
-                        match self.picture(&data, is_svg(&data)) {
+                        match self.picture(data) {
                             Ok(pic) => pics[i] = Some(pic),
                             Err(e) => {
                                 failed = Some(e);

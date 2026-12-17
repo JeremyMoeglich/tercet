@@ -113,6 +113,7 @@ pub struct App {
     revisions: Vec<(String, String)>,
     revision_button: Rect,
     icons: Icons,
+    vectors: crate::document::svg::Vectors,
     foil: Foil,
     jobs: Jobs,
     s: Option<Arc<Snapshot>>,
@@ -167,8 +168,9 @@ impl App {
         let gpu = cc.wgpu_render_state.clone().unwrap();
         eprintln!("Vulkan · {}", gpu.adapter.get_info().name);
         let foil = Foil::new(&gpu);
-        let mut loader = crate::document::Loader::new(gpu);
-        let icons = Icons::new(&mut loader)?;
+        let loader = crate::document::Loader::new(gpu);
+        let mut vectors = loader.vectors()?;
+        let icons = Icons::new(&mut vectors)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
             root,
@@ -178,6 +180,7 @@ impl App {
             revision_button: Rect::NOTHING,
             jobs,
             icons,
+            vectors,
             foil,
             s: None,
             tree: Default::default(),
@@ -376,6 +379,7 @@ impl App {
     fn restore(&mut self, visit: Visit) {
         self.close();
         self.current = Some(visit.hit);
+        self.view.zoom = Default::default();
         self.doc = None;
         self.pending = visit.viewport.is_none();
         self.preferred_mode = visit.mode;
@@ -1502,7 +1506,14 @@ impl App {
                     self.jobs.definition(s, pos);
                 }
             }
-            Some(Ok(Document::Images(pics))) => images(ui, pics, &mut self.view),
+            Some(Ok(Document::Images(pics))) => images(
+                ui,
+                pics,
+                &mut self.view,
+                &mut self.jobs.svg,
+                &mut self.vectors,
+                &self.icons,
+            ),
             other => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.35);

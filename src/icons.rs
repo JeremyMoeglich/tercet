@@ -1,5 +1,5 @@
 use crate::{
-    document::{Loader, Picture},
+    document::{Texture, svg::Vectors},
     theme::{ACCENT, FG, label},
 };
 use eframe::egui::*;
@@ -75,12 +75,12 @@ fn icon_rect(center: Pos2, size: f32, ppp: f32) -> Rect {
 }
 
 pub struct Icons {
-    atlas: Picture,
+    atlas: Texture,
     types: FileTypes,
     rows: usize,
 }
 impl Icons {
-    pub fn new(loader: &mut Loader) -> anyhow::Result<Self> {
+    pub fn new(vectors: &mut Vectors) -> anyhow::Result<Self> {
         let mut types: FileTypes = serde_json::from_str(include_str!("../assets/material.json"))?;
         let rows = (types.svgs.len() + ICONS.len()).div_ceil(COLS);
         let mut scene = vello::Scene::new();
@@ -102,7 +102,7 @@ impl Icons {
             );
         }
         let (w, h) = (COLS as u32 * TILE, rows as u32 * TILE);
-        let atlas = loader.upload(w, h, vec2(w as f32, h as f32), None, Some(scene))?;
+        let atlas = vectors.atlas(w, h, &scene)?;
         Ok(Self { atlas, types, rows })
     }
     fn tile(&self, i: usize) -> Rect {

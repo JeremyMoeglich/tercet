@@ -58,6 +58,7 @@ struct Filter {
 }
 pub struct Jobs {
     pub events: Receiver<Event>,
+    pub svg: crate::document::svg::Refiner,
     filter: Sender<Filter>,
     pub filter_id: u64,
     find: Sender<(u64, Arc<Text>, bool, Pattern)>,
@@ -358,6 +359,7 @@ impl Jobs {
             scan,
             load: Some(load),
             loader: Some(loader),
+            svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
             search,
             definitions,
             generation: 0,
@@ -409,6 +411,7 @@ impl Jobs {
         self.cancel();
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
+        self.svg.shutdown();
         if let Some(worker) = self.loader.take() {
             let _ = worker.join();
         }

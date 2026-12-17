@@ -1,6 +1,6 @@
 # Tercet
 
-A native, read-only Git review window for Linux. It uses wgpu with the Vulkan backend. A WGSL shader draws the active file, picker selections and tab highlights. Vello renders SVGs and the icon atlas on the GPU. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
+A native, read-only Git review window for Linux. It uses wgpu with the Vulkan backend. A WGSL shader draws the active file, picker selections and tab highlights. Vello renders the icon atlas and supported SVG paths on the GPU. SVGs with text, embedded images, filters, masks or complex compositing use resvg on CPU workers. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
 
 ## Run
 
@@ -42,7 +42,9 @@ Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ct
 
 **Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
-The header selects automatic detection, text, hex or image display. In text mode, choose an encoding or keep automatic detection. For PNG, JPEG, WebP, GIF, BMP, ICO or SVG, choose side by side or wipe. To read SVG source choose Text. Drag the divider to resize side-by-side panes and double-click to center it. Vello has incomplete support for SVG masks, complex clipping, embedded images, filters and patterns.
+The header selects automatic detection, text, hex or image display. In text mode, choose an encoding or keep automatic detection. Choose **Text** to read SVG source.
+
+For PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews, scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click the image or choose **Fit** to recenter it. Both revisions share the same zoom and pan. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**.
 
 Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
 
@@ -68,7 +70,8 @@ Historical revisions and failed server lookups use a declaration search in the r
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. Binary files and files over 4 MiB on either side also skip automatic counts.
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
 - The scrollbar covers the indexed file and grows its range as indexing progresses. Drag it to jump, scroll continuously between blocks, or use Ctrl+F to search the whole file. Very long lines are displayed in segments. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation is local to the active block. Syntax coloring runs on the active block and its neighbors. A match spanning two display segments is not found.
-- Image preview has decoder and GPU limits. Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
+- Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
+- SVG previews use embedded data and local fonts. External image references are ignored. Vello redraws the visible region on zoom. For resvg, the last preview stays visible while a worker renders a sharper image. The texture limit is 2,048 pixels along the longest edge of the visible region for Vello or the whole image for resvg.
 - `./tercet /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
 ## Development
