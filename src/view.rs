@@ -83,7 +83,7 @@ pub struct View {
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub focus: Option<usize>,
-    pub find: String,
+    pub find: crate::find::Find,
     pub source: bool,
     pub wipe: bool,
     pub fraction: f32,
@@ -119,12 +119,11 @@ impl View {
             self.focus.unwrap_or(0).saturating_sub(6) as f32 * HEIGHT,
         ));
     }
-    pub fn step(&mut self, t: &Text, back: bool, find: bool) {
+    pub fn step(&mut self, t: &Text, back: bool) {
         let rows = self.rows(t);
         if rows.is_empty() {
             return;
         }
-        let q = self.find.to_lowercase();
         let pos = self.focus.unwrap_or(self.top()).min(rows.len() - 1);
         for k in 1..=rows.len() {
             let i = if back {
@@ -133,14 +132,7 @@ impl View {
                 (pos + k) % rows.len()
             };
             let r = rows[i];
-            if if find {
-                [r.a, r.b]
-                    .iter()
-                    .enumerate()
-                    .any(|(s, n)| n.is_some_and(|n| t.lines[s][n].raw.to_lowercase().contains(&q)))
-            } else {
-                r.changed && (i == 0 || !rows[i - 1].changed)
-            } {
+            if r.changed && (i == 0 || !rows[i - 1].changed) {
                 self.focus = Some(i);
                 self.offset = Some(vec2(self.scroll.x, i.saturating_sub(6) as f32 * HEIGHT));
                 break;
@@ -158,6 +150,14 @@ impl View {
         let unified = !split && self.mode == Mode::Compare;
         let w = ui.available_width();
         let left = ui.available_rect_before_wrap().left();
+        let reveal = std::mem::take(&mut self.find.reveal);
+        if reveal && let Some(row) = self.find.active_row() {
+            self.focus = None;
+            let visible = (ui.available_height() / HEIGHT) as usize;
+            if row < self.top() || row >= self.top() + visible.saturating_sub(1) {
+                self.offset = Some(vec2(self.scroll.x, row.saturating_sub(6) as f32 * HEIGHT));
+            }
+        }
         let mut scroll = ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt(("code", &hit.path, self.mode));
@@ -341,6 +341,33 @@ impl View {
                             },
                         );
                     }
+                    self.find.paint(i, side, &line.raw, |start, end, active| {
+                        let (a, b) = (x(start), x(end));
+                        let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
+                            .shrink2(vec2(0., 1.));
+                        code.rect_filled(
+                            mark,
+                            2,
+                            if active {
+                                Color32::from_rgb(125, 77, 18)
+                            } else {
+                                Color32::from_rgb(78, 66, 34)
+                            },
+                        );
+                        if active {
+                            code.rect_stroke(
+                                mark,
+                                2,
+                                Stroke::new(1., Color32::from_rgb(251, 194, 88)),
+                                StrokeKind::Inside,
+                            );
+                            if reveal && (a < clip.left() || b > clip.right()) {
+                                self.offset =
+                                    Some(vec2((dx + a - clip.left() - 24.).max(0.), self.scroll.y));
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
                     if let Some(span) = self.selection.as_ref().and_then(|s| s.range(i, side)) {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
@@ -353,6 +380,9 @@ impl View {
             }
         });
         self.scroll = out.state.clamped_offset();
+        if let Some(offset) = &mut self.offset {
+            offset.y = self.scroll.y;
+        }
         if split {
             divider(ui, out.inner_rect, split_at, &mut self.split_fraction);
         }

@@ -1,0 +1,308 @@
+use crate::{
+    document::Text,
+    icons::Icons,
+    jobs::Jobs,
+    selection::columns,
+    view::{DIM, MINUS, label},
+};
+use eframe::egui::{self, *};
+use lucide_static_svg::Icon;
+use regex::RegexBuilder;
+use std::sync::Arc;
+
+#[derive(Default, Clone)]
+pub struct Pattern {
+    pub query: String,
+    case: bool,
+    regex: bool,
+}
+
+// Keep an index per matching line, even for patterns matching every character.
+// The selected result can be located with a binary search on either axis.
+struct LineHits {
+    row: usize,
+    side: Option<usize>,
+    first: usize,
+}
+pub struct Matches {
+    expression: regex::Regex,
+    lines: Vec<LineHits>,
+    count: usize,
+}
+impl Pattern {
+    pub fn scan(
+        &self,
+        t: &Text,
+        split: bool,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Matches, String> {
+        let pattern = if self.regex {
+            self.query.clone()
+        } else {
+            regex::escape(&self.query)
+        };
+        let expression = RegexBuilder::new(&pattern)
+            .case_insensitive(!self.case)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let rows = if split { &t.split } else { &t.unified };
+        let mut lines = vec![];
+        let mut count = 0;
+        for (row, r) in rows.iter().enumerate() {
+            if cancel() {
+                break;
+            }
+            for (side, n) in [r.a, r.b].into_iter().enumerate() {
+                let Some(n) = n else { continue };
+                // Context is the same text on both sides. Count it once.
+                if side == 0 && !r.changed && r.b.is_some() {
+                    continue;
+                }
+                let raw = &t.lines[side][n].raw;
+                let first = count;
+                for _ in expression.find_iter(raw) {
+                    count += 1;
+                    if count % 1024 == 0 && cancel() {
+                        break;
+                    }
+                }
+                if count > first {
+                    lines.push(LineHits {
+                        row,
+                        side: r.changed.then_some(side),
+                        first,
+                    });
+                }
+            }
+        }
+        Ok(Matches {
+            expression,
+            lines,
+            count,
+        })
+    }
+}
+
+impl Matches {
+    fn active(&self, index: usize) -> Option<&LineHits> {
+        let n = self.lines.partition_point(|l| l.first <= index);
+        self.lines.get(n.checked_sub(1)?)
+    }
+    fn on_line(&self, row: usize, side: usize) -> Option<usize> {
+        let n = self.lines.partition_point(|l| l.row < row);
+        self.lines[n..]
+            .iter()
+            .take_while(|l| l.row == row)
+            .find(|l| l.side.is_none_or(|s| s == side))
+            .map(|l| l.first)
+    }
+}
+
+#[derive(Default)]
+pub struct Find {
+    pattern: Pattern,
+    pub open: bool,
+    focus: bool,
+    dirty: bool,
+    pending: bool,
+    error: Option<String>,
+    results: Option<Matches>,
+    current: usize,
+    pub reveal: bool,
+}
+impl Find {
+    pub fn show(&mut self, seed: Option<String>) {
+        if let Some(seed) = seed {
+            self.pattern.query = seed;
+            self.pattern.regex = false;
+        }
+        self.open = true;
+        self.focus = true;
+        self.invalidate();
+    }
+    pub fn close(&mut self) {
+        self.open = false;
+        self.invalidate();
+    }
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+        self.results = None;
+        self.error = None;
+        self.reveal = false;
+    }
+    pub fn receive(&mut self, result: Result<Matches, String>, top: usize) {
+        if self.dirty || !self.open {
+            return;
+        }
+        self.pending = false;
+        match result {
+            Ok(m) => {
+                self.current = m.lines.iter().find(|l| l.row >= top).map_or(0, |l| l.first);
+                self.reveal = m.count != 0;
+                self.results = Some(m);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+    pub fn active_row(&self) -> Option<usize> {
+        Some(self.results.as_ref()?.active(self.current)?.row)
+    }
+    pub fn paint(
+        &self,
+        row: usize,
+        side: usize,
+        raw: &str,
+        mut mark: impl FnMut(usize, usize, bool),
+    ) {
+        let Some(m) = &self.results else { return };
+        let Some(first) = m.on_line(row, side) else {
+            return;
+        };
+        let (mut last, mut col) = (0, 0);
+        for (i, hit) in m.expression.find_iter(raw).enumerate() {
+            if hit.start() > 16384 {
+                break;
+            }
+            let start = col + columns(&raw[last..hit.start()]);
+            col = start + columns(hit.as_str());
+            last = hit.end();
+            mark(start, col, first + i == self.current);
+        }
+    }
+    pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
+        ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.spacing_mut().item_spacing.x = 3.;
+            let width = (ui.available_width() - 300.).clamp(60., 360.);
+            let enter = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.shift),
+                    _ => None,
+                })
+            });
+            let mut field = TextEdit::singleline(&mut self.pattern.query)
+                .desired_width(width)
+                .hint_text("Find in file")
+                .margin(Margin::symmetric(8, 5))
+                .show(ui);
+            let res = &field.response;
+            if self.focus {
+                res.request_focus();
+                field
+                    .state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
+                field.state.store(ui.ctx(), res.id);
+                self.focus = false;
+            }
+            let mut changed = res.changed();
+            for (flag, icon, title) in [
+                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
+                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
+            ] {
+                if icons
+                    .button(ui, icon, "", *flag)
+                    .on_hover_text(title)
+                    .clicked()
+                {
+                    *flag = !*flag;
+                    changed = true;
+                    res.request_focus();
+                }
+            }
+            if changed {
+                self.invalidate();
+            }
+            if self.dirty {
+                self.pending = !self.pattern.query.is_empty();
+                jobs.find(t.clone(), split, self.pattern.clone());
+                self.dirty = false;
+            }
+            let count = self.results.as_ref().map_or(0, |m| m.count);
+            let status = if self.error.is_some() {
+                "Invalid regex".to_owned()
+            } else if self.pending {
+                "Searching…".to_owned()
+            } else if count > 0 {
+                format!("{} of {count}", self.current + 1)
+            } else if self.pattern.query.is_empty() {
+                String::new()
+            } else {
+                "No results".to_owned()
+            };
+            let info = ui.add_sized(
+                [100., 27.],
+                Label::new(label(
+                    status,
+                    if self.error.is_some() { MINUS } else { DIM },
+                ))
+                .truncate(),
+            );
+            if let Some(error) = &self.error {
+                info.on_hover_text(error);
+            }
+            let enter = enter.filter(|_| res.lost_focus());
+            let prev = icons
+                .button(ui, Icon::ArrowUp, "", false)
+                .on_hover_text("Previous match   Shift+Enter")
+                .clicked();
+            let next = icons
+                .button(ui, Icon::ArrowDown, "", false)
+                .on_hover_text("Next match   Enter")
+                .clicked();
+            if enter.is_some() || prev || next {
+                if count > 0 {
+                    self.current = if prev || enter == Some(true) {
+                        (self.current + count - 1) % count
+                    } else {
+                        (self.current + 1) % count
+                    };
+                    self.reveal = true;
+                }
+                res.request_focus();
+                ui.ctx().request_repaint();
+            }
+            if icons
+                .button(ui, Icon::X, "", false)
+                .on_hover_text("Close   Esc")
+                .clicked()
+            {
+                self.close();
+            }
+        });
+    }
+}
+
+#[test]
+fn occurrences_context_and_unicode_columns() {
+    let t = Text::new("\tβ cat Cat\nCAT", "\tβ cat Cat\ncat", "txt");
+    let mut p = Pattern {
+        query: "cat".into(),
+        ..Default::default()
+    };
+    let m = p.scan(&t, true, || false).unwrap();
+    assert_eq!(m.count, 4);
+    assert_eq!(m.on_line(0, 0), m.on_line(0, 1));
+    assert_eq!(m.on_line(1, 0), Some(2));
+    assert_eq!(m.on_line(1, 1), Some(3));
+    let f = Find {
+        results: Some(m),
+        current: 1,
+        ..Default::default()
+    };
+    let mut spans = vec![];
+    f.paint(0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
+    assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
+    p.case = true;
+    assert_eq!(p.scan(&t, false, || false).unwrap().count, 2);
+    p.regex = true;
+    p.query = "[cC]at".into();
+    assert_eq!(p.scan(&t, false, || false).unwrap().count, 3);
+    p.query = "[".into();
+    assert!(p.scan(&t, false, || false).is_err());
+}

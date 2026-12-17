@@ -111,8 +111,6 @@ pub struct App {
     fuzzy: bool,
     searching: bool,
     search_error: String,
-    finding: bool,
-    focus_find: bool,
     save: bool,
 }
 impl App {
@@ -170,8 +168,6 @@ impl App {
             fuzzy: false,
             searching: false,
             search_error: String::new(),
-            finding: false,
-            focus_find: false,
             save: false,
         };
         if crate::root(&a.root).is_err() {
@@ -206,7 +202,7 @@ impl App {
         self.current = None;
         self.stats.clear();
         self.totals = Default::default();
-        self.finding = false;
+        self.view.find.close();
         self.loading = false;
         self.refresh();
     }
@@ -296,7 +292,7 @@ impl App {
         self.view.caret = None;
         self.view.offset = visit.viewport.map(|(scroll, _)| scroll);
         self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
-        self.finding = false;
+        self.view.find.close();
         self.load(false);
     }
     fn navigate(&mut self, forward: bool) {
@@ -354,6 +350,9 @@ impl App {
     fn receive(&mut self) {
         while let Ok(event) = self.jobs.events.try_recv() {
             match event {
+                Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
+                    self.view.find.receive(result, self.view.top());
+                }
                 Event::Busy => self.busy = true,
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
                     self.tree = tree;
@@ -417,6 +416,7 @@ impl App {
                     }
                     self.pending = false;
                     self.loading = false;
+                    self.view.find.invalidate();
                     self.view.selection = None;
                     self.doc = Some(doc);
                 }
@@ -472,8 +472,17 @@ impl App {
         } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::F) {
             self.dialog(Dialog::Content);
         } else if key(Modifiers::CTRL, Key::F) {
-            self.finding = true;
-            self.focus_find = true;
+            let seed = if let Some(Ok(Document::Text(t))) = &self.doc
+                && let Some(s) = &self.view.selection
+                && s.head.0 == s.anchor.0
+                && s.head != s.anchor
+            {
+                Some(s.text(t, self.view.rows(t)))
+            } else {
+                None
+            };
+            self.view.selection = None;
+            self.view.find.show(seed);
         } else if key(Modifiers::CTRL, Key::W) {
             self.dialog(Dialog::Trees);
         } else if key(Modifiers::CTRL, Key::R) {
@@ -490,19 +499,22 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(true);
-        } else if !self.finding && !self.filter.is_empty() && key(Modifiers::NONE, Key::Escape) {
+        } else if !self.view.find.open
+            && !self.filter.is_empty()
+            && key(Modifiers::NONE, Key::Escape)
+        {
             self.filter.clear();
             self.collapsed.clear();
             self.reset_scroll = true;
             self.filter();
         } else if key(Modifiers::NONE, Key::Escape) {
-            self.finding = false;
+            self.view.find.close();
         } else if let Some(Ok(Document::Text(t))) = &self.doc {
             if key(Modifiers::ALT, Key::ArrowDown) {
-                self.view.step(t, false, false);
+                self.view.step(t, false);
             }
             if key(Modifiers::ALT, Key::ArrowUp) {
-                self.view.step(t, true, false);
+                self.view.step(t, true);
             }
         }
     }
@@ -925,7 +937,7 @@ impl App {
                             .on_hover_text("Next change   Alt+Down")
                             .clicked()
                         {
-                            self.view.step(t, false, false);
+                            self.view.step(t, false);
                         }
                         if self
                             .icons
@@ -933,7 +945,7 @@ impl App {
                             .on_hover_text("Previous change   Alt+Up")
                             .clicked()
                         {
-                            self.view.step(t, true, false);
+                            self.view.step(t, true);
                         }
                     }
                     for (split, title) in [(true, "Split"), (false, "Unified")] {
@@ -954,6 +966,7 @@ impl App {
                                 .rows(t)
                                 .get(self.view.focus.unwrap_or(self.view.top()))
                                 .and_then(|r| r.b.or(r.a));
+                            self.view.find.invalidate();
                             self.view.selection = None;
                             self.view.split = split;
                             self.view.jump(t, line);
@@ -1021,27 +1034,13 @@ impl App {
             self.load(true);
         }
         ui.separator();
-        if self.finding
+        if self.view.find.open
             && let Some(Ok(Document::Text(t))) = &self.doc
         {
-            ui.horizontal(|ui| {
-                ui.add_space(12.);
-                let res =
-                    ui.add(TextEdit::singleline(&mut self.view.find).hint_text("Find in file"));
-                if self.focus_find {
-                    res.request_focus();
-                    self.focus_find = false;
-                }
-                if (res.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                    || button(ui, "Next", false).clicked()
-                {
-                    self.view.step(t, ui.input(|s| s.modifiers.shift), true);
-                    res.request_focus();
-                }
-                if button(ui, "Close", false).clicked() {
-                    self.finding = false;
-                }
-            });
+            let split = self.view.split && self.view.mode == Mode::Compare;
+            self.view
+                .find
+                .bar(ui, &self.icons, &mut self.jobs, t, split);
         }
         let mut load = false;
         match &self.doc {

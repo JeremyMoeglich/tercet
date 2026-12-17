@@ -1,5 +1,6 @@
 use crate::{
-    document::{Document, Loader, Mode},
+    document::{Document, Loader, Mode, Text},
+    find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
     lsp::{self, Position},
     search::{self, Hit},
@@ -20,6 +21,7 @@ use std::{
 
 pub enum Event {
     Busy,
+    Found(u64, Result<Matches, String>),
     Snapshot(u64, Arc<Snapshot>),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Stats(u64, Stats),
@@ -52,6 +54,8 @@ pub struct Jobs {
     pub events: Receiver<Event>,
     filter: Sender<Filter>,
     pub filter_id: u64,
+    find: Sender<(u64, Arc<Text>, bool, Pattern)>,
+    pub find_id: Arc<AtomicU64>,
     scan: Sender<(u64, PathBuf, Compare)>,
     load: Option<Sender<(u64, Request)>>,
     loader: Option<thread::JoinHandle<()>>,
@@ -176,6 +180,23 @@ impl Jobs {
                 emit(Event::File(id, result));
             }
         });
+        let (find, rx) = mpsc::channel::<(u64, Arc<Text>, bool, Pattern)>();
+        let find_id = Arc::new(AtomicU64::new(0));
+        let current = find_id.clone();
+        let emit = send.clone();
+        thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let (id, t, split, pattern) = rx.try_iter().last().unwrap_or(job);
+                let cancel = || current.load(Ordering::Relaxed) != id;
+                if cancel() {
+                    continue;
+                }
+                let result = pattern.scan(&t, split, cancel);
+                if !cancel() {
+                    emit(Event::Found(id, result));
+                }
+            }
+        });
         let (search, rx) = mpsc::channel::<(u64, Arc<Snapshot>, Query)>();
         let emit = send.clone();
         let query = Arc::new(AtomicU64::new(0));
@@ -243,6 +264,8 @@ impl Jobs {
             events,
             filter,
             filter_id: 0,
+            find,
+            find_id,
             scan,
             load: Some(load),
             loader: Some(loader),
@@ -253,6 +276,12 @@ impl Jobs {
             active_file,
             query,
             send,
+        }
+    }
+    pub fn find(&self, t: Arc<Text>, split: bool, pattern: Pattern) {
+        let id = self.find_id.fetch_add(1, Ordering::Relaxed) + 1;
+        if !pattern.query.is_empty() {
+            let _ = self.find.send((id, t, split, pattern));
         }
     }
     pub fn filter(

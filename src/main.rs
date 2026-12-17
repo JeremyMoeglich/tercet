@@ -1,5 +1,6 @@
 mod app;
 mod document;
+mod find;
 mod git;
 mod icons;
 mod jobs;

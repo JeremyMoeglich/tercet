@@ -20,6 +20,8 @@ const ICONS: &[Icon] = &[
     Icon::ArrowRight,
     Icon::FileSearch,
     Icon::Search,
+    Icon::CaseSensitive,
+    Icon::Regex,
     Icon::FolderOpen,
     Icon::RefreshCw,
     Icon::Radio,
