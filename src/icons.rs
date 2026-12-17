@@ -12,6 +12,7 @@ use vello_svg::{kurbo::Affine, usvg};
 const ICONS: &[Icon] = &[
     Icon::GitBranch,
     Icon::GitCompare,
+    Icon::GitCommitHorizontal,
     Icon::ChevronDown,
     Icon::ChevronRight,
     Icon::ArrowLeft,
@@ -153,7 +154,10 @@ impl Icons {
         } else {
             Button::new((image, label(title, color)))
         };
-        if matches!(icon, Icon::GitBranch | Icon::GitCompare) {
+        if matches!(
+            icon,
+            Icon::GitBranch | Icon::GitCompare | Icon::GitCommitHorizontal
+        ) {
             btn = btn.right_text(self.image(Icon::ChevronDown, color));
         }
         ui.add(

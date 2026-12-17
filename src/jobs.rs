@@ -21,6 +21,7 @@ use std::{
 
 pub enum Event {
     Busy,
+    Revisions(u64, Vec<(String, String)>),
     Folder(u64, Result<Option<PathBuf>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot(u64, Arc<Snapshot>),
@@ -359,6 +360,32 @@ impl Jobs {
     pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.definitions.send((id, s, pos));
+    }
+    pub fn revisions(&self, root: PathBuf) {
+        let emit = self.send.clone();
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        thread::spawn(move || {
+            let mut rows = vec![];
+            for args in [
+                &[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname:short)%09%(objectname:short)",
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ][..],
+                &["log", "-50", "--format=%h%x09%s"],
+            ] {
+                if let Ok(data) = git::line(&root, args) {
+                    rows.extend(data.lines().filter_map(|line| {
+                        let (name, detail) = line.split_once('\t')?;
+                        Some((name.to_owned(), detail.to_owned()))
+                    }));
+                }
+            }
+            emit(Event::Revisions(id, rows));
+        });
     }
     pub fn folder(&self, start: PathBuf) {
         let emit = self.send.clone();

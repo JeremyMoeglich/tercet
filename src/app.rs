@@ -77,7 +77,8 @@ enum Dialog {
     Paths,
     Content,
     Definition,
-    Review,
+    Base,
+    Target,
     Trees,
     Projects,
 }
@@ -101,6 +102,8 @@ pub struct App {
     root: PathBuf,
     cmp: Compare,
     draft: Compare,
+    revisions: Vec<(String, String)>,
+    revision_button: Rect,
     icons: Icons,
     jobs: Jobs,
     s: Option<Arc<Snapshot>>,
@@ -160,6 +163,8 @@ impl App {
             root,
             cmp: cmp.clone(),
             draft: cmp,
+            revisions: vec![],
+            revision_button: Rect::NOTHING,
             jobs,
             icons,
             s: None,
@@ -370,7 +375,14 @@ impl App {
         self.hits.clear();
         self.search_error.clear();
         match d {
-            Dialog::Review => self.draft = self.cmp.clone(),
+            Dialog::Base | Dialog::Target => {
+                self.draft = self.cmp.clone();
+                self.revisions.clear();
+                self.revisions.push(("HEAD".into(), "Latest commit".into()));
+                self.revisions
+                    .push(("HEAD~1".into(), "Previous commit".into()));
+                self.jobs.revisions(self.root.clone());
+            }
             Dialog::Projects => {
                 self.projects = recent_projects();
                 self.projects.retain(|p| p != &self.root);
@@ -414,6 +426,9 @@ impl App {
                         Ok(None) => self.focus = true,
                         Err(e) => self.search_error = e,
                     }
+                }
+                Event::Revisions(id, rows) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.revisions.extend(rows)
                 }
                 Event::Busy => self.busy = true,
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
@@ -580,8 +595,10 @@ impl App {
             self.dialog(Dialog::Trees);
         } else if key(Modifiers::CTRL, Key::R) {
             self.refresh();
+        } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::D) {
+            self.dialog(Dialog::Target);
         } else if key(Modifiers::CTRL, Key::D) {
-            self.dialog(Dialog::Review);
+            self.dialog(Dialog::Base);
         } else if key(Modifiers::ALT, Key::ArrowLeft)
             || key(Modifiers::NONE, Key::BrowserBack)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
@@ -666,14 +683,36 @@ impl App {
                 self.cmp.base.clone()
             };
             let limit = if compact { 12 } else { 22 };
-            let text = format!("{}   to   {}", short(&from, limit), short(target, limit));
-            if self
+            let base = self
                 .icons
-                .button(ui, Icon::GitCompare, &text, false)
-                .on_hover_text("Comparison   Ctrl+D")
-                .clicked()
-            {
-                self.dialog(Dialog::Review)
+                .button(
+                    ui,
+                    Icon::GitCompare,
+                    &short(&from, limit),
+                    self.dialog == Some(Dialog::Base),
+                )
+                .on_hover_text(format!("Change base   Ctrl+D\n{from}"));
+            ui.label(label("to", DIM));
+            let target = self
+                .icons
+                .button(
+                    ui,
+                    Icon::GitCommitHorizontal,
+                    &short(target, limit),
+                    self.dialog == Some(Dialog::Target),
+                )
+                .on_hover_text(format!("Change target   Ctrl+Shift+D\n{target}"));
+            if base.clicked() {
+                self.dialog(Dialog::Base);
+            }
+            if target.clicked() {
+                self.dialog(Dialog::Target);
+            }
+            if self.dialog == Some(Dialog::Base) {
+                self.revision_button = base.rect;
+            }
+            if self.dialog == Some(Dialog::Target) {
+                self.revision_button = target.rect;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self
@@ -962,7 +1001,7 @@ impl App {
                 } else if !self.problem.is_empty() {
                     ui.label(label(&self.problem, MINUS));
                     if button(ui, "Edit comparison", true).clicked() {
-                        self.dialog(Dialog::Review)
+                        self.dialog(Dialog::Base)
                     }
                 } else {
                     ui.label(
@@ -1128,6 +1167,7 @@ impl App {
                                     vec2(width, 27.),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
+                                        ui.set_width(width);
                                         ui.add(
                                             Label::new(
                                                 RichText::new(short(&p, (width / 7.8) as usize))
@@ -1329,11 +1369,16 @@ impl App {
             .corner_radius(10)
             .stroke(Stroke::new(1., BORDER));
         let projects = d == Dialog::Projects;
-        let anchor = self.project_button;
+        let revision = matches!(d, Dialog::Base | Dialog::Target);
+        let anchor = if revision {
+            self.revision_button
+        } else {
+            self.project_button
+        };
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.).clamp(
                 360.,
-                if projects {
+                if projects || revision {
                     400.
                 } else if definitions {
                     480.
@@ -1343,7 +1388,8 @@ impl App {
             );
             ui.set_width(width);
             let title = match d {
-                Dialog::Review => "Compare revisions",
+                Dialog::Base => "Comparison base",
+                Dialog::Target => "Comparison target",
                 Dialog::Trees => "Switch worktree",
                 Dialog::Projects => "Recent projects",
                 Dialog::Paths => "Go to file",
@@ -1363,45 +1409,96 @@ impl App {
                 }
             });
             ui.add_space(6.);
-            if d == Dialog::Review {
-                ui.label(label("Base branch, tag or commit", DIM));
-                let base = ui.add(TextEdit::singleline(&mut self.draft.base).desired_width(width));
+            if revision {
+                let base = d == Dialog::Base;
+                let input = if base {
+                    &mut self.draft.base
+                } else {
+                    &mut self.draft.target
+                };
+                let mut field = TextEdit::singleline(input)
+                    .hint_text(if base {
+                        "Branch, tag or commit"
+                    } else {
+                        "Working tree"
+                    })
+                    .margin(7)
+                    .desired_width(width)
+                    .show(ui);
                 if self.focus {
-                    base.request_focus();
+                    field.response.request_focus();
+                    field
+                        .state
+                        .cursor
+                        .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
+                    field.state.store(ui.ctx(), field.response.id);
                     self.focus = false;
                 }
-                ui.add_space(4.);
-                ui.label(label("Target branch, tag or commit", DIM));
-                ui.add(
-                    TextEdit::singleline(&mut self.draft.target)
-                        .hint_text("Working tree   ·   includes untracked files")
-                        .desired_width(width),
-                );
-                ui.add_space(4.);
-                ui.checkbox(&mut self.draft.merge, "Start at the merge base");
+                if field.response.changed() {
+                    self.query = input.trim().to_lowercase();
+                }
                 ui.horizontal(|ui| {
-                    if button(ui, "Working changes", false).clicked() {
-                        self.draft = Compare {
-                            base: "HEAD".into(),
-                            target: String::new(),
-                            merge: false,
-                        };
-                    }
-                    if button(ui, "Last commit", false).clicked() {
-                        self.draft = Compare {
-                            base: "HEAD~1".into(),
-                            target: "HEAD".into(),
-                            merge: false,
-                        };
+                    if base {
+                        ui.checkbox(&mut self.draft.merge, "Use merge base");
+                    } else if button(ui, "Working tree", input.is_empty()).clicked() {
+                        input.clear();
+                        apply = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        apply = self
-                            .icons
-                            .button(ui, Icon::CornerDownLeft, "Compare", true)
-                            .clicked()
-                            || key(Key::Enter);
+                        if !base || !input.trim().is_empty() {
+                            apply |= self
+                                .icons
+                                .button(ui, Icon::CornerDownLeft, "Apply", true)
+                                .clicked()
+                                || key(Key::Enter);
+                        }
                     });
                 });
+                let matches: Vec<_> = self
+                    .revisions
+                    .iter()
+                    .filter(|(r, detail)| {
+                        self.query.is_empty()
+                            || r.to_lowercase().contains(&self.query)
+                            || detail.to_lowercase().contains(&self.query)
+                    })
+                    .collect();
+                ui.spacing_mut().item_spacing.y = 0.;
+                ScrollArea::vertical()
+                    .id_salt(("refs", base, &self.query))
+                    .min_scrolled_height((matches.len() as f32 * 30.).min(240.))
+                    .max_height((ctx.content_rect().height() - 240.).min(320.))
+                    .show_rows(ui, 30., matches.len(), |ui, range| {
+                        for i in range {
+                            let (name, info) = matches[i];
+                            let (rect, res) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 30.),
+                                Sense::click(),
+                            );
+                            let p = ui.painter().with_clip_rect(rect);
+                            if res.hovered() || input == name {
+                                p.rect_filled(rect, 4, if res.hovered() { BORDER } else { SELECT });
+                            }
+                            p.text(
+                                rect.left_center() + vec2(8., 0.),
+                                Align2::LEFT_CENTER,
+                                short(name, 29),
+                                FontId::monospace(13.),
+                                FG,
+                            );
+                            p.text(
+                                rect.right_center() - vec2(10., 0.),
+                                Align2::RIGHT_CENTER,
+                                short(info, 20),
+                                FontId::proportional(12.),
+                                DIM,
+                            );
+                            if res.on_hover_text(format!("{name}    {info}")).clicked() {
+                                input.clone_from(name);
+                                apply = true;
+                            }
+                        }
+                    });
                 return;
             }
             if d != Dialog::Definition {
@@ -1574,8 +1671,8 @@ impl App {
                 ));
             }
         };
-        if projects {
-            let menu = Area::new(Id::unique("recent-projects"))
+        if projects || revision {
+            let menu = Area::new(Id::unique("anchored-picker").with(d as u8))
                 .order(Order::Foreground)
                 .movable(false)
                 .fade_in(false)
@@ -1607,8 +1704,11 @@ impl App {
             self.switch(path, cmp);
         } else if apply {
             self.save = true;
-            self.draft.base = self.draft.base.trim().into();
-            self.draft.target = self.draft.target.trim().into();
+            if d == Dialog::Base {
+                self.draft.base = self.draft.base.trim().into();
+            } else {
+                self.draft.target = self.draft.target.trim().into();
+            }
             self.switch(self.root.clone(), self.draft.clone());
         } else if let Some(hit) = pick {
             self.open(hit, true)
