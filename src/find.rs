@@ -15,6 +15,7 @@ pub struct Pattern {
     pub query: String,
     case: bool,
     regex: bool,
+    index: Option<Arc<Vec<usize>>>,
 }
 
 // Keep an index per matching line, even for patterns matching every character.
@@ -28,6 +29,8 @@ pub struct Matches {
     expression: regex::Regex,
     lines: Vec<LineHits>,
     count: usize,
+    index: Arc<Vec<usize>>,
+    page: usize,
 }
 impl Pattern {
     pub fn scan(
@@ -45,9 +48,64 @@ impl Pattern {
             .case_insensitive(!self.case)
             .build()
             .map_err(|e| e.to_string())?;
+        let mut index = vec![];
+        let mut total = 0;
+        if self.index.is_none()
+            && let Some(book) = &t.book
+        {
+            // Store only cumulative counts for off-screen blocks.
+            let mut page = 0;
+            loop {
+                if cancel() {
+                    return Err("Cancelled".into());
+                }
+                let (n, done) = book.count().map_err(|e| e.to_string())?;
+                if page >= n {
+                    if done {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                index.push(total);
+                let other;
+                let text = if page == t.page {
+                    t
+                } else {
+                    other = book.page(page, &cancel).map_err(|e| e.to_string())?;
+                    &other
+                };
+                total = Self::local(&expression, text, split, total, &cancel).1;
+                page += 1;
+            }
+            index.push(total);
+        }
+        let index = self.index.clone().unwrap_or_else(|| Arc::new(index));
+        let (lines, count) = Self::local(
+            &expression,
+            t,
+            split,
+            index.get(t.page).copied().unwrap_or(0),
+            cancel,
+        );
+        Ok(Matches {
+            expression,
+            lines,
+            count: index.last().copied().unwrap_or(count),
+            index,
+            page: t.page,
+        })
+    }
+    fn local(
+        expression: &regex::Regex,
+        t: &Text,
+        split: bool,
+        start: usize,
+        cancel: impl Fn() -> bool,
+    ) -> (Vec<LineHits>, usize) {
         let rows = if split { &t.split } else { &t.unified };
         let mut lines = vec![];
-        let mut count = 0;
+        let mut count = start;
         for (row, r) in rows.iter().enumerate() {
             if cancel() {
                 break;
@@ -62,7 +120,7 @@ impl Pattern {
                 let first = count;
                 for _ in expression.find_iter(raw) {
                     count += 1;
-                    if count % 1024 == 0 && cancel() {
+                    if count.is_multiple_of(1024) && cancel() {
                         break;
                     }
                 }
@@ -75,15 +133,16 @@ impl Pattern {
                 }
             }
         }
-        Ok(Matches {
-            expression,
-            lines,
-            count,
-        })
+        (lines, count)
     }
 }
 
 impl Matches {
+    fn page_for(&self, index: usize) -> usize {
+        self.index
+            .partition_point(|&start| start <= index)
+            .saturating_sub(1)
+    }
     fn active(&self, index: usize) -> Option<&LineHits> {
         let n = self.lines.partition_point(|l| l.first <= index);
         self.lines.get(n.checked_sub(1)?)
@@ -109,6 +168,7 @@ pub struct Find {
     results: Option<Matches>,
     current: usize,
     pub reveal: bool,
+    requested: Option<usize>,
 }
 impl Find {
     pub fn show(&mut self, seed: Option<String>) {
@@ -125,10 +185,28 @@ impl Find {
         self.invalidate();
     }
     pub fn invalidate(&mut self) {
+        self.pattern.index = None;
+        self.requested = None;
         self.dirty = true;
         self.results = None;
         self.error = None;
         self.reveal = false;
+    }
+    pub fn turn_page(&mut self, page: usize) {
+        if let Some(matches) = self.results.take() {
+            if matches.page_for(self.current) == page {
+                self.requested = Some(self.current);
+            }
+            self.pattern.index = Some(matches.index);
+            self.dirty = true;
+        } else {
+            self.invalidate();
+        }
+    }
+    pub fn destination(&self) -> Option<usize> {
+        let m = self.results.as_ref()?;
+        let page = m.page_for(self.current);
+        (self.reveal && m.page != page).then_some(page)
     }
     pub fn receive(&mut self, result: Result<Matches, String>, top: usize) {
         if self.dirty || !self.open {
@@ -137,8 +215,20 @@ impl Find {
         self.pending = false;
         match result {
             Ok(m) => {
-                self.current = m.lines.iter().find(|l| l.row >= top).map_or(0, |l| l.first);
-                self.reveal = m.count != 0;
+                self.reveal =
+                    m.count != 0 && (self.pattern.index.is_none() || self.requested.is_some());
+                self.current = self.requested.take().unwrap_or_else(|| {
+                    m.lines.iter().find(|l| l.row >= top).map_or_else(
+                        || {
+                            m.index
+                                .get(m.page + 1)
+                                .copied()
+                                .filter(|&n| n < m.count)
+                                .unwrap_or(0)
+                        },
+                        |l| l.first,
+                    )
+                });
                 self.results = Some(m);
             }
             Err(e) => self.error = Some(e),

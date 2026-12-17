@@ -5,6 +5,7 @@ mod git;
 mod icons;
 mod jobs;
 mod lsp;
+mod pages;
 mod search;
 mod selection;
 mod tree;

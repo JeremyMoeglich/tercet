@@ -51,6 +51,15 @@ pub fn fonts(ctx: &Context) {
                 .insert(0, key.into());
         }
     }
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc") {
+        defs.font_data.insert(
+            "CJK".into(),
+            std::sync::Arc::new(FontData::from_owned(bytes)),
+        );
+        for family in [FontFamily::Monospace, FontFamily::Proportional] {
+            defs.families.get_mut(&family).unwrap().push("CJK".into());
+        }
+    }
     ctx.set_fonts(defs);
     ctx.set_theme(Theme::Dark);
     ctx.global_style_mut(|s| {
@@ -82,9 +91,10 @@ pub struct View {
     pub split_fraction: f32,
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
+    pub turn: i8,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
-    pub source: bool,
+    pub options: crate::pages::Options,
     pub wipe: bool,
     pub fraction: f32,
     pub caret: Option<Position>,
@@ -106,9 +116,9 @@ impl View {
         self.focus = if let Some(n) = line {
             rows.iter().position(|r| {
                 if self.mode == Mode::Previous {
-                    r.a == Some(n)
+                    r.a.is_some_and(|i| t.number(0, i) == n)
                 } else {
-                    r.b == Some(n)
+                    r.b.is_some_and(|i| t.number(1, i) == n)
                 }
             })
         } else {
@@ -148,6 +158,7 @@ impl View {
         }
         let split = self.split && self.mode == Mode::Compare;
         let unified = !split && self.mode == Mode::Compare;
+        let hex = t.book.as_ref().is_some_and(|b| b.hex);
         let w = ui.available_width();
         let left = ui.available_rect_before_wrap().left();
         let reveal = std::mem::take(&mut self.find.reveal);
@@ -167,15 +178,31 @@ impl View {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let split_at = divider_position(ui.available_rect_before_wrap(), self.split_fraction);
         let pane_width = (split_at - left).min(left + w - split_at);
-        let width = if split {
-            w.max(w - pane_width + 70. + t.max_width as f32 * 8.6)
+        let digits = t
+            .numbers
+            .iter()
+            .filter_map(|v| v.last())
+            .max()
+            .map_or(0, |n| (n + 1).ilog10() + 1);
+        let column = 46. + 7. * digits.saturating_sub(5) as f32;
+        let gutter = if hex {
+            20.
+        } else if unified {
+            column * 2. + 19.
         } else {
-            w.max(108. + t.max_width as f32 * 8.6)
+            column + 19.
         };
+        let width = w
+            + (gutter + 8. + t.max_width as f32 * 8.6 - if split { pane_width } else { w }).max(0.);
         let viewport = ui.available_rect_before_wrap();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
+        let wheel = if ui.rect_contains_pointer(viewport) {
+            ui.input(|i| i.smooth_scroll_delta.y)
+        } else {
+            0.
+        };
         let out = scroll.show_rows(ui, HEIGHT, rows.len(), |ui, range| {
             ui.set_min_width(width);
             for i in range {
@@ -220,17 +247,16 @@ impl View {
                         );
                     }
                     let Some(n) = n else { continue };
-                    let gutter = if unified { 111. } else { 65. };
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if split && j != side {
+                        if hex || (split && j != side) {
                             continue;
                         }
                         if let Some(m) = m {
                             painter.text(
-                                at(44. + if unified { 46. * j as f32 } else { 0. }),
+                                at(column - 2. + if unified { column * j as f32 } else { 0. }),
                                 Align2::RIGHT_CENTER,
-                                (m + 1).to_string(),
+                                (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
                                 Color32::from_rgb(116, 129, 150),
                             );
@@ -285,7 +311,8 @@ impl View {
                             }
                         }
                     }
-                    if response.hovered()
+                    if !hex
+                        && response.hovered()
                         && let Some(ptr) = response.hover_pos()
                         && ptr.x >= r.left() + gutter
                         && ptr.x < origin.x + galley.size().x
@@ -298,7 +325,7 @@ impl View {
                             }
                             let base = side == 0;
                             let p = Position {
-                                line: n,
+                                line: t.number(side, n),
                                 column,
                                 word,
                                 base,
@@ -379,6 +406,13 @@ impl View {
                 }
             }
         });
+        if t.book.is_some() {
+            if wheel < 0. && self.scroll.y + out.inner_rect.height() >= out.content_size.y - 1. {
+                self.turn = 1;
+            } else if wheel > 0. && self.scroll.y <= 0. {
+                self.turn = -1;
+            }
+        }
         self.scroll = out.state.clamped_offset();
         if let Some(offset) = &mut self.offset {
             offset.y = self.scroll.y;

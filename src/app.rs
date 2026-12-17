@@ -3,6 +3,7 @@ use crate::{
     document::{Document, Mode, extension},
     git::{self, Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query, Request},
+    pages::{Book, ENCODINGS, Format, Options},
     search::Hit,
     tree::{self, Tree},
     view::*,
@@ -86,7 +87,8 @@ struct Visit {
     viewport: Option<(Vec2, Option<usize>)>,
     mode: Mode,
     split: bool,
-    source: bool,
+    options: Options,
+    block: usize,
 }
 
 struct Lookup {
@@ -120,6 +122,8 @@ pub struct App {
     doc: Option<Result<Document, String>>,
     view: View,
     preferred_mode: Mode,
+    block: usize,
+    from_bottom: bool,
     history: Vec<Visit>,
     forward: Vec<Visit>,
     lookup: Option<Lookup>,
@@ -174,6 +178,8 @@ impl App {
             current: None,
             doc: None,
             preferred_mode: Mode::Compare,
+            block: 0,
+            from_bottom: false,
             view: View {
                 fraction: 0.5,
                 split_fraction: 0.5,
@@ -246,7 +252,7 @@ impl App {
                 .filter(s.clone(), self.all, self.filter.clone(), toggled.clone());
         }
     }
-    fn load(&mut self, force: bool) {
+    fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
         if let (Some(s), Some(hit)) = (&self.s, &self.current) {
             let only = s.changes.get(&hit.path).and_then(|c| Mode::only(c.kind));
             let mode = only.unwrap_or(self.preferred_mode);
@@ -255,13 +261,19 @@ impl App {
                 self.view.mode = mode;
                 self.view.caret = None;
             }
+            if page.is_none() {
+                self.from_bottom = false;
+                self.jobs.cancel_find();
+            }
             self.loading = true;
             self.jobs.load(Request {
                 snapshot: s.clone(),
                 path: hit.path.clone(),
+                line: self.pending.then_some(hit.line).flatten(),
+                block: if self.pending { 0 } else { self.block },
                 mode: self.view.mode,
-                force,
-                source: self.view.source,
+                page,
+                options: self.view.options,
             });
         }
     }
@@ -274,7 +286,8 @@ impl App {
             )),
             mode: self.preferred_mode,
             split: self.view.split,
-            source: self.view.source,
+            options: self.view.options,
+            block: self.block,
         })
     }
     fn open(&mut self, mut hit: Hit, record: bool) {
@@ -306,7 +319,8 @@ impl App {
             viewport: None,
             mode,
             split: self.view.split,
-            source: false,
+            options: Options::default(),
+            block: 0,
         });
     }
     fn restore(&mut self, visit: Visit) {
@@ -316,12 +330,13 @@ impl App {
         self.pending = visit.viewport.is_none();
         self.preferred_mode = visit.mode;
         self.view.split = visit.split;
-        self.view.source = visit.source;
+        self.view.options = visit.options;
+        self.block = visit.block;
         self.view.caret = None;
         self.view.offset = visit.viewport.map(|(scroll, _)| scroll);
         self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         self.view.find.close();
-        self.load(false);
+        self.load(None);
     }
     fn navigate(&mut self, forward: bool) {
         let Some(current) = self.visit() else { return };
@@ -442,7 +457,7 @@ impl App {
                             self.open(Hit::file(p), false);
                         }
                     } else {
-                        self.load(false);
+                        self.load(None);
                     }
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation => {
@@ -462,9 +477,34 @@ impl App {
                     {
                         self.view.jump(t, hit.line);
                     }
+                    self.block = if let Ok(Document::Text(t)) = &doc {
+                        t.page
+                    } else {
+                        0
+                    };
                     self.pending = false;
                     self.loading = false;
-                    self.view.find.invalidate();
+                    if let Some(Ok(Document::Text(old))) = &self.doc
+                        && let Ok(Document::Text(new)) = &doc
+                        && let (Some(a), Some(b)) = (&old.book, &new.book)
+                        && Arc::ptr_eq(a, b)
+                    {
+                        self.view.offset = Some(vec2(
+                            self.view.scroll.x,
+                            if self.from_bottom {
+                                self.view.rows(new).len() as f32 * HEIGHT
+                            } else {
+                                0.
+                            },
+                        ));
+                        self.view.focus = None;
+                        self.view.caret = None;
+                        self.view.scroll = Vec2::ZERO;
+                        self.view.find.turn_page(new.page);
+                    } else {
+                        self.view.find.invalidate();
+                    }
+                    self.from_bottom = false;
                     self.view.selection = None;
                     self.doc = Some(doc);
                 }
@@ -557,6 +597,7 @@ impl App {
             self.filter();
         } else if key(Modifiers::NONE, Key::Escape) {
             self.view.find.close();
+            self.jobs.cancel_find();
         } else if let Some(Ok(Document::Text(t))) = &self.doc {
             if key(Modifiers::ALT, Key::ArrowDown) {
                 self.view.step(t, false);
@@ -927,7 +968,7 @@ impl App {
         let old = change
             .and_then(|c| c.old.clone())
             .unwrap_or_else(|| hit.path.clone());
-        let mut toggle_source = false;
+        let mut options = self.view.options;
         let mut mode = self.view.mode;
         let path = if mode == Mode::Previous {
             &old
@@ -939,42 +980,61 @@ impl App {
         } else {
             path.clone()
         };
-        let compact = ui.available_width() < 720.;
+        let mut detected = Format::Auto;
+        let mut encoding = "";
+        if let Some(Ok(doc)) = &self.doc {
+            match doc {
+                Document::Images(_) => detected = Format::Image,
+                Document::Text(t) => {
+                    detected = if t.book.as_ref().is_some_and(|b| b.hex) {
+                        Format::Hex
+                    } else {
+                        Format::Text
+                    };
+                    encoding = t.encoding;
+                }
+            }
+        }
+        let compact = ui.available_width() < 885.;
+        let tight = ui.available_width() < 720.;
+        let tiny = ui.available_width() < 600.;
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 43.),
             Layout::right_to_left(Align::Center),
             |ui| {
                 ui.add_space(8.);
                 ui.spacing_mut().item_spacing.x = 2.;
-                for (choice, title) in [
-                    (Mode::Current, "Current"),
-                    (Mode::Compare, "Compare"),
-                    (Mode::Previous, "Previous"),
-                ] {
-                    if let Some(only) = only {
-                        if choice == only {
-                            ui.add(
-                                Button::new(label(title, ACCENT))
-                                    .selected(true)
-                                    .stroke(Stroke::NONE)
-                                    .sense(Sense::hover())
-                                    .min_size(vec2(0., 27.)),
-                            );
+                if tiny && only.is_none() {
+                    ComboBox::from_id_salt("mode")
+                        .selected_text(format!("{mode:?}"))
+                        .width(100.)
+                        .show_ui(ui, |ui| {
+                            for choice in [Mode::Previous, Mode::Compare, Mode::Current] {
+                                ui.selectable_value(&mut mode, choice, format!("{choice:?}"));
+                            }
+                        });
+                } else {
+                    for (choice, title) in [
+                        (Mode::Current, "Current"),
+                        (Mode::Compare, "Compare"),
+                        (Mode::Previous, "Previous"),
+                    ] {
+                        if let Some(only) = only {
+                            if choice == only {
+                                ui.add(
+                                    Button::new(label(title, ACCENT))
+                                        .selected(true)
+                                        .stroke(Stroke::NONE)
+                                        .sense(Sense::hover())
+                                        .min_size(vec2(0., 27.)),
+                                );
+                            }
+                        } else if button(ui, title, mode == choice).clicked() {
+                            mode = choice;
                         }
-                    } else if button(ui, title, mode == choice).clicked() {
-                        mode = choice;
                     }
                 }
                 ui.add_space(10.);
-                if extension(path) == "svg"
-                    && self
-                        .icons
-                        .button(ui, Icon::CodeXml, "", self.view.source)
-                        .on_hover_text("SVG source")
-                        .clicked()
-                {
-                    toggle_source = true;
-                }
                 if self.view.mode == Mode::Compare
                     && let Some(Ok(Document::Text(t))) = &self.doc
                 {
@@ -1031,21 +1091,48 @@ impl App {
                         self.view.wipe = false;
                     }
                 }
+                let space = if detected == Format::Text || options.format == Format::Text {
+                    if tight { 190. } else { 275. }
+                } else if tight {
+                    90.
+                } else {
+                    130.
+                };
+                let menus = ui.available_width() > space + 70.;
+                let reserve = if menus { space } else { 66. };
                 if ui.available_width() > 25. {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(10.);
-                        let width = ui.available_width();
-                        let copied = ui
-                            .add(
-                                Label::new(
-                                    RichText::new(short(&p, (width / 7.8) as usize)).size(13.5),
+                        let width = (ui.available_width() - reserve).max(0.);
+                        if width > 28. {
+                            let copied = ui
+                                .allocate_ui_with_layout(
+                                    vec2(width, 27.),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(short(&p, (width / 7.8) as usize))
+                                                    .size(13.5),
+                                            )
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                        )
+                                    },
                                 )
-                                .truncate()
-                                .sense(Sense::click()),
-                            )
-                            .on_hover_text(format!("{p}\nClick to copy path"));
-                        if copied.clicked() {
-                            ui.ctx().copy_text(path.clone());
+                                .inner
+                                .on_hover_text(format!("{p}\nClick to copy path"));
+                            if copied.clicked() {
+                                ui.ctx().copy_text(path.clone());
+                            }
+                        }
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        if menus {
+                            viewer_menus(ui, &mut options, detected, encoding, tight);
+                        } else {
+                            ui.menu_button("View", |ui| {
+                                viewer_menus(ui, &mut options, detected, encoding, false);
+                            });
                         }
                     });
                 }
@@ -1064,9 +1151,13 @@ impl App {
                     .get((top + 6).min(rows.len().saturating_sub(1)))
                     .and_then(|row| {
                         if mode == Mode::Previous {
-                            row.a.or(row.b)
+                            row.a
+                                .map(|n| t.number(0, n))
+                                .or_else(|| row.b.map(|n| t.number(1, n)))
                         } else {
-                            row.b.or(row.a)
+                            row.b
+                                .map(|n| t.number(1, n))
+                                .or_else(|| row.a.map(|n| t.number(0, n)))
                         }
                     });
             }
@@ -1074,14 +1165,16 @@ impl App {
             self.view.caret = None;
             self.doc = None;
             self.pending = true;
-            self.load(false);
-        } else if toggle_source {
-            self.view.source = !self.view.source;
-            self.doc = None;
-            self.pending = true;
-            self.load(true);
+            self.load(None);
         }
         ui.separator();
+        if options != self.view.options {
+            self.view.options = options;
+            self.doc = None;
+            self.pending = true;
+            self.view.caret = None;
+            self.load(None);
+        }
         if self.view.find.open
             && let Some(Ok(Document::Text(t))) = &self.doc
         {
@@ -1090,7 +1183,13 @@ impl App {
                 .find
                 .bar(ui, &self.icons, &mut self.jobs, t, split);
         }
-        let mut load = false;
+        if let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(book) = &t.book
+            && let Some(page) = self.view.find.destination()
+            && !self.loading
+        {
+            self.load(Some((book.clone(), page)));
+        }
         match &self.doc {
             Some(Ok(Document::Text(t))) => {
                 if let Some(pos) = self.view.show(ui, t, &hit, &old)
@@ -1117,33 +1216,85 @@ impl App {
                         Some(Err(e)) => {
                             ui.label(label(e, MINUS));
                         }
-                        Some(Ok(Document::Large(bytes))) => {
-                            ui.label(format!(
-                                "{:.1} MiB   ·   Large file",
-                                *bytes as f64 / 1048576.
-                            ));
-                            if *bytes <= 64 << 20 {
-                                load = button(ui, "Load this file", true).clicked();
-                            } else {
-                                ui.label(label("Over the 64 MiB limit", DIM));
-                            }
-                        }
-                        Some(Ok(Document::Binary([a, b]))) => {
-                            ui.label(match self.view.mode {
-                                Mode::Compare => format!("Binary file    {a} to {b} bytes"),
-                                Mode::Previous => format!("Binary file    {a} bytes"),
-                                Mode::Current => format!("Binary file    {b} bytes"),
-                            });
-                        }
                         _ => {}
                     }
                 });
             }
         }
-        if load {
-            self.doc = None;
-            self.load(true);
+        let turn = std::mem::take(&mut self.view.turn);
+        if turn != 0
+            && !self.loading
+            && let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(book) = &t.book
+            && let Ok((count, _)) = book.count()
+        {
+            let page = t.page.saturating_add_signed(turn as isize);
+            if page != t.page && page < count {
+                self.from_bottom = turn < 0;
+                self.load(Some((book.clone(), page)));
+            }
         }
+    }
+
+    fn block_navigation(&mut self, ui: &mut Ui) -> bool {
+        let Some(Ok(Document::Text(t))) = &self.doc else {
+            return false;
+        };
+        let Some(book) = t.book.clone() else {
+            return false;
+        };
+        let current = t.page;
+        let mut request = None;
+        let mut visible = false;
+        ui.allocate_ui_with_layout(
+            vec2(240., 27.),
+            Layout::left_to_right(Align::Center),
+            |ui| match book.count() {
+                Ok((count, done)) => {
+                    if !done {
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    if count > 1 || !done {
+                        visible = true;
+                        let mut n = current + 1;
+                        if self
+                            .icons
+                            .button(ui, Icon::ArrowLeft, "", false)
+                            .on_hover_text("Previous block")
+                            .clicked()
+                        {
+                            n = n.saturating_sub(1).max(1);
+                        }
+                        ui.label(label("Block", DIM));
+                        ui.add(DragValue::new(&mut n).range(1..=count.max(1)));
+                        ui.label(label(
+                            format!("of {count}{}", if done { "" } else { "+" }),
+                            DIM,
+                        ));
+                        if self
+                            .icons
+                            .button(ui, Icon::ArrowRight, "", false)
+                            .on_hover_text("Next block")
+                            .clicked()
+                        {
+                            n = (n + 1).min(count.max(1));
+                        }
+                        if n != current + 1 {
+                            request = Some((book, n - 1));
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.label(label(e.to_string(), MINUS));
+                }
+            },
+        );
+        if let Some(request) = request {
+            self.view.caret = None;
+            self.view.focus = None;
+            self.load(Some(request));
+        }
+        visible
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
@@ -1388,6 +1539,45 @@ impl App {
         }
     }
 }
+fn viewer_menus(ui: &mut Ui, options: &mut Options, detected: Format, encoding: &str, tight: bool) {
+    let title = if options.format == Format::Auto {
+        if tight || detected == Format::Auto {
+            format!("{detected:?}")
+        } else {
+            format!("Auto · {detected:?}")
+        }
+    } else {
+        format!("{:?}", options.format)
+    };
+    ComboBox::from_id_salt("interpret")
+        .selected_text(title)
+        .width(if tight { 76. } else { 110. })
+        .show_ui(ui, |ui| {
+            for choice in [Format::Auto, Format::Text, Format::Hex, Format::Image] {
+                ui.selectable_value(&mut options.format, choice, format!("{choice:?}"));
+            }
+        });
+    if detected == Format::Text || options.format == Format::Text {
+        let name = if options.encoding == 0 {
+            if tight {
+                encoding.to_owned()
+            } else {
+                format!("Auto · {encoding}")
+            }
+        } else {
+            ENCODINGS[options.encoding].to_owned()
+        };
+        ComboBox::from_id_salt("encoding")
+            .selected_text(name)
+            .width(if tight { 96. } else { 144. })
+            .show_ui(ui, |ui| {
+                for (i, name) in ENCODINGS.iter().enumerate() {
+                    ui.selectable_value(&mut options.encoding, i, *name);
+                }
+            });
+    }
+}
+
 fn short(s: &str, n: usize) -> String {
     let count = s.chars().count();
     if count <= n {
@@ -1525,7 +1715,7 @@ impl eframe::App for App {
                                 ));
                                 ui.add(Spinner::new().size(12.));
                             }
-                        } else {
+                        } else if !self.block_navigation(ui) && ui.available_width() > 350. {
                             ui.label(label(
                                 "Ctrl+click   Definition     ·     Alt+Up / Down   Changes",
                                 DIM,

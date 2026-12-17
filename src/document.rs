@@ -1,12 +1,15 @@
-use crate::git::{self, Snapshot};
-use anyhow::{Context, Result, ensure};
+use crate::{
+    git::Snapshot,
+    pages::{Book, Format, Options, Source, is_svg},
+};
+use anyhow::{Result, ensure};
 use eframe::{
     egui::{self, Color32, TextureId},
     egui_wgpu::RenderState,
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
-    io::Cursor,
+    io::{Cursor, Read},
     path::Path,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -38,8 +41,6 @@ impl Mode {
 pub enum Document {
     Text(Arc<Text>),
     Images([Option<Picture>; 2]),
-    Large(u64),
-    Binary([u64; 2]),
 }
 pub struct Picture {
     pub id: TextureId,
@@ -185,65 +186,115 @@ impl Loader {
         s: &Snapshot,
         path: &str,
         mode: Mode,
-        force: bool,
-        source: bool,
+        options: Options,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Document> {
         let ch = s.changes.get(path);
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
-        let right = s.right.as_deref();
         let [read_old, read_new] = mode.sides(kind);
-        let mut sizes = [0; 2];
-        if read_old {
-            sizes[0] = git::size(&s.root, Some(&s.left), old)?;
-        }
-        if read_new {
-            sizes[1] = git::size(&s.root, right, path)?;
-        }
-        let max = sizes[0].max(sizes[1]);
-        if max > 4 << 20 && !force {
-            return Ok(Document::Large(max));
-        }
-        ensure!(max <= 64 << 20, "File exceeds the 64 MiB review limit");
-        let before = if read_old {
-            git::contents(&s.root, Some(&s.left), old)?
-        } else {
-            vec![]
-        };
-        let after = if read_new {
-            git::contents(&s.root, right, path)?
-        } else {
-            vec![]
-        };
+        let mut sources = [
+            read_old
+                .then(|| Source::open(&s.root, Some(&s.left), old))
+                .transpose()?,
+            read_new
+                .then(|| Source::open(&s.root, s.right.as_deref(), path))
+                .transpose()?,
+        ];
         let ext = extension(if mode == Mode::Previous { old } else { path });
-        if !source
-            && matches!(
-                ext.as_str(),
-                "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "ico" | "svg"
-            )
-        {
-            let mut pics = [None, None];
-            for (i, d) in [&before, &after].iter().enumerate() {
-                if !d.is_empty() {
-                    pics[i] = Some(self.picture(d, ext == "svg")?);
+        let mut format = options.format;
+        if format == Format::Auto {
+            let mut guesses = sources
+                .iter()
+                .flatten()
+                .filter(|s| s.size > 0)
+                .map(Source::guess);
+            format = guesses.next().unwrap_or(Format::Text);
+            if guesses.any(|g| g != format) {
+                format = Format::Hex;
+            }
+        }
+        let max = sources
+            .iter()
+            .flatten()
+            .map(|s| s.size)
+            .max()
+            .unwrap_or_default();
+        if format == Format::Image {
+            // Fall back to the bytes even when a codec cannot decode a preview.
+            if max <= 64 << 20 {
+                let mut pics = [None, None];
+                let mut failed = None;
+                for (i, src) in sources.iter_mut().enumerate() {
+                    if let Some(src) = src
+                        && src.size > 0
+                    {
+                        let data = src.all()?;
+                        match self.picture(&data, is_svg(&data)) {
+                            Ok(pic) => pics[i] = Some(pic),
+                            Err(e) => {
+                                failed = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = failed {
+                    if options.format == Format::Image {
+                        return Err(err);
+                    }
+                    return self.load(
+                        s,
+                        path,
+                        mode,
+                        Options {
+                            format: Format::Hex,
+                            ..options
+                        },
+                        cancelled,
+                    );
+                }
+                return Ok(Document::Images(pics));
+            }
+            format = Format::Hex;
+        }
+        let mut data = [String::new(), String::new()];
+        let mut encoding = "";
+        let mut paged = format == Format::Hex || max > 2 << 20;
+        if !paged {
+            for (i, src) in sources.iter_mut().enumerate() {
+                if let Some(src) = src {
+                    let enc = src.encoding(options.encoding);
+                    encoding = enc.name();
+                    src.input.read_to_end(&mut src.prefix)?;
+                    data[i] = enc.decode_with_bom_removal(&src.prefix).0.into_owned();
+                    let mut lines = 0;
+                    if data[i].lines().any(|line| {
+                        lines += 1;
+                        lines > 50000 || line.len() > 16384
+                    }) {
+                        paged = true;
+                        break;
+                    }
                 }
             }
-            return Ok(Document::Images(pics));
         }
-        if before.contains(&0) || after.contains(&0) {
-            return Ok(Document::Binary(sizes));
-        }
-        let a = String::from_utf8(before).context("Not UTF-8 text")?;
-        let b = String::from_utf8(after).context("Not UTF-8 text")?;
-        ensure!(
-            a.bytes().chain(b.bytes()).filter(|&b| b == b'\n').count() <= 1_000_000,
-            "Over one million lines"
-        );
-        Ok(Document::Text(Arc::new(match mode {
-            Mode::Previous => Text::single(&a, &ext, 0),
-            Mode::Current => Text::single(&b, &ext, 1),
-            Mode::Compare => Text::new(if kind == '=' { &b } else { &a }, &b, &ext),
-        })))
+        let t = if paged {
+            Book::new(
+                sources,
+                mode,
+                kind == '=',
+                format == Format::Hex,
+                options.encoding,
+                ext,
+            )?
+            .page(0, cancelled)?
+        } else {
+            let mut text = Text::from_sides(&data, mode, kind == '=', &ext);
+            text.encoding = encoding;
+            text
+        };
+        Ok(Document::Text(Arc::new(t)))
     }
 }
 
@@ -270,6 +321,10 @@ pub struct Text {
     pub unified: Vec<Row>,
     pub split: Vec<Row>,
     pub max_width: usize,
+    pub page: usize,
+    pub book: Option<Arc<Book>>,
+    pub numbers: [Vec<usize>; 2],
+    pub encoding: &'static str,
     syntax: Option<String>,
 }
 fn lines(data: &str) -> Vec<Line> {
@@ -282,8 +337,18 @@ fn lines(data: &str) -> Vec<Line> {
         .collect()
 }
 impl Text {
+    pub fn number(&self, side: usize, n: usize) -> usize {
+        self.numbers[side].get(n).copied().unwrap_or(n)
+    }
+    pub fn from_sides([a, b]: &[String; 2], mode: Mode, same: bool, ext: &str) -> Self {
+        match mode {
+            Mode::Previous => Text::single(a, ext, 0),
+            Mode::Current => Text::single(b, ext, 1),
+            Mode::Compare => Text::new(if same { b } else { a }, b, ext),
+        }
+    }
     pub fn cacheable(&self) -> bool {
-        self.syntax.is_some() && self.unified.len() < 8000
+        self.book.is_none() && self.syntax.is_some() && self.unified.len() < 8000
     }
 
     // Only the syntax worker writes colors. The UI can paint the same lines
@@ -447,6 +512,10 @@ impl Text {
             unified,
             split,
             max_width,
+            page: 0,
+            book: None,
+            numbers: Default::default(),
+            encoding: "",
         }
     }
 }

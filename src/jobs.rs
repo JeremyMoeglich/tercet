@@ -40,9 +40,11 @@ pub enum Query {
 pub struct Request {
     pub snapshot: Arc<Snapshot>,
     pub path: String,
+    pub line: Option<usize>,
+    pub block: usize,
     pub mode: Mode,
-    pub force: bool,
-    pub source: bool,
+    pub options: crate::pages::Options,
+    pub page: Option<(Arc<crate::pages::Book>, usize)>,
 }
 struct Filter {
     id: u64,
@@ -163,13 +165,35 @@ impl Jobs {
                     cache.clear();
                     snapshot = next;
                 }
-                let key = (r.path.clone(), r.mode, r.source);
-                let result = if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
+                let key = (r.path.clone(), r.mode, r.options);
+                let cancel = || current.load(Ordering::Relaxed) != id;
+                let result = if let Some((book, page)) = &r.page {
+                    book.page(*page, cancel)
+                        .map(|t| Document::Text(Arc::new(t)))
+                        .map_err(|e| format!("{e:#}"))
+                } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
                     loader
-                        .load(&r.snapshot, &r.path, r.mode, r.force, r.source)
+                        .load(&r.snapshot, &r.path, r.mode, r.options, cancel)
                         .map_err(|e| format!("{e:#}"))
+                };
+                let result = if let Ok(Document::Text(t)) = &result
+                    && (r.line.is_some() || r.block != 0)
+                    && r.page.is_none()
+                    && let Some(book) = &t.book
+                {
+                    let side = usize::from(r.mode != Mode::Previous);
+                    let page = if let Some(line) = r.line {
+                        book.page_for_line(side, line, cancel)
+                    } else {
+                        Ok(r.block)
+                    };
+                    page.and_then(|page| book.page(page, cancel))
+                        .map(|t| Document::Text(Arc::new(t)))
+                        .map_err(|e| e.to_string())
+                } else {
+                    result
                 };
                 if let Ok(Document::Text(t)) = &result {
                     if t.cacheable() {
@@ -278,6 +302,9 @@ impl Jobs {
             query,
             send,
         }
+    }
+    pub fn cancel_find(&self) {
+        self.find_id.fetch_add(1, Ordering::Relaxed);
     }
     pub fn find(&self, t: Arc<Text>, split: bool, pattern: Pattern) {
         let id = self.find_id.fetch_add(1, Ordering::Relaxed) + 1;
