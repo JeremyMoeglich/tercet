@@ -21,6 +21,7 @@ use std::{
 
 pub enum Event {
     Busy,
+    Folder(u64, Result<Option<PathBuf>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot(u64, Arc<Snapshot>),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
@@ -331,6 +332,20 @@ impl Jobs {
     pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.definitions.send((id, s, pos));
+    }
+    pub fn folder(&self, start: PathBuf) {
+        let emit = self.send.clone();
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .set_title("Open project")
+                .set_directory(start)
+                .pick_folder()
+                .map(|dir| crate::root(&dir))
+                .transpose()
+                .map_err(|e| e.to_string());
+            emit(Event::Folder(id, result));
+        });
     }
     pub fn worktrees(&self, root: PathBuf) {
         let emit = self.send.clone();

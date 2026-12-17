@@ -39,13 +39,36 @@ pub fn remembered(root: &Path) -> Compare {
 fn remember(root: &Path, cmp: &Compare) -> anyhow::Result<()> {
     let mut map = settings();
     map.insert(root.into(), cmp.clone());
-    let path = config();
+    save_config(&config(), &map)
+}
+fn save_config(path: &Path, data: &impl serde::Serialize) -> anyhow::Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let f = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(f.as_file(), &map)?;
+    serde_json::to_writer_pretty(f.as_file(), data)?;
     f.persist(path)?;
     Ok(())
+}
+
+fn recent_projects() -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = fs::read(config().with_file_name("recent.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for path in settings().into_keys() {
+        if !list.contains(&path) {
+            list.push(path);
+        }
+    }
+    list.truncate(30);
+    list
+}
+fn remember_project(root: &Path) -> anyhow::Result<()> {
+    let mut list = recent_projects();
+    list.retain(|p| p != root);
+    list.insert(0, root.to_owned());
+    list.truncate(30);
+    save_config(&config().with_file_name("recent.json"), &list)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +78,7 @@ enum Dialog {
     Definition,
     Review,
     Trees,
-    Open,
+    Projects,
 }
 struct Visit {
     hit: Hit,
@@ -112,6 +135,8 @@ pub struct App {
     searching: bool,
     search_error: String,
     save: bool,
+    projects: Vec<PathBuf>,
+    recent_pending: bool,
 }
 impl App {
     pub fn new(
@@ -169,9 +194,11 @@ impl App {
             searching: false,
             search_error: String::new(),
             save: false,
+            projects: vec![],
+            recent_pending: true,
         };
         if crate::root(&a.root).is_err() {
-            a.dialog(Dialog::Open)
+            a.dialog(Dialog::Projects)
         } else {
             a.refresh()
         }
@@ -185,6 +212,7 @@ impl App {
     fn switch(&mut self, root: PathBuf, cmp: Compare) {
         self.close();
         self.jobs.file += 1;
+        self.recent_pending = self.root != root || self.s.is_none();
         self.root = root;
         self.cmp = cmp;
         self.s = None;
@@ -323,7 +351,10 @@ impl App {
         self.search_error.clear();
         match d {
             Dialog::Review => self.draft = self.cmp.clone(),
-            Dialog::Open => self.query = self.root.to_string_lossy().to_string(),
+            Dialog::Projects => {
+                self.projects = recent_projects();
+                self.projects.retain(|p| p != &self.root);
+            }
             Dialog::Trees => {
                 self.trees_list.clear();
                 self.jobs.worktrees(self.root.clone());
@@ -353,6 +384,17 @@ impl App {
                 Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
                     self.view.find.receive(result, self.view.top());
                 }
+                Event::Folder(id, result)
+                    if self.dialog == Some(Dialog::Projects)
+                        && id == self.jobs.query.load(Ordering::Relaxed) =>
+                {
+                    self.searching = false;
+                    match result {
+                        Ok(Some(path)) => self.switch(path.clone(), remembered(&path)),
+                        Ok(None) => self.focus = true,
+                        Err(e) => self.search_error = e,
+                    }
+                }
                 Event::Busy => self.busy = true,
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
                     self.tree = tree;
@@ -368,6 +410,12 @@ impl App {
                     self.filter();
                     if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
                         self.search();
+                    }
+                    if self.recent_pending {
+                        self.recent_pending = false;
+                        if let Err(e) = remember_project(&self.root) {
+                            self.problem = e.to_string();
+                        }
                     }
                     if self.save {
                         if let Err(e) = remember(&self.root, &self.cmp) {
@@ -466,7 +514,7 @@ impl App {
         } else if key(Modifiers::CTRL, Key::L) {
             self.focus_filter = true;
         } else if key(Modifiers::CTRL, Key::O) {
-            self.dialog(Dialog::Open);
+            self.dialog(Dialog::Projects);
         } else if key(Modifiers::CTRL, Key::P) {
             self.dialog(Dialog::Paths);
         } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::F) {
@@ -528,10 +576,10 @@ impl App {
             if self
                 .icons
                 .button(ui, Icon::FolderOpen, &repo, false)
-                .on_hover_text("Open repository   Ctrl+O")
+                .on_hover_text("Switch project   Ctrl+O")
                 .clicked()
             {
-                self.dialog(Dialog::Open)
+                self.dialog(Dialog::Projects)
             }
             let branch = self.s.as_ref().map_or("Worktrees", |s| &s.branch);
             if self
@@ -1117,12 +1165,12 @@ impl App {
                     .stroke(Stroke::new(1., BORDER)),
             )
             .show(ctx, |ui| {
-                let width = (ctx.content_rect().width() - 90.).clamp(420., if definitions{480.}else{700.});
+                let width = (ctx.content_rect().width() - 90.).clamp(420., if definitions || d == Dialog::Projects {480.}else{700.});
                 ui.set_width(width);
                 let title = match d {
                     Dialog::Review => "Compare revisions",
                     Dialog::Trees => "Switch worktree",
-                    Dialog::Open => "Open repository",
+                    Dialog::Projects => "Recent projects",
                     Dialog::Paths => "Go to file",
                     Dialog::Content => "Search in files",
                     Dialog::Definition => "Go to definition",
@@ -1181,7 +1229,7 @@ impl App {
                 if d != Dialog::Definition {
                     let hint = match d {
                         Dialog::Paths => "File name or path, optionally :line",
-                        Dialog::Open => "Repository directory",
+                        Dialog::Projects => "Filter projects",
                         Dialog::Trees => "Branch or path",
                         _ => "Search this revision",
                     };
@@ -1201,24 +1249,15 @@ impl App {
                             self.search();
                         }
                     }
-                    if d == Dialog::Open {
-                        if self.icons.button(ui,Icon::CornerDownLeft,"Open",true).clicked() || key(Key::Enter) {
-                            let input = if let Some(rest) = self.query.strip_prefix("~/") {
-                                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                                    .join(rest)
-                            } else {
-                                PathBuf::from(&self.query)
-                            };
-                            match crate::root(&input) {
-                                Ok(p) => switch = Some(p),
-                                Err(e) => self.search_error = e.to_string(),
-                            }
-                        }
-                        if !self.search_error.is_empty() {
-                            ui.label(label(&self.search_error, MINUS));
-                        }
-                        return;
-                    }
+                }
+                let query = self.query.to_lowercase();
+                let projects: Vec<_> = self.projects.iter().filter(|p| p.to_string_lossy().to_lowercase().contains(&query)).collect();
+                if d == Dialog::Projects && !self.searching &&
+                    (self.icons.button(ui,Icon::FolderOpen,"Open folder…",false).clicked() ||
+                     (projects.is_empty() && key(Key::Enter))) {
+                    self.search_error.clear();
+                    self.searching = true;
+                    self.jobs.folder(self.root.parent().unwrap_or(&self.root).to_owned());
                 }
                 let matching: Vec<_> = self
                     .trees_list
@@ -1229,7 +1268,7 @@ impl App {
                             .contains(&self.query.to_lowercase())
                     })
                     .collect();
-                let count = if d == Dialog::Trees {
+                let count = if d == Dialog::Projects { projects.len() } else if d == Dialog::Trees {
                     matching.len()
                 } else {
                     self.hits.len()
@@ -1251,7 +1290,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut list = ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 225.).min(if definitions{240.}else{480.}))
-                    .id_salt("hits");
+                    .id_salt(("hits",d as u8));
                 if nav {
                     list =
                         list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
@@ -1271,7 +1310,14 @@ impl App {
                             );
                         }
                         let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
-                        let (top, bottom) = if d == Dialog::Trees {
+                        let (top, bottom) = if d == Dialog::Projects {
+                            let path = projects[i];
+                            if chosen && !self.searching {
+                                if path.is_dir() { switch = Some(path.clone()); }
+                                else { self.search_error = "Project folder is no longer available".into(); }
+                            }
+                            (path.file_name().unwrap_or_default().to_string_lossy().to_string(), path.display().to_string())
+                        } else if d == Dialog::Trees {
                             let w = matching[i];
                             if chosen {
                                 switch = Some(w.root.clone());

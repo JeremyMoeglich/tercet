@@ -21,6 +21,8 @@ serde_json = "1"
 regex = "1"
 url = "2"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+rfd = "0.18"
+encoding_rs = "0.8.44"
 
 [profile.dev]
 debug = 0
