@@ -216,13 +216,23 @@ impl Side {
                 index: Default::default(),
             });
         }
-        let file = scratch()?;
-        let mut writer = file.try_clone()?;
+        let (file, mut writer) = match &source.input {
+            Input::File(f) if encoding == UTF_8 => (f.try_clone()?, None),
+            _ => {
+                let output = scratch()?;
+                (output.try_clone()?, Some(output))
+            }
+        };
         let index = Arc::new(Mutex::new(Index::default()));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
+            let bom = source.prefix.starts_with(&[0xEF, 0xBB, 0xBF]);
             let reader = Cursor::new(source.prefix).chain(source.input);
-            let result = stream(reader, &mut writer, &weak, hex, encoding);
+            let result = if let Some(writer) = &mut writer {
+                stream(reader, writer, &weak, hex, encoding)
+            } else {
+                index_utf8(reader, &weak, bom)
+            };
             if let Some(index) = weak.upgrade() {
                 let mut idx = index.lock().unwrap();
                 idx.done = true;
@@ -264,7 +274,7 @@ impl Side {
         if hex {
             return Ok((hex_dump(&buf, offset), vec![]));
         }
-        let data = String::from_utf8(buf)?;
+        let data = String::from_utf8_lossy(&buf);
         let mut lines = vec![];
         let mut out = String::with_capacity(data.len());
         for (i, raw) in data.lines().enumerate() {
@@ -282,6 +292,46 @@ impl Side {
         }
         Ok((out, lines))
     }
+}
+
+// A live UTF-8 worktree file is already seekable. Index offsets on the
+// original descriptor without writing a second copy, even for sparse files.
+fn index_utf8(mut reader: impl Read, weak: &Weak<Mutex<Index>>, bom: bool) -> Result<()> {
+    let mut buffer = vec![0; 65536];
+    let mut start = if bom { 3 } else { 0_u64 };
+    let (mut offset, mut first, mut line) = (0_u64, 0, 0);
+    while weak.strong_count() > 0 {
+        let n = reader.read(&mut buffer)?;
+        let Some(index) = weak.upgrade() else { break };
+        let publish = |start: &mut u64, first: &mut usize, end: u64, next: usize| {
+            if end > *start {
+                index
+                    .lock()
+                    .unwrap()
+                    .blocks
+                    .push((*start, (end - *start) as usize, *first));
+                *first = next;
+                *start = end;
+            }
+        };
+        if n == 0 {
+            publish(&mut start, &mut first, offset, line);
+            break;
+        }
+        for &byte in &buffer[..n] {
+            if offset.saturating_sub(start) >= 512 * 1024 && byte & 0xC0 != 0x80 && byte != b'\n' {
+                publish(&mut start, &mut first, offset, line);
+            }
+            offset += 1;
+            if byte == b'\n' {
+                line += 1;
+                if line - first == ROWS {
+                    publish(&mut start, &mut first, offset, line);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stream(
@@ -442,7 +492,10 @@ impl Book {
         }
         loop {
             let idx = side.index.lock().unwrap();
-            let page = idx.blocks.partition_point(|b| b.2 <= line);
+            let page = idx.blocks.partition_point(|b| b.2 < line);
+            if idx.blocks.get(page).is_some_and(|b| b.2 == line) {
+                return Ok(page);
+            }
             if idx.done || page < idx.blocks.len() {
                 return Ok(page.saturating_sub(1));
             }
@@ -482,5 +535,95 @@ impl Book {
         t.book = Some(self.clone());
         t.encoding = self.encoding;
         Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn live(data: &[u8]) -> Result<(tempfile::TempDir, Source)> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("input"), data)?;
+        let src = Source::open(dir.path(), None, "input")?;
+        Ok((dir, src))
+    }
+
+    #[test]
+    fn hex_has_random_access_past_four_gibibytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let f = File::create(dir.path().join("sparse"))?;
+        let offset = 1u64 << 32;
+        f.write_all_at(b"\x00Hi!", offset)?;
+        let src = Source::open(dir.path(), None, "sparse")?;
+        assert_eq!(src.guess(), Format::Hex);
+        let b = Book::new(
+            [None, Some(src)],
+            Mode::Current,
+            false,
+            true,
+            0,
+            String::new(),
+        )?;
+        let t = b.page(offset as usize / HEX_BYTES, || false)?;
+        assert!(t.lines[1][0].raw.starts_with("100000000  00 48 69 21"));
+        assert!(t.lines[1][0].raw.ends_with(".Hi!"));
+        Ok(())
+    }
+
+    #[test]
+    fn wide_unicode_lines_remain_readable_across_blocks() -> Result<()> {
+        let long = "東京ü".repeat(100_000);
+        let bytes = format!("\u{feff}{long}\nend\n");
+        let (_dir, src) = live(bytes.as_bytes())?;
+        let b = Book::new(
+            [None, Some(src)],
+            Mode::Current,
+            false,
+            false,
+            0,
+            String::new(),
+        )?;
+        let target = b.page_for_line(1, 1, || false)?;
+        assert_eq!(target, 1);
+        assert_eq!(b.page_for_line(1, 0, || false)?, 0);
+        let mut full = String::new();
+        for n in 0..=target {
+            let t = b.page(n, || false)?;
+            for (i, l) in t.lines[1].iter().enumerate() {
+                if t.number(1, i) == 0 {
+                    full.push_str(&l.raw)
+                } else {
+                    assert_eq!(l.raw, "end");
+                }
+            }
+        }
+        assert_eq!(full, long);
+        Ok(())
+    }
+
+    #[test]
+    fn decoder_handles_split_utf16_and_manual_override() -> Result<()> {
+        let text = "one\n".repeat(ROWS) + "café 臺灣";
+        let bytes: Vec<_> = std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (_dir, mut src) = live(&bytes)?;
+        assert_eq!(src.guess(), Format::Text);
+        assert_eq!(src.encoding(0), UTF_16LE);
+        assert_eq!(src.encoding(1), UTF_8);
+        src.input = Input::Bytes(Cursor::new(src.prefix.split_off(5)));
+        let b = Book::new(
+            [Some(src), None],
+            Mode::Previous,
+            false,
+            false,
+            2,
+            String::new(),
+        )?;
+        let t = b.page(1, || false)?;
+        assert_eq!(t.number(0, 0), ROWS);
+        assert_eq!(t.lines[0][0].raw, "café 臺灣");
+        Ok(())
     }
 }
