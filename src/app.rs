@@ -782,9 +782,14 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(10.);
-                    if self.filtering {
-                        ui.add(Spinner::new().size(13.));
-                    } else {
+                    if self.busy || self.filtering {
+                        ui.add(Spinner::new().size(15.).color(ACCENT))
+                            .on_hover_text(if self.filtering {
+                                "Filtering files"
+                            } else {
+                                "Reading changes"
+                            });
+                    } else if self.s.is_some() {
                         ui.label(label(self.tree.total.to_string(), DIM));
                     }
                 });
@@ -831,8 +836,23 @@ impl App {
         ui.add_space(5.);
         let mut selected = None;
         ui.spacing_mut().item_spacing.y = 0.;
+        if self.rows.is_empty() && (self.busy || self.filtering) {
+            ui.add_space(12.);
+            ui.horizontal(|ui| {
+                ui.add_space(12.);
+                ui.label(label(
+                    if self.filtering {
+                        "Filtering files…"
+                    } else {
+                        "Loading files…"
+                    },
+                    DIM,
+                ));
+            });
+            return;
+        }
         let Some(s) = &self.s else { return };
-        if self.rows.is_empty() && !self.filtering {
+        if self.rows.is_empty() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
@@ -867,7 +887,11 @@ impl App {
                     let at = |x| pos2(r.left() + x, r.center().y);
                     let x = 14. + 14. * row.indent.min(10) as f32;
                     let ch = s.changes.get(&row.path);
-                    if !row.folder {
+                    if active && self.loading {
+                        Spinner::new()
+                            .color(ACCENT)
+                            .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
+                    } else if !row.folder {
                         self.icons.file(paint, &row.path, at(x + 4.));
                     }
                     let mut end = r.right() - 12.;
@@ -1058,6 +1082,7 @@ impl App {
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
+        let header_top = ui.cursor().top();
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 43.),
             Layout::right_to_left(Align::Center),
@@ -1094,7 +1119,13 @@ impl App {
                         }
                     }
                 }
-                ui.add_space(10.);
+                ui.add_space(6.);
+                if self.view.mode == Mode::Compare {
+                    let (r, _) = ui.allocate_exact_size(vec2(1., 18.), Sense::hover());
+                    ui.painter()
+                        .vline(r.center().x, r.y_range(), Stroke::new(1., BORDER));
+                    ui.add_space(6.);
+                }
                 if self.view.mode == Mode::Compare
                     && let Some(Ok(Document::Text(t))) = &self.doc
                 {
@@ -1152,18 +1183,18 @@ impl App {
                     }
                 }
                 let space = if detected == Format::Text || options.format == Format::Text {
-                    if tight { 190. } else { 275. }
+                    if tight { 198. } else { 282. }
                 } else if tight {
                     90.
                 } else {
-                    130.
+                    136.
                 };
                 let menus = ui.available_width() > space + 70.;
                 let reserve = if menus { space } else { 66. };
                 if ui.available_width() > 25. {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add_space(10.);
-                        let width = (ui.available_width() - reserve).max(0.);
+                        ui.add_space(14.);
+                        let width = (ui.available_width() - reserve - 12.).max(0.);
                         if width > 28. {
                             let copied = ui
                                 .allocate_ui_with_layout(
@@ -1187,6 +1218,7 @@ impl App {
                                 ui.ctx().copy_text(path.clone());
                             }
                         }
+                        ui.add_space(10.);
                         ui.spacing_mut().item_spacing.x = 6.;
                         if menus {
                             viewer_menus(ui, &mut options, detected, encoding, tight);
@@ -1228,7 +1260,11 @@ impl App {
             self.pending = true;
             self.load(None);
         }
-        ui.separator();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            header_top + 43.,
+            Stroke::new(1., BORDER),
+        );
         if options != self.view.options {
             self.view.options = options;
             self.doc = None;
@@ -1359,7 +1395,6 @@ impl App {
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
-        let close;
         let mut pick = None;
         let mut switch = None;
         let mut apply = false;
@@ -1678,7 +1713,7 @@ impl App {
                 ));
             }
         };
-        if projects || revision {
+        let close = if projects || revision {
             let menu = Area::new(Id::unique("anchored-picker").with(d as u8))
                 .order(Order::Foreground)
                 .movable(false)
@@ -1693,9 +1728,9 @@ impl App {
             if menu.contains_pointer() && pressed {
                 self.hover_projects = false;
             }
-            close = key(Key::Escape) || (!inside && (self.hover_projects || pressed));
+            key(Key::Escape) || (!inside && (self.hover_projects || pressed))
         } else {
-            close = Modal::new(id)
+            Modal::new(id)
                 .area(Modal::default_area(id).fade_in(false))
                 .backdrop_color(Color32::from_black_alpha(if definitions {
                     24
@@ -1704,8 +1739,8 @@ impl App {
                 }))
                 .frame(frame)
                 .show(ctx, contents)
-                .should_close();
-        }
+                .should_close()
+        };
         if let Some(path) = switch {
             let cmp = remembered(&path);
             self.switch(path, cmp);
@@ -1846,9 +1881,6 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if self.busy || self.loading {
-                        ui.add(Spinner::new().size(13.));
-                    }
                     if !self.problem.is_empty() {
                         ui.label(label(short(&self.problem, 100), MINUS))
                             .on_hover_text(&self.problem);
