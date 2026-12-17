@@ -313,6 +313,7 @@ pub struct Row {
 }
 pub struct Line {
     pub raw: String,
+    pub ending: &'static str,
     pub highlight: Option<(usize, usize)>,
     pub colors: OnceLock<Vec<(usize, Color32)>>,
 }
@@ -327,12 +328,25 @@ pub struct Text {
     pub encoding: &'static str,
     syntax: Option<String>,
 }
+pub fn split_ending(s: &str) -> (&str, &'static str) {
+    if let Some(raw) = s.strip_suffix("\r\n") {
+        (raw, "\r\n")
+    } else if let Some(raw) = s.strip_suffix('\n') {
+        (raw, "\n")
+    } else {
+        (s, "")
+    }
+}
 fn lines(data: &str) -> Vec<Line> {
-    data.lines()
-        .map(|s| Line {
-            raw: s.to_owned(),
-            highlight: None,
-            colors: OnceLock::new(),
+    data.split_inclusive('\n')
+        .map(|s| {
+            let (raw, ending) = split_ending(s);
+            Line {
+                raw: raw.to_owned(),
+                ending,
+                highlight: None,
+                colors: OnceLock::new(),
+            }
         })
         .collect()
 }

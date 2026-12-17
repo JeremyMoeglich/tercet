@@ -26,7 +26,11 @@ fn byte_at(s: &str, column: usize) -> usize {
 
 type Point = (usize, usize);
 
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Selection {
+    pub anchor_page: usize,
+    pub head_page: usize,
+    pub whole: Option<usize>,
     // Unified view follows the displayed rows. Split view stays in one pane.
     pub pane: Option<usize>,
     pub anchor: Point,
@@ -34,9 +38,12 @@ pub struct Selection {
     pub dragging: bool,
 }
 impl Selection {
-    pub fn caret(pane: Option<usize>, point: Point) -> Self {
+    pub fn caret(page: usize, pane: Option<usize>, point: Point) -> Self {
         Self {
             pane,
+            head_page: page,
+            anchor_page: page,
+            whole: None,
             head: point,
             anchor: point,
             dragging: false,
@@ -52,6 +59,7 @@ impl Selection {
         height: usize,
         preferred: &mut Option<usize>,
     ) -> i8 {
+        self.whole = None;
         let line = |row: usize| {
             let r = rows.get(row)?;
             let side = self.pane.unwrap_or(usize::from(r.b.is_some()));
@@ -107,7 +115,10 @@ impl Selection {
                 };
             }
             Key::ArrowLeft | Key::ArrowRight
-                if self.anchor != self.head && !mods.shift && !mods.command =>
+                if self.anchor_page == self.head_page
+                    && self.anchor != self.head
+                    && !mods.shift
+                    && !mods.command =>
             {
                 next = if back {
                     self.anchor.min(self.head)
@@ -162,16 +173,42 @@ impl Selection {
         self.head = next;
         if !mods.shift {
             self.anchor = next;
+            self.anchor_page = self.head_page;
         }
         turn
     }
 
-    pub fn start(pane: Option<usize>, point: Point) -> Self {
+    pub fn start(page: usize, pane: Option<usize>, point: Point) -> Self {
         Self {
-            pane,
-            anchor: point,
-            head: point,
             dragging: true,
+            ..Self::caret(page, pane, point)
+        }
+    }
+    pub fn empty(&self) -> bool {
+        self.whole.is_none() && self.anchor_page == self.head_page && self.anchor == self.head
+    }
+    pub fn enter(&mut self, t: &Text, rows: &[Row], bottom: bool, extend: bool, col: usize) {
+        let valid = |i: &usize| {
+            self.pane
+                .is_none_or(|s| [rows[*i].a, rows[*i].b][s].is_some())
+        };
+        let mut indices = (0..rows.len()).filter(valid);
+        let Some(i) = (if bottom {
+            indices.next_back()
+        } else {
+            indices.next()
+        }) else {
+            return;
+        };
+        let row = rows[i];
+        let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
+        let raw = &t.lines[side][[row.a, row.b][side].unwrap()].raw;
+        self.head_page = t.page;
+        self.head = (i, columns(&raw[..byte_at(raw, col)]));
+        self.whole = None;
+        if !extend {
+            self.anchor = self.head;
+            self.anchor_page = t.page;
         }
     }
     pub fn word(&mut self, raw: &str) {
@@ -191,33 +228,51 @@ impl Selection {
         self.anchor.1 = columns(&raw[..a]);
         self.head.1 = columns(&raw[..b]);
     }
-    pub fn range(&self, row: usize, side: usize) -> Option<Range<usize>> {
-        let (a, b) = (self.anchor.min(self.head), self.anchor.max(self.head));
-        if self.pane.is_some_and(|s| s != side) || row < a.0 || row > b.0 || a == b {
+    pub fn range(&self, page: usize, row: usize, side: usize) -> Option<Range<usize>> {
+        if let Some(which) = self.whole {
+            return (which == side).then_some(0..usize::MAX);
+        }
+        let a = (self.anchor_page, self.anchor);
+        let b = (self.head_page, self.head);
+        let ((ap, (ar, ac)), (bp, (br, bc))) = (a.min(b), a.max(b));
+        if self.pane.is_some_and(|s| s != side)
+            || (page, row) < (ap, ar)
+            || (page, row) > (bp, br)
+            || a == b
+        {
             return None;
         }
-        let start = if row == a.0 { a.1 } else { 0 };
-        let end = if row == b.0 { b.1 } else { usize::MAX };
-        Some(start..end)
+        Some(
+            (if (page, row) == (ap, ar) { ac } else { 0 })..(if (page, row) == (bp, br) {
+                bc
+            } else {
+                usize::MAX
+            }),
+        )
     }
-    pub fn text(&self, t: &Text, rows: &[Row]) -> String {
-        let mut text = String::new();
-        let mut first = true;
-        let start = self.anchor.0.min(self.head.0);
-        let end = self.anchor.0.max(self.head.0);
-        for (i, row) in rows.iter().enumerate().take(end + 1).skip(start) {
+    pub fn write_page(
+        &self,
+        t: &Text,
+        rows: &[Row],
+        out: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        if let Some(side) = self.whole {
+            for l in &t.lines[side] {
+                out.write_all(l.raw.as_bytes())?;
+                out.write_all(l.ending.as_bytes())?;
+            }
+            return Ok(());
+        }
+        for (i, row) in rows.iter().enumerate() {
             let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
             let Some(n) = [row.a, row.b][side] else {
                 continue;
             };
-            let Some(range) = self.range(i, side) else {
+            let Some(range) = self.range(t.page, i, side) else {
                 continue;
             };
-            let s = &t.lines[side][n].raw;
-            if !first {
-                text.push('\n');
-            }
-            first = false;
+            let line = &t.lines[side][n];
+            let s = &line.raw;
             let a = if range.start == 0 {
                 0
             } else {
@@ -228,9 +283,17 @@ impl Selection {
             } else {
                 byte_at(s, range.end)
             };
-            text.push_str(&s[a..b]);
+            out.write_all(&s.as_bytes()[a..b])?;
+            if (t.page, i) < (self.anchor_page, self.anchor.0).max((self.head_page, self.head.0)) {
+                out.write_all(line.ending.as_bytes())?;
+            }
         }
-        text
+        Ok(())
+    }
+    pub fn text(&self, t: &Text, rows: &[Row]) -> String {
+        let mut buf = vec![];
+        self.write_page(t, rows, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
     }
 }
 
@@ -244,20 +307,20 @@ mod tests {
             pane: Some(0),
             anchor: (3, 2),
             head: (0, 1),
-            dragging: false,
+            ..Default::default()
         };
         assert_eq!(s.text(&t, &t.split), "ne\n\tβeta\nen");
-        let mut s = Selection::start(None, (1, 5));
+        let mut s = Selection::start(0, None, (1, 5));
         s.word("\tβeta");
         assert_eq!(s.text(&t, &t.unified), "βeta");
-        assert_eq!(s.range(1, 1), Some(4..8));
+        assert_eq!(s.range(0, 1, 1), Some(4..8));
     }
 }
 
 #[test]
 fn keyboard_skips_split_gaps_and_keeps_visual_column() {
     let t = Text::new("one\n\tβeta\nend", "one\n\tβeta\nadded\nend", "rs");
-    let mut s = Selection::caret(Some(0), (1, 0));
+    let mut s = Selection::caret(0, Some(0), (1, 0));
     let mut col = None;
     s.move_key(&t, &t.split, Key::ArrowRight, Modifiers::NONE, 10, &mut col);
     assert_eq!(s.head, (1, 4));

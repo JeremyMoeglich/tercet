@@ -243,6 +243,7 @@ dependencies = [
  "vello",
  "vello_svg",
  "wgpu",
+ "x11rb",
 ]
 
 [[package]]

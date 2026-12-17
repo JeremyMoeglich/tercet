@@ -8,9 +8,11 @@ mod lsp;
 mod pages;
 mod search;
 mod selection;
+mod transfer;
 mod tree;
 mod view;
 mod watch;
+mod xclipboard;
 
 use anyhow::{Result, bail};
 use eframe::{egui, egui_wgpu};

@@ -198,7 +198,7 @@ struct Side {
     direct: Option<u64>,
     index: Arc<Mutex<Index>>,
 }
-fn scratch() -> Result<File> {
+pub fn scratch() -> Result<File> {
     let dir = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
@@ -255,7 +255,12 @@ impl Side {
         }
         Ok((index.blocks.len(), index.done))
     }
-    fn read(&self, page: usize, hex: bool) -> Result<(String, Vec<usize>)> {
+    fn read(
+        &self,
+        page: usize,
+        hex: bool,
+        endings: &mut Vec<&'static str>,
+    ) -> Result<(String, Vec<usize>)> {
         let (offset, len, line) = if let Some(size) = self.direct {
             let offset = (page * HEX_BYTES) as u64;
             (
@@ -277,18 +282,20 @@ impl Side {
         let data = String::from_utf8_lossy(&buf);
         let mut lines = vec![];
         let mut out = String::with_capacity(data.len());
-        for (i, raw) in data.lines().enumerate() {
-            let mut s = raw;
+        for (i, raw) in data.split_inclusive('\n').enumerate() {
+            let (mut s, ending) = crate::document::split_ending(raw);
             while s.len() > SEGMENT {
                 let cut = s.floor_char_boundary(SEGMENT);
                 out.push_str(&s[..cut]);
                 out.push('\n');
                 lines.push(line + i);
+                endings.push("");
                 s = &s[cut..];
             }
             out.push_str(s);
             out.push('\n');
             lines.push(line + i);
+            endings.push(ending);
         }
         Ok((out, lines))
     }
@@ -603,6 +610,73 @@ impl Book {
         }
         Ok((total.min(ready), ready == usize::MAX))
     }
+    // Emit decoded source bytes, not the visual segments inserted for layout.
+    // Avoid re-running the diff when all of a single side was selected.
+    pub fn write_side(
+        &self,
+        side: usize,
+        out: &mut impl Write,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let Some(input) = &self.sides[if self.same && self.mode == Mode::Compare {
+            1
+        } else {
+            side
+        }] else {
+            return Ok(());
+        };
+        let mut i = 0;
+        loop {
+            ensure!(!cancel(), "Cancelled");
+            let (n, done) = input.count()?;
+            if i >= n {
+                if done {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+            if self.hex {
+                out.write_all(input.read(i, true, &mut vec![])?.0.as_bytes())?;
+            } else {
+                let (offset, len, _) = input.index.lock().unwrap().blocks[i];
+                let mut buf = vec![0; len];
+                input.file.read_exact_at(&mut buf, offset)?;
+                out.write_all(String::from_utf8_lossy(&buf).as_bytes())?;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    pub fn output_size(&self, side: usize) -> Option<u64> {
+        let input = self.sides[if self.same && self.mode == Mode::Compare {
+            1
+        } else {
+            side
+        }]
+        .as_ref()?;
+        let index = input.index.lock().unwrap();
+        let size = if let Some(size) = input.direct {
+            size
+        } else {
+            if !index.done || index.error.is_some() {
+                return None;
+            }
+            let (at, len, _) = *index.blocks.last()?;
+            at + len as u64 - index.blocks[0].0
+        };
+        if !self.hex {
+            return Some(size);
+        }
+        // Hex offsets have at least eight digits, followed by hex and ASCII.
+        let rows = size.div_ceil(16);
+        let mut len = rows * 61 + size;
+        for digits in 8..16 {
+            len += rows.saturating_sub(1u64 << (digits * 4 - 4));
+        }
+        Some(len)
+    }
     pub fn page_for_line(
         &self,
         side: usize,
@@ -634,24 +708,29 @@ impl Book {
         }
     }
     pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
-        loop {
+        let page = loop {
             let (n, done) = self.count()?;
+            if done && page == usize::MAX {
+                break n.saturating_sub(1);
+            }
             if n > page || done {
                 ensure!(page < n.max(1), "End of file");
-                break;
+                break page;
             }
             ensure!(!cancelled(), "Cancelled");
             std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        };
         let mut data = [String::new(), String::new()];
         let mut numbers = [vec![], vec![]];
+        let mut endings = [vec![], vec![]];
         for (i, side) in self.sides.iter().enumerate() {
             if let Some(side) = side {
-                (data[i], numbers[i]) = side.read(page, self.hex)?;
+                (data[i], numbers[i]) = side.read(page, self.hex, &mut endings[i])?;
             }
         }
         if self.same {
             numbers[0] = numbers[1].clone();
+            endings[0] = endings[1].clone();
         }
         let mut t = Text::from_sides(
             &data,
@@ -659,6 +738,11 @@ impl Book {
             self.same,
             if self.hex { "" } else { &self.ext },
         );
+        for (lines, endings) in t.lines.iter_mut().zip(endings) {
+            for (line, ending) in lines.iter_mut().zip(endings) {
+                line.ending = ending;
+            }
+        }
         t.numbers = numbers;
         t.page = page;
         t.book = Some(self.clone());

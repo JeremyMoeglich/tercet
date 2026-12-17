@@ -92,6 +92,8 @@ pub struct View {
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub turn: i8,
+    pub landing: Option<(bool, usize)>,
+    pub copying: bool,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -191,6 +193,7 @@ impl View {
             .min(rows.len() - 1);
         let cursor = self.selection.get_or_insert_with(|| {
             Selection::caret(
+                t.page,
                 split.then_some(usize::from(rows[initial].b.is_some())),
                 (initial, 0),
             )
@@ -217,6 +220,12 @@ impl View {
                                 | Key::PageDown
                         )
                     {
+                        if cursor.head_page != t.page {
+                            cursor.enter(t, rows, false, modifiers.shift, 0);
+                            if cursor.head_page != t.page {
+                                continue;
+                            }
+                        }
                         self.turn = cursor.move_key(
                             t,
                             rows,
@@ -225,6 +234,20 @@ impl View {
                             visible,
                             &mut self.preferred_column,
                         );
+                        if modifiers.command
+                            && matches!(key, Key::Home | Key::End)
+                            && t.book.is_some()
+                        {
+                            self.turn = if *key == Key::Home { -2 } else { 2 };
+                        }
+                        if self.turn != 0 {
+                            let col = match key {
+                                Key::ArrowLeft | Key::End => usize::MAX,
+                                Key::ArrowRight | Key::Home => 0,
+                                _ => self.preferred_column.unwrap_or(cursor.head.1),
+                            };
+                            self.landing = Some((modifiers.shift, col));
+                        }
                         moved = true;
                     }
                 }
@@ -239,7 +262,7 @@ impl View {
                     ));
                 }
             }
-            if !hex && ui.input(|i| i.key_pressed(Key::F12)) {
+            if !hex && cursor.head_page == t.page && ui.input(|i| i.key_pressed(Key::F12)) {
                 let (i, col) = cursor.head;
                 let r = rows[i];
                 let side = cursor.pane.unwrap_or(usize::from(r.b.is_some()));
@@ -390,8 +413,11 @@ impl View {
                         {
                             sel.dragging = true;
                         } else {
-                            self.selection =
-                                Some(Selection::start(split.then_some(side), (i, column(ptr))));
+                            self.selection = Some(Selection::start(
+                                t.page,
+                                split.then_some(side),
+                                (i, column(ptr)),
+                            ));
                         }
                     }
                     if let Some(sel) = &mut self.selection
@@ -401,6 +427,8 @@ impl View {
                     {
                         let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
                         if r.top() <= y && y < r.bottom() {
+                            sel.whole = None;
+                            sel.head_page = t.page;
                             sel.head = (i, column(ptr));
                             if response.triple_clicked() {
                                 sel.anchor.1 = 0;
@@ -490,7 +518,11 @@ impl View {
                             }
                         }
                     });
-                    if let Some(span) = self.selection.as_ref().and_then(|s| s.range(i, side)) {
+                    if let Some(span) = self
+                        .selection
+                        .as_ref()
+                        .and_then(|s| s.range(t.page, i, side))
+                    {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
                             0,
@@ -499,6 +531,8 @@ impl View {
                     }
                     if keys
                         && let Some(sel) = &self.selection
+                        && sel.head_page == t.page
+                        && sel.whole.is_none()
                         && sel.head.0 == i
                         && sel.pane.is_none_or(|s| s == side)
                     {
@@ -549,6 +583,12 @@ impl View {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
                 let dy = ptr.y - ptr.y.clamp(viewport.top(), viewport.bottom());
                 if dy != 0. {
+                    if dy > 0. && self.scroll.y + out.inner_rect.height() >= out.content_size.y - 1.
+                    {
+                        self.turn = 1;
+                    } else if dy < 0. && self.scroll.y <= 0. {
+                        self.turn = -1;
+                    }
                     self.offset = Some(vec2(
                         self.scroll.x,
                         (self.scroll.y + dy.clamp(-HEIGHT * 3., HEIGHT * 3.)).max(0.),
@@ -558,22 +598,14 @@ impl View {
             }
         }
         if keys {
-            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
-                let side = self.selection.as_ref().and_then(|s| s.pane).unwrap_or(1);
-                self.selection = Some(Selection {
-                    pane: split.then_some(side),
-                    anchor: (0, 0),
-                    head: (rows.len() - 1, usize::MAX),
-                    dragging: false,
-                });
+            if ui.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{key:Key::A,pressed:true,modifiers,..} if modifiers.command)))
+                && let Some(s)=&mut self.selection {
+                s.whole=Some(s.pane.unwrap_or(usize::from(self.mode!=Mode::Previous)));
+                s.dragging=false;
                 ui.ctx().request_repaint();
             }
-            if ui.input(|i| i.events.contains(&Event::Copy))
-                && let Some(sel) = &self.selection
-                && sel.anchor != sel.head
-            {
-                ui.ctx().copy_text(sel.text(t, rows));
-            }
+            self.copying = ui.input(|i| i.events.contains(&Event::Copy))
+                && self.selection.as_ref().is_some_and(|s| !s.empty());
         }
         jump
     }

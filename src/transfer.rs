@@ -1,0 +1,351 @@
+// Keep the selection cheap. Only copy on an explicit request, and keep large
+// data out of egui's String-based clipboard and off the rendering thread.
+use crate::{
+    document::Text,
+    pages,
+    selection::Selection,
+    view::{BORDER, DIM, MINUS, PANEL, button, label},
+};
+use anyhow::{Context as _, Result, ensure};
+use eframe::egui::*;
+use std::{
+    fs::File,
+    io::{self, Seek, Write},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+const INLINE: usize = 1024 * 1024;
+const WARN_MIB: usize = 64;
+const PROMPT: usize = WARN_MIB * 1024 * 1024;
+#[derive(Clone)]
+struct Request {
+    text: Arc<Text>,
+    selection: Selection,
+    split: bool,
+}
+impl Request {
+    fn write(&self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<()> {
+        let s = &self.selection;
+        if let Some(book) = &self.text.book
+            && let Some(side) = s.whole
+        {
+            return book.write_side(side, out, &cancel);
+        }
+        let lo = s.anchor_page.min(s.head_page);
+        let hi = s.anchor_page.max(s.head_page);
+        for page in lo..=hi {
+            ensure!(!cancel(), "Cancelled");
+            let other;
+            let t = if page == self.text.page {
+                &*self.text
+            } else {
+                other = self
+                    .text
+                    .book
+                    .as_ref()
+                    .context("File changed")?
+                    .page(page, &cancel)?;
+                &other
+            };
+            s.write_page(t, if self.split { &t.split } else { &t.unified }, out)?;
+        }
+        Ok(())
+    }
+    fn prepare(self, cancel: impl Fn() -> bool) -> Result<Prepared> {
+        let size = self
+            .selection
+            .whole
+            .and_then(|s| self.text.book.as_ref()?.output_size(s));
+        if size.is_some_and(|n| n > PROMPT as u64) {
+            return Ok(Prepared::Ask(self, size));
+        }
+        let mut buf = Preview::default();
+        let result = self.write(&mut buf, cancel);
+        if buf.exceeded {
+            return Ok(Prepared::Ask(self, size));
+        }
+        result?;
+        if let Some(mut out) = buf.spool {
+            out.rewind()?;
+            Ok(Prepared::Large(out.into_inner()?))
+        } else {
+            Ok(Prepared::Small(String::from_utf8(buf.data)?))
+        }
+    }
+}
+#[derive(Default)]
+struct Preview {
+    data: Vec<u8>,
+    spool: Option<io::BufWriter<File>>,
+    len: usize,
+    exceeded: bool,
+}
+impl Write for Preview {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > PROMPT - self.len {
+            self.exceeded = true;
+            return Err(io::Error::other("Large selection"));
+        }
+        self.len += bytes.len();
+        if self.len > INLINE && self.spool.is_none() {
+            let mut out = io::BufWriter::new(pages::scratch().map_err(io::Error::other)?);
+            out.write_all(&self.data)?;
+            self.data = Vec::new();
+            self.spool = Some(out);
+        }
+        if let Some(out) = &mut self.spool {
+            out.write_all(bytes)?;
+        } else {
+            self.data.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+enum Prepared {
+    Small(String),
+    Ask(Request, Option<u64>),
+    Large(File),
+    Saved,
+}
+struct Task {
+    rx: mpsc::Receiver<Result<Prepared>>,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+struct Owner(Child);
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Default)]
+pub struct Transfer {
+    task: Option<Task>,
+    confirm: Option<(Request, Option<u64>)>,
+    error: Option<String>,
+    owner: Option<Owner>,
+}
+impl Transfer {
+    fn spawn(
+        &mut self,
+        ctx: &Context,
+        work: impl FnOnce(&AtomicBool) -> Result<Prepared> + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.task = Some(Task {
+            rx,
+            stop: stop.clone(),
+        });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&stop));
+            ctx.request_repaint();
+        });
+    }
+    pub fn start(&mut self, ctx: &Context, text: Arc<Text>, selection: Selection, split: bool) {
+        let request = Request {
+            text,
+            selection,
+            split,
+        };
+        self.spawn(ctx, move |stop| {
+            request.prepare(|| stop.load(Ordering::Relaxed))
+        });
+    }
+    pub fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+    pub fn modal(&self) -> bool {
+        self.confirm.is_some() || self.error.is_some()
+    }
+    pub fn cancel(&mut self) {
+        self.task = None;
+        self.confirm = None;
+        self.error = None;
+    }
+    pub fn receive(&mut self, ctx: &Context) {
+        if let Some(owner) = &mut self.owner
+            && let Ok(Some(status)) = owner.0.try_wait()
+        {
+            if !status.success() {
+                self.error = Some(format!("wl-copy exited with {status}"));
+            }
+            self.owner = None;
+        }
+        let Some(task) = &self.task else {
+            return;
+        };
+        let result = match task.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Copy worker stopped")),
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+                return;
+            }
+        };
+        self.task = None;
+        match result {
+            Ok(Prepared::Small(text)) => {
+                if !text.is_empty() {
+                    ctx.copy_text(text);
+                }
+            }
+            Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
+            Ok(Prepared::Large(file)) => {
+                let result = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    Command::new("wl-copy")
+                        .args(["--foreground", "--type", "text/plain;charset=utf-8"])
+                        .stdin(Stdio::from(file))
+                        .spawn()
+                        .context("Could not start wl-copy")
+                        .map(|child| self.owner = Some(Owner(child)))
+                } else {
+                    crate::xclipboard::serve(file)
+                };
+                if let Err(e) = result {
+                    self.error = Some(format!("{e:#}"));
+                }
+            }
+            Ok(Prepared::Saved) => {}
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+    pub fn show(&mut self, ctx: &Context) {
+        if !self.modal() {
+            return;
+        }
+        let mut action = None;
+        let id = Id::unique("large-copy");
+        let response=Modal::new(id).area(Modal::default_area(id).fade_in(false))
+            .frame(Frame::new().fill(PANEL).inner_margin(16).corner_radius(8).stroke(Stroke::new(1.,BORDER)))
+            .backdrop_color(Color32::from_black_alpha(40)).show(ctx,|ui|{
+            ui.set_width(410.);
+            if let Some(error)=&self.error{
+                ui.heading("Transfer failed");
+                ui.label(label(error,MINUS));
+                if button(ui,"Close",false).clicked(){ui.close();}
+                return;
+            }
+            let Some((_,size))=&self.confirm else {return;};
+            let amount=size.map_or_else(||format!("more than {WARN_MIB} MiB"),|n|format!("{:.2} MiB",n as f64/1048576.));
+            ui.heading(format!("Copy {amount}?"));
+            ui.add_space(5.);
+            ui.label(label("Clipboard history and the receiving app may each load the entire selection into memory. Saving writes it directly to a file.",DIM));
+            ui.add_space(8.);
+            ui.horizontal(|ui|{
+                if button(ui,"Save selection…",true).clicked(){action=Some(true);}
+                if button(ui,"Copy anyway",false).clicked(){action=Some(false);}
+                if button(ui,"Cancel",false).clicked(){ui.close();}
+            });
+        });
+        if let Some(save) = action
+            && let Some((req, _)) = self.confirm.take()
+        {
+            self.spawn(ctx, move |stop| {
+                let cancelled = || stop.load(Ordering::Relaxed);
+                if save {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("selection.txt")
+                        .save_file()
+                    else {
+                        return Ok(Prepared::Saved);
+                    };
+                    let mut temp =
+                        tempfile::NamedTempFile::new_in(path.parent().context("No folder")?)?;
+                    let mut out = io::BufWriter::new(temp.as_file_mut());
+                    req.write(&mut out, cancelled)?;
+                    out.flush()?;
+                    drop(out);
+                    ensure!(!cancelled(), "Cancelled");
+                    temp.persist(path)?;
+                    Ok(Prepared::Saved)
+                } else {
+                    let mut file = pages::scratch()?;
+                    let mut out = io::BufWriter::new(&mut file);
+                    req.write(&mut out, cancelled)?;
+                    out.flush()?;
+                    drop(out);
+                    file.rewind()?;
+                    Ok(Prepared::Large(file))
+                }
+            });
+        } else if response.should_close() {
+            self.cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::Mode,
+        pages::{Book, Source},
+    };
+    use std::io::Read;
+
+    #[test]
+    fn copy_crosses_pages_and_preserves_endings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = format!("{}xyz\t{}", "abcde\r\n".repeat(1024), "Æ".repeat(600_000));
+        std::fs::write(dir.path().join("a"), &source)?;
+        let book = Book::new(
+            [None, Some(Source::open(dir.path(), None, "a")?)],
+            Mode::Current,
+            false,
+            false,
+            0,
+            String::new(),
+        )?;
+        let mut req = Request {
+            text: Arc::new(book.page(0, || false)?),
+            selection: Selection {
+                anchor_page: 1,
+                anchor: (0, 3),
+                head: (1023, 1),
+                ..Default::default()
+            },
+            split: false,
+        };
+        let Prepared::Small(part) = req.clone().prepare(|| false)? else {
+            panic!()
+        };
+        assert_eq!(part, "bcde\r\nxyz");
+        req.selection.whole = Some(1);
+        let Prepared::Large(mut file) = req.prepare(|| false)? else {
+            panic!()
+        };
+        let mut result = String::new();
+        file.read_to_string(&mut result)?;
+        assert_eq!(result, source);
+        Ok(())
+    }
+    #[test]
+    fn warning_is_strictly_over_threshold() {
+        let mut buf = Preview {
+            len: PROMPT - 1,
+            ..Default::default()
+        };
+        buf.write_all(b"a").unwrap();
+        assert!(!buf.exceeded);
+        assert!(buf.write_all(b"b").is_err());
+        assert!(buf.exceeded);
+    }
+}

@@ -124,6 +124,7 @@ pub struct App {
     current: Option<Hit>,
     doc: Option<Result<Document, String>>,
     view: View,
+    transfer: crate::transfer::Transfer,
     preferred_mode: Mode,
     block: usize,
     from_bottom: bool,
@@ -187,6 +188,7 @@ impl App {
             preferred_mode: Mode::Compare,
             block: 0,
             from_bottom: false,
+            transfer: Default::default(),
             view: View {
                 fraction: 0.5,
                 split_fraction: 0.5,
@@ -273,6 +275,7 @@ impl App {
             }
             if page.is_none() {
                 self.from_bottom = false;
+                self.view.landing = None;
                 self.jobs.cancel_find();
             }
             self.loading = true;
@@ -524,12 +527,26 @@ impl App {
                         if self.from_bottom {
                             self.view.focus = self.view.rows(new).len().checked_sub(1);
                         }
+                        if let Some((extend, col)) = self.view.landing.take() {
+                            let rows = self.view.rows(new);
+                            if let Some(s) = &mut self.view.selection {
+                                s.enter(new, rows, self.from_bottom, extend, col);
+                                self.view.focus = Some(s.head.0);
+                            }
+                        } else if self
+                            .view
+                            .selection
+                            .as_ref()
+                            .is_some_and(|s| s.empty() && !s.dragging)
+                        {
+                            self.view.selection = None;
+                        }
                         self.view.find.turn_page(new.page);
                     } else {
                         self.view.find.invalidate();
+                        self.view.selection = None;
                     }
                     self.from_bottom = false;
-                    self.view.selection = None;
                     self.doc = Some(doc);
                 }
                 Event::Results(id, hits, definition)
@@ -570,6 +587,13 @@ impl App {
     }
     fn shortcuts(&mut self, ctx: &Context) {
         let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.transfer.modal() {
+            return;
+        }
+        if self.transfer.busy() && key(Modifiers::NONE, Key::Escape) {
+            self.transfer.cancel();
+            return;
+        }
         if self.dialog.is_some() && !self.hover_projects {
             return;
         }
@@ -586,6 +610,9 @@ impl App {
         } else if key(Modifiers::CTRL, Key::F) {
             let seed = if let Some(Ok(Document::Text(t))) = &self.doc
                 && let Some(s) = &self.view.selection
+                && s.whole.is_none()
+                && s.head_page == s.anchor_page
+                && s.head_page == t.page
                 && s.head.0 == s.anchor.0
                 && s.head != s.anchor
             {
@@ -655,6 +682,7 @@ impl App {
                 }
             } else if project.hovered()
                 && self.dialog.is_none()
+                && !self.transfer.modal()
                 && !ui.input(|i| i.pointer.any_down())
             {
                 self.dialog(Dialog::Projects);
@@ -1290,8 +1318,13 @@ impl App {
         }
         match &self.doc {
             Some(Ok(Document::Text(t))) => {
-                if let Some(pos) = self.view.show(ui, t, &hit, &old, self.dialog.is_none())
-                    && let Some(s) = self.s.clone()
+                if let Some(pos) = self.view.show(
+                    ui,
+                    t,
+                    &hit,
+                    &old,
+                    self.dialog.is_none() && !self.transfer.modal(),
+                ) && let Some(s) = self.s.clone()
                 {
                     self.close();
                     self.lookup = Some(Lookup {
@@ -1319,6 +1352,17 @@ impl App {
                 });
             }
         }
+        if std::mem::take(&mut self.view.copying)
+            && let Some(s) = self.view.selection
+            && let Some(Ok(Document::Text(t))) = &self.doc
+        {
+            self.transfer.start(
+                ui.ctx(),
+                t.clone(),
+                s,
+                self.view.split && self.view.mode == Mode::Compare,
+            );
+        }
         let turn = std::mem::take(&mut self.view.turn);
         if turn != 0
             && !self.loading
@@ -1326,10 +1370,16 @@ impl App {
             && let Some(book) = &t.book
             && let Ok((count, _)) = book.count()
         {
-            let page = t.page.saturating_add_signed(turn as isize);
-            if page != t.page && page < count {
-                self.from_bottom = turn < 0;
+            let page = match turn {
+                -2 => 0,
+                2 => usize::MAX,
+                _ => t.page.saturating_add_signed(turn as isize),
+            };
+            if page != t.page && (page < count || turn == 2) {
+                self.from_bottom = matches!(turn, -1 | 2);
                 self.load(Some((book.clone(), page)));
+            } else {
+                self.view.landing = None;
             }
         }
     }
@@ -1856,6 +1906,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.receive();
+        self.transfer.receive(&ctx);
         if let Some(note) = &self.lookup
             && note.message.is_some()
         {
@@ -1921,7 +1972,10 @@ impl eframe::App for App {
                         {
                             self.refresh();
                         }
-                        if let Some(note) = &self.lookup {
+                        if self.transfer.busy() {
+                            ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
+                            ui.add(Spinner::new().size(12.));
+                        } else if let Some(note) = &self.lookup {
                             if let Some(message) = &note.message {
                                 ui.label(label(short(message, 50), DIM))
                                     .on_hover_text(message);
@@ -1952,7 +2006,9 @@ impl eframe::App for App {
         CentralPanel::no_frame()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| self.viewer(ui));
-        if let Some(d) = self.dialog {
+        if self.transfer.modal() {
+            self.transfer.show(&ctx);
+        } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);
         }
     }

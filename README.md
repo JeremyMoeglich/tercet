@@ -28,13 +28,15 @@ The default live comparison starts at the merge base of HEAD and the first avail
 | Ctrl+Shift+F | Search file contents with literal or fuzzy matching |
 | Ctrl+F | Find in the open file. Enter and Shift+Enter move between occurrences |
 | Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
-| Ctrl+C / Ctrl+A | Copy selected text / select the displayed text in the active pane |
+| Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
 | Alt+Up / Alt+Down | Previous or next change in this file |
 | Ctrl+R | Refresh the comparison |
 
 Choose **Changes** or **All files** above the filter. All files keeps deleted paths visible for review. Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
+
+Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Bough spools the transfer to temporary storage and serves it via X11 INCR or `wl-copy` on Wayland. Keep Bough open until you paste. Over 64 MiB, Bough asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
 **Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
@@ -54,7 +56,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. The totals cover counted files only.
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
-- Scroll across block boundaries, use the status bar to jump to a block or search across blocks with Ctrl+F. Text blocks contain up to 1,024 lines. Very long lines are displayed in segments. Diff alignment, selection, hunk navigation and syntax coloring are local to the loaded block. Changes that shift a block boundary can affect alignment. A match spanning two display segments is not found.
+- Scroll across block boundaries, use the status bar to jump to a block or search across blocks with Ctrl+F. Very long lines are displayed in segments. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation and syntax coloring are local to the loaded block. A match spanning two display segments is not found.
 - Image preview has decoder and GPU limits. Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
 - `./bough /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
