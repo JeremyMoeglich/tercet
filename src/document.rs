@@ -20,6 +20,13 @@ pub enum Mode {
     Current,
 }
 impl Mode {
+    pub fn only(kind: char) -> Option<Self> {
+        match kind {
+            'A' => Some(Self::Current),
+            'D' => Some(Self::Previous),
+            _ => None,
+        }
+    }
     pub fn sides(self, kind: char) -> [bool; 2] {
         let before =
             self != Self::Current && kind != 'A' && (kind != '=' || self == Self::Previous);
@@ -29,7 +36,6 @@ impl Mode {
 }
 
 pub enum Document {
-    Missing,
     Text(Arc<Text>),
     Images([Option<Picture>; 2]),
     Large(u64),
@@ -187,9 +193,6 @@ impl Loader {
         let kind = ch.map(|c| c.kind).unwrap_or('=');
         let right = s.right.as_deref();
         let [read_old, read_new] = mode.sides(kind);
-        if !read_old && !read_new {
-            return Ok(Document::Missing);
-        }
         let mut sizes = [0; 2];
         if read_old {
             sizes[0] = git::size(&s.root, Some(&s.left), old)?;

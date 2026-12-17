@@ -356,6 +356,9 @@ fn syntax_does_not_block_the_document() {
 #[test]
 fn single_revision_skips_other_side_and_alignment() {
     use crate::document::Mode::*;
+    assert_eq!(crate::document::Mode::only('A'), Some(Current));
+    assert_eq!(crate::document::Mode::only('D'), Some(Previous));
+    assert_eq!(crate::document::Mode::only('R'), None);
     for kind in ['=', 'M', 'R', 'A', 'D'] {
         assert_eq!(Previous.sides(kind), [kind != 'A', false]);
         assert_eq!(Current.sides(kind), [false, kind != 'D']);

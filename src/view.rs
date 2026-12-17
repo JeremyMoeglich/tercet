@@ -101,11 +101,11 @@ impl View {
             &t.unified
         }
     }
-    pub fn jump(&mut self, t: &Text, line: Option<usize>, deleted: bool) {
+    pub fn jump(&mut self, t: &Text, line: Option<usize>) {
         let rows = self.rows(t);
         self.focus = if let Some(n) = line {
             rows.iter().position(|r| {
-                if deleted || self.mode == Mode::Previous {
+                if self.mode == Mode::Previous {
                     r.a == Some(n)
                 } else {
                     r.b == Some(n)

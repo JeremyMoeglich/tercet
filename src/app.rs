@@ -96,6 +96,7 @@ pub struct App {
     current: Option<Hit>,
     doc: Option<Result<Document, String>>,
     view: View,
+    preferred_mode: Mode,
     history: Vec<Visit>,
     forward: Vec<Visit>,
     lookup: Option<Lookup>,
@@ -149,6 +150,7 @@ impl App {
             problem: String::new(),
             current: None,
             doc: None,
+            preferred_mode: Mode::Compare,
             view: View {
                 fraction: 0.5,
                 split_fraction: 0.5,
@@ -222,6 +224,13 @@ impl App {
     }
     fn load(&mut self, force: bool) {
         if let (Some(s), Some(hit)) = (&self.s, &self.current) {
+            let only = s.changes.get(&hit.path).and_then(|c| Mode::only(c.kind));
+            let mode = only.unwrap_or(self.preferred_mode);
+            if self.view.mode != mode {
+                self.doc = None;
+                self.view.mode = mode;
+                self.view.caret = None;
+            }
             self.loading = true;
             self.jobs.load(Request {
                 snapshot: s.clone(),
@@ -239,7 +248,7 @@ impl App {
                 self.view.offset.unwrap_or(self.view.scroll),
                 self.view.focus,
             )),
-            mode: self.view.mode,
+            mode: self.preferred_mode,
             split: self.view.split,
             source: self.view.source,
         })
@@ -258,7 +267,7 @@ impl App {
             hit.base = false;
             Mode::Previous
         } else {
-            self.view.mode
+            self.preferred_mode
         };
         if record && let Some(previous) = self.visit() {
             if hit.line.is_none() && previous.hit.path == hit.path && previous.mode == mode {
@@ -281,7 +290,7 @@ impl App {
         self.current = Some(visit.hit);
         self.doc = None;
         self.pending = visit.viewport.is_none();
-        self.view.mode = visit.mode;
+        self.preferred_mode = visit.mode;
         self.view.split = visit.split;
         self.view.source = visit.source;
         self.view.caret = None;
@@ -404,12 +413,7 @@ impl App {
                         && let Some(hit) = &self.current
                         && self.pending
                     {
-                        let deleted = self
-                            .s
-                            .as_ref()
-                            .and_then(|s| s.changes.get(&hit.path))
-                            .is_some_and(|c| c.kind == 'D');
-                        self.view.jump(t, hit.line, deleted);
+                        self.view.jump(t, hit.line);
                     }
                     self.pending = false;
                     self.loading = false;
@@ -858,12 +862,11 @@ impl App {
             });
             return;
         };
-        let old = self
-            .s
-            .as_ref()
-            .and_then(|s| s.changes.get(&hit.path))
+        let change = self.s.as_ref().and_then(|s| s.changes.get(&hit.path));
+        let only = change.and_then(|c| Mode::only(c.kind));
+        let old = change
             .and_then(|c| c.old.clone())
-            .unwrap_or(hit.path.clone());
+            .unwrap_or_else(|| hit.path.clone());
         let mut toggle_source = false;
         let mut mode = self.view.mode;
         let path = if mode == Mode::Previous {
@@ -888,7 +891,17 @@ impl App {
                     (Mode::Compare, "Compare"),
                     (Mode::Previous, "Previous"),
                 ] {
-                    if button(ui, title, mode == choice).clicked() {
+                    if let Some(only) = only {
+                        if choice == only {
+                            ui.add(
+                                Button::new(label(title, ACCENT))
+                                    .selected(true)
+                                    .stroke(Stroke::NONE)
+                                    .sense(Sense::hover())
+                                    .min_size(vec2(0., 27.)),
+                            );
+                        }
+                    } else if button(ui, title, mode == choice).clicked() {
                         mode = choice;
                     }
                 }
@@ -943,7 +956,7 @@ impl App {
                                 .and_then(|r| r.b.or(r.a));
                             self.view.selection = None;
                             self.view.split = split;
-                            self.view.jump(t, line, false);
+                            self.view.jump(t, line);
                         }
                     }
                 }
@@ -996,7 +1009,7 @@ impl App {
                         }
                     });
             }
-            self.view.mode = mode;
+            self.preferred_mode = mode;
             self.view.caret = None;
             self.doc = None;
             self.pending = true;
@@ -1074,16 +1087,6 @@ impl App {
                                 Mode::Previous => format!("Binary file    {a} bytes"),
                                 Mode::Current => format!("Binary file    {b} bytes"),
                             });
-                        }
-                        Some(Ok(Document::Missing)) => {
-                            ui.label(label(
-                                if self.view.mode == Mode::Previous {
-                                    "Added file · No previous version"
-                                } else {
-                                    "Deleted file · No current version"
-                                },
-                                DIM,
-                            ));
                         }
                         _ => {}
                     }
