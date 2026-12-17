@@ -268,7 +268,7 @@ impl App {
             if self.view.mode != mode {
                 self.doc = None;
                 self.view.mode = mode;
-                self.view.caret = None;
+                self.view.preferred_column = None;
             }
             if page.is_none() {
                 self.from_bottom = false;
@@ -341,7 +341,7 @@ impl App {
         self.view.split = visit.split;
         self.view.options = visit.options;
         self.block = visit.block;
-        self.view.caret = None;
+        self.view.preferred_column = None;
         self.view.offset = visit.viewport.map(|(scroll, _)| scroll);
         self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         self.view.find.close();
@@ -518,8 +518,11 @@ impl App {
                             },
                         ));
                         self.view.focus = None;
-                        self.view.caret = None;
+                        self.view.preferred_column = None;
                         self.view.scroll = Vec2::ZERO;
+                        if self.from_bottom {
+                            self.view.focus = self.view.rows(new).len().checked_sub(1);
+                        }
                         self.view.find.turn_page(new.page);
                     } else {
                         self.view.find.invalidate();
@@ -1220,7 +1223,7 @@ impl App {
                     });
             }
             self.preferred_mode = mode;
-            self.view.caret = None;
+            self.view.preferred_column = None;
             self.doc = None;
             self.pending = true;
             self.load(None);
@@ -1230,7 +1233,7 @@ impl App {
             self.view.options = options;
             self.doc = None;
             self.pending = true;
-            self.view.caret = None;
+            self.view.preferred_column = None;
             self.load(None);
         }
         if self.view.find.open
@@ -1250,7 +1253,7 @@ impl App {
         }
         match &self.doc {
             Some(Ok(Document::Text(t))) => {
-                if let Some(pos) = self.view.show(ui, t, &hit, &old)
+                if let Some(pos) = self.view.show(ui, t, &hit, &old, self.dialog.is_none())
                     && let Some(s) = self.s.clone()
                 {
                     self.close();
@@ -1348,7 +1351,7 @@ impl App {
             },
         );
         if let Some(request) = request {
-            self.view.caret = None;
+            self.view.preferred_column = None;
             self.view.focus = None;
             self.load(Some(request));
         }

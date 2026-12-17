@@ -97,7 +97,7 @@ pub struct View {
     pub options: crate::pages::Options,
     pub wipe: bool,
     pub fraction: f32,
-    pub caret: Option<Position>,
+    pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
 }
 impl View {
@@ -144,12 +144,20 @@ impl View {
             let r = rows[i];
             if r.changed && (i == 0 || !rows[i - 1].changed) {
                 self.focus = Some(i);
+                self.selection = None;
                 self.offset = Some(vec2(self.scroll.x, i.saturating_sub(6) as f32 * HEIGHT));
                 break;
             }
         }
     }
-    pub fn show(&mut self, ui: &mut Ui, t: &Text, hit: &Hit, old: &str) -> Option<Position> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        t: &Text,
+        hit: &Hit,
+        old: &str,
+        active: bool,
+    ) -> Option<Position> {
         let mut jump = None;
         let rows = self.rows(t);
         if rows.is_empty() {
@@ -167,6 +175,89 @@ impl View {
             let visible = (ui.available_height() / HEIGHT) as usize;
             if row < self.top() || row >= self.top() + visible.saturating_sub(1) {
                 self.offset = Some(vec2(self.scroll.x, row.saturating_sub(6) as f32 * HEIGHT));
+            }
+        }
+        let keys = active && !ui.ctx().egui_wants_keyboard_input();
+        let mut moved = false;
+        let visible = ((ui.available_height() / HEIGHT) as usize)
+            .saturating_sub(1)
+            .max(1);
+        let top = self.top();
+        let initial = self
+            .focus
+            .filter(|&row| row >= top && row < top + visible)
+            .or(self.focus.filter(|_| self.offset.is_some()))
+            .unwrap_or(top)
+            .min(rows.len() - 1);
+        let cursor = self.selection.get_or_insert_with(|| {
+            Selection::caret(
+                split.then_some(usize::from(rows[initial].b.is_some())),
+                (initial, 0),
+            )
+        });
+        if keys && !cursor.dragging {
+            ui.input(|input| {
+                for event in &input.events {
+                    if let Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                        && !modifiers.alt
+                        && matches!(
+                            key,
+                            Key::ArrowLeft
+                                | Key::ArrowRight
+                                | Key::ArrowUp
+                                | Key::ArrowDown
+                                | Key::Home
+                                | Key::End
+                                | Key::PageUp
+                                | Key::PageDown
+                        )
+                    {
+                        self.turn = cursor.move_key(
+                            t,
+                            rows,
+                            *key,
+                            *modifiers,
+                            visible,
+                            &mut self.preferred_column,
+                        );
+                        moved = true;
+                    }
+                }
+            });
+            if moved {
+                let row = cursor.head.0;
+                self.focus = Some(row);
+                if row < top || row >= top + visible {
+                    self.offset = Some(vec2(
+                        self.scroll.x,
+                        if row < top { row } else { row + 1 - visible } as f32 * HEIGHT,
+                    ));
+                }
+            }
+            if !hex && ui.input(|i| i.key_pressed(Key::F12)) {
+                let (i, col) = cursor.head;
+                let r = rows[i];
+                let side = cursor.pane.unwrap_or(usize::from(r.b.is_some()));
+                if let Some(n) = [r.a, r.b][side]
+                    && let Some((column, word)) = identifier(&t.lines[side][n].raw, col)
+                {
+                    jump = Some(Position {
+                        line: t.number(side, n),
+                        column,
+                        word,
+                        base: side == 0,
+                        path: if side == 0 {
+                            old.to_owned()
+                        } else {
+                            hit.path.clone()
+                        },
+                    });
+                }
             }
         }
         let mut scroll = ScrollArea::both()
@@ -291,9 +382,17 @@ impl View {
                         && !ui.input(|s| s.modifiers.command)
                         && let Some(ptr) = ui.input(|s| s.pointer.press_origin()).or(pointer)
                     {
-                        self.caret = None;
-                        self.selection =
-                            Some(Selection::start(split.then_some(side), (i, column(ptr))));
+                        self.focus = Some(i);
+                        self.preferred_column = None;
+                        if ui.input(|s| s.modifiers.shift)
+                            && let Some(sel) = &mut self.selection
+                            && sel.pane == split.then_some(side)
+                        {
+                            sel.dragging = true;
+                        } else {
+                            self.selection =
+                                Some(Selection::start(split.then_some(side), (i, column(ptr))));
+                        }
                     }
                     if let Some(sel) = &mut self.selection
                         && sel.dragging
@@ -335,12 +434,8 @@ impl View {
                                     hit.path.clone()
                                 },
                             };
-                            if (cmd && response.clicked()) || ui.input(|s| s.key_pressed(Key::F12))
-                            {
-                                jump = Some(p)
-                            } else if response.clicked() {
-                                self.caret = Some(p);
-                                self.focus = Some(i);
+                            if cmd && response.clicked() {
+                                jump = Some(p);
                             }
                         }
                     }
@@ -402,6 +497,30 @@ impl View {
                             Color32::from_rgb(50, 81, 135),
                         );
                     }
+                    if keys
+                        && let Some(sel) = &self.selection
+                        && sel.head.0 == i
+                        && sel.pane.is_none_or(|s| s == side)
+                    {
+                        let cx = x(sel.head.1);
+                        code.vline(
+                            cx,
+                            (r.top() + 2.)..=(r.bottom() - 2.),
+                            Stroke::new(1.5, Color32::from_rgb(206, 221, 255)),
+                        );
+                        if moved && (cx < clip.left() + 2. || cx > clip.right() - 8.) {
+                            let margin = if cx < clip.left() + 2. {
+                                24.
+                            } else {
+                                (clip.width() - 28.).max(0.)
+                            };
+                            self.offset = Some(vec2(
+                                (dx + cx - clip.left() - margin).max(0.),
+                                self.scroll.y,
+                            ));
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     code.galley(origin, galley, FG);
                 }
             }
@@ -438,7 +557,7 @@ impl View {
                 ui.ctx().request_repaint();
             }
         }
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if keys {
             if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
                 let side = self.selection.as_ref().and_then(|s| s.pane).unwrap_or(1);
                 self.selection = Some(Selection {
@@ -455,9 +574,6 @@ impl View {
             {
                 ui.ctx().copy_text(sel.text(t, rows));
             }
-        }
-        if jump.is_none() && ui.input(|s| s.key_pressed(Key::F12)) {
-            jump = self.caret.take();
         }
         jump
     }
