@@ -33,7 +33,7 @@ jobs:
           fi
           echo "TAG=v$version" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libxkbcommon-dev libwayland-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - if: runner.os == 'macOS'
         run: |
           brew install librsvg

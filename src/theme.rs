@@ -134,36 +134,17 @@ pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
 
 pub fn install(ctx: &Context) {
     let mut defs = FontDefinitions::default();
-    for (family, path, key) in [
-        (
-            FontFamily::Monospace,
-            "/usr/share/fonts/TTF/Hack-Regular.ttf",
-            "Hack",
-        ),
-        (
-            FontFamily::Proportional,
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "Noto",
-        ),
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data
-                .insert(key.into(), std::sync::Arc::new(FontData::from_owned(bytes)));
-            defs.families
-                .get_mut(&family)
-                .unwrap()
-                .insert(0, key.into());
-        }
-    }
-    if let Ok(bytes) = std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc") {
-        defs.font_data.insert(
-            "CJK".into(),
-            std::sync::Arc::new(FontData::from_owned(bytes)),
-        );
-        for family in [FontFamily::Monospace, FontFamily::Proportional] {
-            defs.families.get_mut(&family).unwrap().push("CJK".into());
-        }
-    }
+    // egui bundles Hack and asks the OS for missing glyphs on demand.
+    defs.font_data.insert(
+        "Noto".into(),
+        std::sync::Arc::new(FontData::from_static(include_bytes!(
+            "../assets/NotoSans-Regular.ttf"
+        ))),
+    );
+    defs.families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "Noto".into());
     ctx.set_fonts(defs);
     ctx.set_theme(Theme::Dark);
     ctx.global_style_mut(|s| {

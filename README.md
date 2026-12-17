@@ -31,6 +31,8 @@ The default live comparison starts at the merge base of HEAD and the first avail
 
 ## Controls
 
+On macOS use Command in place of Ctrl and Option in place of Alt.
+
 | Key | Action |
 | --- | --- |
 | Ctrl+O | Filter recent projects or open the folder chooser |
@@ -88,7 +90,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 
 ## Development
 
-Install Rust with rustup and your platform build tools. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libxkbcommon-dev libwayland-dev`. The repository pins its Rust toolchain. On Linux, `./tools/install-desktop` registers the checkout launcher using `desktop-file-utils`. Rebuild after source changes.
+Install Rust with rustup and your platform build tools. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`. The repository pins its Rust toolchain. On Linux, `./tools/install-desktop` registers the checkout launcher using `desktop-file-utils`. Rebuild after source changes.
 
 ```sh
 cargo build --locked --release
@@ -106,5 +108,7 @@ A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/
 ## License
 
 Tercet is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The interface uses [Noto Sans 2.015](assets/LICENSE-Noto) under the SIL Open Font License 1.1 and the Hack font bundled with egui. Missing glyphs use system fonts.
 
 Controls and status icons use [Lucide](https://lucide.dev/) under the [Lucide and Feather licenses](assets/LICENSE-Lucide). File types use [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0 under its [MIT license](assets/LICENSE-Material). The checked-in bundle contains only SVG data and file associations. Run `python3 tools/import-icons.py` to recreate it from the pinned, checksum-verified npm archive. Neither builds nor launches need the importer.

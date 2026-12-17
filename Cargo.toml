@@ -12,7 +12,7 @@ anyhow = "1"
 dirs = "6"
 notify = "9"
 lucide-static-svg = "1.94"
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "clipboard", "wayland", "x11", "wgpu_no_default_features"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "clipboard", "wayland", "x11", "wgpu_no_default_features"] }
 wgpu = { version = "30", default-features = false, features = ["vulkan", "metal", "dx12", "wgsl", "std"] }
 vello = { version = "0.12", default-features = false, features = ["wgpu"] }
 vello_svg = "0.12"

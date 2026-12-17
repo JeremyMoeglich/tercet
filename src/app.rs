@@ -20,6 +20,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod keys {
+    use super::{Key, KeyboardShortcut, Modifiers};
+
+    pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+    pub const PROJECTS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+    pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
+    pub const SEARCH: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
+    pub const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+    pub const WORKTREES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+    pub const REFRESH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+    pub const TARGET: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
+    pub const BASE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+    pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
+    pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+    pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
+    pub const PREVIOUS_CHANGE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
+    pub const ESCAPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+    pub const BROWSER_BACK: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::NONE, Key::BrowserBack);
+    pub const BROWSER_FORWARD: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::NONE, Key::BrowserForward);
+}
+
+fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
+    format!("{action}   {}", ui.ctx().format_shortcut(&shortcut))
+}
+
 pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
     root.file_name()
         .unwrap_or(root.as_os_str())
@@ -643,28 +673,28 @@ impl App {
         }
     }
     fn shortcuts(&mut self, ctx: &Context) {
-        let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
         if self.transfer.modal() {
             return;
         }
-        if self.transfer.busy() && key(Modifiers::NONE, Key::Escape) {
+        if self.transfer.busy() && pressed(keys::ESCAPE) {
             self.transfer.cancel();
             return;
         }
         if self.dialog.is_some() && !self.hover_projects {
             return;
         }
-        if self.lookup.is_some() && key(Modifiers::NONE, Key::Escape) {
+        if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
-        } else if key(Modifiers::CTRL, Key::L) {
+        } else if pressed(keys::TREE_FILTER) {
             self.focus_filter = true;
-        } else if key(Modifiers::CTRL, Key::O) {
+        } else if pressed(keys::PROJECTS) {
             self.dialog(Dialog::Projects);
-        } else if key(Modifiers::CTRL, Key::P) {
+        } else if pressed(keys::FILES) {
             self.dialog(Dialog::Paths);
-        } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::F) {
+        } else if pressed(keys::SEARCH) {
             self.dialog(Dialog::Content);
-        } else if key(Modifiers::CTRL, Key::F) {
+        } else if pressed(keys::FIND) {
             let seed = if let Some(Ok(Document::Text(t))) = &self.doc
                 && let Some(s) = &self.view.selection
                 && s.whole.is_none()
@@ -679,40 +709,37 @@ impl App {
             };
             self.view.selection = None;
             self.view.find.show(seed);
-        } else if key(Modifiers::CTRL, Key::W) {
+        } else if pressed(keys::WORKTREES) {
             self.dialog(Dialog::Trees);
-        } else if key(Modifiers::CTRL, Key::R) {
+        } else if pressed(keys::REFRESH) {
             self.refresh();
-        } else if key(Modifiers::CTRL | Modifiers::SHIFT, Key::D) {
+        } else if pressed(keys::TARGET) {
             self.dialog(Dialog::Target);
-        } else if key(Modifiers::CTRL, Key::D) {
+        } else if pressed(keys::BASE) {
             self.dialog(Dialog::Base);
-        } else if key(Modifiers::ALT, Key::ArrowLeft)
-            || key(Modifiers::NONE, Key::BrowserBack)
+        } else if pressed(keys::BACK)
+            || pressed(keys::BROWSER_BACK)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
         {
             self.navigate(false);
-        } else if key(Modifiers::ALT, Key::ArrowRight)
-            || key(Modifiers::NONE, Key::BrowserForward)
+        } else if pressed(keys::FORWARD)
+            || pressed(keys::BROWSER_FORWARD)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(true);
-        } else if !self.view.find.open
-            && !self.filter.is_empty()
-            && key(Modifiers::NONE, Key::Escape)
-        {
+        } else if !self.view.find.open && !self.filter.is_empty() && pressed(keys::ESCAPE) {
             self.filter.clear();
             self.collapsed.clear();
             self.reset_scroll = true;
             self.filter();
-        } else if key(Modifiers::NONE, Key::Escape) {
+        } else if pressed(keys::ESCAPE) {
             self.view.find.close();
             self.jobs.cancel_find();
         } else if let Some(Ok(Document::Text(t))) = &self.doc {
-            if key(Modifiers::ALT, Key::ArrowDown) {
+            if pressed(keys::NEXT_CHANGE) {
                 self.view.step(t, false);
             }
-            if key(Modifiers::ALT, Key::ArrowUp) {
+            if pressed(keys::PREVIOUS_CHANGE) {
                 self.view.step(t, true);
             }
         }
@@ -752,7 +779,7 @@ impl App {
                     &short(branch, if compact { 14 } else { 28 }),
                     true,
                 )
-                .on_hover_text("Switch worktree   Ctrl+W")
+                .on_hover_text(hint(ui, "Switch worktree", keys::WORKTREES))
                 .clicked()
             {
                 self.dialog(Dialog::Trees)
@@ -778,7 +805,7 @@ impl App {
                     self.dialog == Some(Dialog::Base),
                 )
                 .on_hover_ui(|ui| {
-                    ui.label("Change base   Ctrl+D");
+                    ui.label(hint(ui, "Change base", keys::BASE));
                     ui.label(&self.cmp.base);
                     if let Some(s) = &self.s {
                         let name = if self.cmp.merge { "Merge base" } else { "Base" };
@@ -795,7 +822,7 @@ impl App {
                     self.dialog == Some(Dialog::Target),
                 )
                 .on_hover_ui(|ui| {
-                    ui.label("Change target   Ctrl+Shift+D");
+                    ui.label(hint(ui, "Change target", keys::TARGET));
                     ui.label(target);
                     if let Some(rev) = self.s.as_ref().and_then(|s| s.right.as_ref()) {
                         ui.label(label(format!("{rev:.8}"), DIM));
@@ -817,20 +844,20 @@ impl App {
                 if self
                     .icons
                     .button(ui, Icon::Search, if compact { "" } else { "Search" }, false)
-                    .on_hover_text("Search in files   Ctrl+Shift+F")
+                    .on_hover_text(hint(ui, "Search in files", keys::SEARCH))
                     .clicked()
                 {
                     self.dialog(Dialog::Content)
                 }
+                let files = if compact {
+                    String::new()
+                } else {
+                    hint(ui, "Files", keys::FILES)
+                };
                 if self
                     .icons
-                    .button(
-                        ui,
-                        Icon::FileSearch,
-                        if compact { "" } else { "Files   Ctrl P" },
-                        false,
-                    )
-                    .on_hover_text("Go to file   Ctrl+P")
+                    .button(ui, Icon::FileSearch, &files, false)
+                    .on_hover_text(hint(ui, "Go to file", keys::FILES))
                     .clicked()
                 {
                     self.dialog(Dialog::Paths)
@@ -839,13 +866,13 @@ impl App {
                     (
                         true,
                         Icon::ArrowRight,
-                        "Forward   Alt+Right",
+                        hint(ui, "Forward", keys::FORWARD),
                         !self.forward.is_empty(),
                     ),
                     (
                         false,
                         Icon::ArrowLeft,
-                        "Back   Alt+Left",
+                        hint(ui, "Back", keys::BACK),
                         !self.history.is_empty(),
                     ),
                 ] {
@@ -900,7 +927,7 @@ impl App {
                         if self
                             .icons
                             .button(ui, Icon::RefreshCw, "", false)
-                            .on_hover_text("Refresh   Ctrl+R")
+                            .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
                             .clicked()
                         {
                             self.refresh();
@@ -932,7 +959,7 @@ impl App {
                     ui.set_width(ui.available_width() - 12.);
                     ui.horizontal(|ui| {
                         ui.add(self.icons.image(Icon::ListFilter, DIM))
-                            .on_hover_text("Filter tree   Ctrl+L");
+                            .on_hover_text(hint(ui, "Filter tree", keys::TREE_FILTER));
                         let response = ui.add(
                             TextEdit::singleline(&mut self.filter)
                                 .frame(Frame::NONE)
@@ -1186,7 +1213,7 @@ impl App {
                         .size(20.),
                     );
                     ui.add_space(8.);
-                    if button(ui, "Open file   Ctrl P", true).clicked() {
+                    if button(ui, hint(ui, "Open file", keys::FILES), true).clicked() {
                         self.dialog(Dialog::Paths)
                     }
                 }
@@ -1290,7 +1317,7 @@ impl App {
                         if self
                             .icons
                             .button(ui, Icon::ArrowDown, "", false)
-                            .on_hover_text("Next change   Alt+Down")
+                            .on_hover_text(hint(ui, "Next change", keys::NEXT_CHANGE))
                             .clicked()
                         {
                             self.view.step(t, false);
@@ -1298,7 +1325,7 @@ impl App {
                         if self
                             .icons
                             .button(ui, Icon::ArrowUp, "", false)
-                            .on_hover_text("Previous change   Alt+Up")
+                            .on_hover_text(hint(ui, "Previous change", keys::PREVIOUS_CHANGE))
                             .clicked()
                         {
                             self.view.step(t, true);

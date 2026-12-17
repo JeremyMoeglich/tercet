@@ -40,7 +40,10 @@ def notices(target, destination):
             if path.is_file() and path.name.lower().startswith(("license", "licence", "notice", "copying")):
                 text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
                 texts.setdefault(text, []).append(name)
-    for name in ("Lucide", "Material"):
+        if package["name"] == "epaint_default_fonts":
+            for path in sorted((root / "fonts").glob("*.txt")):
+                texts.setdefault(path.read_text(encoding="utf-8").strip(), []).append(name)
+    for name in ("Lucide", "Material", "Noto"):
         texts[(assets / f"LICENSE-{name}").read_text(encoding="utf-8")] = [name]
     with (destination / "THIRD-PARTY.txt").open("w", encoding="utf-8") as f:
         print("Cargo dependencies and bundled assets", *packages, sep="\n", file=f)
