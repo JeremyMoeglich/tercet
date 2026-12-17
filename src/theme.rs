@@ -1,4 +1,4 @@
-//! Tercet's ink surfaces and the contrasting ink used on the foil selection.
+//! Dark surfaces and foregrounds shared by the UI and syntax worker.
 use eframe::egui::*;
 
 const fn rgb(hex: u32) -> Color32 {
@@ -6,14 +6,14 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub const BG: Color32 = rgb(0x10111a);
-pub const FIELD: Color32 = rgb(0x0f101a);
-pub const HEADER: Color32 = rgb(0x151522);
-pub const PANEL: Color32 = rgb(0x181925);
-pub const BAR: Color32 = rgb(0x1c1c2b);
-pub const POPUP: Color32 = rgb(0x1d1e2e);
-pub const BORDER: Color32 = rgb(0x303146);
-pub const HOVER: Color32 = rgb(0x292a3f);
+pub const BG: Color32 = rgb(0x08090e);
+pub const FIELD: Color32 = rgb(0x07080d);
+pub const HEADER: Color32 = rgb(0x0c0d15);
+pub const PANEL: Color32 = rgb(0x0f1019);
+pub const BAR: Color32 = rgb(0x12131e);
+pub const POPUP: Color32 = rgb(0x141521);
+pub const BORDER: Color32 = rgb(0x272938);
+pub const HOVER: Color32 = rgb(0x1d1f2e);
 pub const FG: Color32 = rgb(0xeeedf8);
 pub const DIM: Color32 = rgb(0xa6a9c2);
 pub const ACCENT: Color32 = rgb(0xcbc0ff);
@@ -21,7 +21,6 @@ pub const PLUS: Color32 = rgb(0x7de5b1);
 pub const MINUS: Color32 = rgb(0xff969d);
 
 pub struct RowInk {
-    pub file_tint: Color32,
     pub fg: Color32,
     pub dim: Color32,
     pub accent: Color32,
@@ -29,21 +28,19 @@ pub struct RowInk {
     pub minus: Color32,
 }
 
-pub const ON_DARK: RowInk = RowInk {
-    file_tint: Color32::WHITE,
+pub const NORMAL: RowInk = RowInk {
     fg: FG,
     dim: DIM,
     accent: ACCENT,
     plus: PLUS,
     minus: MINUS,
 };
-pub const ON_FOIL: RowInk = RowInk {
-    file_tint: rgb(0x9996b6),
-    fg: rgb(0x141632),
-    dim: rgb(0x363452),
-    accent: rgb(0x33265a),
-    plus: rgb(0x004333),
-    minus: rgb(0x711135),
+pub const SELECTED: RowInk = RowInk {
+    fg: Color32::WHITE,
+    dim: rgb(0xced3ec),
+    accent: rgb(0xe4ddff),
+    plus: rgb(0x91f6c3),
+    minus: rgb(0xffaeb1),
 };
 
 pub const CODE: Color32 = rgb(0xdaddee);
@@ -64,14 +61,14 @@ pub struct DiffInk {
 
 pub const DIFF: [DiffInk; 2] = [
     DiffInk {
-        line: rgb(0x391f2b),
-        word: rgb(0x612b3c),
+        line: rgb(0x301924),
+        word: rgb(0x592536),
         number: rgb(0xdf98a6),
         sign: MINUS,
     },
     DiffInk {
-        line: rgb(0x11312d),
-        word: rgb(0x134c40),
+        line: rgb(0x0c2925),
+        word: rgb(0x104638),
         number: rgb(0x85c7b0),
         sign: PLUS,
     },
@@ -177,17 +174,17 @@ pub fn install(ctx: &Context) {
         v.extreme_bg_color = FIELD;
         v.override_text_color = Some(FG);
         v.weak_text_color = Some(DIM);
-        v.selection.bg_fill = rgb(0x393453);
+        v.selection.bg_fill = rgb(0x2d2946);
         v.selection.stroke.color = ACCENT;
         v.hyperlink_color = ACCENT;
         let w = &mut v.widgets;
         w.noninteractive.bg_stroke = Stroke::new(1., BORDER);
         // Keep the content rect fixed when pressing or opening a control.
         for (state, fill) in [
-            (&mut w.inactive, rgb(0x232437)),
+            (&mut w.inactive, rgb(0x1b1d2b)),
             (&mut w.hovered, BORDER),
-            (&mut w.active, rgb(0x383651)),
-            (&mut w.open, rgb(0x383651)),
+            (&mut w.active, rgb(0x2f2c46)),
+            (&mut w.open, rgb(0x2f2c46)),
         ] {
             state.expansion = 0.;
             state.bg_stroke = Stroke::NONE;
@@ -197,7 +194,7 @@ pub fn install(ctx: &Context) {
             state.corner_radius = CornerRadius::same(5);
         }
         w.active.fg_stroke.color = FG;
-        w.inactive.bg_fill = rgb(0x41435d);
+        w.inactive.bg_fill = rgb(0x35384e);
         s.spacing.scroll.kinetic.rubber_band = false;
         s.spacing.button_padding = vec2(9., 4.);
         s.spacing.item_spacing = vec2(6., 5.);
@@ -226,9 +223,9 @@ mod tests {
     #[test]
     fn tree_and_picker_ink() {
         for (ink, backgrounds) in [
-            (ON_DARK, [PANEL, POPUP, HOVER]),
-            // Darkest stops in foil.wgsl. The etching only adds light.
-            (ON_FOIL, [rgb(0x8ca1ff), rgb(0xc5a5ff), Color32::WHITE]),
+            (NORMAL, [PANEL, POPUP, HOVER]),
+            // Interior of the selected row, including a margin for the engraving.
+            (SELECTED, [rgb(0x334064), rgb(0x252740), rgb(0x402f50)]),
         ] {
             for color in [ink.fg, ink.dim, ink.accent, ink.plus, ink.minus] {
                 for bg in backgrounds {

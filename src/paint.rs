@@ -106,13 +106,9 @@ impl Foil {
             instances,
         }
     }
-    pub fn shape(&self, surface: Surface, rect: Rect) -> Shape {
-        let bounds = match surface {
-            Surface::File => rect.expand2(vec2(0., 52.)),
-            _ => rect,
-        };
+    fn shape(&self, surface: Surface, rect: Rect) -> Shape {
         Callback::new_paint_callback(
-            bounds,
+            rect,
             Draw {
                 foil: self.clone(),
                 rect,
@@ -146,15 +142,27 @@ impl Foil {
         }
         response
     }
-    pub fn picker_row(&self, p: &Painter, rect: Rect, selected: bool, hovered: bool) -> RowInk {
+    pub fn row(
+        &self,
+        p: &Painter,
+        surface: Surface,
+        rect: Rect,
+        selected: bool,
+        hovered: bool,
+    ) -> RowInk {
         if selected {
-            p.add(self.shape(Surface::Picker, rect));
-            ON_FOIL
+            p.add(self.shape(surface, rect));
+            SELECTED
         } else {
             if hovered {
-                p.rect_filled(rect, 4, HOVER);
+                let radius = if matches!(surface, Surface::File) {
+                    0
+                } else {
+                    4
+                };
+                p.rect_filled(rect, radius, HOVER);
             }
-            ON_DARK
+            NORMAL
         }
     }
 }

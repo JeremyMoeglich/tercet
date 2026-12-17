@@ -1,6 +1,6 @@
 use crate::{
     document::{Loader, Picture},
-    theme::{ACCENT, FG, RowInk, label},
+    theme::{ACCENT, FG, label},
 };
 use eframe::egui::*;
 use lucide_static_svg::Icon;
@@ -121,16 +121,16 @@ impl Icons {
                 .expect("Missing Lucide icon"),
         )
     }
-    pub fn file(&self, p: &Painter, path: &str, center: Pos2, ink: &RowInk) {
+    pub fn file(&self, p: &Painter, path: &str, center: Pos2, fallback: Color32) {
         if let Some(i) = self.types.lookup(path) {
             p.image(
                 self.atlas.id,
                 icon_rect(center, 16., p.pixels_per_point()),
                 self.tile(i + ICONS.len()),
-                ink.file_tint,
+                Color32::WHITE,
             );
         } else {
-            self.paint(p, Icon::File, center, 15., ink.dim);
+            self.paint(p, Icon::File, center, 15., fallback);
         }
     }
     pub fn paint(&self, p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {

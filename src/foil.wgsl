@@ -35,21 +35,40 @@ fn spectrum(t: f32) -> vec3f {
     return mix(c, rgb(0xc5a5ff), smoothstep(0.8, 1.0, t));
 }
 
-// A faint fan of curved lines comes off either end of the selected file.
-// Keep it close to the edge so it falls away behind the neighboring labels.
-fn reflection(p: vec2f, size: vec2f, pixel: f32) -> vec4f {
-    let left = p.x < size.x * 0.5;
-    let x = min(p.x, size.x - p.x);
-    let y = abs(p.y - size.y * 0.5) - size.y * 0.5;
-    let t = smoothstep(0.1, 0.9, p.x / size.x);
-    let c = mix(rgb(0xff80bf), rgb(0x809cff), select(t, 1.0 - t, p.y < 0.0));
-    let s = 1.0 + x * 0.065;
-    let band = (y + 3.0) * s / 5.0;
-    let width = pixel * length(vec2f((y + 3.0) * 0.065, s)) / 5.0;
-    let line = 1.0 - smoothstep(0.055, 0.055 + width, abs(fract(band) - 0.5));
-    let fade = (1.0 - smoothstep(1.0, 11.0, band)) * (1.0 - smoothstep(0.2, 0.7, width));
-    let a = 0.14 * exp(-y / 7.0) + 0.32 * line * fade * select(0.64, 1.0, left);
-    return vec4f(c, a);
+// A fan of three tapered lines. Keeping the geometry in points makes the
+// etching independent of the width of the tree and the picker.
+fn streaks(corner: vec2f, reach: f32, pixel: f32) -> f32 {
+    let t = saturate(1.0 - corner.y / reach);
+    let bend = t * t * vec3f(6.0, 8.5, 11.0);
+    let centers = vec3f(-5.4, -2.8, -0.25) + t * (6.0 + bend);
+    let slope = (6.0 + 3.0 * bend) / reach;
+    let dist = abs(corner.x - centers) * inverseSqrt(1.0 + slope * slope);
+    let radius = vec3f(0.5, 0.78, 0.46) * smoothstep(0.0, 0.48, t);
+    let lines = clamp(0.5 + (radius - dist) / pixel, vec3f(0.0), vec3f(1.0));
+    return dot(lines, vec3f(0.7, 1.0, 0.56)) * smoothstep(0.0, 0.28, t);
+}
+
+fn row(p: vec2f, size: vec2f, pixel: f32, picker: bool) -> vec3f {
+    let uv = p / size;
+    let d = min(p, size - p);
+    let sweep = smoothstep(0.0, 1.0, uv.x);
+    let dark = mix(rgb(0x263254), rgb(0x30213f), sweep);
+    let glass = mix(dark, rgb(0x21233a), 0.76 * (1.0 - exp(-d.x / 72.0)));
+
+    // Cool light on the upper left rim, warm on the lower right.
+    let a = exp(-p.x / 42.0) * (1.0 - uv.y);
+    let b = exp((p.x - size.x) / 42.0) * uv.y;
+    let hue = spectrum(mix(0.25, 0.72, sweep) + 0.25 * (b - a));
+    let edge = 1.0 - smoothstep(1.0 - pixel * 0.5, 1.0 + pixel * 0.5, d.y);
+    let rim = edge * (0.06 + 0.64 * (a + b));
+    let band = 0.18 * exp(-d.x / 10.0) + 0.12 * (a + b) * exp(-d.y / 5.0);
+    let base = mix(glass, hue, band + rim);
+
+    // Keep the accents inside the margins of the label and status icons.
+    let lead = uv.x < 0.5;
+    let corner = select(size - p, p, lead);
+    let shine = streaks(corner, select(27.0, 21.0, picker), pixel);
+    return mix(base, rgb(0xfafcff), shine * select(0.62, 1.0, lead));
 }
 
 fn ink(in: Strip) -> vec4f {
@@ -64,22 +83,8 @@ fn ink(in: Strip) -> vec4f {
         let edge = 1.0 - smoothstep(2.0 - 0.5 * pixel, 2.0 + 0.5 * pixel, y);
         return vec4f(mix(rgb(0x9291ff), spectrum(uv.x), edge), max(edge, 0.16 * exp(-y / 11.0)));
     }
-    let file = in.kind == 0u;
-    if file && d.y < 0.0 {
-        return reflection(p, size, pixel);
-    }
-
-    // Only the spectrum scales with width. The engraved lines keep their
-    // pitch and inclination even while resizing a panel.
-    let t = uv.x + 0.045 * (uv.y - 0.5);
-    let stripe = abs(fract((p.x + 0.63 * p.y) / 4.0) - 0.5) * 4.0;
-    let groove = 1.0 - smoothstep(0.6 - 0.59 * pixel, 0.6 + 0.59 * pixel, stripe);
-    let ends = pow(abs(2.0 * uv.x - 1.0), 3.0);
-    let shine = 0.42 * (1.0 - smoothstep(0.0, 0.18, abs(t - 0.66)));
-    let etch = groove * (0.08 + 0.66 * ends + shine) * select(0.32, 1.0, file);
-    let rim = 0.65 * (1.0 - smoothstep(1.0 - pixel * 0.5, 1.0 + pixel * 0.5, d.y));
-    let color = mix(spectrum(t), vec3f(1.0), max(etch, rim));
-    if file { return vec4f(color, 1.0); }
+    let color = row(p, size, pixel, in.kind == 1u);
+    if in.kind == 0u { return vec4f(color, 1.0); }
     let distance = length(max(vec2f(4.0) - d, vec2f(0))) - 4.0;
     return vec4f(color, clamp(0.5 - distance * in.scale, 0.0, 1.0));
 }

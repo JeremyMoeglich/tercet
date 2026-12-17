@@ -999,8 +999,6 @@ impl App {
         }
         area.auto_shrink([false, false])
             .show_rows(ui, 27., self.rows.len(), |ui, range| {
-                // The reflection sits behind neighboring filenames, even above the selection.
-                let backdrop = ui.painter().add(Shape::Noop);
                 for i in range {
                     let row = &self.rows[i];
                     let (r, res) =
@@ -1008,15 +1006,9 @@ impl App {
                     let active =
                         !row.folder && self.current.as_ref().is_some_and(|h| h.path == row.path);
                     let paint = ui.painter();
-                    let ink = if active {
-                        paint.set(backdrop, self.foil.shape(Surface::File, r));
-                        ON_FOIL
-                    } else {
-                        if res.hovered() {
-                            paint.rect_filled(r, 0, HOVER);
-                        }
-                        ON_DARK
-                    };
+                    let ink = self
+                        .foil
+                        .row(paint, Surface::File, r, active, res.hovered());
                     let at = |x| pos2(r.left() + x, r.center().y);
                     let x = 14. + 14. * row.indent.min(10) as f32;
                     let ch = s.changes.get(&row.path);
@@ -1025,7 +1017,7 @@ impl App {
                             .color(ink.accent)
                             .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
                     } else if !row.folder {
-                        self.icons.file(paint, &row.path, at(x + 4.), &ink);
+                        self.icons.file(paint, &row.path, at(x + 4.), ink.dim);
                     }
                     let mut end = r.right() - 12.;
                     if row.folder {
@@ -1756,9 +1748,14 @@ impl App {
                                 Sense::click(),
                             );
                             let p = ui.painter().with_clip_rect(rect);
-                            let ink =
-                                self.foil
-                                    .picker_row(&p, rect, selected == Some(i), res.hovered());
+                            let ink = self.foil.row(
+                                &p,
+                                Surface::Picker,
+                                rect,
+                                selected == Some(i),
+                                res.hovered(),
+                            );
+                            let p = p.with_clip_rect(rect.shrink2(vec2(8., 0.)));
                             p.text(
                                 rect.left_center() + vec2(8., 0.),
                                 Align2::LEFT_CENTER,
@@ -1875,9 +1872,14 @@ impl App {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
                     let painter = ui.painter().with_clip_rect(rect);
-                    let ink =
-                        self.foil
-                            .picker_row(&painter, rect, self.chosen == i, response.hovered());
+                    let ink = self.foil.row(
+                        &painter,
+                        Surface::Picker,
+                        rect,
+                        self.chosen == i,
+                        response.hovered(),
+                    );
+                    let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
                     let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
                     let (top, bottom) = if d == Dialog::Projects {
                         let path = projects[i];
