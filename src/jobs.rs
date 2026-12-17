@@ -375,7 +375,16 @@ impl Jobs {
                     "refs/remotes",
                     "refs/tags",
                 ][..],
-                &["log", "--all", "-1000", "--date-order", "--format=%h%x09%s"],
+                &[
+                    "log",
+                    "HEAD",
+                    "--branches",
+                    "--remotes",
+                    "--tags",
+                    "-1000",
+                    "--date-order",
+                    "--format=%h%x09%s",
+                ],
             ] {
                 if let Ok(data) = git::line(&root, args) {
                     rows.extend(data.lines().filter_map(|line| {
