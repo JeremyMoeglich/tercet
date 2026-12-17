@@ -1,8 +1,8 @@
 use crate::{
     document::{Loader, Picture},
-    view::{ACCENT, FG, SELECT, label},
+    view::{ACCENT, FG, label},
 };
-use eframe::egui::{Image, *};
+use eframe::egui::*;
 use lucide_static_svg::Icon;
 use std::collections::HashMap;
 use vello_svg::{kurbo::Affine, usvg};
@@ -62,6 +62,15 @@ impl FileTypes {
             .find_map(|(i, _)| self.extensions.get(&name[i + 1..]).copied())
     }
 }
+// Center Lucide strokes on the same physical pixel phase on every row.
+// Odd logical row heights and fractional scroll positions must not change
+// the sampling of a symmetric icon between its two axes.
+fn icon_rect(center: Pos2, size: f32, ppp: f32) -> Rect {
+    let pixels = (size * ppp).round().max(1.);
+    let origin = (center.to_vec2() * ppp - Vec2::splat(pixels / 2.)).round() / ppp;
+    Rect::from_min_size(origin.to_pos2(), Vec2::splat(pixels / ppp))
+}
+
 pub struct Icons {
     atlas: Picture,
     types: FileTypes,
@@ -113,7 +122,7 @@ impl Icons {
         if let Some(i) = self.types.lookup(path) {
             p.image(
                 self.atlas.id,
-                Rect::from_center_size(center, Vec2::splat(16.)),
+                icon_rect(center, 16., p.pixels_per_point()),
                 self.tile(i + ICONS.len()),
                 Color32::WHITE,
             );
@@ -124,7 +133,7 @@ impl Icons {
     pub fn paint(&self, p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
         p.image(
             self.atlas.id,
-            Rect::from_center_size(center, Vec2::splat(size)),
+            icon_rect(center, size, p.pixels_per_point()),
             self.uv(icon),
             color,
         );
@@ -138,16 +147,17 @@ impl Icons {
         let color = if active { ACCENT } else { FG };
         let image = self.image(icon, color);
         let mut btn = if title.is_empty() {
-            Button::image(image)
+            Button::new(image)
         } else {
-            Button::image_and_text(image, label(title, color))
+            Button::new((image, label(title, color)))
         };
         if matches!(icon, Icon::GitBranch | Icon::GitCompare) {
             btn = btn.right_text(self.image(Icon::ChevronDown, color));
         }
         ui.add(
             btn.min_size(vec2(28., 27.))
-                .fill(if active { SELECT } else { Color32::TRANSPARENT })
+                .selected(active)
+                .frame_when_inactive(active)
                 .stroke(Stroke::NONE),
         )
     }
@@ -186,4 +196,16 @@ fn material_catalog() {
         types.lookup("sub/package.json")
     );
     assert_eq!(types.lookup("new.unknownxyz"), None);
+}
+
+#[test]
+fn status_icons_share_physical_pixel_grid() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for y in [13.5, 40.5, 67.5, 92.75] {
+            let rect = icon_rect(pos2(190.25, y), 16., scale);
+            for pt in [rect.min, rect.max] {
+                assert!((pt.to_vec2() * scale - (pt.to_vec2() * scale).round()).length() < 0.001);
+            }
+        }
+    }
 }

@@ -21,7 +21,8 @@ pub fn label(t: impl Into<String>, c: Color32) -> RichText {
 pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
     ui.add(
         Button::new(label(t, if on { ACCENT } else { FG }))
-            .fill(if on { SELECT } else { Color32::TRANSPARENT })
+            .selected(on)
+            .frame_when_inactive(on)
             .stroke(Stroke::NONE)
             .min_size(vec2(0., 27.)),
     )
@@ -60,7 +61,11 @@ pub fn fonts(ctx: &Context) {
         s.visuals.selection.stroke.color = ACCENT;
         s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., BORDER);
         s.visuals.widgets.hovered.weak_bg_fill = BORDER;
+        // egui compensates for frame strokes by reducing its inner margin.
+        // Overriding the stroke later on the button used to shrink it on press.
+        s.visuals.widgets.active.bg_stroke = Stroke::NONE;
         s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        s.spacing.scroll.kinetic.rubber_band = false;
         s.visuals.widgets.inactive.weak_bg_fill = BORDER;
         s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         s.spacing.button_padding = vec2(9., 4.);

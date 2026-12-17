@@ -641,7 +641,7 @@ impl App {
                             _ => Icon::Pencil,
                         };
                         self.icons
-                            .paint(paint, icon, pos2(end - 6., r.center().y), 13., color);
+                            .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
                         end -= 22.;
                         if let Some(c) = self.stats.get(&row.path) {
                             for (n, sign, col) in [(c.minus, "−", MINUS), (c.plus, "+", PLUS)] {
@@ -928,7 +928,9 @@ impl App {
         let mut switch = None;
         let mut apply = false;
         let key = |k| ctx.input(|i| i.key_pressed(k));
-        let resp = Modal::new(Id::unique("chooser"))
+        let id = Id::unique("chooser");
+        let resp = Modal::new(id)
+            .area(Modal::default_area(id).fade_in(false))
             .frame(
                 Frame::new()
                     .fill(PANEL)
@@ -1072,7 +1074,7 @@ impl App {
                 let mut list = ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 225.).min(480.))
                     .id_salt("hits");
-                if nav || self.chosen == 0 {
+                if nav {
                     list =
                         list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
                 }
