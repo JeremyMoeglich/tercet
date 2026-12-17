@@ -1378,7 +1378,9 @@ impl App {
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.).clamp(
                 360.,
-                if projects || revision {
+                if revision {
+                    860.
+                } else if projects {
                     400.
                 } else if definitions {
                     480.
@@ -1464,15 +1466,16 @@ impl App {
                     })
                     .collect();
                 ui.spacing_mut().item_spacing.y = 0.;
+                let height = (ctx.content_rect().bottom() - ui.cursor().top() - 38.).max(80.);
                 ScrollArea::vertical()
                     .id_salt(("refs", base, &self.query))
-                    .min_scrolled_height((matches.len() as f32 * 30.).min(240.))
-                    .max_height((ctx.content_rect().height() - 240.).min(320.))
-                    .show_rows(ui, 30., matches.len(), |ui, range| {
+                    .min_scrolled_height((matches.len() as f32 * 26.).min(height))
+                    .max_height(height)
+                    .show_rows(ui, 26., matches.len(), |ui, range| {
                         for i in range {
                             let (name, info) = matches[i];
                             let (rect, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 30.),
+                                vec2(ui.available_width(), 26.),
                                 Sense::click(),
                             );
                             let p = ui.painter().with_clip_rect(rect);
@@ -1486,11 +1489,12 @@ impl App {
                                 FontId::monospace(13.),
                                 FG,
                             );
+                            let x = rect.left() + if name.len() <= 12 { 124. } else { 264. };
                             p.text(
-                                rect.right_center() - vec2(10., 0.),
-                                Align2::RIGHT_CENTER,
-                                short(info, 20),
-                                FontId::proportional(12.),
+                                pos2(x, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                info,
+                                FontId::proportional(13.),
                                 DIM,
                             );
                             if res.on_hover_text(format!("{name}    {info}")).clicked() {
