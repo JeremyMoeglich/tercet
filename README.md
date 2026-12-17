@@ -11,30 +11,36 @@ A native, read-only Git review window for Linux. It uses Vulkan through wgpu, wi
 ~/dev/bough/bough . --base HEAD --direct
 ```
 
-With no path, Bough opens the current repository or prompts for a directory. The launcher builds a missing release binary. Rebuild after source edits with `cargo build --release --locked` in the project directory. Rust 1.95 or later is required to build.
+With no path, Bough opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Bough remembers up to 30 projects in the local configuration directory. The launcher builds a missing release binary. Rebuild after source edits with `cargo build --release --locked` in the project directory. Rust 1.95 or later is required to build.
 
-The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The comparison dialog lets you choose either mode. A blank target selects the working tree. Successful changes from the dialog are remembered per worktree in `$XDG_CONFIG_HOME/bough/reviews.json` (normally under `~/.config`).
+The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Bough remembers successful changes per worktree in `$XDG_CONFIG_HOME/bough/reviews.json` (normally under `~/.config`).
 
 ## Controls
 
 | Key | Action |
 | --- | --- |
-| Ctrl+O | Open a repository by directory |
+| Ctrl+O | Filter recent projects or open the folder chooser |
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
-| Ctrl+D | Choose a base and target revision |
-| Ctrl+L | Filter the current tree by a case-insensitive substring of a file, folder or path |
-| Escape | Close a picker, close in-file find, or clear the tree filter |
-| Ctrl+P | Fuzzy file search across the target, with an optional `:line` |
-| Ctrl+Shift+F | Search target file contents, with optional fuzzy matching |
-| Ctrl+F | Find in the open diff. Enter advances and Shift+Enter goes back |
+| Ctrl+D / Ctrl+Shift+D | Choose the base / target |
+| Ctrl+L | Filter the tree by file, folder or path |
+| Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
+| Ctrl+P | Fuzzy file search, with an optional `:line` |
+| Ctrl+Shift+F | Search file contents with literal or fuzzy matching |
+| Ctrl+F | Find in the open file. Enter and Shift+Enter move between occurrences |
+| Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
+| Ctrl+C / Ctrl+A | Copy selected text / select the displayed text in the active pane |
 | Ctrl+click or F12 | Jump to a symbol definition |
-| Alt+Left | Go back to the previous file or location |
+| Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
 | Alt+Up / Alt+Down | Previous or next change in this file |
 | Ctrl+R | Refresh the comparison |
 
-Choose **Changes** or **All files** above the filter. All files keeps deleted paths visible for review. The icon on the left identifies the file type. The right edge shows counts and Git status. Click the path above the diff to copy it, or right-click a source line to copy its text.
+Choose **Changes** or **All files** above the filter. All files keeps deleted paths visible for review. Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
 
-Each view contains a single file. Switch between unified and split views for text. For PNG, JPEG, WebP, GIF, BMP, ICO or SVG, choose side by side or drag the wipe divider. SVG also has a source toggle. Vello has incomplete support for SVG masks, complex clipping, embedded images, filters and patterns.
+**Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
+
+The header selects automatic detection, text, hex or image display. In text mode, choose an encoding or keep automatic detection. For PNG, JPEG, WebP, GIF, BMP, ICO or SVG, choose side by side or wipe. To read SVG source choose Text. Drag the divider to resize side-by-side panes and double-click to center it. Vello has incomplete support for SVG masks, complex clipping, embedded images, filters and patterns.
+
+Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
 
 ## Navigation
 
@@ -47,7 +53,9 @@ Historical revisions and failed server lookups use a declaration search in the r
 - The tree and code panes only draw visible rows. Live mode coalesces inotify events in known project and Git directories. Use Ctrl+R for missed events, including files added under previously empty unwatched paths.
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. The totals cover counted files only.
-- Files over 4 MiB require an explicit load. Review is capped at 64 MiB per side and a million combined text lines. Lines display up to 16 KiB. Paths and source text must be UTF-8.
+- Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
+- Scroll across block boundaries, use the status bar to jump to a block or search across blocks with Ctrl+F. Text blocks contain up to 1,024 lines. Very long lines are displayed in segments. Diff alignment, selection, hunk navigation and syntax coloring are local to the loaded block. Changes that shift a block boundary can affect alignment. A match spanning two display segments is not found.
+- Image preview has decoder and GPU limits. Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
 - `./bough /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
 ## Development

@@ -362,6 +362,7 @@ impl Find {
                 .on_hover_text("Close   Esc")
                 .clicked()
             {
+                jobs.cancel_find();
                 self.close();
             }
         });
@@ -395,4 +396,40 @@ fn occurrences_context_and_unicode_columns() {
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 3);
     p.query = "[".into();
     assert!(p.scan(&t, false, || false).is_err());
+}
+
+#[test]
+fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
+    use crate::{
+        document::Mode,
+        pages::{Book, ROWS, Source},
+    };
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("input"),
+        format!("abc abc\n{}abc123\n", "other\n".repeat(ROWS * 2)),
+    )?;
+    let src = Source::open(dir.path(), None, "input")?;
+    let book = Book::new(
+        [None, Some(src)],
+        Mode::Current,
+        false,
+        false,
+        0,
+        String::new(),
+    )?;
+    let first = book.page(0, || false)?;
+    let mut pattern = Pattern {
+        query: "abc".into(),
+        ..Default::default()
+    };
+    let hits = pattern.scan(&first, false, || false).unwrap();
+    assert_eq!(hits.count, 3);
+    assert_eq!(hits.page_for(1), 0);
+    assert_eq!(hits.page_for(2), 2);
+    pattern.index = Some(hits.index);
+    let last = book.page(2, || false)?;
+    let next = pattern.scan(&last, false, || false).unwrap();
+    assert_eq!(next.on_line(1, 1), Some(2));
+    Ok(())
 }

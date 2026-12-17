@@ -246,6 +246,7 @@ impl App {
         self.stats.clear();
         self.totals = Default::default();
         self.view.find.close();
+        self.jobs.cancel_find();
         self.loading = false;
         self.refresh();
     }
@@ -1760,7 +1761,9 @@ impl App {
     }
 }
 fn viewer_menus(ui: &mut Ui, options: &mut Options, detected: Format, encoding: &str, tight: bool) {
-    let title = if options.format == Format::Auto {
+    let title = if detected == Format::Hex && options.format == Format::Image {
+        "Hex · fallback".to_owned()
+    } else if options.format == Format::Auto {
         if tight || detected == Format::Auto {
             format!("{detected:?}")
         } else {
