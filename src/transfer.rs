@@ -233,28 +233,50 @@ impl Transfer {
         }
         let mut action = None;
         let id = Id::unique("large-copy");
-        let response=Modal::new(id).area(Modal::default_area(id).fade_in(false))
-            .frame(Frame::new().fill(PANEL).inner_margin(16).corner_radius(8).stroke(Stroke::new(1.,BORDER)))
-            .backdrop_color(Color32::from_black_alpha(40)).show(ctx,|ui|{
-            ui.set_width(410.);
-            if let Some(error)=&self.error{
-                ui.heading("Transfer failed");
-                ui.label(label(error,MINUS));
-                if button(ui,"Close",false).clicked(){ui.close();}
-                return;
-            }
-            let Some((_,size))=&self.confirm else {return;};
-            let amount=size.map_or_else(||format!("more than {WARN_MIB} MiB"),|n|format!("{:.2} MiB",n as f64/1048576.));
-            ui.heading(format!("Copy {amount}?"));
-            ui.add_space(5.);
-            ui.label(label("Clipboard history and the receiving app may each load the entire selection into memory. Saving writes it directly to a file.",DIM));
-            ui.add_space(8.);
-            ui.horizontal(|ui|{
-                if button(ui,"Save selection…",true).clicked(){action=Some(true);}
-                if button(ui,"Copy anyway",false).clicked(){action=Some(false);}
-                if button(ui,"Cancel",false).clicked(){ui.close();}
+        let warning = "Clipboard history and the receiving app may each load the entire selection into memory. Saving writes it directly to a file.";
+        let response = Modal::new(id)
+            .area(Modal::default_area(id).fade_in(false))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(16)
+                    .corner_radius(8)
+                    .stroke(Stroke::new(1., BORDER)),
+            )
+            .backdrop_color(Color32::from_black_alpha(40))
+            .show(ctx, |ui| {
+                ui.set_width(410.);
+                if let Some(error) = &self.error {
+                    ui.heading("Transfer failed");
+                    ui.label(label(error, MINUS));
+                    if button(ui, "Close", false).clicked() {
+                        ui.close();
+                    }
+                    return;
+                }
+                let Some((_, size)) = &self.confirm else {
+                    return;
+                };
+                let amount = size.map_or_else(
+                    || format!("more than {WARN_MIB} MiB"),
+                    |n| format!("{:.2} MiB", n as f64 / 1048576.),
+                );
+                ui.heading(format!("Copy {amount}?"));
+                ui.add_space(5.);
+                ui.label(label(warning, DIM));
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    if button(ui, "Save selection…", true).clicked() {
+                        action = Some(true);
+                    }
+                    if button(ui, "Copy anyway", false).clicked() {
+                        action = Some(false);
+                    }
+                    if button(ui, "Cancel", false).clicked() {
+                        ui.close();
+                    }
+                });
             });
-        });
         if let Some(save) = action
             && let Some((req, _)) = self.confirm.take()
         {
@@ -335,6 +357,41 @@ mod tests {
         let mut result = String::new();
         file.read_to_string(&mut result)?;
         assert_eq!(result, source);
+        Ok(())
+    }
+    #[test]
+    fn select_all_copies_each_revision_without_interleaving() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = ["old\ttext\r\n".repeat(2200), "new line\n".repeat(3200)];
+        let open = |side: usize| -> Result<_> {
+            let path = side.to_string();
+            std::fs::write(dir.path().join(&path), &source[side])?;
+            Ok(Some(Source::open(dir.path(), None, &path)?))
+        };
+        let book = Book::new(
+            [open(0)?, open(1)?],
+            Mode::Compare,
+            false,
+            false,
+            0,
+            String::new(),
+        )?;
+        let text = Arc::new(book.page(1, || false)?);
+        for (side, expected) in source.iter().enumerate() {
+            let req = Request {
+                text: text.clone(),
+                selection: Selection {
+                    whole: Some(side),
+                    ..Default::default()
+                },
+                split: side == 0,
+            };
+            let Prepared::Small(part) = req.prepare(|| false)? else {
+                panic!()
+            };
+            assert_eq!(&part, expected);
+            assert_eq!(book.output_size(side), Some(expected.len() as u64));
+        }
         Ok(())
     }
     #[test]
