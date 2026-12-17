@@ -335,6 +335,12 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let stats = git::stats(&s)?;
     assert_eq!(stats.len(), 1);
     assert_eq!(stats["source.txt"].plus, 1);
+    let summary = crate::app::change_summary(&s, &stats);
+    assert!(summary.contains("Line totals for 1 of 4099 changed files"));
+    assert!(summary.contains("excluded from rename detection"));
+    let unavailable = crate::app::change_summary(&s, &Default::default());
+    assert!(unavailable.contains("Line counts unavailable"));
+    assert!(!unavailable.contains("Added"));
     let tree = Tree::build(&s, false, "");
     assert!(!tree.rows(&Default::default(), false)[0].open);
     assert_eq!(Tree::build(&s, false, "gen/4095").total, 1);

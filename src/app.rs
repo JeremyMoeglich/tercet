@@ -1,7 +1,7 @@
 use crate::icons::Icons;
 use crate::{
     document::{Document, Mode, extension},
-    git::{self, Compare, Snapshot, Stats, Worktree},
+    git::{Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query, Request},
     pages::{Book, ENCODINGS, Format, Options},
     search::Hit,
@@ -118,7 +118,6 @@ pub struct App {
     toggled: HashSet<String>,
     stats: Stats,
     moves: crate::moves::Links,
-    totals: git::Counts,
     trees_list: Vec<Worktree>,
     busy: bool,
     problem: String,
@@ -181,7 +180,6 @@ impl App {
             toggled: HashSet::new(),
             stats: Default::default(),
             moves: Default::default(),
-            totals: Default::default(),
             trees_list: vec![],
             busy: false,
             problem: String::new(),
@@ -249,7 +247,6 @@ impl App {
         self.current = None;
         self.stats.clear();
         self.moves.clear();
-        self.totals = Default::default();
         self.view.find.close();
         self.jobs.cancel_find();
         self.loading = false;
@@ -469,7 +466,6 @@ impl App {
 
                     self.stats.clear();
                     self.moves.clear();
-                    self.totals = Default::default();
                     self.s = Some(s.clone());
                     self.filter();
                     if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
@@ -518,11 +514,6 @@ impl App {
                     self.moves = links;
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation => {
-                    self.totals = git::Counts::default();
-                    for c in stats.values() {
-                        self.totals.plus += c.plus;
-                        self.totals.minus += c.minus;
-                    }
                     self.stats = stats;
                 }
                 Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
@@ -756,7 +747,14 @@ impl App {
                     &short(&from, limit),
                     self.dialog == Some(Dialog::Base),
                 )
-                .on_hover_text(format!("Change base   Ctrl+D\n{from}"));
+                .on_hover_ui(|ui| {
+                    ui.label("Change base   Ctrl+D");
+                    ui.label(&self.cmp.base);
+                    if let Some(s) = &self.s {
+                        let name = if self.cmp.merge { "Merge base" } else { "Base" };
+                        ui.label(label(format!("{name}   {:.8}", s.left), DIM));
+                    }
+                });
             ui.label(label("to", DIM));
             let target = self
                 .icons
@@ -766,7 +764,13 @@ impl App {
                     &short(target, limit),
                     self.dialog == Some(Dialog::Target),
                 )
-                .on_hover_text(format!("Change target   Ctrl+Shift+D\n{target}"));
+                .on_hover_ui(|ui| {
+                    ui.label("Change target   Ctrl+Shift+D");
+                    ui.label(target);
+                    if let Some(rev) = self.s.as_ref().and_then(|s| s.right.as_ref()) {
+                        ui.label(label(format!("{rev:.8}"), DIM));
+                    }
+                });
             if base.clicked() {
                 self.dialog(Dialog::Base);
             }
@@ -834,7 +838,16 @@ impl App {
             |ui| {
                 ui.add_space(6.);
                 for (all, name) in [(false, "Changes"), (true, "All files")] {
-                    if button(ui, name, self.all == all).clicked() {
+                    let tab = button(ui, name, self.all == all);
+                    if !all
+                        && !self.busy
+                        && let Some(s) = &self.s
+                    {
+                        tab.clone().on_hover_ui(|ui| {
+                            ui.label(change_summary(s, &self.stats));
+                        });
+                    }
+                    if tab.clicked() {
                         self.all = all;
                         self.toggled.clear();
                         self.collapsed.clear();
@@ -843,16 +856,35 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(10.);
+                    ui.add_space(6.);
                     if self.busy || self.filtering {
-                        ui.add(Spinner::new().size(15.).color(ACCENT))
+                        ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
                             .on_hover_text(if self.filtering {
                                 "Filtering files"
                             } else {
                                 "Reading changes"
                             });
-                    } else if self.s.is_some() {
-                        ui.label(label(self.tree.total.to_string(), DIM));
+                    } else {
+                        if self
+                            .icons
+                            .button(ui, Icon::RefreshCw, "", false)
+                            .on_hover_text("Refresh   Ctrl+R")
+                            .clicked()
+                        {
+                            self.refresh();
+                        }
+                        if self.s.is_some() {
+                            let count = self.tree.total.to_string();
+                            if ui.available_width() >= 8. * count.len() as f32 + 4. {
+                                ui.label(label(count, DIM)).on_hover_text(
+                                    if self.filter.trim().is_empty() {
+                                        "Files in the tree"
+                                    } else {
+                                        "Files matching the filter"
+                                    },
+                                );
+                            }
+                        }
                     }
                 });
             },
@@ -1492,65 +1524,71 @@ impl App {
         }
     }
 
-    fn block_navigation(&mut self, ui: &mut Ui) -> bool {
-        let Some(Ok(Document::Text(t))) = &self.doc else {
-            return false;
-        };
-        let Some(book) = t.book.clone() else {
-            return false;
-        };
-        let current = t.page;
+    fn status(&mut self, ui: &mut Ui) {
+        let lookup = self
+            .lookup
+            .as_ref()
+            .filter(|n| n.message.is_some() || n.since.elapsed() >= Duration::from_millis(140));
+        let blocks = match &self.doc {
+            Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| (b, t.page, b.count())),
+            _ => None,
+        }
+        .filter(|(_, _, state)| !matches!(state, Ok((0 | 1, true))));
+        // The empty viewer already shows comparison errors.
+        let error = self.current.is_some() && !self.problem.is_empty();
+        if !error && !self.transfer.busy() && lookup.is_none() && blocks.is_none() {
+            return;
+        }
+
         let mut request = None;
-        let mut visible = false;
-        ui.allocate_ui_with_layout(
-            vec2(240., 27.),
-            Layout::left_to_right(Align::Center),
-            |ui| match book.count() {
-                Ok((count, done)) => {
-                    if !done {
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    }
-                    if count > 1 || !done {
-                        visible = true;
-                        let mut n = current + 1;
-                        if self
-                            .icons
-                            .button(ui, Icon::ArrowLeft, "", false)
-                            .on_hover_text("Previous block")
-                            .clicked()
-                        {
-                            n = n.saturating_sub(1).max(1);
-                        }
-                        ui.label(label("Block", DIM));
-                        ui.add(DragValue::new(&mut n).range(1..=count.max(1)));
-                        ui.label(label(
-                            format!("of {count}{}", if done { "" } else { "+" }),
-                            DIM,
-                        ));
-                        if self
-                            .icons
-                            .button(ui, Icon::ArrowRight, "", false)
-                            .on_hover_text("Next block")
-                            .clicked()
-                        {
-                            n = (n + 1).min(count.max(1));
-                        }
-                        if n != current + 1 {
-                            request = Some((book, n - 1));
+        Panel::bottom("status")
+            .exact_size(28.)
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(10, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if let Some((book, current, result)) = blocks {
+                        match result {
+                            Ok((count, done)) => {
+                                if let Some(page) =
+                                    block_navigation(ui, &self.icons, current, count, done)
+                                {
+                                    request = Some((book.clone(), page));
+                                }
+                            }
+                            Err(e) => {
+                                ui.label(label(e.to_string(), MINUS));
+                            }
                         }
                     }
-                }
-                Err(e) => {
-                    ui.label(label(e.to_string(), MINUS));
-                }
-            },
-        );
+                    if self.transfer.busy() {
+                        ui.add(Spinner::new().size(12.));
+                        ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
+                    } else if let Some(note) = lookup {
+                        if let Some(message) = &note.message {
+                            ui.add(Label::new(label(message, DIM)).truncate())
+                                .on_hover_text(message);
+                        } else {
+                            ui.add(Spinner::new().size(12.));
+                            ui.label(label(
+                                format!("Finding {}   ·   Esc to cancel", short(&note.word, 24)),
+                                ACCENT,
+                            ));
+                        }
+                    } else if error {
+                        ui.add(Label::new(label(&self.problem, MINUS)).truncate())
+                            .on_hover_text(&self.problem);
+                    }
+                });
+            });
         if let Some(request) = request {
             self.view.preferred_column = None;
             self.view.focus = None;
             self.load(Some(request));
         }
-        visible
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
@@ -1959,6 +1997,64 @@ fn viewer_menus(ui: &mut Ui, options: &mut Options, detected: Format, encoding: 
     }
 }
 
+fn block_navigation(
+    ui: &mut Ui,
+    icons: &Icons,
+    current: usize,
+    count: usize,
+    done: bool,
+) -> Option<usize> {
+    if !done {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+    let mut n = current + 1;
+    if icons
+        .button(ui, Icon::ArrowLeft, "", false)
+        .on_hover_text("Previous block")
+        .clicked()
+    {
+        n = n.saturating_sub(1).max(1);
+    }
+    ui.label(label("Block", DIM));
+    ui.add(DragValue::new(&mut n).range(1..=count.max(1)));
+    ui.label(label(
+        format!("of {count}{}", if done { "" } else { "+" }),
+        DIM,
+    ));
+    if icons
+        .button(ui, Icon::ArrowRight, "", false)
+        .on_hover_text("Next block")
+        .clicked()
+    {
+        n = (n + 1).min(count.max(1));
+    }
+    (n != current + 1).then_some(n - 1)
+}
+
+pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
+    let files = s.changes.len();
+    let mut text = match files {
+        0 => return "No changed files".into(),
+        1 => "1 changed file".into(),
+        _ => format!("{files} changed files"),
+    };
+    if stats.is_empty() {
+        text.push_str("\nLine counts unavailable");
+    } else {
+        if stats.len() < files {
+            text = format!("{} of {text}", stats.len());
+        }
+        let (plus, minus) = stats
+            .values()
+            .fold((0, 0), |(p, m), c| (p + c.plus, m + c.minus));
+        text = format!("Line totals for {text}\nAdded   {plus}     Removed   {minus}");
+    }
+    if s.bulk {
+        text.push_str("\nUntracked files were excluded from rename detection.");
+    }
+    text
+}
+
 fn short(s: &str, n: usize) -> String {
     let count = s.chars().count();
     if count <= n {
@@ -2034,83 +2130,12 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(13, 0)),
             )
             .show(ui, |ui| self.toolbar(ui));
-        Panel::bottom("status")
-            .exact_size(28.)
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(13, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if !self.problem.is_empty() {
-                        ui.label(label(short(&self.problem, 100), MINUS))
-                            .on_hover_text(&self.problem);
-                    } else if let Some(s) = &self.s {
-                        let source = if self.cmp.merge { "Merge base" } else { "Base" };
-                        ui.label(label(format!("{source}   {}", &s.left[..8]), DIM));
-                        if let Some(r) = &s.right {
-                            ui.add(self.icons.image(Icon::ArrowRight, DIM));
-                            ui.label(label(&r[..8], DIM));
-                        } else {
-                            ui.add(self.icons.image(Icon::Radio, PLUS));
-                            ui.label(label("Live", PLUS));
-                        }
-                        ui.separator();
-                        ui.label(label(format!("+{}", self.totals.plus), PLUS));
-                        ui.label(label(format!("−{}", self.totals.minus), MINUS));
-                        if self.stats.len() < s.changes.len() {
-                            ui.label(label(format!("{} counted", self.stats.len()), DIM))
-                                .on_hover_text(
-                                    "Generated, binary and large files may be omitted from totals.",
-                                );
-                        }
-                        if s.bulk {
-                            ui.label(label("Bulk import", DIM)).on_hover_text(
-                                "Untracked files listed separately. Rename detection is limited.",
-                            );
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self
-                            .icons
-                            .button(ui, Icon::RefreshCw, "", false)
-                            .on_hover_text("Refresh   Ctrl+R")
-                            .clicked()
-                        {
-                            self.refresh();
-                        }
-                        if self.transfer.busy() {
-                            ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
-                            ui.add(Spinner::new().size(12.));
-                        } else if let Some(note) = &self.lookup {
-                            if let Some(message) = &note.message {
-                                ui.label(label(short(message, 50), DIM))
-                                    .on_hover_text(message);
-                            } else if note.since.elapsed() >= Duration::from_millis(140) {
-                                ui.label(label(
-                                    format!(
-                                        "Finding {}   ·   Esc to cancel",
-                                        short(&note.word, 24)
-                                    ),
-                                    ACCENT,
-                                ));
-                                ui.add(Spinner::new().size(12.));
-                            }
-                        } else if !self.block_navigation(ui) && ui.available_width() > 350. {
-                            ui.label(label(
-                                "Ctrl+click   Definition     ·     Alt+Up / Down   Changes",
-                                DIM,
-                            ));
-                        }
-                    });
-                });
-            });
         Panel::left("sidebar")
             .default_size(314.)
             .size_range(220.0..=560.)
             .frame(Frame::new().fill(PANEL))
             .show(ui, |ui| self.sidebar(ui));
+        self.status(ui);
         CentralPanel::no_frame()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| self.viewer(ui));

@@ -25,7 +25,6 @@ const ICONS: &[Icon] = &[
     Icon::Regex,
     Icon::FolderOpen,
     Icon::RefreshCw,
-    Icon::Radio,
     Icon::Ellipsis,
     Icon::File,
     Icon::Plus,
