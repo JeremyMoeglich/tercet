@@ -539,12 +539,24 @@ fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
     let dir = init();
     let root = dir.path();
     let path = "a: space\nline";
-    fs::write(root.join(path), b"x\0y")?;
-    commit(root);
+    // A Git tree can contain names the host filesystem cannot check out.
+    let blob = git::run(
+        git::git(root).args(["hash-object", "-w", "--stdin"]),
+        Some(b"x\0y".to_vec()),
+    )?;
+    let entry = format!(
+        "100644 blob {}\t{path}\0",
+        std::str::from_utf8(&blob)?.trim()
+    );
+    let tree = git::run(
+        git::git(root).args(["mktree", "-z"]),
+        Some(entry.into_bytes()),
+    )?;
+    let rev = std::str::from_utf8(&tree)?.trim();
     let mut blobs = git::Blobs::new(root)?;
-    assert!(blobs.read("HEAD", path, 2)?.is_none());
-    assert!(blobs.read("HEAD", "missing", 10)?.is_none());
-    assert_eq!(blobs.read("HEAD", path, 3)?.unwrap(), b"x\0y");
+    assert!(blobs.read(rev, path, 2)?.is_none());
+    assert!(blobs.read(rev, "missing", 10)?.is_none());
+    assert_eq!(blobs.read(rev, path, 3)?.unwrap(), b"x\0y");
     Ok(())
 }
 
