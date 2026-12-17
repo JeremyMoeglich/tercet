@@ -441,10 +441,9 @@ fn split_and_merge_across_revisions() -> Result<()> {
     let first = &links["source.rs"][0];
     assert_eq!((first.here.clone(), first.there.clone()), (0..6, 1..7));
     assert!(first.edited);
-    assert!(first.changed(2));
-    assert!(!first.changed(3));
+    assert_eq!(first.destination(2), 3);
     assert_eq!(first.destination(4), 5);
-    assert!(links["one.rs"][0].changed(3));
+    assert_eq!(links["one.rs"][0].destination(3), 2);
     assert_eq!(links["one.rs"][0].destination(4), 3);
     assert_eq!(links["source.rs"][1].key, "two.rs");
     assert_eq!(links["source.rs"][1].here, 7..13);
@@ -527,5 +526,70 @@ fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
     assert!(blobs.read("HEAD", path, 2)?.is_none());
     assert!(blobs.read("HEAD", "missing", 10)?.is_none());
     assert_eq!(blobs.read("HEAD", path, 3)?.unwrap(), b"x\0y");
+    Ok(())
+}
+
+#[test]
+fn moves_keep_diff_colors_and_label_each_direction_once() -> Result<()> {
+    use crate::{document::Mode, search::Hit, view::View};
+    use eframe::egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
+    let dir = init();
+    let root = dir.path();
+    let header = "use crate::plan::PlanOptions;\n\n";
+    let old = format!("{header}{}", routine("alpha"));
+    let new = format!("{header}{}", routine("beta"));
+    fs::write(root.join("active.rs"), &old)?;
+    fs::write(root.join("source.rs"), &new)?;
+    commit(root);
+    fs::write(root.join("active.rs"), &new)?;
+    fs::write(root.join("source.rs"), header)?;
+    fs::write(root.join("destination.rs"), &old)?;
+    let snapshot = git::index(root, &Compare::default_for(root))?;
+    let links = crate::moves::detect(&snapshot, || false);
+    let links = &links["active.rs"];
+    assert_eq!(links.len(), 2);
+    assert!(
+        links
+            .iter()
+            .all(|l| l.here.start == 2 && l.there.start == 2),
+        "{links:?}"
+    );
+    let t = Text::new(&old, &new, "rs");
+    for split in [false, true] {
+        let draw = |links: &[crate::moves::Link]| {
+            let mut view = View {
+                mode: Mode::Compare,
+                split,
+                split_fraction: 0.5,
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 720.))),
+                ..Default::default()
+            };
+            let output = Context::default().run_ui(input, |ui| {
+                view.show(ui, &t, &Hit::file("active.rs"), "active.rs", links, false);
+            });
+            let mut colors = vec![];
+            let mut notes = vec![];
+            for shape in &output.shapes {
+                match &shape.shape {
+                    Shape::Rect(r) if r.fill != Color32::TRANSPARENT => colors.push(r.fill),
+                    Shape::Text(s)
+                        if s.galley.text().starts_with("To ")
+                            || s.galley.text().starts_with("From ") =>
+                    {
+                        notes.push(s.galley.text().to_owned())
+                    }
+                    _ => {}
+                }
+            }
+            output.drop_without_applying_deltas();
+            (colors, notes)
+        };
+        let (colors, notes) = draw(links);
+        assert_eq!(notes, ["To destination.rs", "From source.rs"]);
+        assert_eq!(colors, draw(&[]).0);
+    }
     Ok(())
 }

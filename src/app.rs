@@ -1032,7 +1032,7 @@ impl App {
                             Icon::Waypoints,
                             pos2(end - 7., r.center().y),
                             15.,
-                            crate::view::MOVE,
+                            ACCENT,
                         );
                         end -= 20.;
                     }
@@ -1272,41 +1272,38 @@ impl App {
                 }
                 if !links.is_empty() {
                     ui.add_space(6.);
-                    ui.menu_button(
-                        label(format!("Moves {}", links.len()), crate::view::MOVE),
-                        |ui| {
-                            let width =
-                                links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7.
-                                    + 220.;
-                            ui.set_width(
-                                width
-                                    .clamp(290., 620.)
-                                    .min(ui.ctx().content_rect().width() - 24.),
-                            );
-                            ScrollArea::vertical().max_height(420.).show_rows(
-                                ui,
-                                25.,
-                                links.len(),
-                                |ui, range| {
-                                    for link in &links[range] {
-                                        let title = link.label();
-                                        if ui
-                                            .add(
-                                                Button::new(&title)
-                                                    .min_size(vec2(ui.available_width(), 25.))
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(title)
-                                            .clicked()
-                                        {
-                                            follow = Some(link.clone());
-                                            ui.close();
-                                        }
+                    ui.menu_button(label(format!("Moves {}", links.len()), ACCENT), |ui| {
+                        let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32
+                            * 7.
+                            + 220.;
+                        ui.set_width(
+                            width
+                                .clamp(290., 620.)
+                                .min(ui.ctx().content_rect().width() - 24.),
+                        );
+                        ScrollArea::vertical().max_height(420.).show_rows(
+                            ui,
+                            25.,
+                            links.len(),
+                            |ui, range| {
+                                for link in &links[range] {
+                                    let title = link.label();
+                                    if ui
+                                        .add(
+                                            Button::new(&title)
+                                                .min_size(vec2(ui.available_width(), 25.))
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(title)
+                                        .clicked()
+                                    {
+                                        follow = Some(link.clone());
+                                        ui.close();
                                     }
-                                },
-                            );
-                        },
-                    );
+                                }
+                            },
+                        );
+                    });
                     ui.add_space(6.);
                 }
                 let space = if detected == Format::Text || options.format == Format::Text {

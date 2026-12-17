@@ -26,11 +26,6 @@ pub struct Link {
     rows: Arc<[(u32, Option<u32>)]>,
 }
 impl Link {
-    pub fn changed(&self, line: usize) -> bool {
-        self.rows
-            .binary_search_by_key(&(line as u32), |r| r.0)
-            .is_ok_and(|idx| self.rows[idx].1.is_none())
-    }
     pub fn destination(&self, line: usize) -> usize {
         let n = self.rows.partition_point(|r| r.0 <= line as u32);
         self.rows[..n]
@@ -70,6 +65,7 @@ struct Line {
     hash: u64,
     number: u32,
     weight: u16,
+    changed: bool,
 }
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINES: usize = 1_000_000;
@@ -109,6 +105,7 @@ fn read(mut source: Source, hash: &RandomState, left: usize) -> Option<Vec<Line>
             hash: hash.hash_one(line),
             number: i as u32,
             weight,
+            changed: true,
         });
     }
     Some(lines)
@@ -150,7 +147,9 @@ fn anchors(files: &[File], width: usize, hits: &mut Vec<Anchor>) {
             let to = &files[b as usize].lines[1][j as usize..];
             if (0..width).all(|k| from[k].hash == to[k].hash) {
                 for k in 0..width as u32 {
-                    if from[k as usize].weight > 0 {
+                    let old = &from[k as usize];
+                    let new = &to[k as usize];
+                    if old.weight > 0 && old.changed && new.changed {
                         hits.push(Anchor {
                             a,
                             b,
@@ -170,15 +169,19 @@ struct Candidate {
     score: usize,
 }
 
+fn line_diff(a: &[Line], b: &[Line]) -> Diff {
+    let mut input = InternedInput::default();
+    input.update_before(a.iter().map(|l| l.hash));
+    input.update_after(b.iter().map(|l| l.hash));
+    Diff::compute(Algorithm::Histogram, &input)
+}
+
 // Diff the linked fragments against one another. Keep a bidirectional map
 // back to physical line numbers, including after insertions and blank lines.
 fn correspondence(a: &[Line], b: &[Line]) -> [Vec<(u32, Option<u32>)>; 2] {
     let mut before: Vec<_> = a.iter().map(|l| (l.number, None)).collect();
     let mut after: Vec<_> = b.iter().map(|l| (l.number, None)).collect();
-    let mut input = InternedInput::default();
-    input.update_before(a.iter().map(|l| l.hash));
-    input.update_after(b.iter().map(|l| l.hash));
-    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let diff = line_diff(a, b);
     let mut j = 0;
     for (i, r) in before.iter_mut().enumerate() {
         if diff.is_removed(i as u32) {
@@ -202,7 +205,13 @@ fn candidate(files: &[File], chain: &[Anchor]) -> Option<Candidate> {
     let (i, j) = (first.i as usize, first.j as usize);
     let (mut x, mut y) = (last.i as usize + 1, last.j as usize + 1);
     // Include surrounding syntax, but don't absorb a repeated neighbouring function.
-    while x < a.len() && y < b.len() && a[x].weight == 0 && a[x].hash == b[y].hash {
+    while x < a.len()
+        && y < b.len()
+        && a[x].weight == 0
+        && a[x].hash == b[y].hash
+        && a[x].changed
+        && b[y].changed
+    {
         x += 1;
         y += 1
     }
@@ -335,6 +344,18 @@ pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
             return Links::new();
         }
         left -= count;
+        // A unique three-line window can include an unchanged import or
+        // signature. Keep it as context but only link actual removals/additions.
+        let [before, after] = &mut lines;
+        if !before.is_empty() && !after.is_empty() {
+            let diff = line_diff(before, after);
+            for (i, line) in before.iter_mut().enumerate() {
+                line.changed = diff.is_removed(i as u32)
+            }
+            for (i, line) in after.iter_mut().enumerate() {
+                line.changed = diff.is_added(i as u32)
+            }
+        }
         if count != 0 {
             files.push(File { key, path, lines })
         }

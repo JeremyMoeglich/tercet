@@ -1,6 +1,7 @@
 use crate::{
     document::{Line, Mode, Picture, Text},
     lsp::Position,
+    moves::{self, Link},
     search::Hit,
     selection::Selection,
 };
@@ -11,7 +12,6 @@ pub const PANEL: Color32 = Color32::from_rgb(25, 29, 36);
 pub const BORDER: Color32 = Color32::from_rgb(46, 52, 63);
 pub const FG: Color32 = Color32::from_rgb(220, 225, 236);
 pub const DIM: Color32 = Color32::from_rgb(145, 156, 175);
-pub const MOVE: Color32 = Color32::from_rgb(204, 166, 255);
 pub const ACCENT: Color32 = Color32::from_rgb(158, 181, 255);
 pub const SELECT: Color32 = Color32::from_rgb(43, 55, 80);
 pub const PLUS: Color32 = Color32::from_rgb(111, 217, 169);
@@ -95,7 +95,7 @@ pub struct View {
     pub turn: i8,
     pub landing: Option<(bool, usize)>,
     pub copying: bool,
-    pub follow: Option<(crate::moves::Link, usize)>,
+    pub follow: Option<(Link, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -160,7 +160,7 @@ impl View {
         t: &Text,
         hit: &Hit,
         old: &str,
-        links: &[crate::moves::Link],
+        links: &[Link],
         active: bool,
     ) -> Option<Position> {
         let mut jump = None;
@@ -294,23 +294,34 @@ impl View {
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let split_at = divider_position(ui.available_rect_before_wrap(), self.split_fraction);
-        let pane_width = (split_at - left).min(left + w - split_at);
-        let digits = t
-            .numbers
-            .iter()
-            .filter_map(|v| v.last())
+        let widths = if split {
+            [split_at - left, left + w - split_at]
+        } else {
+            [w; 2]
+        };
+        let notes = move_columns(links, self.mode, unified, hex, widths);
+        // Keep space for code in split panes, including when a move label
+        // and a long line number are both present.
+        let min_digits = if notes == [0.; 2] { 5 } else { 3 };
+        let digits = (0..2)
+            .map(|s| t.numbers[s].last().map_or(t.lines[s].len(), |n| n + 1))
             .max()
-            .map_or(0, |n| (n + 1).ilog10() + 1);
-        let column = 46. + 7. * digits.saturating_sub(5) as f32;
-        let gutter = if hex {
+            .unwrap_or(0)
+            .max(1)
+            .ilog10()
+            + 1;
+        let column = 11. + 7. * digits.max(min_digits) as f32;
+        let numbers = if hex {
             20.
         } else if unified {
             column * 2. + 19.
         } else {
             column + 19.
         };
-        let width = w
-            + (gutter + 8. + t.max_width as f32 * 8.6 - if split { pane_width } else { w }).max(0.);
+        let code_width = (0..2)
+            .map(|s| widths[s] - numbers - notes[s])
+            .fold(w, f32::min);
+        let width = w + (8. + t.max_width as f32 * 8.6 - code_width).max(0.);
         let viewport = ui.available_rect_before_wrap();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
@@ -322,6 +333,9 @@ impl View {
         };
         let out = scroll.show_rows(ui, HEIGHT, rows.len(), |ui, range| {
             ui.set_min_width(width);
+            // Label each run once. When scrolled into the middle of a move,
+            // keep its destination on the first fully visible line.
+            let mut labeled = [None; 2];
             for i in range {
                 let row = rows[i];
                 let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
@@ -340,12 +354,15 @@ impl View {
                     if split {
                         r = pane(r, split_at, side);
                     }
-                    let number = n.filter(|_| !hex).map(|n| t.number(side, n));
-                    let link = number.and_then(|line| crate::moves::at(links, side, line));
-                    let edited = link.zip(number).is_some_and(|(l, line)| l.changed(line));
-                    if link.is_some() && !edited {
-                        painter.rect_filled(r, 0, Color32::from_rgb(35, 32, 49));
-                    } else if row.changed || edited {
+                    let note = notes[side];
+                    let gutter = numbers + note;
+                    let link = n
+                        .filter(|_| note > 0. && (row.changed || self.mode != Mode::Compare))
+                        .and_then(|n| moves::at(links, side, t.number(side, n)));
+                    // Single-revision views have no diff rows. Show the sign of
+                    // a moved range there as well, including added/deleted files.
+                    let changed = row.changed || link.is_some();
+                    if changed {
                         painter.rect_filled(
                             r,
                             0,
@@ -376,7 +393,8 @@ impl View {
                         }
                         if let Some(m) = m {
                             painter.text(
-                                at(column - 2. + if unified { column * j as f32 } else { 0. }),
+                                at(note + column - 2.
+                                    + if unified { column * j as f32 } else { 0. }),
                                 Align2::RIGHT_CENTER,
                                 (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
@@ -384,7 +402,7 @@ impl View {
                             );
                         }
                     }
-                    if row.changed || edited {
+                    if changed {
                         painter.text(
                             at(gutter - 10.),
                             Align2::CENTER_CENTER,
@@ -404,11 +422,15 @@ impl View {
                         .on_hover_cursor(CursorIcon::Text);
                     let mut over_link = false;
                     if let Some(link) = link {
-                        painter.rect_filled(
-                            Rect::from_min_size(r.min + vec2(4., 0.), vec2(3., HEIGHT)),
-                            0,
-                            MOVE,
-                        );
+                        let line = t.number(side, n);
+                        let show = labeled[side] != Some(link.here.start)
+                            && r.top() >= ui.clip_rect().top() - 0.5;
+                        if show {
+                            labeled[side] = Some(link.here.start);
+                        }
+                        let mut margin = r;
+                        margin.max.x = margin.left() + note;
+                        move_note(painter, margin, link, line, show);
                         if response
                             .hover_pos()
                             .is_some_and(|p| p.x < r.left() + gutter)
@@ -419,8 +441,7 @@ impl View {
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(link.label());
                             if response.clicked() {
-                                self.follow =
-                                    Some((link.clone(), link.destination(t.number(side, n))))
+                                self.follow = Some((link.clone(), link.destination(line)))
                             }
                         }
                     }
@@ -511,9 +532,7 @@ impl View {
                             origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
                         }
                     };
-                    if link.is_none()
-                        && let Some((from, to)) = line.highlight
-                    {
+                    if let Some((from, to)) = line.highlight {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
                             2,
@@ -646,6 +665,81 @@ impl View {
         }
         jump
     }
+}
+
+// Reserve space only on sides with moves. Unified rows share an origin
+// even when all links are in one direction. Links are sorted by side.
+fn move_columns(
+    links: &[Link],
+    mode: Mode,
+    unified: bool,
+    hex: bool,
+    widths: [f32; 2],
+) -> [f32; 2] {
+    if hex || links.is_empty() {
+        return [0.; 2];
+    }
+    let sides = [links[0].side == 0, links[links.len() - 1].side == 1];
+    std::array::from_fn(|i| {
+        let side = match mode {
+            Mode::Previous => 0,
+            Mode::Current => 1,
+            Mode::Compare => i,
+        };
+        if unified || sides[side] {
+            (widths[i] * 0.25).clamp(48., 154.).round()
+        } else {
+            0.
+        }
+    })
+}
+
+fn move_note(painter: &Painter, margin: Rect, link: &Link, line: usize, show: bool) {
+    let (direction, color) = if link.side == 0 {
+        ("To", MINUS)
+    } else {
+        ("From", PLUS)
+    };
+    let x = margin.right() - 2.;
+    painter.vline(
+        x,
+        margin.y_range(),
+        Stroke::new(2., color.gamma_multiply(0.65)),
+    );
+    if !show {
+        return;
+    }
+    let font = FontId::proportional(12.);
+    let at = pos2(x - 8., margin.center().y);
+    let align = Align2::RIGHT_CENTER;
+    if margin.width() < 85. {
+        painter.text(at, align, direction, font, color);
+        return;
+    }
+    // Keep the destination line legible even for long paths. The tooltip
+    // and Moves menu always expose the complete path and both ranges.
+    let number = painter.text(
+        at,
+        align,
+        format!(":{}", link.destination(line) + 1),
+        font.clone(),
+        color,
+    );
+    let layout = |path: &str| {
+        let mut job =
+            LayoutJob::simple_singleline(format!("{direction} {path}"), font.clone(), color);
+        job.wrap =
+            text::TextWrapping::truncate_at_width((number.left() - margin.left() - 8.).max(1.));
+        painter.layout_job(job)
+    };
+    let mut galley = layout(&link.path);
+    if galley.elided
+        && let Some((_, name)) = link.path.rsplit_once('/')
+    {
+        galley = layout(name);
+    }
+    let rect = align.anchor_size(number.left_center(), galley.size());
+    painter.galley(rect.min, galley, color);
 }
 
 fn layout(line: &Line) -> LayoutJob {

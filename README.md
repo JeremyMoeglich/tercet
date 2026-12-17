@@ -46,7 +46,9 @@ Ctrl+F highlights exact occurrences and counts unchanged context once in a split
 
 ## Following moved code
 
-A violet marker in the tree indicates a file with linked ranges. Open **Moves** in the header to see where each range came from or went. Click the gutter beside a marked line to follow it into the other revision. Alt+Left returns to your original view. Violet lines match across the two files. Red and green inside a linked range show edits made during the move. The tree keeps Git’s original counts and rename pairs.
+Moved code keeps the usual diff colors. A red **To** label beside the line numbers shows where a deletion went. A green **From** label shows where an addition came from. Each label names the other file and line. Hover over the gutter to see the full path and both ranges. Click beside any marked line to visit its counterpart, then press Alt+Left to return.
+
+The tree marks files with linked ranges and keeps Git’s original counts and rename pairs. Open **Moves** in the header to browse all linked ranges, including those edited during the move.
 
 Bough matches distinctive lines and three-line sequences across changed text files, ignoring indentation and blank lines. A range needs at least three matching content lines. One file can contribute to several files and receive ranges from several others. Repeated text, retained copies and extensive rewrites can prevent a match. Links are inferred from the two snapshots.
 
