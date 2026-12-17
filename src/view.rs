@@ -77,8 +77,8 @@ pub fn fonts(ctx: &Context) {
 #[derive(Default)]
 pub struct View {
     pub split: bool,
-    pub offset: Option<usize>,
-    pub top: usize,
+    pub offset: Option<Vec2>,
+    pub scroll: Vec2,
     pub focus: Option<usize>,
     pub find: String,
     pub source: bool,
@@ -87,6 +87,9 @@ pub struct View {
     pub caret: Option<Position>,
 }
 impl View {
+    pub fn top(&self) -> usize {
+        (self.scroll.y / HEIGHT) as usize
+    }
     pub fn rows<'a>(&self, t: &'a Text) -> &'a [crate::document::Row] {
         if self.split { &t.split } else { &t.unified }
     }
@@ -103,7 +106,10 @@ impl View {
         } else {
             rows.iter().position(|r| r.changed)
         };
-        self.offset = Some(self.focus.unwrap_or(0).saturating_sub(6));
+        self.offset = Some(vec2(
+            0.,
+            self.focus.unwrap_or(0).saturating_sub(6) as f32 * HEIGHT,
+        ));
     }
     pub fn step(&mut self, t: &Text, back: bool, find: bool) {
         let rows = self.rows(t);
@@ -111,7 +117,7 @@ impl View {
             return;
         }
         let q = self.find.to_lowercase();
-        let pos = self.focus.unwrap_or(self.top).min(rows.len() - 1);
+        let pos = self.focus.unwrap_or(self.top()).min(rows.len() - 1);
         for k in 1..=rows.len() {
             let i = if back {
                 (pos + rows.len() - k) % rows.len()
@@ -128,7 +134,7 @@ impl View {
                 r.changed && (i == 0 || !rows[i - 1].changed)
             } {
                 self.focus = Some(i);
-                self.offset = Some(i.saturating_sub(6));
+                self.offset = Some(vec2(self.scroll.x, i.saturating_sub(6) as f32 * HEIGHT));
                 break;
             }
         }
@@ -146,7 +152,7 @@ impl View {
             .auto_shrink([false, false])
             .id_salt(("code", &hit.path, hit.base));
         if let Some(i) = self.offset.take() {
-            scroll = scroll.vertical_scroll_offset(i as f32 * HEIGHT);
+            scroll = scroll.scroll_offset(i);
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let half = w / 2.;
@@ -291,7 +297,7 @@ impl View {
                 }
             }
         });
-        self.top = (out.state.clamped_offset().y / HEIGHT) as usize;
+        self.scroll = out.state.clamped_offset();
         if jump.is_none() && ui.input(|s| s.key_pressed(Key::F12)) {
             jump = self.caret.take();
         }

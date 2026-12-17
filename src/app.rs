@@ -14,6 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 fn config() -> PathBuf {
@@ -56,6 +57,20 @@ enum Dialog {
     Trees,
     Open,
 }
+struct Visit {
+    hit: Hit,
+    // Preserve fractional offsets and removed lines, which have no target line number.
+    viewport: Option<(Vec2, Option<usize>)>,
+    split: bool,
+    source: bool,
+}
+
+struct Lookup {
+    word: String,
+    since: Instant,
+    message: Option<String>,
+}
+
 pub struct App {
     root: PathBuf,
     cmp: Compare,
@@ -80,7 +95,10 @@ pub struct App {
     current: Option<Hit>,
     doc: Option<Result<Document, String>>,
     view: View,
-    history: Vec<Hit>,
+    history: Vec<Visit>,
+    forward: Vec<Visit>,
+    lookup: Option<Lookup>,
+    wheel: Vec2,
     pending: bool,
     loading: bool,
     dialog: Option<Dialog>,
@@ -135,6 +153,9 @@ impl App {
                 ..Default::default()
             },
             history: vec![],
+            forward: vec![],
+            lookup: None,
+            wheel: Vec2::ZERO,
             pending: false,
             loading: false,
             dialog: None,
@@ -168,6 +189,7 @@ impl App {
         self.cmp = cmp;
         self.s = None;
         self.history.clear();
+        self.forward.clear();
         self.toggled.clear();
         self.tree = Default::default();
         self.jobs.filter_id += 1;
@@ -207,34 +229,62 @@ impl App {
             });
         }
     }
+    fn visit(&self) -> Option<Visit> {
+        Some(Visit {
+            hit: self.current.clone()?,
+            viewport: (!self.pending).then_some((
+                self.view.offset.unwrap_or(self.view.scroll),
+                self.view.focus,
+            )),
+            split: self.view.split,
+            source: self.view.source,
+        })
+    }
     fn open(&mut self, hit: Hit, record: bool) {
-        self.close();
-        if record && let Some(mut prev) = self.current.take() {
-            if let Some(Ok(Document::Text(t))) = &self.doc {
-                prev.line = self
-                    .view
-                    .rows(t)
-                    .get(self.view.top + 6)
-                    .and_then(|r| r.b.or(r.a));
+        if record && let Some(previous) = self.visit() {
+            if hit.line.is_none() && previous.hit.path == hit.path && previous.hit.base == hit.base
+            {
+                self.close();
+                return;
             }
-            self.history.push(prev);
+            self.history.push(previous);
+            self.forward.clear();
         }
-        self.current = Some(hit);
+        self.restore(Visit {
+            hit,
+            viewport: None,
+            split: self.view.split,
+            source: false,
+        });
+    }
+    fn restore(&mut self, visit: Visit) {
+        self.close();
+        self.current = Some(visit.hit);
         self.doc = None;
-        self.pending = true;
-        self.view.source = false;
+        self.pending = visit.viewport.is_none();
+        self.view.split = visit.split;
+        self.view.source = visit.source;
         self.view.caret = None;
-        self.view.focus = None;
+        self.view.offset = visit.viewport.map(|(scroll, _)| scroll);
+        self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         self.finding = false;
         self.load(false);
     }
-    fn back(&mut self) {
-        if let Some(h) = self.history.pop() {
-            self.open(h, false);
+    fn navigate(&mut self, forward: bool) {
+        let Some(current) = self.visit() else { return };
+        let (from, to) = if forward {
+            (&mut self.forward, &mut self.history)
+        } else {
+            (&mut self.history, &mut self.forward)
+        };
+        if let Some(visit) = from.pop() {
+            to.push(current);
+            self.restore(visit);
         }
     }
     fn close(&mut self) {
         self.dialog = None;
+        self.lookup = None;
         self.jobs.cancel();
         self.searching = false;
     }
@@ -352,6 +402,20 @@ impl App {
                         Ok(mut h) if definition && h.len() == 1 => {
                             self.open(h.pop().unwrap(), true)
                         }
+                        Ok(h) if definition && !h.is_empty() => {
+                            let word = self.lookup.take().map(|n| n.word).unwrap_or_default();
+                            self.dialog(Dialog::Definition);
+                            self.query = word;
+                            self.hits = h;
+                        }
+                        result if definition => {
+                            if let Some(note) = self.lookup.as_mut() {
+                                note.since = Instant::now();
+                                note.message = Some(result.err().unwrap_or_else(|| {
+                                    format!("No definition found for {}", note.word)
+                                }));
+                            }
+                        }
                         Ok(h) => self.hits = h,
                         Err(e) => self.search_error = e,
                     }
@@ -371,7 +435,9 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
-        if key(Modifiers::CTRL, Key::L) {
+        if self.lookup.is_some() && key(Modifiers::NONE, Key::Escape) {
+            self.close();
+        } else if key(Modifiers::CTRL, Key::L) {
             self.focus_filter = true;
         } else if key(Modifiers::CTRL, Key::O) {
             self.dialog(Dialog::Open);
@@ -389,9 +455,15 @@ impl App {
         } else if key(Modifiers::CTRL, Key::D) {
             self.dialog(Dialog::Review);
         } else if key(Modifiers::ALT, Key::ArrowLeft)
-            || ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra1))
+            || key(Modifiers::NONE, Key::BrowserBack)
+            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
         {
-            self.back();
+            self.navigate(false);
+        } else if key(Modifiers::ALT, Key::ArrowRight)
+            || key(Modifiers::NONE, Key::BrowserForward)
+            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
+        {
+            self.navigate(true);
         } else if !self.finding && !self.filter.is_empty() && key(Modifiers::NONE, Key::Escape) {
             self.filter.clear();
             self.collapsed.clear();
@@ -480,13 +552,28 @@ impl App {
                 {
                     self.dialog(Dialog::Paths)
                 }
-                if self
-                    .icons
-                    .button(ui, Icon::ArrowLeft, "", false)
-                    .on_hover_text("Back   Alt+Left")
-                    .clicked()
-                {
-                    self.back();
+                for (forward, icon, hint, enabled) in [
+                    (
+                        true,
+                        Icon::ArrowRight,
+                        "Forward   Alt+Right",
+                        !self.forward.is_empty(),
+                    ),
+                    (
+                        false,
+                        Icon::ArrowLeft,
+                        "Back   Alt+Left",
+                        !self.history.is_empty(),
+                    ),
+                ] {
+                    if ui
+                        .add_enabled_ui(enabled, |ui| self.icons.button(ui, icon, "", false))
+                        .inner
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        self.navigate(forward);
+                    }
                 }
             });
         });
@@ -825,7 +912,7 @@ impl App {
                                 let line = self
                                     .view
                                     .rows(t)
-                                    .get(self.view.focus.unwrap_or(self.view.top))
+                                    .get(self.view.focus.unwrap_or(self.view.top()))
                                     .and_then(|r| r.b.or(r.a));
                                 self.view.split = split;
                                 self.view.jump(t, line, false);
@@ -880,9 +967,13 @@ impl App {
                 if let Some(pos) = self.view.show(ui, t, &hit, &old)
                     && let Some(s) = self.s.clone()
                 {
-                    self.dialog(Dialog::Definition);
-                    self.query = pos.word.clone();
-                    self.searching = true;
+                    self.close();
+                    self.lookup = Some(Lookup {
+                        word: pos.word.clone(),
+                        since: Instant::now(),
+                        message: None,
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_millis(150));
                     self.jobs.definition(s, pos);
                 }
             }
@@ -929,8 +1020,10 @@ impl App {
         let mut apply = false;
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let id = Id::unique("chooser");
+        let definitions = d == Dialog::Definition;
         let resp = Modal::new(id)
             .area(Modal::default_area(id).fade_in(false))
+            .backdrop_color(Color32::from_black_alpha(if definitions{24}else{100}))
             .frame(
                 Frame::new()
                     .fill(PANEL)
@@ -939,7 +1032,7 @@ impl App {
                     .stroke(Stroke::new(1., BORDER)),
             )
             .show(ctx, |ui| {
-                let width = (ctx.content_rect().width() - 90.).clamp(420., 700.);
+                let width = (ctx.content_rect().width() - 90.).clamp(420., if definitions{480.}else{700.});
                 ui.set_width(width);
                 let title = match d {
                     Dialog::Review => "Compare revisions",
@@ -1072,7 +1165,7 @@ impl App {
                 let height = if d == Dialog::Paths { 30. } else { 48. };
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut list = ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 225.).min(480.))
+                    .max_height((ctx.content_rect().height() - 225.).min(if definitions{240.}else{480.}))
                     .id_salt("hits");
                 if nav {
                     list =
@@ -1179,9 +1272,53 @@ fn short(s: &str, n: usize) -> String {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        // Feed wheel notches directly to scroll areas, bypassing egui's
+        // exponential smoothing. Leave zoom and pixel-precise input intact.
+        raw.events.retain(|e| {
+            let eframe::egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            if modifiers.command {
+                return true;
+            }
+            let delta = *delta
+                * match unit {
+                    MouseWheelUnit::Point => 1.,
+                    MouseWheelUnit::Line => 3. * HEIGHT,
+                    MouseWheelUnit::Page => ctx.content_rect().height(),
+                };
+            self.wheel += if modifiers.shift {
+                vec2(delta.x + delta.y, 0.)
+            } else {
+                delta
+            };
+            false
+        });
+    }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.wheel != Vec2::ZERO {
+            ctx.input_mut(|input| input.smooth_scroll_delta = std::mem::take(&mut self.wheel));
+            ctx.request_repaint();
+        }
         self.receive();
+        if let Some(note) = &self.lookup
+            && note.message.is_some()
+        {
+            let remaining = Duration::from_secs(3).saturating_sub(note.since.elapsed());
+            if remaining.is_zero() {
+                self.lookup = None;
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
         self.shortcuts(&ctx);
         Panel::top("bar")
             .exact_size(48.)
@@ -1240,10 +1377,26 @@ impl eframe::App for App {
                         {
                             self.refresh();
                         }
-                        ui.label(label(
-                            "Ctrl+click   Definition     ·     Alt+Up / Down   Changes",
-                            DIM,
-                        ));
+                        if let Some(note) = &self.lookup {
+                            if let Some(message) = &note.message {
+                                ui.label(label(short(message, 50), DIM))
+                                    .on_hover_text(message);
+                            } else if note.since.elapsed() >= Duration::from_millis(140) {
+                                ui.label(label(
+                                    format!(
+                                        "Finding {}   ·   Esc to cancel",
+                                        short(&note.word, 24)
+                                    ),
+                                    ACCENT,
+                                ));
+                                ui.add(Spinner::new().size(12.));
+                            }
+                        } else {
+                            ui.label(label(
+                                "Ctrl+click   Definition     ·     Alt+Up / Down   Changes",
+                                DIM,
+                            ));
+                        }
                     });
                 });
             });
