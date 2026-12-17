@@ -239,14 +239,21 @@ impl Find {
     }
     pub fn paint(
         &self,
+        page: usize,
         row: usize,
         side: usize,
         raw: &str,
         mut mark: impl FnMut(usize, usize, bool),
     ) {
         let Some(m) = &self.results else { return };
-        let Some(first) = m.on_line(row, side) else {
-            return;
+        let first = if page == m.page {
+            let Some(first) = m.on_line(row, side) else {
+                return;
+            };
+            Some(first)
+        } else {
+            // Adjacent rows can be visible across a block boundary.
+            None
         };
         let (mut last, mut col) = (0, 0);
         for (i, hit) in m.expression.find_iter(raw).enumerate() {
@@ -256,7 +263,11 @@ impl Find {
             let start = col + columns(&raw[last..hit.start()]);
             col = start + columns(hit.as_str());
             last = hit.end();
-            mark(start, col, first + i == self.current);
+            mark(
+                start,
+                col,
+                first.is_some_and(|first| first + i == self.current),
+            );
         }
     }
     pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
@@ -387,7 +398,7 @@ fn occurrences_context_and_unicode_columns() {
         ..Default::default()
     };
     let mut spans = vec![];
-    f.paint(0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
+    f.paint(0, 0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
     assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
     p.case = true;
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 2);

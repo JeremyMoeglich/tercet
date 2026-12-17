@@ -7,6 +7,7 @@ mod jobs;
 mod lsp;
 mod moves;
 mod pages;
+mod scroll;
 mod search;
 mod selection;
 mod transfer;

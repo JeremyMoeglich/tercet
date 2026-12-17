@@ -1,5 +1,5 @@
-// Stream large sources once. Only the visible block is expanded into lines,
-// diff rows and galleys. Live binary files can be read directly by offset.
+// Stream large sources once. Decode a small window of blocks into lines and
+// diff rows. Live binary files can be read directly by offset.
 use crate::{
     document::{Mode, Text},
     git,
@@ -192,6 +192,7 @@ pub fn is_svg(b: &[u8]) -> bool {
 #[derive(Default)]
 struct Index {
     blocks: Vec<(u64, usize, usize)>, // byte offset, byte length, original line
+    tail_rows: usize,
     done: bool,
     error: Option<String>,
 }
@@ -309,6 +310,7 @@ fn index_utf8(mut reader: impl Read, weak: &Weak<Mutex<Index>>, bom: bool) -> Re
     let mut buffer = vec![0; 65536];
     let mut start = if bom { 3 } else { 0_u64 };
     let (mut offset, mut first, mut line) = (0_u64, 0, 0);
+    let mut unterminated = false;
     while weak.strong_count() > 0 {
         let n = reader.read(&mut buffer)?;
         let Some(index) = weak.upgrade() else { break };
@@ -325,8 +327,13 @@ fn index_utf8(mut reader: impl Read, weak: &Weak<Mutex<Index>>, bom: bool) -> Re
         };
         if n == 0 {
             publish(&mut start, &mut first, offset, line);
+            let mut idx = index.lock().unwrap();
+            if let Some(&(_, _, start)) = idx.blocks.last() {
+                idx.tail_rows = line - start + usize::from(unterminated);
+            }
             break;
         }
+        unterminated = buffer[n - 1] != b'\n';
         for &byte in &buffer[..n] {
             if offset.saturating_sub(start) >= 512 * 1024 && byte & 0xC0 != 0x80 && byte != b'\n' {
                 publish(&mut start, &mut first, offset, line);
@@ -357,16 +364,14 @@ fn stream(
     let mut line = 0;
     let mut block = Vec::new();
     let mut rows = 0;
-    let mut flush = |block: &mut Vec<u8>, line: usize| -> Result<()> {
+    let mut flush = |block: &mut Vec<u8>, line: usize, rows: usize| -> Result<()> {
         if !block.is_empty()
             && let Some(index) = weak.upgrade()
         {
             file.write_all(block)?;
-            index
-                .lock()
-                .unwrap()
-                .blocks
-                .push((offset, block.len(), line));
+            let mut index = index.lock().unwrap();
+            index.blocks.push((offset, block.len(), line));
+            index.tail_rows = rows + usize::from(!block.ends_with(b"\n"));
             offset += block.len() as u64;
             block.clear();
         }
@@ -382,7 +387,7 @@ fn stream(
                 block.extend_from_slice(&bytes[..len]);
                 bytes = &bytes[len..];
                 if block.len() == HEX_BYTES {
-                    flush(&mut block, 0)?;
+                    flush(&mut block, 0, 0)?;
                 }
             }
         } else {
@@ -399,14 +404,14 @@ fn stream(
                     line += 1;
                 }
                 if rows == ROWS || block.len() >= 512 * 1024 {
-                    flush(&mut block, start)?;
+                    flush(&mut block, start, rows)?;
                     start = line;
                     rows = 0;
                 }
             }
         }
         if n == 0 {
-            flush(&mut block, start)?;
+            flush(&mut block, start, rows)?;
             break;
         }
     }
@@ -477,7 +482,7 @@ impl Window {
         }
         Ok(())
     }
-    fn take(&mut self, rows: usize) -> (u64, usize, usize) {
+    fn take(&mut self, rows: usize) -> ((u64, usize, usize), usize) {
         let len = self
             .data
             .split_inclusive(|&b| b == b'\n')
@@ -487,8 +492,9 @@ impl Window {
         let block = (self.offset, len, self.line);
         self.offset += len as u64;
         self.line += self.data[..len].iter().filter(|&&b| b == b'\n').count();
+        let rows = self.line - block.2 + usize::from(len > 0 && self.data[len - 1] != b'\n');
         self.data.drain(..len);
-        block
+        (block, rows)
     }
 }
 fn aligned_cut(old: &[u8], new: &[u8]) -> [usize; 2] {
@@ -543,9 +549,11 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
                 }
                 let cut = aligned_cut(&windows[0].data, &windows[1].data);
                 for i in 0..2 {
-                    let block = windows[i].take(cut[i]);
+                    let (block, rows) = windows[i].take(cut[i]);
                     if let Some(idx) = outputs[i].upgrade() {
-                        idx.lock().unwrap().blocks.push(block);
+                        let mut idx = idx.lock().unwrap();
+                        idx.blocks.push(block);
+                        idx.tail_rows = rows;
                     }
                 }
             }
@@ -611,6 +619,33 @@ impl Book {
             total = total.max(n);
         }
         Ok((total.min(ready), ready == usize::MAX))
+    }
+    // Estimate the final block's share of the track without running a diff
+    // or loading its contents. Exact for ordinary single-side text and hex.
+    pub fn tail_rows(&self, count: usize) -> usize {
+        self.sides
+            .iter()
+            .flatten()
+            .map(|side| {
+                if let Some(size) = side.direct {
+                    return size
+                        .div_ceil(16)
+                        .saturating_sub((count - 1) as u64 * ROWS as u64)
+                        as usize;
+                }
+                let idx = side.index.lock().unwrap();
+                if idx.blocks.len() != count {
+                    return 0;
+                }
+                if self.hex {
+                    idx.blocks.last().map_or(0, |b| b.1.div_ceil(16))
+                } else {
+                    idx.tail_rows
+                }
+            })
+            .max()
+            .unwrap_or_default()
+            .clamp(1, ROWS)
     }
     // Emit decoded source bytes, not the visual segments inserted for layout.
     // Avoid re-running the diff when all of a single side was selected.
@@ -782,6 +817,25 @@ mod tests {
         let t = b.page(offset as usize / HEX_BYTES, || false)?;
         assert!(t.lines[1][0].raw.starts_with("100000000  00 48 69 21"));
         assert!(t.lines[1][0].raw.ends_with(".Hi!"));
+        assert_eq!(b.tail_rows(t.page + 1), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn last_block_weight_includes_unterminated_line() -> Result<()> {
+        for (tail, expected) in [("", ROWS), ("a", 1), ("a\nb\n", 2), ("a\nb", 2)] {
+            let (_dir, src) = live(("text\n".repeat(ROWS) + tail).as_bytes())?;
+            let book = Book::new(
+                [None, Some(src)],
+                Mode::Current,
+                false,
+                false,
+                0,
+                String::new(),
+            )?;
+            let last = book.page(usize::MAX, || false)?;
+            assert_eq!(book.tail_rows(last.page + 1), expected);
+        }
         Ok(())
     }
 
@@ -839,6 +893,7 @@ mod tests {
         let t = b.page(1, || false)?;
         assert_eq!(t.number(0, 0), ROWS);
         assert_eq!(t.lines[0][0].raw, "café 臺灣");
+        assert_eq!(b.tail_rows(2), 1);
         Ok(())
     }
 }

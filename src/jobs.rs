@@ -31,6 +31,7 @@ pub enum Event {
     Done(u64),
     Error(u64, String),
     File(u64, Result<Document, String>),
+    Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
     Worktrees(PathBuf, Vec<Worktree>),
     Summary(PathBuf, String),
@@ -159,8 +160,10 @@ impl Jobs {
         let repaint = ctx.clone();
         let (highlight, rx) = mpsc::channel::<(u64, Arc<crate::document::Text>)>();
         thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
-                let (id, doc) = rx.try_iter().last().unwrap_or(job);
+            while let Ok((id, doc)) = rx.recv() {
+                if current.load(Ordering::Relaxed) != id {
+                    continue;
+                }
                 doc.colorize(
                     || current.load(Ordering::Relaxed) != id,
                     || repaint.request_repaint(),
@@ -173,6 +176,9 @@ impl Jobs {
         let loader = thread::spawn(move || {
             let mut snapshot = std::sync::Weak::new();
             let mut cache = std::collections::VecDeque::new();
+            // The UI owns the window. Reuse a prefetched block on entry
+            // without keeping an inactive book or its backing files alive.
+            let mut window = Vec::<std::sync::Weak<Text>>::new();
             while let Ok(job) = rx.recv() {
                 let (id, r) = rx.try_iter().last().unwrap_or(job);
                 if current.load(Ordering::Relaxed) != id {
@@ -185,9 +191,23 @@ impl Jobs {
                 }
                 let key = (r.path.clone(), r.mode, r.options);
                 let cancel = || current.load(Ordering::Relaxed) != id;
+                let read = |book: &Arc<crate::pages::Book>, page| {
+                    if let Some(text) =
+                        window
+                            .iter()
+                            .filter_map(std::sync::Weak::upgrade)
+                            .find(|t| {
+                                t.page == page
+                                    && t.book.as_ref().is_some_and(|b| Arc::ptr_eq(b, book))
+                            })
+                    {
+                        return Ok(text);
+                    }
+                    book.page(page, cancel).map(Arc::new)
+                };
                 let result = if let Some((book, page)) = &r.page {
-                    book.page(*page, cancel)
-                        .map(|t| Document::Text(Arc::new(t)))
+                    read(book, *page)
+                        .map(Document::Text)
                         .map_err(|e| format!("{e:#}"))
                 } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
                     Ok(Document::Text(cache.remove(index).unwrap().1))
@@ -220,7 +240,33 @@ impl Jobs {
                     }
                     let _ = highlight.send((id, t.clone()));
                 }
+                let mut next_window = Vec::new();
+                let center = match &result {
+                    Ok(Document::Text(t)) => t.book.clone().map(|book| {
+                        next_window.push(Arc::downgrade(t));
+                        (book, t.page)
+                    }),
+                    _ => None,
+                };
                 emit(Event::File(id, result));
+                // Keep one block of overlap on each side. The current file
+                // generation cancels both decoding and syntax work on a seek.
+                if let Some((book, page)) = center {
+                    for neighbor in [page.checked_add(1), page.checked_sub(1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if cancel() {
+                            break;
+                        }
+                        if let Ok(t) = read(&book, neighbor) {
+                            next_window.push(Arc::downgrade(&t));
+                            emit(Event::Neighbor(id, t.clone()));
+                            let _ = highlight.send((id, t));
+                        }
+                    }
+                }
+                window = next_window;
             }
         });
         let (find, rx) = mpsc::channel::<(u64, Arc<Text>, bool, Pattern)>();

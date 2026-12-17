@@ -244,6 +244,7 @@ impl App {
         self.reset_scroll = true;
         self.rows.clear();
         self.doc = None;
+        self.view.paging = Default::default();
         self.current = None;
         self.stats.clear();
         self.moves.clear();
@@ -274,6 +275,7 @@ impl App {
                 self.view.preferred_column = None;
             }
             if page.is_none() {
+                self.view.paging = Default::default();
                 self.from_bottom = false;
                 self.view.landing = None;
                 self.jobs.cancel_find();
@@ -518,6 +520,14 @@ impl App {
                 }
                 Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
                 Event::Done(id) if id == self.jobs.generation => self.busy = false,
+                Event::Neighbor(id, text) if id == self.jobs.file => {
+                    if let Some(Ok(Document::Text(t))) = &self.doc
+                        && t.page.abs_diff(text.page) == 1
+                    {
+                        self.view.paging.neighbors[usize::from(text.page > t.page)]
+                            .get_or_insert(text);
+                    }
+                }
                 Event::File(id, doc) if id == self.jobs.file => {
                     if let Ok(Document::Text(t)) = &doc
                         && let Some(hit) = &self.current
@@ -537,14 +547,20 @@ impl App {
                         && let (Some(a), Some(b)) = (&old.book, &new.book)
                         && Arc::ptr_eq(a, b)
                     {
-                        self.view.offset = Some(vec2(
-                            self.view.scroll.x,
-                            if self.from_bottom {
-                                self.view.rows(new).len() as f32 * HEIGHT
-                            } else {
-                                0.
-                            },
-                        ));
+                        let paging = &mut self.view.paging;
+                        paging.neighbors = [None, None];
+                        if old.page.abs_diff(new.page) == 1 {
+                            paging.neighbors[usize::from(old.page > new.page)] = Some(old.clone());
+                        }
+                        paging.landing = if self.from_bottom {
+                            Some(crate::scroll::Position::Bottom)
+                        } else {
+                            paging
+                                .target
+                                .take_if(|target| target.page == new.page)
+                                .map(|target| target.position)
+                        };
+                        self.view.offset = Some(vec2(self.view.scroll.x, 0.));
                         self.view.focus = None;
                         self.view.preferred_column = None;
                         self.view.scroll = Vec2::ZERO;
@@ -561,12 +577,13 @@ impl App {
                             .view
                             .selection
                             .as_ref()
-                            .is_some_and(|s| s.empty() && !s.dragging)
+                            .is_some_and(|s| s.empty() && !s.dragging && s.head_page != new.page)
                         {
                             self.view.selection = None;
                         }
                         self.view.find.turn_page(new.page);
                     } else {
+                        self.view.paging = Default::default();
                         self.view.find.invalidate();
                         self.view.selection = None;
                     }
@@ -1504,7 +1521,19 @@ impl App {
             );
         }
         let turn = std::mem::take(&mut self.view.turn);
-        if turn != 0
+        if !self.loading
+            && let Some(target) = self.view.paging.target
+            && let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(book) = &t.book
+        {
+            if target.page == t.page {
+                self.view.paging.landing = Some(target.position);
+                self.view.paging.target = None;
+                ui.ctx().request_repaint();
+            } else {
+                self.load(Some((book.clone(), target.page)));
+            }
+        } else if turn != 0
             && !self.loading
             && let Some(Ok(Document::Text(t))) = &self.doc
             && let Some(book) = &t.book
@@ -1529,18 +1558,17 @@ impl App {
             .lookup
             .as_ref()
             .filter(|n| n.message.is_some() || n.since.elapsed() >= Duration::from_millis(140));
-        let blocks = match &self.doc {
-            Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| (b, t.page, b.count())),
+        let indexing = match &self.doc {
+            Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| b.count()),
             _ => None,
         }
-        .filter(|(_, _, state)| !matches!(state, Ok((0 | 1, true))));
+        .filter(|state| !matches!(state, Ok((_, true))));
         // The empty viewer already shows comparison errors.
         let error = self.current.is_some() && !self.problem.is_empty();
-        if !error && !self.transfer.busy() && lookup.is_none() && blocks.is_none() {
+        if !error && !self.transfer.busy() && lookup.is_none() && indexing.is_none() {
             return;
         }
 
-        let mut request = None;
         Panel::bottom("status")
             .exact_size(28.)
             .frame(
@@ -1550,14 +1578,11 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if let Some((book, current, result)) = blocks {
+                    if let Some(result) = indexing {
                         match result {
-                            Ok((count, done)) => {
-                                if let Some(page) =
-                                    block_navigation(ui, &self.icons, current, count, done)
-                                {
-                                    request = Some((book.clone(), page));
-                                }
+                            Ok(_) => {
+                                ui.add(Spinner::new().size(12.));
+                                ui.label(label("Indexing file", DIM));
                             }
                             Err(e) => {
                                 ui.label(label(e.to_string(), MINUS));
@@ -1584,11 +1609,6 @@ impl App {
                     }
                 });
             });
-        if let Some(request) = request {
-            self.view.preferred_column = None;
-            self.view.focus = None;
-            self.load(Some(request));
-        }
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
@@ -1995,40 +2015,6 @@ fn viewer_menus(ui: &mut Ui, options: &mut Options, detected: Format, encoding: 
                 }
             });
     }
-}
-
-fn block_navigation(
-    ui: &mut Ui,
-    icons: &Icons,
-    current: usize,
-    count: usize,
-    done: bool,
-) -> Option<usize> {
-    if !done {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-    }
-    let mut n = current + 1;
-    if icons
-        .button(ui, Icon::ArrowLeft, "", false)
-        .on_hover_text("Previous block")
-        .clicked()
-    {
-        n = n.saturating_sub(1).max(1);
-    }
-    ui.label(label("Block", DIM));
-    ui.add(DragValue::new(&mut n).range(1..=count.max(1)));
-    ui.label(label(
-        format!("of {count}{}", if done { "" } else { "+" }),
-        DIM,
-    ));
-    if icons
-        .button(ui, Icon::ArrowRight, "", false)
-        .on_hover_text("Next block")
-        .clicked()
-    {
-        n = (n + 1).min(count.max(1));
-    }
-    (n != current + 1).then_some(n - 1)
 }
 
 pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
