@@ -35,7 +35,7 @@ fn server(ext: &str) -> Option<(&'static str, &'static str)> {
 
 fn executable(name: &str) -> PathBuf {
     if let Some(program) =
-        std::env::var_os("BOUGH_LSP_".to_owned() + &name.to_uppercase().replace('-', "_"))
+        std::env::var_os("TERCET_LSP_".to_owned() + &name.to_uppercase().replace('-', "_"))
     {
         return program.into();
     }

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$(readlink -f "$0")")/.."
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+theme="$data/icons/hicolor"
+
+# Install the tuned PNGs. Some desktop SVG readers ignore the artwork's clips.
+for icon in assets/icon/*.png; do
+    size=$(basename "$icon" .png)
+    install -Dm644 "$icon" "$theme/${size}x${size}/apps/tercet.png"
+done
+touch "$theme"
+desktop-file-install --dir="$data/applications" \
+    --set-key=Exec --set-value="\"$PWD/tercet\" %f" assets/tercet.desktop

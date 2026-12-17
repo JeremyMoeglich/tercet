@@ -24,7 +24,7 @@ fn config() -> PathBuf {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         })
-        .join("bough/reviews.json")
+        .join("tercet/reviews.json")
 }
 fn settings() -> BTreeMap<PathBuf, Compare> {
     fs::read(config())

@@ -50,7 +50,7 @@ fn main() -> Result<()> {
             "--direct" => direct = true,
             "--inspect" => inspect = true,
             "-h" | "--help" => {
-                println!("bough [repository] [--base REF] [--target REF] [--direct] [--inspect]");
+                println!("tercet [repository] [--base REF] [--target REF] [--direct] [--inspect]");
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
@@ -95,10 +95,13 @@ fn main() -> Result<()> {
             })
             .min_by_key(|a| a.get_info().device_type != wgpu::DeviceType::DiscreteGpu)
             .cloned()
-            .ok_or_else(|| "Bough needs a hardware Vulkan adapter".into())
+            .ok_or_else(|| "Tercet needs a hardware Vulkan adapter".into())
     }));
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))?;
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("tercet")
+            .with_icon(icon)
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
@@ -108,7 +111,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Bough",
+        "Tercet",
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, repo, cmp)?))),
     )

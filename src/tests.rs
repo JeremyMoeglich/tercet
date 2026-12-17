@@ -15,7 +15,7 @@ fn run(root: &Path, args: &[&str]) {
             "-c",
             "user.email=test@example.org",
             "-c",
-            "user.name=Bough",
+            "user.name=Tercet",
             "-c",
             "commit.gpgsign=false",
             "-c",

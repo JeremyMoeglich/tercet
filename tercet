@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 project=$(dirname "$(readlink -f "$0")")
-binary="$project/target/release/bough"
+binary="$project/target/release/tercet"
 if [ ! -x "$binary" ]; then
     (cd "$project" && cargo build --release --locked --target-dir target)
 fi

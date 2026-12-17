@@ -1,0 +1,192 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="tercet-luminous-foil-1" x1="0.18" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#242743"/>
+      <stop offset="0.3333333333333333" stop-color="#151626"/>
+      <stop offset="0.6666666666666666" stop-color="#0b0c1a"/>
+      <stop offset="1" stop-color="#181428"/>
+    </linearGradient>
+    <radialGradient id="tercet-luminous-foil-2" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(84 86) scale(66 45)">
+      <stop offset="0" stop-color="#36184a" stop-opacity="0.28"/>
+      <stop offset="0.48" stop-color="#36184a" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#36184a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tercet-luminous-foil-3" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(10 44) scale(26 23)">
+      <stop offset="0" stop-color="#254fff" stop-opacity="0.47"/>
+      <stop offset="0.48" stop-color="#254fff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#254fff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tercet-luminous-foil-4" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(11 63) scale(29 25)">
+      <stop offset="0" stop-color="#fe468b" stop-opacity="0.4"/>
+      <stop offset="0.48" stop-color="#fe468b" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#fe468b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tercet-luminous-foil-5" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(23 53) scale(24 12)">
+      <stop offset="0" stop-color="#efbaff" stop-opacity="0.5"/>
+      <stop offset="0.48" stop-color="#efbaff" stop-opacity="0.23"/>
+      <stop offset="1" stop-color="#efbaff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tercet-luminous-foil-6" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(20 53) scale(21 5)">
+      <stop offset="0" stop-color="#ffe5e9" stop-opacity="0.6"/>
+      <stop offset="0.48" stop-color="#ffe5e9" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffe5e9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tercet-luminous-foil-7" gradientUnits="userSpaceOnUse" x1="10" y1="53" x2="10" y2="20">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.12" stop-color="#79edff"/>
+      <stop offset="0.28" stop-color="#2f9cff"/>
+      <stop offset="0.52" stop-color="#4948ff" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#6329f6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tercet-luminous-foil-8" gradientUnits="userSpaceOnUse" x1="10" y1="53" x2="10" y2="86">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.12" stop-color="#ffce75"/>
+      <stop offset="0.28" stop-color="#ff679f"/>
+      <stop offset="0.52" stop-color="#b026f8" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#6329f6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tercet-luminous-foil-9" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="35" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="0.36" stop-color="#fff5f7" stop-opacity="0.58"/>
+      <stop offset="0.89" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f8f2ff"/>
+    </linearGradient>
+    <radialGradient id="tercet-luminous-foil-10" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(96 44) scale(29 39)">
+      <stop offset="0" stop-color="#7420ff" stop-opacity="0.15"/>
+      <stop offset="0.48" stop-color="#7420ff" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#7420ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tercet-luminous-foil-11" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(86 39) scale(20 20)">
+      <stop offset="0" stop-color="#c152ff" stop-opacity="0.11"/>
+      <stop offset="0.48" stop-color="#c152ff" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#c152ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tercet-luminous-foil-12" gradientUnits="userSpaceOnUse" x1="77" y1="44" x2="105" y2="47">
+      <stop offset="0" stop-color="#ffc6ff" stop-opacity="0.95"/>
+      <stop offset="0.34" stop-color="#ff6fc6" stop-opacity="0.72"/>
+      <stop offset="0.72" stop-color="#8142fd" stop-opacity="0.43"/>
+      <stop offset="1" stop-color="#4511d6" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="tercet-luminous-foil-13" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(83 43) scale(20 9)">
+      <stop offset="0" stop-color="#ff9fc6" stop-opacity="0.29"/>
+      <stop offset="0.48" stop-color="#ff9fc6" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#ff9fc6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tercet-luminous-foil-14" gradientUnits="userSpaceOnUse" x1="17" y1="34" x2="81" y2="73">
+      <stop offset="0" stop-color="#727bff"/>
+      <stop offset="0.14" stop-color="#70afff"/>
+      <stop offset="0.26" stop-color="#98e5ff"/>
+      <stop offset="0.38" stop-color="#e7faff"/>
+      <stop offset="0.49" stop-color="#fffdf3"/>
+      <stop offset="0.56" stop-color="#fff2b7"/>
+      <stop offset="0.65" stop-color="#ffbcbd"/>
+      <stop offset="0.78" stop-color="#ff94e4"/>
+      <stop offset="0.92" stop-color="#b493ff"/>
+      <stop offset="1" stop-color="#7b80ff"/>
+    </linearGradient>
+    <linearGradient id="tercet-luminous-foil-15" gradientUnits="userSpaceOnUse" x1="16" y1="51" x2="72" y2="76">
+      <stop offset="0" stop-color="#5b61dd"/>
+      <stop offset="0.16666666666666666" stop-color="#96acff"/>
+      <stop offset="0.3333333333333333" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#eafffc"/>
+      <stop offset="0.6666666666666666" stop-color="#fffaff"/>
+      <stop offset="0.8333333333333334" stop-color="#ffbfee"/>
+      <stop offset="1" stop-color="#ffdfc9"/>
+    </linearGradient>
+    <linearGradient id="tercet-luminous-foil-16" x1="0" y1="0.4" x2="1" y2="0.6">
+      <stop offset="0" stop-color="#52639a"/>
+      <stop offset="0.5" stop-color="#71679e"/>
+      <stop offset="1" stop-color="#7b687d"/>
+    </linearGradient>
+    <linearGradient id="tercet-luminous-foil-17" gradientUnits="userSpaceOnUse" x1="17" y1="34" x2="81" y2="73">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="0.22" stop-color="#ffffff" stop-opacity="0.8"/>
+      <stop offset="0.49" stop-color="#ffffff" stop-opacity="0.17"/>
+      <stop offset="0.66" stop-color="#ffffff" stop-opacity="0.61"/>
+      <stop offset="0.82" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.3"/>
+    </linearGradient>
+    <clipPath id="tercet-luminous-foil-18">
+      <path d="M12.5 25H61.5C71.842 25 80.909 23.821 88.5 20.279C84.985 34.882 71.48 39.75 51.5 39.75H22.087Z"/>
+    </clipPath>
+    <linearGradient id="tercet-luminous-foil-19" gradientUnits="userSpaceOnUse" x1="17" y1="34" x2="81" y2="73">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="0.22" stop-color="#ffffff" stop-opacity="0.8"/>
+      <stop offset="0.49" stop-color="#ffffff" stop-opacity="0.17"/>
+      <stop offset="0.66" stop-color="#ffffff" stop-opacity="0.61"/>
+      <stop offset="0.82" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.3"/>
+    </linearGradient>
+    <clipPath id="tercet-luminous-foil-20">
+      <path d="M25.988 45.75H51.5C61.842 45.75 70.909 44.571 78.5 41.029C74.985 55.632 61.48 60.5 41.5 60.5H35.575Z"/>
+    </clipPath>
+    <linearGradient id="tercet-luminous-foil-21" gradientUnits="userSpaceOnUse" x1="17" y1="34" x2="81" y2="73">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="0.22" stop-color="#ffffff" stop-opacity="0.8"/>
+      <stop offset="0.49" stop-color="#ffffff" stop-opacity="0.17"/>
+      <stop offset="0.66" stop-color="#ffffff" stop-opacity="0.61"/>
+      <stop offset="0.82" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.3"/>
+    </linearGradient>
+    <clipPath id="tercet-luminous-foil-22">
+      <path d="M31.675 66.5H41.5C51.842 66.5 60.909 65.321 68.5 61.779C64.985 76.382 51.48 81.25 31.5 81.25H22.088Z"/>
+    </clipPath>
+    <linearGradient id="tercet-luminous-foil-23" x1="0.28" y1="0" x2="0.63" y2="1">
+      <stop offset="0" stop-color="#c5d6ff" stop-opacity="0.55"/>
+      <stop offset="0.35" stop-color="#888bb9" stop-opacity="0.27"/>
+      <stop offset="0.78" stop-color="#9480b5" stop-opacity="0.29"/>
+      <stop offset="1" stop-color="#9483af" stop-opacity="0.55"/>
+    </linearGradient>
+    <clipPath id="tercet-luminous-foil-24">
+      <path d="M50 2 C70 2 82 2 90 10 S98 30 98 50 S98 82 90 90 S70 98 50 98 S18 98 10 90 S2 70 2 50 S2 18 10 10 S30 2 50 2Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#tercet-luminous-foil-24)">
+    <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-1)"/>
+    <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-2)"/>
+    <g transform="rotate(-4 50 50)">
+      <g transform="translate(-1 6.36) scale(.99 .88)">
+        <g opacity="0.78">
+          <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-3)"/>
+          <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-4)"/>
+          <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-5)"/>
+          <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-6)"/>
+          <path d="M36 51C14 52.7 10 37 -9 40M36 50.92C13.24 52.41 10.19 36.76 -9 38.62M36 50.85C12.48 52.13 10.38 36.52 -9 37.24M36 50.77C11.71 51.84 10.57 36.29 -9 35.86M36 50.7C10.95 51.56 10.76 36.05 -9 34.48M36 50.62C10.19 51.27 10.95 35.81 -9 33.1M36 50.54C9.43 50.99 11.14 35.57 -9 31.71M36 50.47C8.67 50.7 11.33 35.33 -9 30.33M36 50.39C7.9 50.41 11.52 35.1 -9 28.95M36 50.31C7.14 50.13 11.71 34.86 -9 27.57M36 50.24C6.38 49.84 11.9 34.62 -9 26.19M36 50.16C5.62 49.56 12.1 34.38 -9 24.81M36 50.09C4.86 49.27 12.29 34.14 -9 23.43M36 50.01C4.1 48.99 12.48 33.9 -9 22.05M36 49.93C3.33 48.7 12.67 33.67 -9 20.67M36 49.86C2.57 48.41 12.86 33.43 -9 19.29M36 49.78C1.81 48.13 13.05 33.19 -9 17.9M36 49.7C1.05 47.84 13.24 32.95 -9 16.52M36 49.63C0.29 47.56 13.43 32.71 -9 15.14M36 49.55C-0.48 47.27 13.62 32.48 -9 13.76M36 49.48C-1.24 46.99 13.81 32.24 -9 12.38M36 49.4C-2 46.7 14 32 -9 11" fill="none" stroke="url(#tercet-luminous-foil-7)" stroke-width="0.34" opacity="0.9"/>
+          <path d="M37 50C12 50 -2 36 -9 11M37 49.9C12.76 49.81 -1.62 35.86 -8.05 11M37 49.81C13.52 49.62 -1.24 35.71 -7.1 11M37 49.71C14.29 49.43 -0.86 35.57 -6.14 11M37 49.62C15.05 49.24 -0.48 35.43 -5.19 11M37 49.52C15.81 49.05 -0.1 35.29 -4.24 11M37 49.43C16.57 48.86 0.29 35.14 -3.29 11M37 49.33C17.33 48.67 0.67 35 -2.33 11M37 49.24C18.1 48.48 1.05 34.86 -1.38 11M37 49.14C18.86 48.29 1.43 34.71 -0.43 11M37 49.05C19.62 48.1 1.81 34.57 0.52 11M37 48.95C20.38 47.9 2.19 34.43 1.48 11M37 48.86C21.14 47.71 2.57 34.29 2.43 11M37 48.76C21.9 47.52 2.95 34.14 3.38 11M37 48.67C22.67 47.33 3.33 34 4.33 11M37 48.57C23.43 47.14 3.71 33.86 5.29 11M37 48.48C24.19 46.95 4.1 33.71 6.24 11M37 48.38C24.95 46.76 4.48 33.57 7.19 11M37 48.29C25.71 46.57 4.86 33.43 8.14 11M37 48.19C26.48 46.38 5.24 33.29 9.1 11M37 48.1C27.24 46.19 5.62 33.14 10.05 11M37 48C28 46 6 33 11 11" fill="none" stroke="url(#tercet-luminous-foil-7)" stroke-width="0.29" opacity="0.61"/>
+          <path d="M36 55C14 53.3 10 69 -9 66M36 55.08C13.24 53.59 10.19 69.24 -9 67.38M36 55.15C12.48 53.87 10.38 69.48 -9 68.76M36 55.23C11.71 54.16 10.57 69.71 -9 70.14M36 55.3C10.95 54.44 10.76 69.95 -9 71.52M36 55.38C10.19 54.73 10.95 70.19 -9 72.9M36 55.46C9.43 55.01 11.14 70.43 -9 74.29M36 55.53C8.67 55.3 11.33 70.67 -9 75.67M36 55.61C7.9 55.59 11.52 70.9 -9 77.05M36 55.69C7.14 55.87 11.71 71.14 -9 78.43M36 55.76C6.38 56.16 11.9 71.38 -9 79.81M36 55.84C5.62 56.44 12.1 71.62 -9 81.19M36 55.91C4.86 56.73 12.29 71.86 -9 82.57M36 55.99C4.1 57.01 12.48 72.1 -9 83.95M36 56.07C3.33 57.3 12.67 72.33 -9 85.33M36 56.14C2.57 57.59 12.86 72.57 -9 86.71M36 56.22C1.81 57.87 13.05 72.81 -9 88.1M36 56.3C1.05 58.16 13.24 73.05 -9 89.48M36 56.37C0.29 58.44 13.43 73.29 -9 90.86M36 56.45C-0.48 58.73 13.62 73.52 -9 92.24M36 56.52C-1.24 59.01 13.81 73.76 -9 93.62M36 56.6C-2 59.3 14 74 -9 95" fill="none" stroke="url(#tercet-luminous-foil-8)" stroke-width="0.34" opacity="0.9"/>
+          <path d="M37 56C12 56 -2 70 -9 95M37 56.1C12.76 56.19 -1.62 70.14 -8.05 95M37 56.19C13.52 56.38 -1.24 70.29 -7.1 95M37 56.29C14.29 56.57 -0.86 70.43 -6.14 95M37 56.38C15.05 56.76 -0.48 70.57 -5.19 95M37 56.48C15.81 56.95 -0.1 70.71 -4.24 95M37 56.57C16.57 57.14 0.29 70.86 -3.29 95M37 56.67C17.33 57.33 0.67 71 -2.33 95M37 56.76C18.1 57.52 1.05 71.14 -1.38 95M37 56.86C18.86 57.71 1.43 71.29 -0.43 95M37 56.95C19.62 57.9 1.81 71.43 0.52 95M37 57.05C20.38 58.1 2.19 71.57 1.48 95M37 57.14C21.14 58.29 2.57 71.71 2.43 95M37 57.24C21.9 58.48 2.95 71.86 3.38 95M37 57.33C22.67 58.67 3.33 72 4.33 95M37 57.43C23.43 58.86 3.71 72.14 5.29 95M37 57.52C24.19 59.05 4.1 72.29 6.24 95M37 57.62C24.95 59.24 4.48 72.43 7.19 95M37 57.71C25.71 59.43 4.86 72.57 8.14 95M37 57.81C26.48 59.62 5.24 72.71 9.1 95M37 57.9C27.24 59.81 5.62 72.86 10.05 95M37 58C28 60 6 73 11 95" fill="none" stroke="url(#tercet-luminous-foil-8)" stroke-width="0.29" opacity="0.61"/>
+          <path d="M-3 51L39 49L39 57L-3 55Z" fill="url(#tercet-luminous-foil-9)" opacity="0.48"/>
+          <path d="M-4 53H37" fill="none" stroke="url(#tercet-luminous-foil-9)" stroke-width="0.67" opacity="0.95"/>
+        </g>
+      </g>
+    </g>
+    <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-10)"/>
+    <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-11)"/>
+    <g transform="rotate(-4 50 50)">
+      <g opacity="0.42">
+        <path d="M74 45 C86 44 95 36 103 23M73 47 C85 44 97 46 105 56M74 45 C86 43.83 95 36.58 103 24.08M73 47 C85 43.75 97 46.25 105 57.67M74 45 C86 43.67 95 37.17 103 25.17M73 47 C85 43.5 97 46.5 105 59.33M74 45 C86 43.5 95 37.75 103 26.25M73 47 C85 43.25 97 46.75 105 61M74 45 C86 43.33 95 38.33 103 27.33M73 47 C85 43 97 47 105 62.67M74 45 C86 43.17 95 38.92 103 28.42M73 47 C85 42.75 97 47.25 105 64.33M74 45 C86 43 95 39.5 103 29.5M73 47 C85 42.5 97 47.5 105 66M74 45 C86 42.83 95 40.08 103 30.58M73 47 C85 42.25 97 47.75 105 67.67M74 45 C86 42.67 95 40.67 103 31.67M73 47 C85 42 97 48 105 69.33M74 45 C86 42.5 95 41.25 103 32.75M73 47 C85 41.75 97 48.25 105 71M74 45 C86 42.33 95 41.83 103 33.83M73 47 C85 41.5 97 48.5 105 72.67M74 45 C86 42.17 95 42.42 103 34.92M73 47 C85 41.25 97 48.75 105 74.33M74 45 C86 42 95 43 103 36M73 47 C85 41 97 49 105 76" fill="none" stroke="url(#tercet-luminous-foil-12)" stroke-width="0.32" opacity="0.84"/>
+        <path d="M-25 -25h150v150h-150Z" fill="url(#tercet-luminous-foil-13)"/>
+      </g>
+    </g>
+    <g transform="rotate(-4 50 50)">
+      <path d="M35.575 60.5l1 -2L47.575 58.386L46.575 60.386L42.604 66.495L43.604 68.495L34.675 68.5L31.675 66.5Z" fill="url(#tercet-luminous-foil-16)"/>
+      <path d="M12.5 25H61.5C71.842 25 80.909 23.821 88.5 20.279C84.985 34.882 71.48 39.75 51.5 39.75H22.087Z" fill="url(#tercet-luminous-foil-14)"/>
+      <g clip-path="url(#tercet-luminous-foil-18)">
+        <path d="M-110 -4l-74 110M-107.99 -4l-74 110M-105.98 -4l-74 110M-103.97 -4l-74 110M-101.96 -4l-74 110M-99.95 -4l-74 110M-97.94 -4l-74 110M-95.93 -4l-74 110M-93.92 -4l-74 110M-91.91 -4l-74 110M-89.9 -4l-74 110M-87.89 -4l-74 110M-85.88 -4l-74 110M-83.87 -4l-74 110M-81.86 -4l-74 110M-79.85 -4l-74 110M-77.84 -4l-74 110M-75.83 -4l-74 110M-73.82 -4l-74 110M-71.81 -4l-74 110M-69.8 -4l-74 110M-67.79 -4l-74 110M-65.78 -4l-74 110M-63.77 -4l-74 110M-61.76 -4l-74 110M-59.75 -4l-74 110M-57.74 -4l-74 110M-55.73 -4l-74 110M-53.72 -4l-74 110M-51.71 -4l-74 110M-49.7 -4l-74 110M-47.69 -4l-74 110M-45.68 -4l-74 110M-43.67 -4l-74 110M-41.66 -4l-74 110M-39.65 -4l-74 110M-37.64 -4l-74 110M-35.63 -4l-74 110M-33.62 -4l-74 110M-31.61 -4l-74 110M-29.6 -4l-74 110M-27.59 -4l-74 110M-25.58 -4l-74 110M-23.57 -4l-74 110M-21.56 -4l-74 110M-19.55 -4l-74 110M-17.54 -4l-74 110M-15.53 -4l-74 110M-13.52 -4l-74 110M-11.51 -4l-74 110M-9.5 -4l-74 110M-7.49 -4l-74 110M-5.48 -4l-74 110M-3.47 -4l-74 110M-1.46 -4l-74 110M0.55 -4l-74 110M2.56 -4l-74 110M4.57 -4l-74 110M6.58 -4l-74 110M8.59 -4l-74 110M10.6 -4l-74 110M12.61 -4l-74 110M14.62 -4l-74 110M16.63 -4l-74 110M18.64 -4l-74 110M20.65 -4l-74 110M22.66 -4l-74 110M24.67 -4l-74 110M26.68 -4l-74 110M28.69 -4l-74 110M30.7 -4l-74 110M32.71 -4l-74 110M34.72 -4l-74 110M36.73 -4l-74 110M38.74 -4l-74 110M40.75 -4l-74 110M42.76 -4l-74 110M44.77 -4l-74 110M46.78 -4l-74 110M48.79 -4l-74 110M50.8 -4l-74 110M52.81 -4l-74 110M54.82 -4l-74 110M56.83 -4l-74 110M58.84 -4l-74 110M60.85 -4l-74 110M62.86 -4l-74 110M64.87 -4l-74 110M66.88 -4l-74 110M68.89 -4l-74 110M70.9 -4l-74 110M72.91 -4l-74 110M74.92 -4l-74 110M76.93 -4l-74 110M78.94 -4l-74 110M80.95 -4l-74 110M82.96 -4l-74 110M84.97 -4l-74 110M86.98 -4l-74 110M88.99 -4l-74 110M91 -4l-74 110M93.01 -4l-74 110M95.02 -4l-74 110M97.03 -4l-74 110M99.04 -4l-74 110M101.05 -4l-74 110M103.06 -4l-74 110M105.07 -4l-74 110M107.08 -4l-74 110M109.09 -4l-74 110M111.1 -4l-74 110M113.11 -4l-74 110M115.12 -4l-74 110M117.13 -4l-74 110M119.14 -4l-74 110M121.15 -4l-74 110M123.16 -4l-74 110M125.17 -4l-74 110M127.18 -4l-74 110M129.19 -4l-74 110M131.2 -4l-74 110M133.21 -4l-74 110M135.22 -4l-74 110M137.23 -4l-74 110M139.24 -4l-74 110M141.25 -4l-74 110M143.26 -4l-74 110M145.27 -4l-74 110M147.28 -4l-74 110M149.29 -4l-74 110M151.3 -4l-74 110M153.31 -4l-74 110M155.32 -4l-74 110M157.33 -4l-74 110M159.34 -4l-74 110M161.35 -4l-74 110M163.36 -4l-74 110M165.37 -4l-74 110M167.38 -4l-74 110M169.39 -4l-74 110M171.4 -4l-74 110M173.41 -4l-74 110M175.42 -4l-74 110M177.43 -4l-74 110M179.44 -4l-74 110M181.45 -4l-74 110M183.46 -4l-74 110M185.47 -4l-74 110M187.48 -4l-74 110M189.49 -4l-74 110M191.5 -4l-74 110M193.51 -4l-74 110M195.52 -4l-74 110M197.53 -4l-74 110M199.54 -4l-74 110M201.55 -4l-74 110M203.56 -4l-74 110M205.57 -4l-74 110M207.58 -4l-74 110" fill="none" stroke="url(#tercet-luminous-foil-17)" stroke-width="0.5929499999999999" opacity="0.92"/>
+      </g>
+      <path d="M12.5 25H61.5C71.842 25 80.909 23.821 88.5 20.279C66.46 31.258 41.38 30.617 12.5 25Z" fill="url(#tercet-luminous-foil-15)"/>
+      <path d="M25.988 45.75H51.5C61.842 45.75 70.909 44.571 78.5 41.029C74.985 55.632 61.48 60.5 41.5 60.5H35.575Z" fill="url(#tercet-luminous-foil-14)"/>
+      <g clip-path="url(#tercet-luminous-foil-20)">
+        <path d="M-110 -4l-74 110M-107.99 -4l-74 110M-105.98 -4l-74 110M-103.97 -4l-74 110M-101.96 -4l-74 110M-99.95 -4l-74 110M-97.94 -4l-74 110M-95.93 -4l-74 110M-93.92 -4l-74 110M-91.91 -4l-74 110M-89.9 -4l-74 110M-87.89 -4l-74 110M-85.88 -4l-74 110M-83.87 -4l-74 110M-81.86 -4l-74 110M-79.85 -4l-74 110M-77.84 -4l-74 110M-75.83 -4l-74 110M-73.82 -4l-74 110M-71.81 -4l-74 110M-69.8 -4l-74 110M-67.79 -4l-74 110M-65.78 -4l-74 110M-63.77 -4l-74 110M-61.76 -4l-74 110M-59.75 -4l-74 110M-57.74 -4l-74 110M-55.73 -4l-74 110M-53.72 -4l-74 110M-51.71 -4l-74 110M-49.7 -4l-74 110M-47.69 -4l-74 110M-45.68 -4l-74 110M-43.67 -4l-74 110M-41.66 -4l-74 110M-39.65 -4l-74 110M-37.64 -4l-74 110M-35.63 -4l-74 110M-33.62 -4l-74 110M-31.61 -4l-74 110M-29.6 -4l-74 110M-27.59 -4l-74 110M-25.58 -4l-74 110M-23.57 -4l-74 110M-21.56 -4l-74 110M-19.55 -4l-74 110M-17.54 -4l-74 110M-15.53 -4l-74 110M-13.52 -4l-74 110M-11.51 -4l-74 110M-9.5 -4l-74 110M-7.49 -4l-74 110M-5.48 -4l-74 110M-3.47 -4l-74 110M-1.46 -4l-74 110M0.55 -4l-74 110M2.56 -4l-74 110M4.57 -4l-74 110M6.58 -4l-74 110M8.59 -4l-74 110M10.6 -4l-74 110M12.61 -4l-74 110M14.62 -4l-74 110M16.63 -4l-74 110M18.64 -4l-74 110M20.65 -4l-74 110M22.66 -4l-74 110M24.67 -4l-74 110M26.68 -4l-74 110M28.69 -4l-74 110M30.7 -4l-74 110M32.71 -4l-74 110M34.72 -4l-74 110M36.73 -4l-74 110M38.74 -4l-74 110M40.75 -4l-74 110M42.76 -4l-74 110M44.77 -4l-74 110M46.78 -4l-74 110M48.79 -4l-74 110M50.8 -4l-74 110M52.81 -4l-74 110M54.82 -4l-74 110M56.83 -4l-74 110M58.84 -4l-74 110M60.85 -4l-74 110M62.86 -4l-74 110M64.87 -4l-74 110M66.88 -4l-74 110M68.89 -4l-74 110M70.9 -4l-74 110M72.91 -4l-74 110M74.92 -4l-74 110M76.93 -4l-74 110M78.94 -4l-74 110M80.95 -4l-74 110M82.96 -4l-74 110M84.97 -4l-74 110M86.98 -4l-74 110M88.99 -4l-74 110M91 -4l-74 110M93.01 -4l-74 110M95.02 -4l-74 110M97.03 -4l-74 110M99.04 -4l-74 110M101.05 -4l-74 110M103.06 -4l-74 110M105.07 -4l-74 110M107.08 -4l-74 110M109.09 -4l-74 110M111.1 -4l-74 110M113.11 -4l-74 110M115.12 -4l-74 110M117.13 -4l-74 110M119.14 -4l-74 110M121.15 -4l-74 110M123.16 -4l-74 110M125.17 -4l-74 110M127.18 -4l-74 110M129.19 -4l-74 110M131.2 -4l-74 110M133.21 -4l-74 110M135.22 -4l-74 110M137.23 -4l-74 110M139.24 -4l-74 110M141.25 -4l-74 110M143.26 -4l-74 110M145.27 -4l-74 110M147.28 -4l-74 110M149.29 -4l-74 110M151.3 -4l-74 110M153.31 -4l-74 110M155.32 -4l-74 110M157.33 -4l-74 110M159.34 -4l-74 110M161.35 -4l-74 110M163.36 -4l-74 110M165.37 -4l-74 110M167.38 -4l-74 110M169.39 -4l-74 110M171.4 -4l-74 110M173.41 -4l-74 110M175.42 -4l-74 110M177.43 -4l-74 110M179.44 -4l-74 110M181.45 -4l-74 110M183.46 -4l-74 110M185.47 -4l-74 110M187.48 -4l-74 110M189.49 -4l-74 110M191.5 -4l-74 110M193.51 -4l-74 110M195.52 -4l-74 110M197.53 -4l-74 110M199.54 -4l-74 110M201.55 -4l-74 110M203.56 -4l-74 110M205.57 -4l-74 110M207.58 -4l-74 110" fill="none" stroke="url(#tercet-luminous-foil-19)" stroke-width="0.5929499999999999" opacity="0.92"/>
+      </g>
+      <path d="M25.988 45.75H51.5C61.842 45.75 70.909 44.571 78.5 41.029C63.271 52.008 45.942 51.367 25.988 45.75Z" fill="url(#tercet-luminous-foil-15)"/>
+      <path d="M31.675 66.5H41.5C51.842 66.5 60.909 65.321 68.5 61.779C64.985 76.382 51.48 81.25 31.5 81.25H22.088Z" fill="url(#tercet-luminous-foil-14)"/>
+      <g clip-path="url(#tercet-luminous-foil-22)">
+        <path d="M-110 -4l-74 110M-107.99 -4l-74 110M-105.98 -4l-74 110M-103.97 -4l-74 110M-101.96 -4l-74 110M-99.95 -4l-74 110M-97.94 -4l-74 110M-95.93 -4l-74 110M-93.92 -4l-74 110M-91.91 -4l-74 110M-89.9 -4l-74 110M-87.89 -4l-74 110M-85.88 -4l-74 110M-83.87 -4l-74 110M-81.86 -4l-74 110M-79.85 -4l-74 110M-77.84 -4l-74 110M-75.83 -4l-74 110M-73.82 -4l-74 110M-71.81 -4l-74 110M-69.8 -4l-74 110M-67.79 -4l-74 110M-65.78 -4l-74 110M-63.77 -4l-74 110M-61.76 -4l-74 110M-59.75 -4l-74 110M-57.74 -4l-74 110M-55.73 -4l-74 110M-53.72 -4l-74 110M-51.71 -4l-74 110M-49.7 -4l-74 110M-47.69 -4l-74 110M-45.68 -4l-74 110M-43.67 -4l-74 110M-41.66 -4l-74 110M-39.65 -4l-74 110M-37.64 -4l-74 110M-35.63 -4l-74 110M-33.62 -4l-74 110M-31.61 -4l-74 110M-29.6 -4l-74 110M-27.59 -4l-74 110M-25.58 -4l-74 110M-23.57 -4l-74 110M-21.56 -4l-74 110M-19.55 -4l-74 110M-17.54 -4l-74 110M-15.53 -4l-74 110M-13.52 -4l-74 110M-11.51 -4l-74 110M-9.5 -4l-74 110M-7.49 -4l-74 110M-5.48 -4l-74 110M-3.47 -4l-74 110M-1.46 -4l-74 110M0.55 -4l-74 110M2.56 -4l-74 110M4.57 -4l-74 110M6.58 -4l-74 110M8.59 -4l-74 110M10.6 -4l-74 110M12.61 -4l-74 110M14.62 -4l-74 110M16.63 -4l-74 110M18.64 -4l-74 110M20.65 -4l-74 110M22.66 -4l-74 110M24.67 -4l-74 110M26.68 -4l-74 110M28.69 -4l-74 110M30.7 -4l-74 110M32.71 -4l-74 110M34.72 -4l-74 110M36.73 -4l-74 110M38.74 -4l-74 110M40.75 -4l-74 110M42.76 -4l-74 110M44.77 -4l-74 110M46.78 -4l-74 110M48.79 -4l-74 110M50.8 -4l-74 110M52.81 -4l-74 110M54.82 -4l-74 110M56.83 -4l-74 110M58.84 -4l-74 110M60.85 -4l-74 110M62.86 -4l-74 110M64.87 -4l-74 110M66.88 -4l-74 110M68.89 -4l-74 110M70.9 -4l-74 110M72.91 -4l-74 110M74.92 -4l-74 110M76.93 -4l-74 110M78.94 -4l-74 110M80.95 -4l-74 110M82.96 -4l-74 110M84.97 -4l-74 110M86.98 -4l-74 110M88.99 -4l-74 110M91 -4l-74 110M93.01 -4l-74 110M95.02 -4l-74 110M97.03 -4l-74 110M99.04 -4l-74 110M101.05 -4l-74 110M103.06 -4l-74 110M105.07 -4l-74 110M107.08 -4l-74 110M109.09 -4l-74 110M111.1 -4l-74 110M113.11 -4l-74 110M115.12 -4l-74 110M117.13 -4l-74 110M119.14 -4l-74 110M121.15 -4l-74 110M123.16 -4l-74 110M125.17 -4l-74 110M127.18 -4l-74 110M129.19 -4l-74 110M131.2 -4l-74 110M133.21 -4l-74 110M135.22 -4l-74 110M137.23 -4l-74 110M139.24 -4l-74 110M141.25 -4l-74 110M143.26 -4l-74 110M145.27 -4l-74 110M147.28 -4l-74 110M149.29 -4l-74 110M151.3 -4l-74 110M153.31 -4l-74 110M155.32 -4l-74 110M157.33 -4l-74 110M159.34 -4l-74 110M161.35 -4l-74 110M163.36 -4l-74 110M165.37 -4l-74 110M167.38 -4l-74 110M169.39 -4l-74 110M171.4 -4l-74 110M173.41 -4l-74 110M175.42 -4l-74 110M177.43 -4l-74 110M179.44 -4l-74 110M181.45 -4l-74 110M183.46 -4l-74 110M185.47 -4l-74 110M187.48 -4l-74 110M189.49 -4l-74 110M191.5 -4l-74 110M193.51 -4l-74 110M195.52 -4l-74 110M197.53 -4l-74 110M199.54 -4l-74 110M201.55 -4l-74 110M203.56 -4l-74 110M205.57 -4l-74 110M207.58 -4l-74 110" fill="none" stroke="url(#tercet-luminous-foil-21)" stroke-width="0.5929499999999999" opacity="0.92"/>
+      </g>
+      <path d="M31.675 66.5H41.5C51.842 66.5 60.909 65.321 68.5 61.779C57.821 72.758 45.669 72.117 31.675 66.5Z" fill="url(#tercet-luminous-foil-15)"/>
+    </g>
+    <path d="M50 2 C70 2 82 2 90 10 S98 30 98 50 S98 82 90 90 S70 98 50 98 S18 98 10 90 S2 70 2 50 S2 18 10 10 S30 2 50 2Z" fill="none" stroke="url(#tercet-luminous-foil-23)" stroke-width="0.89" transform="translate(0.45 0.45) scale(0.991)"/>
+  </g>
+</svg>

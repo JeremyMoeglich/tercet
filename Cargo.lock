@@ -222,31 +222,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bough"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "encoding_rs",
- "image",
- "imara-diff",
- "inotify",
- "lucide-static-svg",
- "nucleo-matcher",
- "regex",
- "rfd",
- "serde",
- "serde_json",
- "syntect",
- "tempfile",
- "url",
- "vello",
- "vello_svg",
- "wgpu",
- "x11rb",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2958,6 +2933,31 @@ dependencies = [
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tercet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "encoding_rs",
+ "image",
+ "imara-diff",
+ "inotify",
+ "lucide-static-svg",
+ "nucleo-matcher",
+ "regex",
+ "rfd",
+ "serde",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "url",
+ "vello",
+ "vello_svg",
+ "wgpu",
+ "x11rb",
 ]
 
 [[package]]

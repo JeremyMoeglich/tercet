@@ -1,19 +1,21 @@
-# Bough
+# Tercet
 
 A native, read-only Git review window for Linux. It uses Vulkan through wgpu, with Vello for SVGs and the icon atlas. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
 
 ## Run
 
 ```sh
-~/dev/bough/bough ~/dev/example-project
-~/dev/bough/bough . --base main
-~/dev/bough/bough . --base HEAD~5 --target HEAD
-~/dev/bough/bough . --base HEAD --direct
+~/dev/tercet/tercet ~/dev/example-project
+~/dev/tercet/tercet . --base main
+~/dev/tercet/tercet . --base HEAD~5 --target HEAD
+~/dev/tercet/tercet . --base HEAD --direct
 ```
 
-With no path, Bough opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Bough remembers up to 30 projects in the local configuration directory. The launcher builds a missing release binary. Rebuild after source edits with `cargo build --release --locked` in the project directory. Rust 1.95 or later is required to build.
+With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory. The launcher builds a missing release binary. Rebuild after source edits with `cargo build --release --locked` in the project directory. Rust 1.95 or later is required to build.
 
-The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Bough remembers successful changes per worktree in `$XDG_CONFIG_HOME/bough/reviews.json` (normally under `~/.config`).
+Run `./tools/install-desktop` from the checkout to add Tercet to your application menu and register its Wayland icon. This uses `desktop-file-utils` and installs the launcher and icons under `$XDG_DATA_HOME` (normally `~/.local/share`). The launcher points to this checkout, so rerun the installer if you move it. X11 windows also use an icon embedded in the binary.
+
+The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Tercet remembers successful changes per worktree in `$XDG_CONFIG_HOME/tercet/reviews.json` (normally under `~/.config`).
 
 ## Controls
 
@@ -36,7 +38,7 @@ The default live comparison starts at the merge base of HEAD and the first avail
 
 Choose **Changes** or **All files** above the filter. Hover over **Changes** to see how many files contributed to the line totals and whether Git excluded untracked files from rename detection. The refresh button sits at the right of the tree header. All files keeps deleted paths visible for review. Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
 
-Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Bough spools the transfer to temporary storage and serves it via X11 INCR or `wl-copy` on Wayland. Keep Bough open until you paste. Over 64 MiB, Bough asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
+Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage and serves it via X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
 **Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
@@ -50,11 +52,11 @@ A thin bar beside the line numbers marks moved code. Hover over the code or its 
 
 The tree marks files with linked ranges and keeps Git’s original counts and rename pairs. Open **Moves** in the header to browse all linked ranges, including those edited during the move.
 
-Bough matches distinctive lines and three-line sequences across changed text files, ignoring indentation and blank lines. A range needs at least three matching content lines. One file can contribute to several files and receive ranges from several others. Repeated text, retained copies and extensive rewrites can prevent a match. Links are inferred from the two snapshots.
+Tercet matches distinctive lines and three-line sequences across changed text files, ignoring indentation and blank lines. A range needs at least three matching content lines. One file can contribute to several files and receive ranges from several others. Repeated text, retained copies and extensive rewrites can prevent a match. Links are inferred from the two snapshots.
 
 ## Navigation
 
-The live side starts a local language server on demand for Rust, C/C++, JS/TS, Python or Go. Bough uses rust-analyzer, clangd, typescript-language-server, basedpyright-langserver or gopls. It can reuse local Zed installations of rust-analyzer, vtsls and basedpyright. To select a specific executable set e.g. `BOUGH_LSP_RUST_ANALYZER` or `BOUGH_LSP_TYPESCRIPT_LANGUAGE_SERVER`. Use trusted projects and servers.
+The live side starts a local language server on demand for Rust, C/C++, JS/TS, Python or Go. Tercet uses rust-analyzer, clangd, typescript-language-server, basedpyright-langserver or gopls. It can reuse local Zed installations of rust-analyzer, vtsls and basedpyright. To select a specific executable set e.g. `TERCET_LSP_RUST_ANALYZER` or `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER`. Use trusted projects and servers.
 
 Historical revisions and failed server lookups use a declaration search in the relevant Git snapshot. These matches can be ambiguous. No checkout or temporary worktree is created. File search returns up to 200 paths. Content search returns up to 300 matches, with fuzzy mode ranking up to 3,000 matching lines.
 
@@ -67,7 +69,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
 - The scrollbar covers the indexed file and grows its range as indexing progresses. Drag it to jump, scroll continuously between blocks, or use Ctrl+F to search the whole file. Very long lines are displayed in segments. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation is local to the active block. Syntax coloring runs on the active block and its neighbors. A match spanning two display segments is not found.
 - Image preview has decoder and GPU limits. Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
-- `./bough /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
+- `./tercet /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
 ## Development
 

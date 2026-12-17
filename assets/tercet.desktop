@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tercet
+Comment=Review Git changes across branches and worktrees
+Exec=tercet %f
+Icon=tercet
+StartupWMClass=tercet
+Categories=Development;RevisionControl;

@@ -206,7 +206,7 @@ pub fn scratch() -> Result<File> {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("bough");
+        .join("tercet");
     fs::create_dir_all(&dir)?;
     Ok(tempfile::tempfile_in(dir)?)
 }

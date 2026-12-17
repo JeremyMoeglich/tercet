@@ -324,7 +324,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         if !new.is_empty() && new.len() <= 4096 {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::Builder::new()
-                .prefix("bough-")
+                .prefix("tercet-")
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?;
             let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
