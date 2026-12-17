@@ -1272,6 +1272,9 @@ fn short(s: &str, n: usize) -> String {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.jobs.shutdown();
+    }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
         // Feed wheel notches directly to scroll areas, bypassing egui's
         // exponential smoothing. Leave zoom and pixel-precise input intact.

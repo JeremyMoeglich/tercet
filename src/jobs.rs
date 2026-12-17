@@ -52,7 +52,8 @@ pub struct Jobs {
     filter: Sender<Filter>,
     pub filter_id: u64,
     scan: Sender<(u64, PathBuf, Compare)>,
-    load: Sender<(u64, Request)>,
+    load: Option<Sender<(u64, Request)>>,
+    loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
     definitions: Sender<(u64, Arc<Snapshot>, Position)>,
     pub generation: u64,
@@ -142,11 +143,15 @@ impl Jobs {
         });
         let (load, rx) = mpsc::channel::<(u64, Request)>();
         let emit = send.clone();
-        thread::spawn(move || {
+        let current = active_file.clone();
+        let loader = thread::spawn(move || {
             let mut snapshot = std::sync::Weak::new();
             let mut cache = std::collections::VecDeque::new();
             while let Ok(job) = rx.recv() {
                 let (id, r) = rx.try_iter().last().unwrap_or(job);
+                if current.load(Ordering::Relaxed) != id {
+                    continue;
+                }
                 let next = Arc::downgrade(&r.snapshot);
                 if !snapshot.ptr_eq(&next) {
                     cache.clear();
@@ -238,7 +243,8 @@ impl Jobs {
             filter,
             filter_id: 0,
             scan,
-            load,
+            load: Some(load),
+            loader: Some(loader),
             search,
             definitions,
             generation: 0,
@@ -271,7 +277,19 @@ impl Jobs {
     pub fn load(&mut self, r: Request) {
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
-        let _ = self.load.send((self.file, r));
+        if let Some(load) = &self.load {
+            let _ = load.send((self.file, r));
+        }
+    }
+    pub fn shutdown(&mut self) {
+        // Loader owns a Vulkan device handle. Drop it before eframe destroys
+        // its painter and process exit starts unloading the graphics driver.
+        self.cancel();
+        self.active_file.store(u64::MAX, Ordering::Relaxed);
+        self.load.take();
+        if let Some(worker) = self.loader.take() {
+            let _ = worker.join();
+        }
     }
     pub fn cancel(&self) {
         self.query.fetch_add(1, Ordering::Relaxed);
