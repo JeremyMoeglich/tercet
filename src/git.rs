@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::Arc,
 };
 
@@ -417,6 +417,59 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         }),
         temp,
     })
+}
+
+// One child per comparison. Ask for metadata first so a very large blob
+// can be skipped without reading its contents or desynchronizing the pipe.
+pub struct Blobs {
+    process: Child,
+    output: BufReader<ChildStdout>,
+}
+impl Blobs {
+    pub fn new(root: &Path) -> Result<Self> {
+        let mut process = git(root)
+            .args(["cat-file", "-Z", "--batch-command"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let output = BufReader::new(process.stdout.take().unwrap());
+        Ok(Self { process, output })
+    }
+    fn header(&mut self, command: &str, object: &str) -> Result<Vec<u8>> {
+        write!(self.process.stdin.as_mut().unwrap(), "{command} {object}\0")?;
+        let mut header = vec![];
+        self.output.read_until(0, &mut header)?;
+        ensure!(header.pop() == Some(0), "Git batch reader stopped");
+        Ok(header)
+    }
+    pub fn read(&mut self, rev: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let object = format!("{rev}:{path}");
+        let header = self.header("info", &object)?;
+        let mut info = std::str::from_utf8(&header)?.split(' ');
+        let oid = info.next().context("Missing object id")?;
+        if info.next() != Some("blob") {
+            return Ok(None);
+        }
+        let size: u64 = info.next().context("Missing size")?.parse()?;
+        if size > max {
+            return Ok(None);
+        }
+        ensure!(
+            self.header("contents", oid)? == header,
+            "Git object changed"
+        );
+        let mut bytes = vec![0; size as usize + 1];
+        self.output.read_exact(&mut bytes)?;
+        ensure!(bytes.pop() == Some(0), "Missing Git blob terminator");
+        Ok(Some(bytes))
+    }
+}
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
 }
 
 pub fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {

@@ -44,6 +44,12 @@ The header selects automatic detection, text, hex or image display. In text mode
 
 Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
 
+## Following moved code
+
+A violet marker in the tree indicates a file with linked ranges. Open **Moves** in the header to see where each range came from or went. Click the gutter beside a marked line to follow it into the other revision. Alt+Left returns to your original view. Violet lines match across the two files. Red and green inside a linked range show edits made during the move. The tree keeps Git’s original counts and rename pairs.
+
+Bough matches distinctive lines and three-line sequences across changed text files, ignoring indentation and blank lines. A range needs at least three matching content lines. One file can contribute to several files and receive ranges from several others. Repeated text, retained copies and extensive rewrites can prevent a match. Links are inferred from the two snapshots.
+
 ## Navigation
 
 The live side starts a local language server on demand for Rust, C/C++, JS/TS, Python or Go. Bough uses rust-analyzer, clangd, typescript-language-server, basedpyright-langserver or gopls. It can reuse local Zed installations of rust-analyzer, vtsls and basedpyright. To select a specific executable set e.g. `BOUGH_LSP_RUST_ANALYZER` or `BOUGH_LSP_TYPESCRIPT_LANGUAGE_SERVER`. Use trusted projects and servers.
@@ -54,6 +60,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 
 - The tree and code panes only draw visible rows. Live mode coalesces inotify events in known project and Git directories. Use Ctrl+R for missed events, including files added under previously empty unwatched paths.
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
+- Automatic move analysis runs separately from file loading and uses one Git batch reader. It skips deferred files, binary and image previews, and files over 16 MiB. It skips the analysis for comparisons above 5,000 eligible files or a million nonblank lines across both sides. These budgets apply only to move discovery.
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. The totals cover counted files only.
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
 - Scroll across block boundaries, use the status bar to jump to a block or search across blocks with Ctrl+F. Very long lines are displayed in segments. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation and syntax coloring are local to the loaded block. A match spanning two display segments is not found.

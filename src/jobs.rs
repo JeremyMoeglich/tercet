@@ -25,6 +25,7 @@ pub enum Event {
     Folder(u64, Result<Option<PathBuf>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot(u64, Arc<Snapshot>),
+    Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Stats(u64, Stats),
     Done(u64),
@@ -80,6 +81,20 @@ impl Jobs {
                 wake.request_repaint();
             }
         });
+        let (analyze, work) = mpsc::channel::<(u64, Arc<Snapshot>)>();
+        let version = Arc::new(AtomicU64::new(0));
+        let current = version.clone();
+        let emit = send.clone();
+        thread::spawn(move || {
+            while let Ok(job) = work.recv() {
+                let (id, snapshot) = work.try_iter().last().unwrap_or(job);
+                let stale = || current.load(Ordering::Relaxed) != id;
+                let links = crate::moves::detect(&snapshot, stale);
+                if !stale() && !links.is_empty() {
+                    emit(Event::Moves(Arc::downgrade(&snapshot), links));
+                }
+            }
+        });
         let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
         let emit = send.clone();
         thread::spawn(move || {
@@ -101,6 +116,7 @@ impl Jobs {
                 let Some((id, root, cmp)) = &last else {
                     continue;
                 };
+                let revision = version.fetch_add(1, Ordering::Relaxed) + 1;
                 emit(Event::Busy);
                 let start = std::time::Instant::now();
                 match git::index(root, cmp) {
@@ -114,6 +130,7 @@ impl Jobs {
                             start.elapsed()
                         );
                         emit(Event::Snapshot(*id, s.snapshot.clone()));
+                        let _ = analyze.send((revision, s.snapshot.clone()));
                         match git::stats(&s) {
                             Ok(stats) => emit(Event::Stats(*id, stats)),
                             Err(e) => emit(Event::Error(*id, format!("Counts: {e:#}"))),

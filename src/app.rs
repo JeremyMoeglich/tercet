@@ -117,6 +117,7 @@ pub struct App {
     all: bool,
     toggled: HashSet<String>,
     stats: Stats,
+    moves: crate::moves::Links,
     totals: git::Counts,
     trees_list: Vec<Worktree>,
     busy: bool,
@@ -179,6 +180,7 @@ impl App {
             all: false,
             toggled: HashSet::new(),
             stats: Default::default(),
+            moves: Default::default(),
             totals: Default::default(),
             trees_list: vec![],
             busy: false,
@@ -246,6 +248,7 @@ impl App {
         self.doc = None;
         self.current = None;
         self.stats.clear();
+        self.moves.clear();
         self.totals = Default::default();
         self.view.find.close();
         self.jobs.cancel_find();
@@ -332,6 +335,27 @@ impl App {
             viewport: None,
             mode,
             split: self.view.split,
+            options: Options::default(),
+            block: 0,
+        });
+    }
+    fn follow(&mut self, link: crate::moves::Link, line: usize) {
+        if let Some(previous) = self.visit() {
+            self.history.push(previous);
+            self.forward.clear();
+        }
+        self.restore(Visit {
+            hit: Hit {
+                line: Some(line),
+                ..Hit::file(link.key)
+            },
+            mode: if link.side == 0 {
+                Mode::Current
+            } else {
+                Mode::Previous
+            },
+            split: self.view.split,
+            viewport: None,
             options: Options::default(),
             block: 0,
         });
@@ -444,6 +468,7 @@ impl App {
                     self.problem.clear();
 
                     self.stats.clear();
+                    self.moves.clear();
                     self.totals = Default::default();
                     self.s = Some(s.clone());
                     self.filter();
@@ -483,6 +508,14 @@ impl App {
                     } else {
                         self.load(None);
                     }
+                }
+                Event::Moves(snapshot, links)
+                    if self
+                        .s
+                        .as_ref()
+                        .is_some_and(|s| snapshot.ptr_eq(&Arc::downgrade(s))) =>
+                {
+                    self.moves = links;
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation => {
                     self.totals = git::Counts::default();
@@ -993,6 +1026,16 @@ impl App {
                             end -= 22.;
                         }
                     }
+                    if !row.folder && self.moves.contains_key(&row.path) {
+                        self.icons.paint(
+                            paint,
+                            Icon::Waypoints,
+                            pos2(end - 7., r.center().y),
+                            15.,
+                            crate::view::MOVE,
+                        );
+                        end -= 20.;
+                    }
                     let color = if active {
                         Color32::WHITE
                     } else if ch.is_some() || row.changed > 0 {
@@ -1021,7 +1064,17 @@ impl App {
                             'U' => "Unmerged",
                             _ => "Changed",
                         };
-                        format!("{state}   {}", row.path)
+                        let mut tip = format!("{state}   {}", row.path);
+                        if let Some(links) = self.moves.get(&row.path) {
+                            for link in links.iter().take(6) {
+                                tip.push('\n');
+                                tip.push_str(&link.label());
+                            }
+                            if links.len() > 6 {
+                                tip.push_str(&format!("\n+ {} more", links.len() - 6));
+                            }
+                        }
+                        tip
                     } else {
                         row.path.clone()
                     });
@@ -1108,6 +1161,12 @@ impl App {
                 }
             }
         }
+        let links = self
+            .moves
+            .get(&hit.path)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut follow = None;
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
@@ -1211,6 +1270,45 @@ impl App {
                         self.view.wipe = false;
                     }
                 }
+                if !links.is_empty() {
+                    ui.add_space(6.);
+                    ui.menu_button(
+                        label(format!("Moves {}", links.len()), crate::view::MOVE),
+                        |ui| {
+                            let width =
+                                links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7.
+                                    + 220.;
+                            ui.set_width(
+                                width
+                                    .clamp(290., 620.)
+                                    .min(ui.ctx().content_rect().width() - 24.),
+                            );
+                            ScrollArea::vertical().max_height(420.).show_rows(
+                                ui,
+                                25.,
+                                links.len(),
+                                |ui, range| {
+                                    for link in &links[range] {
+                                        let title = link.label();
+                                        if ui
+                                            .add(
+                                                Button::new(&title)
+                                                    .min_size(vec2(ui.available_width(), 25.))
+                                                    .truncate(),
+                                            )
+                                            .on_hover_text(title)
+                                            .clicked()
+                                        {
+                                            follow = Some(link.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
+                    ui.add_space(6.);
+                }
                 let space = if detected == Format::Text || options.format == Format::Text {
                     if tight { 198. } else { 282. }
                 } else if tight {
@@ -1260,6 +1358,11 @@ impl App {
                 }
             },
         );
+        if let Some(link) = follow {
+            let line = link.there.start;
+            self.follow(link, line);
+            return;
+        }
         if mode != self.view.mode {
             self.close();
             // Anchor the new view to a nearby source line instead of jumping
@@ -1323,6 +1426,10 @@ impl App {
                     t,
                     &hit,
                     &old,
+                    self.moves
+                        .get(&hit.path)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
                     self.dialog.is_none() && !self.transfer.modal(),
                 ) && let Some(s) = self.s.clone()
                 {
@@ -1351,6 +1458,10 @@ impl App {
                     }
                 });
             }
+        }
+        if let Some((link, line)) = self.view.follow.take() {
+            self.follow(link, line);
+            return;
         }
         if std::mem::take(&mut self.view.copying)
             && let Some(s) = self.view.selection

@@ -32,6 +32,7 @@ const ICONS: &[Icon] = &[
     Icon::Minus,
     Icon::Pencil,
     Icon::ArrowRightLeft,
+    Icon::Waypoints,
     Icon::CornerDownLeft,
     Icon::Columns2,
     Icon::Rows2,

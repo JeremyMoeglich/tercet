@@ -109,7 +109,9 @@ pub struct Source {
 impl Source {
     pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         let size = git::size(root, rev, path)?;
-        let mut input = Input::open(root, rev, path)?;
+        Self::from_input(Input::open(root, rev, path)?, size)
+    }
+    pub fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
         input.by_ref().take(16384).read_to_end(&mut prefix)?;
         Ok(Self {

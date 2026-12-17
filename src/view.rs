@@ -11,6 +11,7 @@ pub const PANEL: Color32 = Color32::from_rgb(25, 29, 36);
 pub const BORDER: Color32 = Color32::from_rgb(46, 52, 63);
 pub const FG: Color32 = Color32::from_rgb(220, 225, 236);
 pub const DIM: Color32 = Color32::from_rgb(145, 156, 175);
+pub const MOVE: Color32 = Color32::from_rgb(204, 166, 255);
 pub const ACCENT: Color32 = Color32::from_rgb(158, 181, 255);
 pub const SELECT: Color32 = Color32::from_rgb(43, 55, 80);
 pub const PLUS: Color32 = Color32::from_rgb(111, 217, 169);
@@ -94,6 +95,7 @@ pub struct View {
     pub turn: i8,
     pub landing: Option<(bool, usize)>,
     pub copying: bool,
+    pub follow: Option<(crate::moves::Link, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -158,6 +160,7 @@ impl View {
         t: &Text,
         hit: &Hit,
         old: &str,
+        links: &[crate::moves::Link],
         active: bool,
     ) -> Option<Position> {
         let mut jump = None;
@@ -337,7 +340,12 @@ impl View {
                     if split {
                         r = pane(r, split_at, side);
                     }
-                    if row.changed {
+                    let number = n.filter(|_| !hex).map(|n| t.number(side, n));
+                    let link = number.and_then(|line| crate::moves::at(links, side, line));
+                    let edited = link.zip(number).is_some_and(|(l, line)| l.changed(line));
+                    if link.is_some() && !edited {
+                        painter.rect_filled(r, 0, Color32::from_rgb(35, 32, 49));
+                    } else if row.changed || edited {
                         painter.rect_filled(
                             r,
                             0,
@@ -376,7 +384,7 @@ impl View {
                             );
                         }
                     }
-                    if row.changed {
+                    if row.changed || edited {
                         painter.text(
                             at(gutter - 10.),
                             Align2::CENTER_CENTER,
@@ -394,6 +402,28 @@ impl View {
                     let response = ui
                         .interact(r, ui.scope_id().with((i, side)), Sense::click_and_drag())
                         .on_hover_cursor(CursorIcon::Text);
+                    let mut over_link = false;
+                    if let Some(link) = link {
+                        painter.rect_filled(
+                            Rect::from_min_size(r.min + vec2(4., 0.), vec2(3., HEIGHT)),
+                            0,
+                            MOVE,
+                        );
+                        if response
+                            .hover_pos()
+                            .is_some_and(|p| p.x < r.left() + gutter)
+                        {
+                            over_link = true;
+                            response
+                                .clone()
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(link.label());
+                            if response.clicked() {
+                                self.follow =
+                                    Some((link.clone(), link.destination(t.number(side, n))))
+                            }
+                        }
+                    }
                     let column = |p: Pos2| -> usize {
                         galley
                             .cursor_from_pos(vec2(p.x - origin.x, galley.size().y / 2.))
@@ -401,6 +431,7 @@ impl View {
                             .into()
                     };
                     if pressing
+                        && !over_link
                         && (response.is_pointer_button_down_on() || response.clicked())
                         && !ui.input(|s| s.modifiers.command)
                         && let Some(ptr) = ui.input(|s| s.pointer.press_origin()).or(pointer)
@@ -480,7 +511,9 @@ impl View {
                             origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
                         }
                     };
-                    if let Some((from, to)) = line.highlight {
+                    if link.is_none()
+                        && let Some((from, to)) = line.highlight
+                    {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
                             2,
@@ -598,10 +631,14 @@ impl View {
             }
         }
         if keys {
-            if ui.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{key:Key::A,pressed:true,modifiers,..} if modifiers.command)))
-                && let Some(s)=&mut self.selection {
-                s.whole=Some(s.pane.unwrap_or(usize::from(self.mode!=Mode::Previous)));
-                s.dragging=false;
+            if ui.input(|i| {
+                i.events.iter().any(|e| {
+                matches!(e,Event::Key{key:Key::A,pressed:true,modifiers,..} if modifiers.command)
+            })
+            }) && let Some(s) = &mut self.selection
+            {
+                s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
+                s.dragging = false;
                 ui.ctx().request_repaint();
             }
             self.copying = ui.input(|i| i.events.contains(&Event::Copy))

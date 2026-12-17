@@ -389,3 +389,143 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
     assert!(!names.contains(&"src/new.rs") && !names.contains(&"moved \t[1].txt"));
     Ok(())
 }
+
+fn routine(name: &str) -> String {
+    format!(
+        "fn process_{name}() {{\n    let value = read_{name}();\n    check_{name}(value);\n    log_{name}(value);\n    store_{name}(value);\n}}\n"
+    )
+}
+#[test]
+fn split_and_merge_across_revisions() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let a = routine("alpha");
+    let b = routine("beta");
+    let c = routine("gamma");
+    fs::write(root.join("source.rs"), format!("{a}\n{b}"))?;
+    fs::write(root.join("other.rs"), &c)?;
+    commit(root);
+    fs::remove_file(root.join("source.rs"))?;
+    fs::remove_file(root.join("other.rs"))?;
+    fs::write(
+        root.join("one.rs"),
+        format!(
+            "// shared module\n{}\n{}",
+            a.replace("check_alpha", "validate_alpha"),
+            c.replace("    ", "\t")
+        ),
+    )?;
+    fs::write(root.join("two.rs"), format!("// another module\n{b}"))?;
+    // Force independent paths in this fixture, even if Git would pair a split.
+    let mut snap = git::index(root, &Compare::default_for(root))?.snapshot;
+    let s = std::sync::Arc::get_mut(&mut snap).unwrap();
+    s.changes.clear();
+    for (path, kind) in [
+        ("source.rs", 'D'),
+        ("other.rs", 'D'),
+        ("one.rs", 'A'),
+        ("two.rs", 'A'),
+    ] {
+        s.changes.insert(
+            path.to_owned(),
+            git::Change {
+                kind,
+                old: None,
+                deferred: false,
+            },
+        );
+    }
+    let links = crate::moves::detect(s, || false);
+    assert_eq!(links["source.rs"].len(), 2);
+    assert_eq!(links["one.rs"].len(), 2);
+    let first = &links["source.rs"][0];
+    assert_eq!((first.here.clone(), first.there.clone()), (0..6, 1..7));
+    assert!(first.edited);
+    assert!(first.changed(2));
+    assert!(!first.changed(3));
+    assert_eq!(first.destination(4), 5);
+    assert!(links["one.rs"][0].changed(3));
+    assert_eq!(links["one.rs"][0].destination(4), 3);
+    assert_eq!(links["source.rs"][1].key, "two.rs");
+    assert_eq!(links["source.rs"][1].here, 7..13);
+    assert_eq!(links["one.rs"][1].here, 8..14);
+    assert!(!links["one.rs"][1].edited);
+    assert_eq!(
+        crate::moves::at(&links["one.rs"], 1, 9).unwrap().key,
+        "other.rs"
+    );
+    assert!(crate::moves::at(&links["one.rs"], 0, 9).is_none());
+    assert!(crate::moves::at(&links["one.rs"], 1, 7).is_none());
+    assert!(crate::moves::detect(s, || true).is_empty());
+    Ok(())
+}
+
+#[test]
+fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let keep = format!("{}{}{}", routine("red"), routine("green"), routine("blue"));
+    let moved = routine("cyan");
+    fs::write(root.join("colors.rs"), format!("{keep}{moved}"))?;
+    commit(root);
+    let cmp = Compare::default_for(root);
+    fs::remove_file(root.join("colors.rs"))?;
+    fs::write(root.join("primary.rs"), &keep)?;
+    fs::write(root.join("secondary.rs"), &moved)?;
+    for cmp in [
+        cmp,
+        Compare {
+            base: "HEAD~1".into(),
+            target: "HEAD".into(),
+            merge: false,
+        },
+    ] {
+        if !cmp.live() {
+            commit(root);
+            fs::write(root.join("secondary.rs"), "working copy now differs")?;
+        }
+        let s = git::index(root, &cmp)?;
+        assert_eq!(s.changes["primary.rs"].kind, 'R');
+        let links = crate::moves::detect(&s, || false);
+        assert_eq!(links.len(), 2);
+        let incoming = &links["secondary.rs"][0];
+        assert_eq!(incoming.path, "colors.rs");
+        assert_eq!(incoming.key, "primary.rs");
+        assert_eq!(incoming.there, 18..24);
+        assert_eq!(links["primary.rs"][0].here, 18..24);
+    }
+    Ok(())
+}
+#[test]
+fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let repeated = routine("repeat");
+    let retained = routine("retained");
+    fs::write(root.join("first.rs"), format!("{repeated}{retained}"))?;
+    fs::write(
+        root.join("second.rs"),
+        format!("{repeated}{}", routine("unique")),
+    )?;
+    commit(root);
+    fs::write(root.join("first.rs"), &retained)?;
+    fs::write(root.join("second.rs"), routine("unique"))?;
+    fs::write(root.join("third.rs"), format!("{retained}{repeated}"))?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert!(crate::moves::detect(&s, || false).is_empty());
+    Ok(())
+}
+
+#[test]
+fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let path = "a: space\nline";
+    fs::write(root.join(path), b"x\0y")?;
+    commit(root);
+    let mut blobs = git::Blobs::new(root)?;
+    assert!(blobs.read("HEAD", path, 2)?.is_none());
+    assert!(blobs.read("HEAD", "missing", 10)?.is_none());
+    assert_eq!(blobs.read("HEAD", path, 3)?.unwrap(), b"x\0y");
+    Ok(())
+}
