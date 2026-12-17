@@ -431,6 +431,128 @@ pub fn hex_dump(data: &[u8], offset: u64) -> String {
     text
 }
 
+// Look ahead on both sides, then cut the next page at the same *diff row*.
+// An insertion consumes only target lines. Carry the unused source lines
+// forward instead of restarting both inputs at a multiple of ROWS.
+#[derive(Default)]
+struct Window {
+    data: Vec<u8>,
+    next: usize,
+    offset: u64,
+    line: usize,
+}
+impl Window {
+    fn fill(&mut self, side: &Side, cancelled: &impl Fn() -> bool) -> Result<()> {
+        let mut lines = self.data.iter().filter(|&&b| b == b'\n').count();
+        while lines < 2 * ROWS && self.data.len() < 1024 * 1024 {
+            if cancelled() {
+                return Ok(());
+            }
+            let (n, done) = side.count()?;
+            if self.next >= n {
+                if done {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+            let (offset, len, _) = side.index.lock().unwrap().blocks[self.next];
+            if self.next == 0 {
+                self.offset = offset;
+            }
+            self.next += 1;
+            let at = self.data.len();
+            self.data.resize(at + len, 0);
+            side.file.read_exact_at(&mut self.data[at..], offset)?;
+            lines += self.data[at..].iter().filter(|&&b| b == b'\n').count();
+        }
+        Ok(())
+    }
+    fn take(&mut self, rows: usize) -> (u64, usize, usize) {
+        let len = self
+            .data
+            .split_inclusive(|&b| b == b'\n')
+            .take(rows)
+            .map(<[u8]>::len)
+            .sum();
+        let block = (self.offset, len, self.line);
+        self.offset += len as u64;
+        self.line += self.data[..len].iter().filter(|&&b| b == b'\n').count();
+        self.data.drain(..len);
+        block
+    }
+}
+fn aligned_cut(old: &[u8], new: &[u8]) -> [usize; 2] {
+    use imara_diff::{Algorithm, Diff, InternedInput};
+    if old == new {
+        return [ROWS; 2];
+    }
+    let input = InternedInput::new(old, new);
+    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let (mut a, mut b, mut left) = (0, 0, ROWS);
+    for h in diff.hunks() {
+        let common = h.before.start as usize - a;
+        if common >= left {
+            break;
+        }
+        a += common;
+        b += common;
+        left -= common;
+        a += h.before.len().min(left);
+        b += h.after.len().min(left);
+        left = left.saturating_sub(h.before.len().max(h.after.len()));
+        if left == 0 {
+            break;
+        }
+    }
+    [a + left, b + left]
+}
+fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
+    let [Some(a), Some(b)] = sides else {
+        return Ok(());
+    };
+    let swap = |side: &mut Side| -> Result<Side> {
+        let output = Side {
+            file: side.file.try_clone()?,
+            direct: None,
+            index: Default::default(),
+        };
+        Ok(std::mem::replace(side, output))
+    };
+    let input = [swap(a)?, swap(b)?];
+    let outputs = [Arc::downgrade(&a.index), Arc::downgrade(&b.index)];
+    std::thread::spawn(move || {
+        let cancel = || outputs[0].strong_count() == 0;
+        let result = (|| -> Result<()> {
+            let mut windows = [Window::default(), Window::default()];
+            while !cancel() {
+                for (window, side) in windows.iter_mut().zip(&input) {
+                    window.fill(side, &cancel)?;
+                }
+                if windows.iter().all(|w| w.data.is_empty()) || cancel() {
+                    break;
+                }
+                let cut = aligned_cut(&windows[0].data, &windows[1].data);
+                for i in 0..2 {
+                    let block = windows[i].take(cut[i]);
+                    if let Some(idx) = outputs[i].upgrade() {
+                        idx.lock().unwrap().blocks.push(block);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        for output in outputs {
+            if let Some(index) = output.upgrade() {
+                let mut idx = index.lock().unwrap();
+                idx.done = true;
+                idx.error = result.as_ref().err().map(|e| e.to_string());
+            }
+        }
+    });
+    Ok(())
+}
+
 pub struct Book {
     sides: [Option<Side>; 2],
     mode: Mode,
@@ -456,6 +578,9 @@ impl Book {
                 name = enc.name();
                 sides[i] = Some(Side::new(src, hex, enc)?);
             }
+        }
+        if !hex && mode == Mode::Compare && !same {
+            align(&mut sides)?;
         }
         Ok(Arc::new(Self {
             sides,
@@ -494,9 +619,13 @@ impl Book {
             let idx = side.index.lock().unwrap();
             let page = idx.blocks.partition_point(|b| b.2 < line);
             if idx.blocks.get(page).is_some_and(|b| b.2 == line) {
-                return Ok(page);
-            }
-            if idx.done || page < idx.blocks.len() {
+                if let Some(i) = idx.blocks[page..].iter().position(|b| b.1 != 0) {
+                    return Ok(page + i);
+                }
+                if idx.done {
+                    return Ok(page.saturating_sub(1));
+                }
+            } else if idx.done || page < idx.blocks.len() {
                 return Ok(page.saturating_sub(1));
             }
             drop(idx);
@@ -626,4 +755,41 @@ mod tests {
         assert_eq!(t.lines[0][0].raw, "café 臺灣");
         Ok(())
     }
+}
+
+#[test]
+fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
+    let original: String = (0..6500).map(|i| format!("unique line {i}\n")).collect();
+    let changed = original.replacen("unique line 1021\n", &"extra\n".repeat(10), 1);
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("old"), &original)?;
+    fs::write(dir.path().join("new"), &changed)?;
+    let source = |p| Source::open(dir.path(), None, p).map(Some);
+    let b = Book::new(
+        [source("old")?, source("new")?],
+        Mode::Compare,
+        false,
+        false,
+        0,
+        String::new(),
+    )?;
+    let mut output = [String::new(), String::new()];
+    let mut count = 0;
+    for page in 0..7 {
+        let t = b.page(page, || false)?;
+        count += t.unified.iter().filter(|r| r.changed).count();
+        if page > 1 {
+            assert!(t.split.iter().all(|r| !r.changed));
+        }
+        for (i, s) in output.iter_mut().enumerate() {
+            for l in &t.lines[i] {
+                s.push_str(&l.raw);
+                s.push('\n');
+            }
+        }
+    }
+    assert_eq!(output, [original, changed]);
+    assert_eq!(count, 11);
+    assert_eq!(b.page_for_line(0, 2040, || false)?, 2);
+    Ok(())
 }
