@@ -1,13 +1,13 @@
 use crate::{
     document::{Loader, Picture},
-    view::{ACCENT, FG, label},
+    theme::{ACCENT, FG, RowInk, label},
 };
 use eframe::egui::*;
 use lucide_static_svg::Icon;
 use std::collections::HashMap;
 use vello_svg::{kurbo::Affine, usvg};
 
-// One GPU texture for all chrome, including the virtualized tree. A tile is
+// One GPU atlas for the controls and virtualized tree. A tile is
 // rendered at 32 px, so controls stay sharp on high-density displays.
 const ICONS: &[Icon] = &[
     Icon::GitBranch,
@@ -121,16 +121,16 @@ impl Icons {
                 .expect("Missing Lucide icon"),
         )
     }
-    pub fn file(&self, p: &Painter, path: &str, center: Pos2) {
+    pub fn file(&self, p: &Painter, path: &str, center: Pos2, ink: &RowInk) {
         if let Some(i) = self.types.lookup(path) {
             p.image(
                 self.atlas.id,
                 icon_rect(center, 16., p.pixels_per_point()),
                 self.tile(i + ICONS.len()),
-                Color32::WHITE,
+                ink.file_tint,
             );
         } else {
-            self.paint(p, Icon::File, center, 15., crate::view::DIM);
+            self.paint(p, Icon::File, center, 15., ink.dim);
         }
     }
     pub fn paint(&self, p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {

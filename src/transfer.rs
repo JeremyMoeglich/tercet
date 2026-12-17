@@ -4,7 +4,7 @@ use crate::{
     document::Text,
     pages,
     selection::Selection,
-    view::{BORDER, DIM, MINUS, PANEL, button, label},
+    theme::{BORDER, DIM, MINUS, POPUP, button, label},
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
@@ -238,7 +238,7 @@ impl Transfer {
             .area(Modal::default_area(id).fade_in(false))
             .frame(
                 Frame::new()
-                    .fill(PANEL)
+                    .fill(POPUP)
                     .inner_margin(16)
                     .corner_radius(8)
                     .stroke(Stroke::new(1., BORDER)),

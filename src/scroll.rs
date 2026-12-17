@@ -1,8 +1,4 @@
-use crate::{
-    document::Text,
-    pages::ROWS,
-    view::{DIM, HEIGHT},
-};
+use crate::{document::Text, pages::ROWS, theme::DIM, view::HEIGHT};
 use eframe::egui::{Rect, Sense, Ui, pos2, vec2};
 use std::sync::Arc;
 

@@ -7,9 +7,11 @@ mod jobs;
 mod lsp;
 mod moves;
 mod pages;
+mod paint;
 mod scroll;
 mod search;
 mod selection;
+mod theme;
 mod transfer;
 mod tree;
 mod view;
@@ -102,6 +104,7 @@ fn main() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("tercet")
             .with_icon(icon)
+            .with_title(app::project_name(&repo))
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {

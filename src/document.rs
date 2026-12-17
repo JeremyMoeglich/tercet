@@ -13,7 +13,7 @@ use std::{
     path::Path,
     sync::{Arc, LazyLock, OnceLock},
 };
-use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
+use syntect::{easy::HighlightLines, parsing::SyntaxSet};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -52,12 +52,23 @@ impl Drop for Picture {
         self.state.renderer.write().free_texture(&self.id);
     }
 }
+
 pub struct Loader {
-    pub gpu: RenderState,
-    pub svg: Option<vello::Renderer>,
+    gpu: RenderState,
+    svg: Option<vello::Renderer>,
+    premultiply: wgpu::RenderPipeline,
 }
 
 impl Loader {
+    pub fn new(gpu: RenderState) -> Self {
+        let premultiply = crate::paint::premultiply(&gpu.device);
+        Self {
+            gpu,
+            svg: None,
+            premultiply,
+        }
+    }
+
     fn picture(&mut self, data: &[u8], svg: bool) -> Result<Picture> {
         let mut raster = None;
         let mut scene = None;
@@ -88,15 +99,8 @@ impl Loader {
             limits.max_image_height = Some(8192);
             limits.max_alloc = Some(192 << 20);
             reader.limits(limits);
-            let mut img = reader.decode()?.into_rgba8();
+            let img = reader.decode()?.into_rgba8();
             let (w, h) = img.dimensions();
-            for p in img.pixels_mut() {
-                if p[3] < 255 {
-                    for i in 0..3 {
-                        p[i] = ((p[i] as u16 * p[3] as u16 + 127) / 255) as u8;
-                    }
-                }
-            }
             raster = Some(img);
             (w, h, egui::vec2(w as f32, h as f32))
         };
@@ -130,6 +134,7 @@ impl Loader {
             format: wgpu::TextureFormat::Rgba8Unorm,
             view_formats: &[],
             usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
         });
@@ -169,6 +174,27 @@ impl Loader {
                 },
             )?;
         }
+        // Vello and the image decoders both produce straight alpha. Convert
+        // once before egui samples the texture, including at antialiased edges.
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Premultiply image"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.premultiply);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([encoder.finish()]);
         let id = gpu.renderer.write().register_native_texture(
             &gpu.device,
             &view,
@@ -369,7 +395,7 @@ impl Text {
     // immediately and keep selection and scroll state as spans become ready.
     pub fn colorize(&self, cancel: impl Fn() -> bool, repaint: impl Fn()) {
         static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-        static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+        static THEME: LazyLock<syntect::highlighting::Theme> = LazyLock::new(crate::theme::syntax);
         let Some(ext) = self.syntax.as_deref() else {
             return;
         };
@@ -385,7 +411,7 @@ impl Text {
             if lines.last().is_none_or(|l| l.colors.get().is_some()) {
                 continue;
             }
-            let mut hl = HighlightLines::new(syntax, &THEMES.themes["base16-ocean.dark"]);
+            let mut hl = HighlightLines::new(syntax, &THEME);
             for (i, line) in lines.iter().enumerate() {
                 if cancel() {
                     return;

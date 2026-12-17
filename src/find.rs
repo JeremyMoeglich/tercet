@@ -3,7 +3,7 @@ use crate::{
     icons::Icons,
     jobs::Jobs,
     selection::columns,
-    view::{DIM, MINUS, label},
+    theme::{DIM, MINUS, label},
 };
 use eframe::egui::{self, *};
 use lucide_static_svg::Icon;

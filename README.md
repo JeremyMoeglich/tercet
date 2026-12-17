@@ -1,6 +1,6 @@
 # Tercet
 
-A native, read-only Git review window for Linux. It uses Vulkan through wgpu, with Vello for SVGs and the icon atlas. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
+A native, read-only Git review window for Linux. It uses wgpu with the Vulkan backend. A WGSL shader draws the active file, picker selections and tab highlights. Vello renders SVGs and the icon atlas on the GPU. It requires a hardware Vulkan adapter, a Wayland or X11 session, and recent Git. Git operations, syntax highlighting, text comparison and image decoding run on worker threads. No webview, account, or remote service is required.
 
 ## Run
 

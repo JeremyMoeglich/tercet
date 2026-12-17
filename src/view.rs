@@ -4,87 +4,12 @@ use crate::{
     moves::{self, Link},
     search::Hit,
     selection::Selection,
+    theme::*,
 };
 use eframe::egui::{text::LayoutJob, *};
 
-pub const BG: Color32 = Color32::from_rgb(19, 22, 28);
-pub const PANEL: Color32 = Color32::from_rgb(25, 29, 36);
-pub const BORDER: Color32 = Color32::from_rgb(46, 52, 63);
-pub const FG: Color32 = Color32::from_rgb(220, 225, 236);
-pub const DIM: Color32 = Color32::from_rgb(145, 156, 175);
-pub const ACCENT: Color32 = Color32::from_rgb(158, 181, 255);
-pub const SELECT: Color32 = Color32::from_rgb(43, 55, 80);
-pub const PLUS: Color32 = Color32::from_rgb(111, 217, 169);
-pub const MINUS: Color32 = Color32::from_rgb(255, 144, 148);
 pub const HEIGHT: f32 = 22.;
-pub fn label(t: impl Into<String>, c: Color32) -> RichText {
-    RichText::new(t).color(c).size(13.)
-}
-pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
-    ui.add(
-        Button::new(label(t, if on { ACCENT } else { FG }))
-            .selected(on)
-            .frame_when_inactive(on)
-            .stroke(Stroke::NONE)
-            .min_size(vec2(0., 27.)),
-    )
-}
-pub fn fonts(ctx: &Context) {
-    let mut defs = FontDefinitions::default();
-    for (family, path, key) in [
-        (
-            FontFamily::Monospace,
-            "/usr/share/fonts/TTF/Hack-Regular.ttf",
-            "Hack",
-        ),
-        (
-            FontFamily::Proportional,
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "Noto",
-        ),
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data
-                .insert(key.into(), std::sync::Arc::new(FontData::from_owned(bytes)));
-            defs.families
-                .get_mut(&family)
-                .unwrap()
-                .insert(0, key.into());
-        }
-    }
-    if let Ok(bytes) = std::fs::read("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc") {
-        defs.font_data.insert(
-            "CJK".into(),
-            std::sync::Arc::new(FontData::from_owned(bytes)),
-        );
-        for family in [FontFamily::Monospace, FontFamily::Proportional] {
-            defs.families.get_mut(&family).unwrap().push("CJK".into());
-        }
-    }
-    ctx.set_fonts(defs);
-    ctx.set_theme(Theme::Dark);
-    ctx.global_style_mut(|s| {
-        s.visuals.panel_fill = BG;
-        s.visuals.window_fill = PANEL;
-        s.visuals.extreme_bg_color = BG;
-        s.visuals.override_text_color = Some(FG);
-        s.visuals.selection.bg_fill = SELECT;
-        s.visuals.selection.stroke.color = ACCENT;
-        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., BORDER);
-        s.visuals.widgets.hovered.weak_bg_fill = BORDER;
-        // egui compensates for frame strokes by reducing its inner margin.
-        // Overriding the stroke later on the button used to shrink it on press.
-        s.visuals.widgets.active.bg_stroke = Stroke::NONE;
-        s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        s.spacing.scroll.kinetic.rubber_band = false;
-        s.visuals.widgets.inactive.weak_bg_fill = BORDER;
-        s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        s.spacing.button_padding = vec2(9., 4.);
-        s.spacing.item_spacing = vec2(6., 5.);
-        s.text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.));
-    });
-}
+
 #[derive(Default)]
 pub struct View {
     pub mode: Mode,
@@ -441,17 +366,12 @@ impl View {
                             0,
                             match (n, side) {
                                 (None, _) => PANEL,
-                                (_, 0) => Color32::from_rgb(56, 33, 40),
-                                _ => Color32::from_rgb(22, 51, 43),
+                                (_, side) => DIFF[side].line,
                             },
                         );
                     }
                     if current == t.page && self.focus == Some(i) {
-                        painter.rect_filled(
-                            r,
-                            0,
-                            Color32::from_rgba_unmultiplied(133, 160, 240, 20),
-                        );
+                        painter.rect_filled(r, 0, LINE_FOCUS);
                         painter.rect_filled(
                             Rect::from_min_size(r.min, vec2(2., HEIGHT)),
                             0,
@@ -470,7 +390,7 @@ impl View {
                                 Align2::RIGHT_CENTER,
                                 (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
-                                Color32::from_rgb(116, 129, 150),
+                                if changed { DIFF[side].number } else { GUTTER },
                             );
                         }
                     }
@@ -480,7 +400,7 @@ impl View {
                             Align2::CENTER_CENTER,
                             if side == 0 { "−" } else { "+" },
                             FontId::monospace(14.),
-                            if side == 0 { MINUS } else { PLUS },
+                            DIFF[side].sign,
                         );
                     }
                     let line = &t.lines[side][n];
@@ -498,7 +418,7 @@ impl View {
                         .on_hover_cursor(CursorIcon::Text);
                     let mut over_link = false;
                     if let Some(link) = link {
-                        let color = if side == 0 { MINUS } else { PLUS };
+                        let color = DIFF[side].sign;
                         painter.vline(r.left() + 6., r.y_range(), Stroke::new(2., color));
                         if let Some(pointer) = response.hover_pos() {
                             let line = t.number(side, n);
@@ -630,11 +550,7 @@ impl View {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
                             2,
-                            if side == 0 {
-                                Color32::from_rgb(99, 47, 54)
-                            } else {
-                                Color32::from_rgb(31, 83, 62)
-                            },
+                            DIFF[side].word,
                         );
                     }
                     self.find
@@ -642,20 +558,12 @@ impl View {
                             let (a, b) = (x(start), x(end));
                             let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
                                 .shrink2(vec2(0., 1.));
-                            code.rect_filled(
-                                mark,
-                                2,
-                                if active {
-                                    Color32::from_rgb(125, 77, 18)
-                                } else {
-                                    Color32::from_rgb(78, 66, 34)
-                                },
-                            );
+                            code.rect_filled(mark, 2, if active { CURRENT_MATCH } else { MATCH });
                             if active {
                                 code.rect_stroke(
                                     mark,
                                     2,
-                                    Stroke::new(1., Color32::from_rgb(251, 194, 88)),
+                                    Stroke::new(1., MATCH_EDGE),
                                     StrokeKind::Inside,
                                 );
                                 if reveal && (a < clip.left() || b > clip.right()) {
@@ -675,7 +583,7 @@ impl View {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
                             0,
-                            Color32::from_rgb(50, 81, 135),
+                            SELECTION,
                         );
                     }
                     if keys
@@ -689,7 +597,7 @@ impl View {
                         code.vline(
                             cx,
                             (r.top() + 2.)..=(r.bottom() - 2.),
-                            Stroke::new(1.5, Color32::from_rgb(206, 221, 255)),
+                            Stroke::new(1.5, CARET),
                         );
                         if moved && (cx < clip.left() + 2. || cx > clip.right() - 8.) {
                             let margin = if cx < clip.left() + 2. {
@@ -704,7 +612,7 @@ impl View {
                             ui.ctx().request_repaint();
                         }
                     }
-                    code.galley(origin, galley, FG);
+                    code.galley(origin, galley, CODE);
                 }
             }
         });
@@ -771,7 +679,7 @@ fn layout(line: &Line) -> LayoutJob {
         append(&raw[start..end], color);
         start = end;
     }
-    append(&raw[start..], FG);
+    append(&raw[start..], CODE);
     if raw.len() < line.raw.len() {
         append("   … [line clipped]", DIM);
     }
@@ -876,7 +784,7 @@ pub fn images(ui: &mut Ui, pics: &[Option<Picture>; 2], view: &mut View) {
             }
         }
         let layer = p.with_clip_rect(clip);
-        layer.rect_filled(image, 3, Color32::from_rgb(44, 49, 58));
+        layer.rect_filled(image, 3, BORDER);
         layer.image(
             pic.id,
             image,

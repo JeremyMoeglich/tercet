@@ -4,7 +4,9 @@ use crate::{
     git::{Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query, Request},
     pages::{Book, ENCODINGS, Format, Options},
+    paint::{Foil, Surface},
     search::Hit,
+    theme::*,
     tree::{self, Tree},
     view::*,
 };
@@ -17,6 +19,12 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
+
+pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
+    root.file_name()
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+}
 
 fn config() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -105,6 +113,7 @@ pub struct App {
     revisions: Vec<(String, String)>,
     revision_button: Rect,
     icons: Icons,
+    foil: Foil,
     jobs: Jobs,
     s: Option<Arc<Snapshot>>,
     tree: Tree,
@@ -154,10 +163,11 @@ impl App {
         root: PathBuf,
         cmp: Compare,
     ) -> anyhow::Result<Self> {
-        fonts(&cc.egui_ctx);
+        install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
         eprintln!("Vulkan · {}", gpu.adapter.get_info().name);
-        let mut loader = crate::document::Loader { gpu, svg: None };
+        let foil = Foil::new(&gpu);
+        let mut loader = crate::document::Loader::new(gpu);
         let icons = Icons::new(&mut loader)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
@@ -168,6 +178,7 @@ impl App {
             revision_button: Rect::NOTHING,
             jobs,
             icons,
+            foil,
             s: None,
             tree: Default::default(),
             filter: String::new(),
@@ -226,10 +237,13 @@ impl App {
         self.problem.clear();
         self.jobs.scan(self.root.clone(), self.cmp.clone());
     }
-    fn switch(&mut self, root: PathBuf, cmp: Compare) {
+    fn switch(&mut self, ctx: &Context, root: PathBuf, cmp: Compare) {
         self.close();
         self.jobs.file += 1;
         self.recent_pending = self.root != root || self.s.is_none();
+        if self.root != root {
+            ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
+        }
         self.root = root;
         self.cmp = cmp;
         self.s = None;
@@ -437,7 +451,7 @@ impl App {
             self.jobs.search(s.clone(), q);
         }
     }
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &Context) {
         while let Ok(event) = self.jobs.events.try_recv() {
             match event {
                 Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
@@ -449,7 +463,7 @@ impl App {
                 {
                     self.searching = false;
                     match result {
-                        Ok(Some(path)) => self.switch(path.clone(), remembered(&path)),
+                        Ok(Some(path)) => self.switch(ctx, path.clone(), remembered(&path)),
                         Ok(None) => self.focus = true,
                         Err(e) => self.search_error = e,
                     }
@@ -704,10 +718,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let compact = ui.available_width() < 1100.;
-            let repo = short(
-                &self.root.file_name().unwrap_or_default().to_string_lossy(),
-                if compact { 12 } else { 20 },
-            );
+            let repo = short(&project_name(&self.root), if compact { 12 } else { 20 });
             let project = self.icons.button(
                 ui,
                 Icon::FolderOpen,
@@ -855,7 +866,9 @@ impl App {
             |ui| {
                 ui.add_space(6.);
                 for (all, name) in [(false, "Changes"), (true, "All files")] {
-                    let tab = button(ui, name, self.all == all);
+                    let tab =
+                        self.foil
+                            .tab(ui, Surface::TreeTab, name, self.all == all, Sense::click());
                     if !all
                         && !self.busy
                         && let Some(s) = &self.s
@@ -909,7 +922,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(7.);
             Frame::new()
-                .fill(BG)
+                .fill(FIELD)
+                .stroke(Stroke::new(1., BORDER))
                 .corner_radius(5)
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
@@ -985,6 +999,8 @@ impl App {
         }
         area.auto_shrink([false, false])
             .show_rows(ui, 27., self.rows.len(), |ui, range| {
+                // The reflection sits behind neighboring filenames, even above the selection.
+                let backdrop = ui.painter().add(Shape::Noop);
                 for i in range {
                     let row = &self.rows[i];
                     let (r, res) =
@@ -992,18 +1008,24 @@ impl App {
                     let active =
                         !row.folder && self.current.as_ref().is_some_and(|h| h.path == row.path);
                     let paint = ui.painter();
-                    if active || res.hovered() {
-                        paint.rect_filled(r, 0, if active { SELECT } else { BORDER });
-                    }
+                    let ink = if active {
+                        paint.set(backdrop, self.foil.shape(Surface::File, r));
+                        ON_FOIL
+                    } else {
+                        if res.hovered() {
+                            paint.rect_filled(r, 0, HOVER);
+                        }
+                        ON_DARK
+                    };
                     let at = |x| pos2(r.left() + x, r.center().y);
                     let x = 14. + 14. * row.indent.min(10) as f32;
                     let ch = s.changes.get(&row.path);
                     if active && self.loading {
                         Spinner::new()
-                            .color(ACCENT)
+                            .color(ink.accent)
                             .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
                     } else if !row.folder {
-                        self.icons.file(paint, &row.path, at(x + 4.));
+                        self.icons.file(paint, &row.path, at(x + 4.), &ink);
                     }
                     let mut end = r.right() - 12.;
                     if row.folder {
@@ -1016,7 +1038,7 @@ impl App {
                             },
                             at(x + 4.),
                             15.,
-                            DIM,
+                            ink.dim,
                         );
                         let count = if self.all && row.changed > 0 {
                             format!("{}/{}", row.changed, row.count)
@@ -1029,16 +1051,15 @@ impl App {
                                 Align2::RIGHT_CENTER,
                                 count,
                                 FontId::monospace(11.5),
-                                if row.changed > 0 { ACCENT } else { DIM },
+                                if row.changed > 0 { ink.accent } else { ink.dim },
                             )
                             .left()
                             - 8.;
                     } else if let Some(ch) = ch {
                         let color = match ch.kind {
-                            'D' => MINUS,
-                            'A' => PLUS,
-                            'R' => Color32::from_rgb(204, 166, 255),
-                            _ => ACCENT,
+                            'D' => ink.minus,
+                            'A' => ink.plus,
+                            _ => ink.accent,
                         };
                         let icon = match ch.kind {
                             'D' => Icon::Minus,
@@ -1050,7 +1071,9 @@ impl App {
                             .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
                         end -= 22.;
                         if let Some(c) = self.stats.get(&row.path) {
-                            for (n, sign, col) in [(c.minus, "−", MINUS), (c.plus, "+", PLUS)] {
+                            for (n, sign, col) in
+                                [(c.minus, "−", ink.minus), (c.plus, "+", ink.plus)]
+                            {
                                 if n > 0 {
                                     end = paint
                                         .text(
@@ -1070,7 +1093,7 @@ impl App {
                                 Icon::Ellipsis,
                                 pos2(end - 8., r.center().y),
                                 14.,
-                                DIM,
+                                ink.dim,
                             );
                             end -= 22.;
                         }
@@ -1081,16 +1104,14 @@ impl App {
                             Icon::Waypoints,
                             pos2(end - 7., r.center().y),
                             15.,
-                            ACCENT,
+                            ink.accent,
                         );
                         end -= 20.;
                     }
-                    let color = if active {
-                        Color32::WHITE
-                    } else if ch.is_some() || row.changed > 0 {
-                        FG
+                    let color = if active || ch.is_some() || row.changed > 0 {
+                        ink.fg
                     } else {
-                        DIM
+                        ink.dim
                     };
                     let mut clip = r;
                     clip.max.x = end;
@@ -1219,9 +1240,12 @@ impl App {
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
-        let header_top = ui.cursor().top();
+        let header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 43.));
+        ui.painter().rect_filled(header, 0, HEADER);
+        ui.painter()
+            .hline(header.x_range(), header.bottom(), Stroke::new(1., BORDER));
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 43.),
+            vec2(ui.available_width(), header.height()),
             Layout::right_to_left(Align::Center),
             |ui| {
                 ui.add_space(8.);
@@ -1241,17 +1265,19 @@ impl App {
                         (Mode::Compare, "Compare"),
                         (Mode::Previous, "Previous"),
                     ] {
-                        if let Some(only) = only {
-                            if choice == only {
-                                ui.add(
-                                    Button::new(label(title, ACCENT))
-                                        .selected(true)
-                                        .stroke(Stroke::NONE)
-                                        .sense(Sense::hover())
-                                        .min_size(vec2(0., 27.)),
-                                );
-                            }
-                        } else if button(ui, title, mode == choice).clicked() {
+                        if only.is_some_and(|visible| visible != choice) {
+                            continue;
+                        }
+                        let sense = if only.is_some() {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        };
+                        if self
+                            .foil
+                            .tab(ui, Surface::ModeTab, title, mode == choice, sense)
+                            .clicked()
+                        {
                             mode = choice;
                         }
                     }
@@ -1438,11 +1464,6 @@ impl App {
             self.pending = true;
             self.load(None);
         }
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            header_top + 43.,
-            Stroke::new(1., BORDER),
-        );
         if options != self.view.options {
             self.view.options = options;
             self.doc = None;
@@ -1619,7 +1640,7 @@ impl App {
         let id = Id::unique("chooser");
         let definitions = d == Dialog::Definition;
         let frame = Frame::new()
-            .fill(PANEL)
+            .fill(POPUP)
             .inner_margin(if d == Dialog::Projects { 10 } else { 18 })
             .corner_radius(10)
             .stroke(Stroke::new(1., BORDER));
@@ -1727,6 +1748,7 @@ impl App {
                     .min_scrolled_height((matches.len() as f32 * 26.).min(height))
                     .max_height(height)
                     .show_rows(ui, 26., matches.len(), |ui, range| {
+                        let selected = range.clone().find(|&i| *input == matches[i].0);
                         for i in range {
                             let (name, info) = matches[i];
                             let (rect, res) = ui.allocate_exact_size(
@@ -1734,15 +1756,15 @@ impl App {
                                 Sense::click(),
                             );
                             let p = ui.painter().with_clip_rect(rect);
-                            if res.hovered() || input == name {
-                                p.rect_filled(rect, 4, if res.hovered() { BORDER } else { SELECT });
-                            }
+                            let ink =
+                                self.foil
+                                    .picker_row(&p, rect, selected == Some(i), res.hovered());
                             p.text(
                                 rect.left_center() + vec2(8., 0.),
                                 Align2::LEFT_CENTER,
                                 short(name, 29),
                                 FontId::monospace(13.),
-                                FG,
+                                ink.fg,
                             );
                             let x = rect.left() + if name.len() <= 12 { 124. } else { 264. };
                             p.text(
@@ -1750,7 +1772,7 @@ impl App {
                                 Align2::LEFT_CENTER,
                                 info,
                                 FontId::proportional(13.),
-                                DIM,
+                                ink.dim,
                             );
                             if res.on_hover_text(format!("{name}    {info}")).clicked() {
                                 input.clone_from(name);
@@ -1853,13 +1875,9 @@ impl App {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
                     let painter = ui.painter().with_clip_rect(rect);
-                    if self.chosen == i || response.hovered() {
-                        painter.rect_filled(
-                            rect,
-                            4,
-                            if self.chosen == i { SELECT } else { BORDER },
-                        );
-                    }
+                    let ink =
+                        self.foil
+                            .picker_row(&painter, rect, self.chosen == i, response.hovered());
                     let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
                     let (top, bottom) = if d == Dialog::Projects {
                         let path = projects[i];
@@ -1907,14 +1925,14 @@ impl App {
                         Align2::LEFT_CENTER,
                         top,
                         FontId::monospace(13.),
-                        FG,
+                        ink.fg,
                     );
                     painter.text(
                         rect.left_top() + vec2(10., 34.),
                         Align2::LEFT_CENTER,
                         short(&bottom, 88),
                         FontId::proportional(12.),
-                        DIM,
+                        ink.dim,
                     );
                 }
             });
@@ -1960,7 +1978,7 @@ impl App {
         };
         if let Some(path) = switch {
             let cmp = remembered(&path);
-            self.switch(path, cmp);
+            self.switch(ctx, path, cmp);
         } else if apply {
             self.save = true;
             if d == Dialog::Base {
@@ -1968,7 +1986,7 @@ impl App {
             } else {
                 self.draft.target = self.draft.target.trim().into();
             }
-            self.switch(self.root.clone(), self.draft.clone());
+            self.switch(ctx, self.root.clone(), self.draft.clone());
         } else if let Some(hit) = pick {
             self.open(hit, true)
         } else if close {
@@ -2095,7 +2113,7 @@ impl eframe::App for App {
             ctx.input_mut(|input| input.smooth_scroll_delta = std::mem::take(&mut self.wheel));
             ctx.request_repaint();
         }
-        self.receive();
+        self.receive(&ctx);
         self.transfer.receive(&ctx);
         if let Some(note) = &self.lookup
             && note.message.is_some()
@@ -2112,7 +2130,7 @@ impl eframe::App for App {
             .exact_size(48.)
             .frame(
                 Frame::new()
-                    .fill(PANEL)
+                    .fill(BAR)
                     .inner_margin(Margin::symmetric(13, 0)),
             )
             .show(ui, |ui| self.toolbar(ui));
