@@ -59,7 +59,7 @@ Click the minimap on the right to jump or drag its shaded viewport to scroll. Re
 
 Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage. Windows and macOS then load the text for the native clipboard. Linux streams it over X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste on Linux. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
-**Previous** and **Current** read only the chosen revision. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
+**Previous** and **Current** show only the chosen revision. When a previous version exists, Current compares text in the background. Green bars mark additions, lavender bars mark edits and red triangles mark lines removed at that point. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
 The header selects automatic detection, text, hex or image display. In text mode, choose an encoding or keep automatic detection. Choose **Text** to read SVG source.
 

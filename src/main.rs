@@ -4,6 +4,7 @@ mod app;
 mod document;
 mod find;
 mod git;
+mod gutter;
 mod icons;
 mod jobs;
 mod lsp;

@@ -510,7 +510,11 @@ impl Window {
         (block, rows)
     }
 }
-fn aligned_cut(old: &[u8], new: &[u8]) -> ([usize; 2], [u64; 2]) {
+fn aligned_cut(
+    old: &[u8],
+    new: &[u8],
+    mut edit: impl FnMut(usize, usize, usize),
+) -> ([usize; 2], [u64; 2]) {
     use imara_diff::{Algorithm, Diff, InternedInput};
     if old == new {
         return ([ROWS; 2], [0; 2]);
@@ -534,6 +538,7 @@ fn aligned_cut(old: &[u8], new: &[u8]) -> ([usize; 2], [u64; 2]) {
                 *mask |= (u64::MAX << first) & (u64::MAX >> (63 - last));
             }
         }
+        edit(b, h.before.len().min(left), h.after.len().min(left));
         a += h.before.len().min(left);
         b += h.after.len().min(left);
         left = left.saturating_sub(h.before.len().max(h.after.len()));
@@ -543,6 +548,55 @@ fn aligned_cut(old: &[u8], new: &[u8]) -> ([usize; 2], [u64; 2]) {
     }
     ([a + left, b + left], changes)
 }
+// Use the same rolling diff as Compare, but leave the current book's
+// original page boundaries intact. A deleted block consumes no visible rows.
+pub fn current_changes(
+    old: Source,
+    encoding: &'static Encoding,
+    book: Option<&Book>,
+    new: Vec<u8>,
+    cancel: impl Fn() -> bool,
+    mut publish: impl FnMut(Vec<crate::gutter::Edit>),
+) -> Result<()> {
+    let previous = Side::new(old, false, encoding)?;
+    let mut a = Window::default();
+    let mut b = Window {
+        data: new,
+        ..Default::default()
+    };
+    let mut eof = 0;
+    while !cancel() {
+        a.fill(&previous, &cancel)?;
+        if let Some(side) = book.and_then(|book| book.sides[1].as_ref()) {
+            b.fill(side, &cancel)?;
+        }
+        if cancel() || (a.data.is_empty() && b.data.is_empty()) {
+            break;
+        }
+        let mut batch = Vec::new();
+        let ([left, right], _) = aligned_cut(&a.data, &b.data, |offset, before, after| {
+            batch.push(crate::gutter::Edit {
+                start: b.line.max(eof) + offset,
+                before,
+                after,
+            });
+        });
+        a.take(left);
+        let ((_, _, start), rows) = b.take(right);
+        // An unterminated last line consumes one row but no newline.
+        // Old-only pages beyond it still attach to the same EOF boundary.
+        if b.data.is_empty()
+            && book
+                .and_then(|book| book.sides[1].as_ref())
+                .is_none_or(|side| side.count().is_ok_and(|(n, done)| done && b.next == n))
+        {
+            eof = eof.max(start + rows);
+        }
+        publish(batch);
+    }
+    Ok(())
+}
+
 fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
     let [Some(a), Some(b)] = sides else {
         return Ok(());
@@ -568,7 +622,7 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
                 if windows.iter().all(|w| w.data.is_empty()) || cancel() {
                     break;
                 }
-                let (cut, changes) = aligned_cut(&windows[0].data, &windows[1].data);
+                let (cut, changes) = aligned_cut(&windows[0].data, &windows[1].data, |_, _, _| {});
                 for i in 0..2 {
                     let (block, rows) = windows[i].take(cut[i]);
                     if let Some(idx) = outputs[i].upgrade() {

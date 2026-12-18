@@ -297,6 +297,7 @@ impl App {
         self.rows.clear();
         self.doc = None;
         self.view.paging = Default::default();
+        self.view.gutter = None;
         self.current = None;
         self.stats.clear();
         self.moves.clear();
@@ -327,6 +328,7 @@ impl App {
                 self.view.preferred_column = None;
             }
             if page.is_none() {
+                self.view.gutter = None;
                 self.view.paging = Default::default();
                 self.from_bottom = false;
                 self.view.landing = None;
@@ -599,6 +601,19 @@ impl App {
                     }
                 }
                 Event::File(id, doc) if id == self.jobs.file => {
+                    if self.view.mode == Mode::Current
+                        && self.view.gutter.is_none()
+                        && let (Some(s), Some(hit), Ok(Document::Text(t))) =
+                            (&self.s, &self.current, &doc)
+                    {
+                        self.view.gutter = crate::gutter::Gutter::start(
+                            ctx,
+                            s,
+                            &hit.path,
+                            t,
+                            self.view.options.encoding,
+                        );
+                    }
                     if let Ok(Document::Text(t)) = &doc
                         && t.book.is_none()
                         && self.view.mode != Mode::Previous

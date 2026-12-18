@@ -19,6 +19,7 @@ pub struct Hover {
 
 #[derive(Default)]
 pub struct View {
+    pub gutter: Option<crate::gutter::Gutter>,
     pub hover: Option<Hover>,
     pub wrap: bool,
     pub minimap: bool,
@@ -124,6 +125,10 @@ impl View {
         let rows = self.rows(t);
         if rows.is_empty() {
             self.hover = None;
+            if let Some(gutter) = &self.gutter {
+                let r = Rect::from_min_size(ui.next_widget_position(), vec2(10., HEIGHT));
+                gutter.paint(ui.painter(), r, 0, true, false);
+            }
             ui.centered_and_justified(|ui| ui.label("Empty file"));
             return None;
         }
@@ -456,9 +461,7 @@ impl View {
                     let link = n
                         .filter(|_| !hex && (row.changed || self.mode != Mode::Compare))
                         .and_then(|n| moves::at(links, side, t.number(side, n)));
-                    // Single-revision views have no diff rows. Show the sign of
-                    // a moved range there as well, including added/deleted files.
-                    let changed = row.changed || link.is_some();
+                    let changed = row.changed || (link.is_some() && self.gutter.is_none());
                     if changed {
                         painter.rect_filled(
                             r,
@@ -478,6 +481,17 @@ impl View {
                         );
                     }
                     let Some(n) = n else { continue };
+                    if let Some(gutter) = &self.gutter {
+                        let number = t.number(1, n);
+                        let first = part == 0 && (n == 0 || t.number(1, n - 1) != number);
+                        let last = n + 1 == t.lines[1].len()
+                            && part + 1 == map.pieces(i, 1)
+                            && t.book.as_ref().is_none_or(|b| {
+                                b.count()
+                                    .is_ok_and(|(count, done)| done && t.page + 1 == count)
+                            });
+                        gutter.paint(painter, r, number, first, last);
+                    }
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
                         if part != 0 || hex || (split && j != side) {
@@ -521,7 +535,11 @@ impl View {
                     let mut over_link = false;
                     if let Some(link) = link {
                         let color = DIFF[side].sign;
-                        painter.vline(r.left() + 6., r.y_range(), Stroke::new(2., color));
+                        painter.vline(
+                            r.left() + if self.gutter.is_some() { 10. } else { 6. },
+                            r.y_range(),
+                            Stroke::new(2., color),
+                        );
                         if let Some(pointer) = response.hover_pos() {
                             let line = t.number(side, n);
                             over_link = pointer.x < r.left() + gutter;
