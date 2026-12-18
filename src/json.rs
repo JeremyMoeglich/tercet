@@ -470,10 +470,10 @@ impl Explorer {
                 .min(area.width() * 0.48)
         };
         let width = area.width() - inspector;
-        let slots = ((width / 228.) as usize)
-            .clamp(1, 3)
-            .min(self.columns.len());
-        let start = self.columns.len() - slots;
+        // Reserve space for deeper levels so opening a child never resizes its parent.
+        let slots = ((width / 228.) as usize).clamp(1, 3);
+        let column_width = width / slots as f32;
+        let start = self.columns.len().saturating_sub(slots);
         let mut panel = |id: usize, x: f32, w: f32| {
             let rect = Rect::from_min_size(area.min + vec2(x, 0.), vec2(w, area.height()));
             let mut child = ui.new_child(
@@ -493,8 +493,8 @@ impl Explorer {
             child
         };
         for (i, column) in self.columns.iter().enumerate().skip(start) {
-            let w = width / slots as f32;
-            let mut child = panel(column.parent, (i - start) as f32 * w, w);
+            let x = (i - start) as f32 * column_width;
+            let mut child = panel(column.parent, x, column_width);
             let selected = path.get(i + 1).copied();
             if let Some(hit) = self.column(&mut child, icons, foil, column, selected) {
                 pick = Some(hit);
