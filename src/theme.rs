@@ -1,5 +1,6 @@
 //! Dark surfaces and foregrounds shared by the UI and syntax worker.
 use eframe::egui::*;
+use two_face::re_exports::syntect;
 
 const fn rgb(hex: u32) -> Color32 {
     let [_, r, g, b] = hex.to_be_bytes();

@@ -210,7 +210,7 @@ mod tests {
             false,
             false,
             0,
-            "ts".into(),
+            Default::default(),
         )?;
         let text = book.page(0, || false)?;
         let edits = changes(&old, &text);

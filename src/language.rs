@@ -1,0 +1,139 @@
+//! Text interpretation is independent of the file's byte encoding and viewer.
+use std::sync::LazyLock;
+use two_face::re_exports::syntect::parsing::{SyntaxReference, SyntaxSet};
+
+pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Language(pub &'static str);
+
+impl Default for Language {
+    fn default() -> Self {
+        Self::PLAIN
+    }
+}
+
+impl Language {
+    pub const PLAIN: Self = Self("Plain Text");
+    pub const XML: Self = Self("XML");
+    pub const JSON: Self = Self("JSON");
+
+    pub fn detect(path: &str, head: &str) -> Self {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let ext = name.rsplit('.').next().unwrap_or(name);
+        match ext.to_ascii_lowercase().as_str() {
+            "h" => return Self("C++"),
+            "c" if ext == "C" => return Self("C++"),
+            "c" => return Self("C"),
+            "mjs" | "cjs" => return Self("JavaScript"),
+            "jsx" => return Self("JSX"),
+            "tsx" => return Self("TSX"),
+            "jsonc" | "jsonl" | "ndjson" | "code-workspace" => return Self::JSON,
+            "svg" => return Self::XML,
+            _ => {}
+        }
+        let by_name = SYNTAX
+            .find_syntax_by_extension(name)
+            .or_else(|| {
+                name.match_indices('.')
+                    .take(4)
+                    .find_map(|(i, _)| SYNTAX.find_syntax_by_extension(&name[i + 1..]))
+            })
+            .or_else(|| SYNTAX.find_syntax_by_extension(ext));
+        let detected = by_name.or_else(|| {
+            let first = head.lines().next()?;
+            (first.starts_with("#!") || first.starts_with("<?"))
+                .then(|| SYNTAX.find_syntax_by_first_line(first))
+                .flatten()
+        });
+        detected.map(Self::from_syntax).unwrap_or_default()
+    }
+
+    fn from_syntax(s: &'static SyntaxReference) -> Self {
+        Self(match s.name.as_str() {
+            "TypeScriptReact" => "TSX",
+            "Bourne Again Shell (bash)" => "Shell Script",
+            name => name,
+        })
+    }
+
+    pub fn syntax(self) -> &'static SyntaxReference {
+        SYNTAX
+            .find_syntax_by_name(match self.0 {
+                "TSX" | "JSX" => "TypeScriptReact",
+                "Shell Script" => "Bourne Again Shell (bash)",
+                name => name,
+            })
+            .unwrap_or_else(|| SYNTAX.find_syntax_plain_text())
+    }
+
+    pub fn all() -> &'static [Self] {
+        static ALL: LazyLock<Vec<Language>> = LazyLock::new(|| {
+            let mut list = SYNTAX
+                .syntaxes()
+                .iter()
+                .filter(|s| !s.hidden && !s.file_extensions.is_empty())
+                .map(Language::from_syntax)
+                .collect::<Vec<_>>();
+            list.push(Language("JSX"));
+            list.sort_by_key(|l| l.0.to_lowercase());
+            list.dedup();
+            list
+        });
+        &ALL
+    }
+
+    pub fn extensions(self) -> impl Iterator<Item = &'static str> {
+        let extra: &[&str] = match self.0 {
+            "JavaScript" => &["cjs", "mjs"],
+            "JSX" => &["jsx"],
+            "JSON" => &["jsonc", "jsonl", "ndjson", "code-workspace"],
+            _ => &[],
+        };
+        self.syntax()
+            .file_extensions
+            .iter()
+            .map(String::as_str)
+            .filter(move |_| self.0 != "JSX")
+            .chain(extra.iter().copied())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_languages_and_special_names() {
+        for (path, expected) in [
+            ("src/lib.rs", "Rust"),
+            ("web/main.d.ts", "TypeScript"),
+            ("app.mts", "TypeScript"),
+            ("app.tsx", "TSX"),
+            ("app.jsx", "JSX"),
+            ("lib.cjs", "JavaScript"),
+            ("data.jsonc", "JSON"),
+            ("icon.svg", "XML"),
+            ("src/main.c", "C"),
+            ("Cargo.lock", "TOML"),
+            ("src/Makefile", "Makefile"),
+            (".gitignore", "Git Ignore"),
+            ("Dockerfile", "Dockerfile"),
+            ("unknown.zzz", "Plain Text"),
+        ] {
+            let lang = Language::detect(path, "");
+            assert_eq!(lang.0, expected, "{path}");
+            assert!(Language::all().contains(&lang), "{path}");
+        }
+        assert_eq!(
+            Language::detect("bin/tool", "#!/usr/bin/env python3\nprint(12)").0,
+            "Python"
+        );
+        assert_eq!(Language("TSX").syntax().name, "TypeScriptReact");
+        for lang in Language::all() {
+            assert!(
+                lang == &Language::PLAIN || lang.syntax().name != "Plain Text",
+                "{lang:?}"
+            );
+        }
+    }
+}

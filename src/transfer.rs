@@ -23,15 +23,25 @@ const INLINE: usize = 1024 * 1024;
 const WARN_MIB: usize = 64;
 const PROMPT: usize = WARN_MIB * 1024 * 1024;
 #[derive(Clone)]
-struct Request {
-    text: Arc<Text>,
-    selection: Selection,
-    split: bool,
+enum Request {
+    Text {
+        text: Arc<Text>,
+        selection: Selection,
+        split: bool,
+    },
+    Raw(Arc<String>, std::ops::Range<usize>),
 }
 impl Request {
     fn write(&self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<()> {
-        let s = &self.selection;
-        if let Some(book) = &self.text.book
+        let (text, s, split) = match self {
+            Self::Raw(data, range) => return Ok(out.write_all(data[range.clone()].as_bytes())?),
+            Self::Text {
+                text,
+                selection,
+                split,
+            } => (text, selection, *split),
+        };
+        if let Some(book) = &text.book
             && let Some(side) = s.whole
         {
             return book.write_side(side, out, &cancel);
@@ -41,26 +51,29 @@ impl Request {
         for page in lo..=hi {
             ensure!(!cancel(), "Cancelled");
             let other;
-            let t = if page == self.text.page {
-                &*self.text
+            let t = if page == text.page {
+                text.as_ref()
             } else {
-                other = self
-                    .text
+                other = text
                     .book
                     .as_ref()
                     .context("File changed")?
                     .page(page, &cancel)?;
                 &other
             };
-            s.write_page(t, if self.split { &t.split } else { &t.unified }, out)?;
+            s.write_page(t, if split { &t.split } else { &t.unified }, out)?;
         }
         Ok(())
     }
     fn prepare(self, cancel: impl Fn() -> bool) -> Result<Prepared> {
-        let size = self
-            .selection
-            .whole
-            .and_then(|s| self.text.book.as_ref()?.output_size(s));
+        let size = match &self {
+            Self::Raw(_, range) => Some(range.len() as u64),
+            Self::Text {
+                text, selection, ..
+            } => selection
+                .whole
+                .and_then(|s| text.book.as_ref()?.output_size(s)),
+        };
         if size.is_some_and(|n| n > PROMPT as u64) {
             return Ok(Prepared::Ask(self, size));
         }
@@ -164,13 +177,18 @@ impl Transfer {
         });
     }
     pub fn start(&mut self, ctx: &Context, text: Arc<Text>, selection: Selection, split: bool) {
-        let request = Request {
+        let request = Request::Text {
             text,
             selection,
             split,
         };
         self.spawn(ctx, move |stop| {
             request.prepare(|| stop.load(Ordering::Relaxed))
+        });
+    }
+    pub fn raw(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
+        self.spawn(ctx, move |stop| {
+            Request::Raw(data, range).prepare(|| stop.load(Ordering::Relaxed))
         });
     }
     pub fn busy(&self) -> bool {
@@ -350,9 +368,9 @@ mod tests {
             false,
             false,
             0,
-            String::new(),
+            Default::default(),
         )?;
-        let mut req = Request {
+        let mut req = Request::Text {
             text: Arc::new(book.page(0, || false)?),
             selection: Selection {
                 anchor_page: 1,
@@ -366,7 +384,10 @@ mod tests {
             panic!()
         };
         assert_eq!(part, "bcde\r\nxyz");
-        req.selection.whole = Some(1);
+        let Request::Text { selection, .. } = &mut req else {
+            unreachable!()
+        };
+        selection.whole = Some(1);
         let Prepared::Large(mut file) = req.prepare(|| false)? else {
             panic!()
         };
@@ -390,11 +411,11 @@ mod tests {
             false,
             false,
             0,
-            String::new(),
+            Default::default(),
         )?;
         let text = Arc::new(book.page(1, || false)?);
         for (side, expected) in source.iter().enumerate() {
-            let req = Request {
+            let req = Request::Text {
                 text: text.clone(),
                 selection: Selection {
                     whole: Some(side),

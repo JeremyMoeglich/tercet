@@ -1,9 +1,10 @@
+mod viewer;
 use crate::icons::Icons;
 use crate::{
     document::{Document, Mode, extension},
     git::{Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query, Request},
-    pages::{Book, ENCODINGS, Format, Options},
+    pages::{Book, ENCODINGS, FileType, Format, Options},
     paint::{Foil, Surface},
     search::Hit,
     theme::*,
@@ -23,6 +24,8 @@ use std::{
 mod keys {
     use super::{Key, KeyboardShortcut, Modifiers};
 
+    pub const VIEWER: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
     pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
     pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
     pub const PROJECTS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -110,6 +113,7 @@ fn remember_project(root: &Path) -> anyhow::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialog {
+    Viewer,
     Paths,
     Content,
     Definition,
@@ -170,6 +174,9 @@ pub struct App {
     block: usize,
     from_bottom: bool,
     history: Vec<Visit>,
+    viewer_button: Rect,
+    interpretations: BTreeMap<String, Options>,
+    json_paths: BTreeMap<String, Vec<String>>,
     forward: Vec<Visit>,
     lookup: Option<Lookup>,
     progress: BTreeMap<String, (Instant, String)>,
@@ -245,6 +252,9 @@ impl App {
                 ..Default::default()
             },
             history: vec![],
+            viewer_button: Rect::NOTHING,
+            interpretations: BTreeMap::new(),
+            json_paths: BTreeMap::new(),
             forward: vec![],
             lookup: None,
             progress: BTreeMap::new(),
@@ -284,6 +294,8 @@ impl App {
         self.progress.clear();
         self.recent_pending = self.root != root || self.s.is_none();
         if self.root != root {
+            self.interpretations.clear();
+            self.json_paths.clear();
             ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
         }
         self.root = root;
@@ -377,8 +389,9 @@ impl App {
         }
         self.file_mode = mode;
         self.view.preferred_column = None;
+        // PDF block numbers are already shared by the two revisions.
+        self.pending = !matches!(&self.doc,Some(Ok(Document::Images(pics))) if pics.pdf.is_some());
         self.doc = None;
-        self.pending = true;
         self.load(None);
     }
     fn visit(&self) -> Option<Visit> {
@@ -428,12 +441,23 @@ impl App {
                 return;
             }
         }
+        let mut options = self
+            .interpretations
+            .get(&hit.path)
+            .copied()
+            .unwrap_or_default();
+        if hit.line.is_some() {
+            if options.format == Format::JsonExplorer {
+                options.language = Some(crate::language::Language::JSON);
+            }
+            options.format = Format::Text;
+        }
         self.restore(Visit {
             hit,
             viewport: None,
             mode,
             split: self.view.split,
-            options: Options::default(),
+            options,
             block: 0,
         });
     }
@@ -619,6 +643,13 @@ impl App {
                     if let Some(Ok(Document::Text(t))) = &self.doc
                         && t.page.abs_diff(text.page) == 1
                     {
+                        self.jobs.highlight(
+                            &text,
+                            self.view
+                                .options
+                                .language
+                                .unwrap_or(text.file_type.language),
+                        );
                         self.view.paging.neighbors[usize::from(text.page > t.page)]
                             .get_or_insert(text);
                     }
@@ -639,7 +670,12 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, doc) if id == self.jobs.file => {
+                Event::File(id, mut doc) if id == self.jobs.file => {
+                    if let (Ok(Document::Json(explorer)), Some(hit)) = (&mut doc, &self.current)
+                        && let Some(path) = self.json_paths.get(&hit.path)
+                    {
+                        explorer.restore(path);
+                    }
                     if self.view.mode == Mode::Current
                         && self.view.gutter.is_none()
                         && let (Some(s), Some(hit), Ok(Document::Text(t))) =
@@ -653,25 +689,18 @@ impl App {
                             self.view.options.encoding,
                         );
                     }
-                    if let Ok(Document::Text(t)) = &doc
-                        && t.book.is_none()
-                        && self.view.mode != Mode::Previous
-                        && let (Some(s), Some(hit)) = (&self.s, &self.current)
-                        && s.right.is_none()
-                        && crate::lsp::primary(&hit.path)
-                    {
-                        self.jobs.prepare(s.clone(), hit.path.clone());
-                    }
-                    if let Ok(Document::Text(t)) = &doc
-                        && let Some(hit) = &self.current
-                        && self.pending
-                    {
-                        self.view.jump(t, hit.line);
-                    }
-                    self.block = if let Ok(Document::Text(t)) = &doc {
-                        t.page
-                    } else {
-                        0
+                    self.block = match &doc {
+                        Ok(Document::Text(t)) => {
+                            self.text_services(t);
+                            if let Some(hit) = &self.current
+                                && self.pending
+                            {
+                                self.view.jump(t, hit.line);
+                            }
+                            t.page
+                        }
+                        Ok(Document::Images(pics)) => pics.pdf.as_ref().map_or(0, |p| p.page),
+                        _ => 0,
                     };
                     self.pending = false;
                     self.loading = false;
@@ -778,6 +807,8 @@ impl App {
             && matches!(&self.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
         {
             self.view.wrap = !self.view.wrap;
+        } else if pressed(keys::VIEWER) && self.current.is_some() {
+            self.dialog(Dialog::Viewer);
         } else if pressed(keys::TREE_FILTER) {
             self.focus_filter = true;
         } else if pressed(keys::PROJECTS) {
@@ -787,6 +818,10 @@ impl App {
         } else if pressed(keys::SEARCH) {
             self.dialog(Dialog::Content);
         } else if pressed(keys::FIND) {
+            if let Some(Ok(Document::Json(explorer))) = &mut self.doc {
+                explorer.focus_search = true;
+                return;
+            }
             let seed = if let Some(Ok(Document::Text(t))) = &self.doc
                 && let Some(s) = &self.view.selection
                 && s.whole.is_none()
@@ -819,6 +854,10 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(true);
+        } else if matches!(&self.doc,Some(Ok(Document::Json(e))) if e.searching())
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            // Let the JSON search field handle Escape before the file filter.
         } else if !self.view.find.open && !self.filter.is_empty() && pressed(keys::ESCAPE) {
             self.filter.clear();
             self.collapsed.clear();
@@ -1377,21 +1416,16 @@ impl App {
         } else {
             path.clone()
         };
-        let mut detected = Format::Auto;
-        let mut encoding = "";
-        if let Some(Ok(doc)) = &self.doc {
-            match doc {
-                Document::Images(_) => detected = Format::Image,
-                Document::Text(t) => {
-                    detected = if t.book.as_ref().is_some_and(|b| b.hex) {
-                        Format::Hex
-                    } else {
-                        Format::Text
-                    };
-                    encoding = t.encoding;
-                }
+        let info = match &self.doc {
+            Some(Ok(doc)) => doc.info(),
+            Some(Err(_)) => {
+                let file = FileType::for_path(path);
+                (file, options.resolve(file), "")
             }
-        }
+            None => (FileType::default(), options.format, ""),
+        };
+        let detected = info.1;
+        let mut toggle = None;
         let links = self
             .moves
             .get(&hit.path)
@@ -1488,6 +1522,18 @@ impl App {
                         }
                     }
                 }
+                if !tight
+                    && let Some((icon, title, format, language)) =
+                        viewer::alternative(info.0, detected, options)
+                    && self
+                        .icons
+                        .button(ui, icon, "", false)
+                        .on_hover_text(title)
+                        .clicked()
+                {
+                    options.format = format;
+                    options.language = language;
+                }
                 if matches!(detected, Format::Text | Format::Hex) {
                     if self.view.mode == Mode::Compare {
                         ui.add_space(6.);
@@ -1511,7 +1557,7 @@ impl App {
                     }
                 }
                 if let Some(Ok(Document::Images(pics))) = &self.doc
-                    && pics.iter().all(Option::is_some)
+                    && pics.pics.iter().all(Option::is_some)
                 {
                     if button(ui, "Wipe", self.view.wipe).clicked() {
                         self.view.wipe = true;
@@ -1556,7 +1602,8 @@ impl App {
                     });
                     ui.add_space(6.);
                 }
-                let space = if detected == Format::Text || options.format == Format::Text {
+                let tight = tight && ui.available_width() < 360.;
+                let space = if matches!(detected, Format::Text | Format::JsonExplorer) {
                     if tight { 198. } else { 282. }
                 } else if tight {
                     90.
@@ -1564,7 +1611,13 @@ impl App {
                     136.
                 };
                 let menus = ui.available_width() > space + 70.;
-                let reserve = if menus { space } else { 66. };
+                let reserve = if menus {
+                    space
+                } else if matches!(detected, Format::Text | Format::JsonExplorer) {
+                    118.
+                } else {
+                    66.
+                };
                 if ui.available_width() > 25. {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(14.);
@@ -1594,17 +1647,26 @@ impl App {
                         }
                         ui.add_space(10.);
                         ui.spacing_mut().item_spacing.x = 6.;
-                        if menus {
-                            viewer_menus(ui, &mut options, detected, encoding, tight);
-                        } else {
-                            ui.menu_button("View", |ui| {
-                                viewer_menus(ui, &mut options, detected, encoding, false);
-                            });
-                        }
+                        toggle = Some(viewer::menus(
+                            ui,
+                            &self.icons,
+                            &mut options,
+                            info,
+                            tight,
+                            !menus,
+                        ));
                     });
                 }
             },
         );
+        self.viewer_button = toggle.as_ref().map_or(Rect::NOTHING, |r| r.rect);
+        if toggle.is_some_and(|r| r.clicked()) {
+            if self.dialog == Some(Dialog::Viewer) {
+                self.close();
+            } else {
+                self.dialog(Dialog::Viewer);
+            }
+        }
         if let Some(link) = follow {
             let line = link.there.start;
             self.follow(link, line);
@@ -1615,11 +1677,7 @@ impl App {
             self.change_mode(mode);
         }
         if options != self.view.options {
-            self.view.options = options;
-            self.doc = None;
-            self.pending = true;
-            self.view.preferred_column = None;
-            self.load(None);
+            self.interpret(options);
         }
         if self.view.find.open
             && let Some(Ok(Document::Text(t))) = &self.doc
@@ -1636,7 +1694,7 @@ impl App {
         {
             self.load(Some((book.clone(), page)));
         }
-        match &self.doc {
+        match &mut self.doc {
             Some(Ok(Document::Text(t))) => {
                 let was_hovering = self.view.hover.as_ref().is_some_and(|h| h.requested);
                 if let Some(pos) = self.view.show(
@@ -1680,14 +1738,41 @@ impl App {
                     }
                 }
             }
-            Some(Ok(Document::Images(pics))) => images(
-                ui,
-                pics,
-                &mut self.view,
-                &mut self.jobs.svg,
-                &mut self.vectors,
-                &self.icons,
-            ),
+            Some(Ok(Document::Json(explorer))) => {
+                let active = self.dialog.is_none() && !self.transfer.modal();
+                let selected = explorer.selected();
+                let source = explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
+                if explorer.selected() != selected || source.is_some() {
+                    self.json_paths
+                        .insert(hit.path.clone(), explorer.remember());
+                }
+                if let Some((line, base)) = source {
+                    self.open(
+                        Hit {
+                            line: Some(line),
+                            ..Hit::file(hit.path)
+                        },
+                        if base { Mode::Previous } else { self.view.mode },
+                    );
+                }
+            }
+            Some(Ok(Document::Images(pics))) => {
+                let page = pics.pdf.as_ref().and_then(|pdf| {
+                    viewer::pdf_controls(ui, &self.icons, pdf, self.dialog.is_none(), self.loading)
+                });
+                images(
+                    ui,
+                    &pics.pics,
+                    &mut self.view,
+                    &mut self.jobs.svg,
+                    &mut self.vectors,
+                    &self.icons,
+                );
+                if let Some(page) = page {
+                    self.block = page;
+                    self.load(None);
+                }
+            }
             other => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.35);
@@ -1696,7 +1781,7 @@ impl App {
                             ui.spinner();
                         }
                         Some(Err(e)) => {
-                            ui.label(label(e, MINUS));
+                            ui.label(label(e.as_str(), MINUS));
                         }
                         _ => {}
                     }
@@ -1828,6 +1913,10 @@ impl App {
     }
 
     fn modal(&mut self, ctx: &Context, d: Dialog) {
+        if d == Dialog::Viewer {
+            self.viewer_picker(ctx);
+            return;
+        }
         let mut pick = None;
         let mut switch = None;
         let mut apply = false;
@@ -1868,6 +1957,7 @@ impl App {
                 Dialog::Paths => "Go to file",
                 Dialog::Content => "Search in files",
                 Dialog::Definition => "Go to definition",
+                Dialog::Viewer => unreachable!(),
             };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).size(17.).strong());
@@ -2199,47 +2289,6 @@ impl App {
         }
     }
 }
-fn viewer_menus(ui: &mut Ui, options: &mut Options, detected: Format, encoding: &str, tight: bool) {
-    let title = if detected == Format::Hex && options.format == Format::Image {
-        "Hex · fallback".to_owned()
-    } else if options.format == Format::Auto {
-        if tight || detected == Format::Auto {
-            format!("{detected:?}")
-        } else {
-            format!("Auto · {detected:?}")
-        }
-    } else {
-        format!("{:?}", options.format)
-    };
-    ComboBox::from_id_salt("interpret")
-        .selected_text(title)
-        .width(if tight { 76. } else { 110. })
-        .show_ui(ui, |ui| {
-            for choice in [Format::Auto, Format::Text, Format::Hex, Format::Image] {
-                ui.selectable_value(&mut options.format, choice, format!("{choice:?}"));
-            }
-        });
-    if detected == Format::Text || options.format == Format::Text {
-        let name = if options.encoding == 0 {
-            if tight {
-                encoding.to_owned()
-            } else {
-                format!("Auto · {encoding}")
-            }
-        } else {
-            ENCODINGS[options.encoding].to_owned()
-        };
-        ComboBox::from_id_salt("encoding")
-            .selected_text(name)
-            .width(if tight { 96. } else { 144. })
-            .show_ui(ui, |ui| {
-                for (i, name) in ENCODINGS.iter().enumerate() {
-                    ui.selectable_value(&mut options.encoding, i, *name);
-                }
-            });
-    }
-}
-
 pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
     let files = s.changes.len();
     let mut text = match files {

@@ -6,7 +6,7 @@ A native, read-only Git review window for Linux, Windows and macOS. See everythi
 
 - Switch between worktrees, filter the file tree or compare any two commits without changing your checkout.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
-- Search a project, inspect binary data in hex or compare images and SVGs with linked zoom and a wipe divider.
+- Search a project, explore JSON by field, inspect bytes in hex or compare images, SVGs and PDF pages with linked zoom and a wipe divider.
 
 ## Install
 
@@ -39,6 +39,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
 | Ctrl+D / Ctrl+Shift+D | Choose the base / target |
 | Ctrl+L | Filter the tree by file, folder or path |
+| Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
 | Ctrl+P | Fuzzy file search, with an optional `:line` |
 | Ctrl+Shift+F | Search file contents with literal or fuzzy matching |
@@ -65,11 +66,19 @@ Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ct
 
 **Previous** and **Current** show only the chosen revision. When a previous version exists, Current compares text in the background. Green bars mark additions, lavender bars mark edits and red triangles mark lines removed at that point. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
 
-The header selects automatic detection, text, hex or image display. In text mode, choose an encoding or keep automatic detection. Choose **Text** to read SVG source.
+## File views
 
-For PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews, scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click the image or choose **Fit** to recenter it. Both revisions share the same zoom and pan. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**.
+Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Tercet remembers overrides by path until you switch projects or close the app.
 
-Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
+JSON opens as highlighted source. Click the braces in the header or choose **JSON explorer** to browse the document in columns. Click a field or use the arrow keys to navigate. Click an ancestor in the path to go back. The inspector shows the selected value and the corresponding field in other array entries. Alt+Up and Alt+Down follow that field across records. Ctrl+F searches keys and values on both sides, or enter a path such as `/users/1/name`.
+
+In Compare, **Changes only** filters the columns to changed fields and their parents. Objects match by key and arrays by index. The explorer ignores object order and whitespace between tokens, and compares scalar spellings exactly. The copy buttons preserve the original JSON or copy the path as a JSON pointer. F12 opens the value's source line. Alt+Left returns to the explorer.
+
+The explorer expects one JSON document with unique object keys. It builds an in-memory index on a worker and draws only visible rows. Use source for JSON with comments, JSON Lines, very deep nesting or files too large to index comfortably.
+
+Choose **XML** for SVG source or **SVG preview** for the drawing. For PDFs, use Page Up, Page Down or the page number to move between pages. Compare pairs pages by number. PDF pages and PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**.
+
+In text and hex views, Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
 
 ## Following moved code
 
@@ -99,7 +108,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. Binary files and files over 4 MiB on either side also skip automatic counts.
 - Large text opens incrementally. Working-tree UTF-8 files use a sparse line index. Hex reads live files directly in 16 KiB blocks. Historical and transcoded streams use temporary storage in the user cache directory. Pages are released when the document is closed.
 - The minimap and scrollbar cover the indexed file and grow as indexing progresses. For large files the minimap samples the indexed blocks in the background, so the outline and change positions are approximate. Drag it to jump, scroll continuously between blocks, or use Ctrl+F to search the whole file. The large-file reader splits very long source lines into segments of up to 4 KiB before layout. Text comparison aligns both streams with a rolling histogram diff and carries unmatched lines across blocks. Changes beyond the lookahead can still affect alignment. Hunk navigation is local to the active block. Syntax coloring runs on the active block and its neighbors. Find can match across soft wraps within one segment. Matches crossing a segment boundary are missed.
-- Automatic mode falls back to hex for unsupported previews and image inputs over 64 MiB. Git paths must be UTF-8.
+- Automatic mode falls back to hex for unsupported previews and image or PDF inputs over 64 MiB. Explicitly choosing **PDF pages** also tries larger PDFs. Tercet parses the file locally and converts the selected page of each revision to SVG. Git paths must be UTF-8.
 - SVG previews use embedded data and local fonts. External image references are ignored. Vello redraws the visible region on the GPU. SVGs with text, embedded images, filters, masks or complex compositing use resvg. For resvg, the last preview stays visible while a worker renders a sharper image. The texture limit is 2,048 pixels along the longest edge of the visible region for Vello or the whole image for resvg.
 - `./tercet /path/to/repo --inspect` measures Git listing, tree construction, and line counts without opening the window.
 
@@ -124,6 +133,6 @@ A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/
 
 Tercet is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
-The interface uses [Noto Sans 2.015](assets/LICENSE-Noto) under the SIL Open Font License 1.1 and the Hack font bundled with egui. Missing glyphs use system fonts.
+The interface uses [Noto Sans 2.015](assets/LICENSE-Noto) under the SIL Open Font License 1.1 and the Hack font bundled with egui. Missing glyphs use system fonts. Syntax highlighting uses syntect with the [syntax definitions bundled by two-face](assets/LICENSE-Syntaxes).
 
 Controls and status icons use [Lucide](https://lucide.dev/) under the [Lucide and Feather licenses](assets/LICENSE-Lucide). File types use [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0 under its [MIT license](assets/LICENSE-Material). The checked-in bundle contains only SVG data and file associations. Run `python3 tools/import-icons.py` to recreate it from the pinned, checksum-verified npm archive. Neither builds nor launches need the importer.

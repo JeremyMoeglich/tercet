@@ -3,6 +3,7 @@
 use crate::{
     document::{Mode, Text},
     git,
+    language::Language,
 };
 use anyhow::{Result, ensure};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
@@ -48,11 +49,66 @@ pub enum Format {
     Text,
     Hex,
     Image,
+    Pdf,
+    JsonExplorer,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FileType {
+    pub format: Format,
+    pub language: Language,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub format: Format,
+    pub language: Option<Language>,
     pub encoding: usize,
+}
+
+impl Options {
+    pub fn resolve(self, detected: FileType) -> Format {
+        if self.format == Format::Auto {
+            detected.format
+        } else {
+            self.format
+        }
+    }
+}
+
+impl FileType {
+    pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
+        let mut inputs = sources.iter().rev().flatten().filter(|s| s.size > 0);
+        let Some(src) = inputs.next() else {
+            return Self {
+                format: Format::Text,
+                language: Language::detect(path, ""),
+            };
+        };
+        let guess = src.guess();
+        let format = if inputs.any(|other| other.guess() != guess) {
+            Format::Hex
+        } else {
+            guess
+        };
+        let prefix = &src.prefix[..src.prefix.len().min(512)];
+        let head = src.encoding(encoding).decode_with_bom_removal(prefix).0;
+        let language = if guess == Format::Image && is_svg(&src.prefix) {
+            Language::XML
+        } else {
+            Language::detect(path, &head)
+        };
+        Self { format, language }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for FileType {
+    fn from(ext: &str) -> Self {
+        Self {
+            format: Format::Text,
+            language: Language::detect(ext, ""),
+        }
+    }
 }
 
 pub enum Input {
@@ -136,6 +192,9 @@ impl Source {
     }
     pub fn guess(&self) -> Format {
         let b = &self.prefix;
+        if b.starts_with(b"%PDF-") {
+            return Format::Pdf;
+        }
         if image::guess_format(b).is_ok() || is_svg(b) {
             return Format::Image;
         }
@@ -655,7 +714,7 @@ pub struct Book {
     same: bool,
     pub hex: bool,
     pub encoding: &'static str,
-    ext: String,
+    file_type: FileType,
 }
 impl Book {
     pub fn new(
@@ -664,7 +723,7 @@ impl Book {
         same: bool,
         hex: bool,
         encoding: usize,
-        ext: String,
+        file_type: FileType,
     ) -> Result<Arc<Self>> {
         let mut name = "";
         let mut sides = [None, None];
@@ -684,7 +743,7 @@ impl Book {
             same,
             hex,
             encoding: name,
-            ext,
+            file_type,
         }))
     }
     pub fn count(&self) -> Result<(usize, bool)> {
@@ -893,12 +952,7 @@ impl Book {
             numbers[0] = numbers[1].clone();
             endings[0] = endings[1].clone();
         }
-        let mut t = Text::from_sides(
-            &data,
-            self.mode,
-            self.same,
-            if self.hex { "" } else { &self.ext },
-        );
+        let mut t = Text::from_sides(&data, self.mode, self.same, self.file_type);
         for (lines, endings) in t.lines.iter_mut().zip(endings) {
             for (line, ending) in lines.iter_mut().zip(endings) {
                 line.ending = ending;
@@ -923,6 +977,34 @@ mod tests {
     }
 
     #[test]
+    fn automatic_view_and_source_language_are_independent() -> Result<()> {
+        let input = |data: &[u8]| {
+            Source::from_input(Input::Bytes(Cursor::new(data.to_vec())), data.len() as u64)
+        };
+        let svg = FileType::detect("drawing", &[None, Some(input(b"<svg></svg>")?)], 0);
+        assert_eq!(svg.format, Format::Image);
+        assert_eq!(svg.language, Language::XML);
+        assert_eq!(
+            Options {
+                format: Format::Text,
+                ..Default::default()
+            }
+            .resolve(svg),
+            Format::Text
+        );
+        let pdf = input(b"%PDF-1.6\n%pdf")?;
+        assert_eq!(pdf.guess(), Format::Pdf);
+        assert_eq!(
+            FileType::detect("pair", &[Some(pdf), Some(input(b"plain")?)], 0).format,
+            Format::Hex
+        );
+        let json = FileType::detect("data.json", &[None, Some(input(b"{}")?)], 0);
+        assert_eq!(json.format, Format::Text);
+        assert_eq!(json.language, Language::JSON);
+        Ok(())
+    }
+
+    #[test]
     fn hex_has_random_access_past_four_gibibytes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let f = File::create(dir.path().join("sparse"))?;
@@ -936,7 +1018,7 @@ mod tests {
             false,
             true,
             0,
-            String::new(),
+            Default::default(),
         )?;
         let t = b.page(offset as usize / HEX_BYTES, || false)?;
         assert!(t.lines[1][0].raw.starts_with("100000000  00 48 69 21"));
@@ -960,7 +1042,7 @@ mod tests {
                 false,
                 false,
                 0,
-                String::new(),
+                Default::default(),
             )?;
             let last = book.page(usize::MAX, || false)?;
             assert_eq!(book.tail_rows(last.page + 1), expected);
@@ -979,7 +1061,7 @@ mod tests {
             false,
             false,
             0,
-            String::new(),
+            Default::default(),
         )?;
         let target = b.page_for_line(1, 1, || false)?;
         assert_eq!(target, 1);
@@ -1017,7 +1099,7 @@ mod tests {
             false,
             false,
             2,
-            String::new(),
+            Default::default(),
         )?;
         let t = b.page(1, || false)?;
         assert_eq!(t.number(0, 0), ROWS);
@@ -1041,7 +1123,7 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
         false,
         false,
         0,
-        String::new(),
+        Default::default(),
     )?;
     let mut output = [String::new(), String::new()];
     let mut count = 0;

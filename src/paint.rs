@@ -65,6 +65,7 @@ pub enum Surface {
     Picker,
     TreeTab,
     ModeTab,
+    Field,
 }
 const STRIDE: u64 = 5 * 4;
 
@@ -97,7 +98,7 @@ impl Foil {
         );
         let instances = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Selection rectangles"),
-            size: STRIDE * (Surface::ModeTab as u64 + 1),
+            size: STRIDE * (Surface::Field as u64 + 1),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -155,7 +156,7 @@ impl Foil {
             SELECTED
         } else {
             if hovered {
-                let radius = if matches!(surface, Surface::File) {
+                let radius = if matches!(surface, Surface::File | Surface::Field) {
                     0
                 } else {
                     4

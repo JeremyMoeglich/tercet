@@ -2,20 +2,22 @@ pub mod svg;
 
 use crate::{
     git::Snapshot,
-    pages::{Book, Format, Options, Source, is_svg},
+    language::{Language, SYNTAX},
+    pages::{Book, FileType, Format, Options, Source, is_svg},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use eframe::{
     egui::{self, Color32, TextureId},
     egui_wgpu::RenderState,
 };
+use hayro_svg::hayro_syntax::Pdf;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
     io::{Cursor, Read},
     path::Path,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock, OnceLock, RwLock},
 };
-use syntect::{easy::HighlightLines, parsing::SyntaxSet};
+use two_face::re_exports::syntect::{self, easy::HighlightLines};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -42,7 +44,59 @@ impl Mode {
 
 pub enum Document {
     Text(Arc<Text>),
-    Images([Option<Arc<Picture>>; 2]),
+    Images(Pictures),
+    Json(Box<crate::json::Explorer>),
+}
+
+pub struct Pictures {
+    pub pics: [Option<Arc<Picture>>; 2],
+    pub file_type: FileType,
+    pub pdf: Option<Pagination>,
+}
+
+pub struct Pagination {
+    pub page: usize,
+    pub counts: [usize; 2],
+}
+
+struct PdfPair {
+    path: String,
+    mode: Mode,
+    file_type: FileType,
+    files: [Option<Pdf>; 2],
+}
+
+impl PdfPair {
+    fn page(
+        &self,
+        requested: usize,
+        mut render: impl FnMut(Vec<u8>) -> Result<Arc<Picture>>,
+    ) -> Result<Document> {
+        let counts = self
+            .files
+            .each_ref()
+            .map(|file| file.as_ref().map_or(0, |f| f.pages().len()));
+        let count = counts[0].max(counts[1]);
+        ensure!(count > 0, "PDF contains no pages");
+        let page = requested.min(count - 1);
+        let mut pics = [None, None];
+        for (i, file) in self.files.iter().enumerate() {
+            if let Some(p) = file.as_ref().and_then(|f| f.pages().get(page)) {
+                let svg = hayro_svg::convert(
+                    p,
+                    &hayro_svg::RenderCache::new(),
+                    &Default::default(),
+                    &hayro_svg::SvgRenderSettings { bg_color: [255; 4] },
+                );
+                pics[i] = Some(render(svg.into_bytes())?);
+            }
+        }
+        Ok(Document::Images(Pictures {
+            pics,
+            file_type: self.file_type,
+            pdf: Some(Pagination { page, counts }),
+        }))
+    }
 }
 pub struct Picture {
     pub size: egui::Vec2,
@@ -154,6 +208,7 @@ impl Textures {
 pub struct Loader {
     textures: Textures,
     svgs: svg::Cache,
+    pdf: Option<PdfPair>,
 }
 
 impl Loader {
@@ -162,6 +217,7 @@ impl Loader {
         Self {
             textures: Textures { gpu, premultiply },
             svgs: svg::Cache::default(),
+            pdf: None,
         }
     }
 
@@ -199,14 +255,71 @@ impl Loader {
         }))
     }
 
+    pub fn clear_pdf(&mut self) {
+        self.pdf = None;
+    }
+
+    fn preview(
+        &mut self,
+        sources: &mut [Option<Source>; 2],
+        format: Format,
+        file_type: FileType,
+        path: &str,
+        mode: Mode,
+        page: usize,
+    ) -> Result<Document> {
+        if format == Format::Pdf {
+            let mut pair = PdfPair {
+                path: path.to_owned(),
+                mode,
+                file_type,
+                files: [None, None],
+            };
+            for (file, src) in pair.files.iter_mut().zip(sources) {
+                if let Some(src) = src
+                    && src.size > 0
+                {
+                    *file = Some(Pdf::new(src.all()?)?);
+                }
+            }
+            let doc = pair.page(page, |bytes| self.svgs.open(&self.textures.gpu, bytes))?;
+            self.pdf = Some(pair);
+            Ok(doc)
+        } else {
+            let mut pics = [None, None];
+            for (pic, src) in pics.iter_mut().zip(sources) {
+                if let Some(src) = src
+                    && src.size > 0
+                {
+                    *pic = Some(self.picture(src.all()?)?);
+                }
+            }
+            ensure!(pics.iter().any(Option::is_some), "Empty image");
+            Ok(Document::Images(Pictures {
+                pics,
+                file_type,
+                pdf: None,
+            }))
+        }
+    }
+
     pub fn load(
         &mut self,
         s: &Snapshot,
         path: &str,
         mode: Mode,
         options: Options,
+        block: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Document> {
+        if let Some(pair) = &self.pdf
+            && options.resolve(pair.file_type) == Format::Pdf
+            && pair.mode == mode
+            && pair.path == path
+        {
+            return pair.page(block, |bytes| self.svgs.open(&self.textures.gpu, bytes));
+        }
+        self.clear_pdf();
         let ch = s.changes.get(path);
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
@@ -219,62 +332,60 @@ impl Loader {
                 .then(|| Source::open(&s.root, s.right.as_deref(), path))
                 .transpose()?,
         ];
-        let ext = extension(if mode == Mode::Previous { old } else { path });
-        let mut format = options.format;
-        if format == Format::Auto {
-            let mut guesses = sources
-                .iter()
-                .flatten()
-                .filter(|s| s.size > 0)
-                .map(Source::guess);
-            format = guesses.next().unwrap_or(Format::Text);
-            if guesses.any(|g| g != format) {
-                format = Format::Hex;
-            }
-        }
+        let name = if mode == Mode::Previous { old } else { path };
+        let file_type = FileType::detect(name, &sources, options.encoding);
+        let mut format = options.resolve(file_type);
         let max = sources
             .iter()
             .flatten()
             .map(|s| s.size)
             .max()
             .unwrap_or_default();
-        if format == Format::Image {
-            // Fall back to the bytes even when a codec cannot decode a preview.
-            if max <= 64 << 20 {
-                let mut pics = [None, None];
-                let mut failed = None;
-                for (i, src) in sources.iter_mut().enumerate() {
-                    if let Some(src) = src
-                        && src.size > 0
-                    {
-                        let data = src.all()?;
-                        match self.picture(data) {
-                            Ok(pic) => pics[i] = Some(pic),
-                            Err(e) => {
-                                failed = Some(e);
-                                break;
-                            }
-                        }
+        if matches!(format, Format::Image | Format::Pdf) {
+            if max <= 64 << 20 || options.format == Format::Pdf {
+                match self.preview(&mut sources, format, file_type, path, mode, block) {
+                    Ok(doc) => return Ok(doc),
+                    Err(err) if options.format != Format::Auto => {
+                        return Err(err.context("Cannot preview file"));
+                    }
+                    // The decoder consumed the inputs. Reopen for the fallback.
+                    Err(_) => {
+                        return self.load(
+                            s,
+                            path,
+                            mode,
+                            Options {
+                                format: Format::Hex,
+                                ..options
+                            },
+                            0,
+                            cancelled,
+                        );
                     }
                 }
-                if let Some(err) = failed {
-                    if options.format == Format::Image {
-                        return Err(err);
-                    }
-                    return self.load(
-                        s,
-                        path,
-                        mode,
-                        Options {
-                            format: Format::Hex,
-                            ..options
-                        },
-                        cancelled,
-                    );
-                }
-                return Ok(Document::Images(pics));
             }
+            ensure!(
+                options.format == Format::Auto,
+                "Image exceeds the preview limit. Choose Hex or a source language."
+            );
             format = Format::Hex;
+        }
+        if format == Format::JsonExplorer {
+            let mut data = [None, None];
+            let mut encoding = "";
+            for (i, src) in sources.iter_mut().enumerate() {
+                if let Some(src) = src {
+                    let enc = src.encoding(options.encoding);
+                    encoding = enc.name();
+                    let bytes = src.all()?;
+                    let (text, errors) = enc.decode_with_bom_removal(&bytes);
+                    ensure!(!errors, "Cannot decode JSON as {encoding}");
+                    data[i] = Some(text.into_owned());
+                }
+            }
+            let explorer = crate::json::Explorer::parse(data, file_type, encoding, &cancelled)
+                .context("Cannot show JSON explorer")?;
+            return Ok(Document::Json(Box::new(explorer)));
         }
         let mut data = [String::new(), String::new()];
         let mut encoding = "";
@@ -304,11 +415,11 @@ impl Loader {
                 kind == '=',
                 format == Format::Hex,
                 options.encoding,
-                ext,
+                file_type,
             )?
             .page(0, cancelled)?
         } else {
-            let mut text = Text::from_sides(&data, mode, kind == '=', &ext);
+            let mut text = Text::from_sides(&data, mode, kind == '=', file_type);
             text.encoding = encoding;
             text
         };
@@ -333,7 +444,11 @@ pub struct Line {
     pub raw: String,
     pub ending: &'static str,
     pub highlight: Option<(usize, usize)>,
-    pub colors: OnceLock<Vec<(usize, Color32)>>,
+}
+type Spans = Vec<(usize, Color32)>;
+pub struct Styles {
+    language: Language,
+    pub lines: [Vec<OnceLock<Spans>>; 2],
 }
 pub struct Text {
     pub lines: [Vec<Line>; 2],
@@ -344,7 +459,9 @@ pub struct Text {
     pub book: Option<Arc<Book>>,
     pub numbers: [Vec<usize>; 2],
     pub encoding: &'static str,
-    syntax: Option<String>,
+    pub file_type: FileType,
+    can_color: bool,
+    styles: RwLock<Option<Arc<Styles>>>,
 }
 pub fn split_ending(s: &str) -> (&str, &'static str) {
     if let Some(raw) = s.strip_suffix("\r\n") {
@@ -363,7 +480,6 @@ fn lines(data: &str) -> Vec<Line> {
                 raw: raw.to_owned(),
                 ending,
                 highlight: None,
-                colors: OnceLock::new(),
             }
         })
         .collect()
@@ -372,35 +488,53 @@ impl Text {
     pub fn number(&self, side: usize, n: usize) -> usize {
         self.numbers[side].get(n).copied().unwrap_or(n)
     }
-    pub fn from_sides([a, b]: &[String; 2], mode: Mode, same: bool, ext: &str) -> Self {
+    pub fn from_sides([a, b]: &[String; 2], mode: Mode, same: bool, file_type: FileType) -> Self {
         match mode {
-            Mode::Previous => Text::single(a, ext, 0),
-            Mode::Current => Text::single(b, ext, 1),
-            Mode::Compare => Text::new(if same { b } else { a }, b, ext),
+            Mode::Previous => Text::single(a, file_type, 0),
+            Mode::Current => Text::single(b, file_type, 1),
+            Mode::Compare => Text::new(if same { b } else { a }, b, file_type),
         }
     }
     pub fn cacheable(&self) -> bool {
-        self.book.is_none() && self.syntax.is_some() && self.unified.len() < 8000
+        self.book.is_none() && self.can_color && self.unified.len() < 8000
     }
 
-    // Only the syntax worker writes colors. The UI can paint the same lines
-    // immediately and keep selection and scroll state as spans become ready.
-    pub fn colorize(&self, cancel: impl Fn() -> bool, repaint: impl Fn()) {
-        static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+    pub fn styles(&self, language: Language) -> Option<Arc<Styles>> {
+        self.styles
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.language == language)
+            .cloned()
+    }
+
+    // Only the syntax worker writes spans. Readers can finish a frame with
+    // the old set while a new language starts on the same diff and lines.
+    pub fn colorize(&self, language: Language, cancel: impl Fn() -> bool, repaint: impl Fn()) {
         static THEME: LazyLock<syntect::highlighting::Theme> = LazyLock::new(crate::theme::syntax);
-        let Some(ext) = self.syntax.as_deref() else {
+        if !self.can_color
+            || language == Language::PLAIN
+            || self.book.as_ref().is_some_and(|b| b.hex)
+            || cancel()
+        {
             return;
-        };
-        let Some(syntax) = SYNTAX.find_syntax_by_extension(match ext {
-            "ts" | "tsx" | "jsx" => "js",
-            e => e,
-        }) else {
-            return;
-        };
+        }
+        let styles = self.styles(language).unwrap_or_else(|| {
+            let styles = Arc::new(Styles {
+                language,
+                lines: self
+                    .lines
+                    .each_ref()
+                    .map(|side| (0..side.len()).map(|_| OnceLock::new()).collect()),
+            });
+            *self.styles.write().unwrap() = Some(styles.clone());
+            styles
+        });
+        let syntax = language.syntax();
         let mut line_buf = String::new();
         for side in [1, 0] {
             let lines = &self.lines[side];
-            if lines.last().is_none_or(|l| l.colors.get().is_some()) {
+            if styles.lines[side].last().is_none_or(|l| l.get().is_some()) {
                 continue;
             }
             let mut hl = HighlightLines::new(syntax, &THEME);
@@ -420,7 +554,7 @@ impl Text {
                         spans.push((len, Color32::from_rgb(c.r, c.g, c.b)));
                     }
                 }
-                let _ = line.colors.set(spans);
+                let _ = styles.lines[side][i].set(spans);
                 if i % 256 == 63 {
                     repaint();
                 }
@@ -428,7 +562,7 @@ impl Text {
             repaint();
         }
     }
-    pub fn new(a: &str, b: &str, ext: &str) -> Self {
+    pub fn new(a: &str, b: &str, file_type: impl Into<FileType>) -> Self {
         let input = InternedInput::new(a, b);
         let mut diff = Diff::compute(Algorithm::Histogram, &input);
         diff.postprocess_lines(&input);
@@ -506,9 +640,9 @@ impl Text {
                 }
             }
         }
-        Self::finish(lines, unified, split, ext, a.len() + b.len())
+        Self::finish(lines, unified, split, file_type.into(), a.len() + b.len())
     }
-    pub fn single(data: &str, ext: &str, side: usize) -> Self {
+    pub fn single(data: &str, file_type: impl Into<FileType>, side: usize) -> Self {
         let mut source = [vec![], vec![]];
         source[side] = lines(data);
         let rows = (0..source[side].len())
@@ -518,13 +652,13 @@ impl Text {
                 changed: false,
             })
             .collect();
-        Self::finish(source, rows, vec![], ext, data.len())
+        Self::finish(source, rows, vec![], file_type.into(), data.len())
     }
     fn finish(
         lines: [Vec<Line>; 2],
         unified: Vec<Row>,
         split: Vec<Row>,
-        ext: &str,
+        file_type: FileType,
         bytes: usize,
     ) -> Self {
         let max_width = lines
@@ -533,10 +667,11 @@ impl Text {
             .map(|l| l.raw.len() + l.raw.bytes().filter(|b| *b == b'\t').count() * 3)
             .max()
             .unwrap_or_default();
-        let syntax = (bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000))
-            .then(|| ext.to_owned());
+        let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
         Self {
-            syntax,
+            file_type,
+            can_color,
+            styles: Default::default(),
             lines,
             unified,
             split,

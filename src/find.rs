@@ -438,7 +438,7 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
         false,
         false,
         0,
-        String::new(),
+        Default::default(),
     )?;
     let first = book.page(0, || false)?;
     let mut pattern = Pattern {

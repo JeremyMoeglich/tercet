@@ -2,6 +2,7 @@ use crate::{
     document::{Document, Loader, Mode, Text},
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
+    language::Language as Syntax,
     lsp::{self, Position},
     search::{self, Hit},
     tree::Tree,
@@ -42,7 +43,7 @@ enum Language {
     Shutdown,
     Changed(PathBuf, Changes),
     Reset,
-    Prepare(u64, Arc<Snapshot>, String),
+    Prepare(u64, Arc<Snapshot>, String, Syntax),
     Hover(u64, Arc<Snapshot>, Position),
     Definition(u64, Arc<Snapshot>, Position),
 }
@@ -78,6 +79,7 @@ pub struct Jobs {
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
     language: Sender<Language>,
+    highlight: Sender<(u64, Arc<Text>, Syntax)>,
     language_worker: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
@@ -174,13 +176,14 @@ impl Jobs {
         let active_file = Arc::new(AtomicU64::new(0));
         let current = active_file.clone();
         let repaint = ctx.clone();
-        let (highlight, rx) = mpsc::channel::<(u64, Arc<crate::document::Text>)>();
+        let (highlight, rx) = mpsc::channel::<(u64, Arc<Text>, Syntax)>();
         thread::spawn(move || {
-            while let Ok((id, doc)) = rx.recv() {
+            while let Ok((id, doc, syntax)) = rx.recv() {
                 if current.load(Ordering::Relaxed) != id {
                     continue;
                 }
                 doc.colorize(
+                    syntax,
                     || current.load(Ordering::Relaxed) != id,
                     || repaint.request_repaint(),
                 );
@@ -203,9 +206,10 @@ impl Jobs {
                 let next = Arc::downgrade(&r.snapshot);
                 if !snapshot.ptr_eq(&next) {
                     cache.clear();
+                    loader.clear_pdf();
                     snapshot = next;
                 }
-                let key = (r.path.clone(), r.mode, r.options);
+                let key = (r.path.clone(), r.mode, r.options.format, r.options.encoding);
                 let cancel = || current.load(Ordering::Relaxed) != id;
                 let read = |book: &Arc<crate::pages::Book>, page| {
                     if let Some(text) =
@@ -226,10 +230,11 @@ impl Jobs {
                         .map(Document::Text)
                         .map_err(|e| format!("{e:#}"))
                 } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
+                    loader.clear_pdf();
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
                     loader
-                        .load(&r.snapshot, &r.path, r.mode, r.options, cancel)
+                        .load(&r.snapshot, &r.path, r.mode, r.options, r.block, cancel)
                         .map_err(|e| format!("{e:#}"))
                 };
                 let result = if let Ok(Document::Text(t)) = &result
@@ -249,12 +254,11 @@ impl Jobs {
                 } else {
                     result
                 };
-                if let Ok(Document::Text(t)) = &result {
-                    if t.cacheable() {
-                        cache.push_front((key, t.clone()));
-                        cache.truncate(8);
-                    }
-                    let _ = highlight.send((id, t.clone()));
+                if let Ok(Document::Text(t)) = &result
+                    && t.cacheable()
+                {
+                    cache.push_front((key, t.clone()));
+                    cache.truncate(8);
                 }
                 let mut next_window = Vec::new();
                 let center = match &result {
@@ -277,8 +281,7 @@ impl Jobs {
                         }
                         if let Ok(t) = read(&book, neighbor) {
                             next_window.push(Arc::downgrade(&t));
-                            emit(Event::Neighbor(id, t.clone()));
-                            let _ = highlight.send((id, t));
+                            emit(Event::Neighbor(id, t));
                         }
                     }
                 }
@@ -350,10 +353,10 @@ impl Jobs {
                         let _ = session.changed(&root, changes);
                     }
                     Language::Reset => session.clear(),
-                    Language::Prepare(id, s, path) => {
+                    Language::Prepare(id, s, path, syntax) => {
                         let cancel = || file.load(Ordering::Relaxed) != id;
                         if !cancel() {
-                            let _ = session.prepare(&s, &path, cancel);
+                            let _ = session.prepare(&s, &path, syntax, cancel);
                         }
                     }
                     Language::Hover(id, s, pos) => {
@@ -394,6 +397,7 @@ impl Jobs {
             svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
             search,
             language,
+            highlight,
             language_worker: Some(language_worker),
             hover_id,
             generation: 0,
@@ -461,8 +465,13 @@ impl Jobs {
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         let _ = self.language.send(Language::Reset);
     }
-    pub fn prepare(&self, s: Arc<Snapshot>, path: String) {
-        let _ = self.language.send(Language::Prepare(self.file, s, path));
+    pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
+        let _ = self.highlight.send((self.file, t.clone(), language));
+    }
+    pub fn prepare(&self, s: Arc<Snapshot>, path: String, syntax: Syntax) {
+        let _ = self
+            .language
+            .send(Language::Prepare(self.file, s, path, syntax));
     }
     pub fn hover(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.hover_id.fetch_add(1, Ordering::Relaxed) + 1;

@@ -134,6 +134,7 @@ impl View {
         }
         let split = self.split && self.mode == Mode::Compare;
         let unified = !split && self.mode == Mode::Compare;
+        let language = self.options.language.unwrap_or(t.file_type.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
         let wrap = self.wrap && !hex;
         let outer = ui.available_rect_before_wrap();
@@ -375,6 +376,7 @@ impl View {
                     && let Some((column, word)) = identifier(&t.lines[side][n].raw, col)
                 {
                     jump = Some(Position {
+                        language,
                         line: t.number(side, n),
                         column,
                         word,
@@ -520,7 +522,9 @@ impl View {
                     let parts = map.pieces(i, side);
                     let piece = map.piece(i, side, part.min(parts - 1), line.raw.len());
                     let padding = part >= parts;
-                    let galley = painter.layout_job(layout(line, piece.bytes.clone()));
+                    let styles = t.styles(language);
+                    let spans = styles.as_ref().and_then(|s| s.lines[side][n].get());
+                    let galley = painter.layout_job(layout(line, piece.bytes.clone(), spans));
                     let origin = pos2(
                         r.left() + gutter + 4. - dx,
                         r.center().y - galley.size().y * 0.5,
@@ -656,6 +660,7 @@ impl View {
                             }
                             let base = side == 0;
                             let p = Position {
+                                language,
                                 line: t.number(side, n),
                                 column,
                                 word,
@@ -668,7 +673,7 @@ impl View {
                             };
                             if cmd && response.clicked() {
                                 jump = Some(p);
-                            } else if !base && !down && !cmd && crate::lsp::primary(&p.path) {
+                            } else if !base && !down && !cmd && crate::lsp::primary(language) {
                                 if let Some(hover) = &self.hover
                                     && hover.target == p
                                     && let Some(text) = &hover.text
@@ -801,7 +806,14 @@ impl View {
             track.max.y = track
                 .bottom()
                 .min(track.top() + extent.total() / HEIGHT * 3.);
-            self.overview.paint(ui, track, t, split, &flow, extent);
+            self.overview.paint(
+                ui,
+                track,
+                (t, t.styles(language).as_deref()),
+                split,
+                &flow,
+                extent,
+            );
             track
         });
         self.paging.bar(ui, track, map, extent, y);
@@ -860,7 +872,11 @@ impl View {
     }
 }
 
-fn layout(line: &Line, bytes: std::ops::Range<usize>) -> LayoutJob {
+fn layout(
+    line: &Line,
+    bytes: std::ops::Range<usize>,
+    spans: Option<&Vec<(usize, Color32)>>,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut append = |s: &str, c: Color32| {
         job.append(
@@ -870,7 +886,7 @@ fn layout(line: &Line, bytes: std::ops::Range<usize>) -> LayoutJob {
         )
     };
     let mut start = bytes.start;
-    for &(end, color) in line.colors.get().into_iter().flatten() {
+    for &(end, color) in spans.into_iter().flatten() {
         let end = end.min(bytes.end);
         if start < end {
             append(&line.raw[start..end], color);

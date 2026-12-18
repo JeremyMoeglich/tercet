@@ -7,6 +7,8 @@ mod git;
 mod gutter;
 mod icons;
 mod jobs;
+mod json;
+mod language;
 mod lsp;
 mod minimap;
 mod moves;

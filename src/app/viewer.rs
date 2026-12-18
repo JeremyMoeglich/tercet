@@ -1,0 +1,557 @@
+use super::*;
+use crate::{
+    document::{Pagination, Text},
+    language::Language,
+    pages::FileType,
+};
+
+impl Document {
+    pub(super) fn info(&self) -> (FileType, Format, &'static str) {
+        match self {
+            Self::Text(t) => (
+                t.file_type,
+                if t.book.as_ref().is_some_and(|b| b.hex) {
+                    Format::Hex
+                } else {
+                    Format::Text
+                },
+                t.encoding,
+            ),
+            Self::Images(images) => (
+                images.file_type,
+                if images.pdf.is_some() {
+                    Format::Pdf
+                } else {
+                    Format::Image
+                },
+                "",
+            ),
+            Self::Json(tree) => {
+                let (file, encoding) = tree.info();
+                (file, Format::JsonExplorer, encoding)
+            }
+        }
+    }
+}
+
+fn name(format: Format, lang: Language, svg: bool) -> &'static str {
+    match format {
+        Format::Auto => "Automatic",
+        Format::Image if svg => "SVG preview",
+        Format::Image => "Image preview",
+        Format::Hex => "Hex",
+        Format::Pdf => "PDF pages",
+        Format::JsonExplorer => "JSON explorer",
+        Format::Text => lang.0,
+    }
+}
+
+pub(super) fn alternative(
+    file: FileType,
+    actual: Format,
+    options: Options,
+) -> Option<(Icon, &'static str, Format, Option<Language>)> {
+    let source = options.language.unwrap_or(file.language);
+    match (actual, file.format) {
+        (Format::Image, _) if file.language == Language::XML => Some((
+            Icon::CodeXml,
+            "Read SVG source",
+            Format::Text,
+            Some(Language::XML),
+        )),
+        (Format::Text, Format::Image) if source == Language::XML => {
+            Some((Icon::Image, "Preview SVG", Format::Image, None))
+        }
+        (Format::Text, _) if source == Language::JSON => Some((
+            Icon::Braces,
+            "Open JSON explorer",
+            Format::JsonExplorer,
+            None,
+        )),
+        (Format::Hex, Format::Pdf) => Some((Icon::FileText, "View PDF pages", Format::Pdf, None)),
+        _ => None,
+    }
+}
+
+fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
+    let q = query.trim().trim_start_matches('.').to_lowercase();
+    let mut list = Vec::new();
+    let mut add = |format, language| {
+        let choice = Options {
+            format,
+            language,
+            encoding: options.encoding,
+        };
+        if !list.contains(&choice) {
+            list.push(choice);
+        }
+    };
+    add(Format::Auto, None);
+    if file.format != Format::Text {
+        add(file.format, None);
+    }
+    add(Format::Text, Some(file.language));
+    if file.language == Language::JSON
+        || options.language == Some(Language::JSON)
+        || options.format == Format::JsonExplorer
+    {
+        add(Format::Text, Some(Language::JSON));
+        add(Format::JsonExplorer, None);
+    }
+    if options.format != Format::Auto && options.format != Format::Text
+        || options.language.is_some()
+    {
+        add(options.format, options.language);
+    }
+    add(Format::Text, Some(Language::PLAIN));
+    add(Format::Hex, None);
+    // Keep relevant views at the top. Unlikely overrides remain searchable.
+    let pinned = list.len();
+    for &language in Language::all() {
+        let c = Options {
+            format: Format::Text,
+            language: Some(language),
+            encoding: options.encoding,
+        };
+        if !list[..pinned].contains(&c) {
+            list.push(c);
+        }
+    }
+    for format in [Format::Image, Format::Pdf, Format::JsonExplorer] {
+        let c = Options {
+            format,
+            language: None,
+            encoding: options.encoding,
+        };
+        if !list[..pinned].contains(&c) {
+            list.push(c);
+        }
+    }
+    if q.is_empty() {
+        return list;
+    }
+    let mut ranked = list
+        .into_iter()
+        .filter_map(|choice| {
+            let lang = choice.language.unwrap_or_default();
+            let lower = name(choice.format, lang, false).to_lowercase();
+            let aliases: &[&str] = match choice.format {
+                Format::Image => &[
+                    "svg", "png", "jpeg", "jpg", "gif", "webp", "bmp", "ico", "preview",
+                ],
+                Format::Hex => &["binary", "bytes"],
+                Format::Text if lang == Language::PLAIN => &["text", "source"],
+                Format::Text if lang == Language::XML => &["svg source"],
+                Format::JsonExplorer => &[
+                    "tree",
+                    "structured",
+                    "columns",
+                    "jsonhero",
+                    "json hero",
+                    "explorer",
+                ],
+                _ => &[],
+            };
+            let score = if lower == q {
+                0
+            } else if aliases.contains(&q.as_str())
+                || choice
+                    .language
+                    .is_some_and(|l| l.extensions().any(|e| e.eq_ignore_ascii_case(&q)))
+            {
+                1
+            } else if lower.starts_with(&q) {
+                2
+            } else if lower.contains(&q) || aliases.iter().any(|a| a.contains(&q)) {
+                3
+            } else {
+                return None;
+            };
+            Some((score, choice))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|r| r.0);
+    ranked.into_iter().map(|(_, c)| c).collect()
+}
+
+impl App {
+    pub(super) fn text_services(&self, t: &Arc<Text>) {
+        let lang = self.view.options.language.unwrap_or(t.file_type.language);
+        if t.book.as_ref().is_some_and(|b| b.hex) {
+            return;
+        }
+        self.jobs.highlight(t, lang);
+        if t.book.is_none()
+            && self.view.mode != Mode::Previous
+            && crate::lsp::primary(lang)
+            && let (Some(s), Some(hit)) = (&self.s, &self.current)
+            && s.right.is_none()
+        {
+            self.jobs.prepare(s.clone(), hit.path.clone(), lang);
+        }
+    }
+
+    pub(super) fn interpret(&mut self, options: Options) {
+        let Some(hit) = &self.current else { return };
+        if options == Options::default() {
+            self.interpretations.remove(&hit.path);
+        } else {
+            self.interpretations.insert(hit.path.clone(), options);
+        }
+        let previous = std::mem::replace(&mut self.view.options, options);
+        if options == previous && self.doc.as_ref().is_some_and(Result::is_ok) {
+            return;
+        }
+        self.view.hover = None;
+        self.jobs.cancel_hover();
+        if previous.encoding == options.encoding
+            && !self.loading
+            && let Some(Ok(Document::Text(t))) = &self.doc
+            && !t.book.as_ref().is_some_and(|b| b.hex)
+            && options.resolve(t.file_type) == Format::Text
+        {
+            self.view.overview = Default::default();
+            self.text_services(t);
+            for neighbor in self.view.paging.neighbors.iter().flatten() {
+                self.jobs.highlight(
+                    neighbor,
+                    options.language.unwrap_or(neighbor.file_type.language),
+                );
+            }
+            return;
+        }
+        self.view.find.close();
+        self.view.zoom = Default::default();
+        self.view.preferred_column = None;
+        self.block = 0;
+        self.doc = None;
+        self.pending = true;
+        self.load(None);
+    }
+
+    pub(super) fn viewer_picker(&mut self, ctx: &Context) {
+        let Some(hit) = &self.current else {
+            self.close();
+            return;
+        };
+        let file = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .map(|doc| doc.info().0)
+            .unwrap_or_else(|| FileType::for_path(&hit.path));
+        let mut options = self.view.options;
+        if options.format == Format::Text && options.language.is_none() {
+            options.language = Some(file.language);
+        }
+        let svg = file.format == Format::Image && file.language == Language::XML;
+        let anchor = if self.viewer_button.is_positive() {
+            self.viewer_button
+        } else {
+            Rect::from_center_size(
+                ctx.content_rect().center_top() + vec2(0., 72.),
+                vec2(260., 1.),
+            )
+        };
+        let mut picked = None;
+        let key = |key| ctx.input(|i| i.key_pressed(key));
+        let width = (ctx.content_rect().width() - 32.).clamp(170., 328.);
+        let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
+        let menu = Area::new(Id::unique("viewer-picker"))
+            .movable(false)
+            .fade_in(false)
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(anchor.right_bottom() + vec2(0., 4.))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(POPUP)
+                    .stroke(Stroke::new(1., BORDER))
+                    .corner_radius(8)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        let edit = ui.add(
+                            TextEdit::singleline(&mut self.query)
+                                .id_salt("filter-viewers")
+                                .desired_width(width)
+                                .margin(7)
+                                .hint_text("View, language or file extension"),
+                        );
+                        let first = std::mem::take(&mut self.focus);
+                        if first {
+                            edit.request_focus();
+                        }
+                        let choices = choices(file, options, &self.query);
+                        if choices.is_empty() {
+                            ui.label(label("No matching views", DIM));
+                            return;
+                        }
+                        if first {
+                            self.chosen = choices
+                                .iter()
+                                .position(|c| *c == options)
+                                .unwrap_or_default();
+                        }
+                        if edit.changed() {
+                            self.chosen = 0;
+                        }
+                        if key(Key::ArrowDown) {
+                            self.chosen += 1;
+                        }
+                        if key(Key::ArrowUp) {
+                            self.chosen = self.chosen.saturating_sub(1);
+                        }
+                        self.chosen = self.chosen.min(choices.len() - 1);
+                        if key(Key::Enter) {
+                            picked = Some(choices[self.chosen]);
+                        }
+                        ui.add_space(3.);
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        let mut scroll = ScrollArea::vertical().max_height(height).id_salt("views");
+                        if first || edit.changed() || key(Key::ArrowDown) || key(Key::ArrowUp) {
+                            scroll = scroll.vertical_scroll_offset(
+                                self.chosen.saturating_sub((height / 54.) as usize) as f32 * 27.,
+                            );
+                        }
+                        scroll.show_rows(ui, 27., choices.len(), |ui, range| {
+                            for i in range {
+                                let c = choices[i];
+                                let lang = c.language.unwrap_or_default();
+                                let (rect, r) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 27.),
+                                    Sense::click(),
+                                );
+                                let p = ui.painter().with_clip_rect(rect);
+                                let ink = self.foil.row(
+                                    &p,
+                                    Surface::Picker,
+                                    rect,
+                                    i == self.chosen,
+                                    r.hovered(),
+                                );
+                                let at = rect.left_center();
+                                let icon = at + vec2(16., 0.);
+                                let detail = match c.format {
+                                    Format::Auto => {
+                                        self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
+                                        name(file.format, file.language, svg)
+                                    }
+                                    Format::Image => {
+                                        self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
+                                        ""
+                                    }
+                                    Format::Hex => {
+                                        self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
+                                        "Binary"
+                                    }
+                                    Format::Pdf => {
+                                        self.icons.file(&p, "x.pdf", icon, ink.dim);
+                                        ""
+                                    }
+                                    Format::JsonExplorer => {
+                                        self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
+                                        ""
+                                    }
+                                    Format::Text => {
+                                        let ext = lang.extensions().next().unwrap_or("");
+                                        self.icons.file(&p, &format!("x.{ext}"), icon, ink.dim);
+                                        if svg && lang == Language::XML {
+                                            "SVG source"
+                                        } else if lang == file.language && lang != Language::PLAIN {
+                                            "Source"
+                                        } else {
+                                            ext
+                                        }
+                                    }
+                                };
+                                let title = name(c.format, lang, svg);
+                                let end = p
+                                    .text(
+                                        at + vec2(32., 0.),
+                                        Align2::LEFT_CENTER,
+                                        title,
+                                        FontId::proportional(13.),
+                                        ink.fg,
+                                    )
+                                    .right();
+                                let right = rect.right_center() - vec2(36., 0.);
+                                if right.x - end > detail.chars().count() as f32 * 7. + 10. {
+                                    p.text(
+                                        right,
+                                        Align2::RIGHT_CENTER,
+                                        detail,
+                                        FontId::proportional(12.),
+                                        ink.dim,
+                                    );
+                                }
+                                if c == options {
+                                    self.icons.paint(
+                                        &p,
+                                        Icon::Check,
+                                        rect.right_center() - vec2(16., 0.),
+                                        15.,
+                                        ACCENT,
+                                    );
+                                }
+                                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    picked = Some(c);
+                                }
+                            }
+                        });
+                    });
+            })
+            .response;
+        if let Some(c) = picked {
+            self.close();
+            self.interpret(c);
+        } else if key(Key::Escape)
+            || (ctx.input(|i| i.pointer.any_pressed())
+                && !menu.contains_pointer()
+                && !ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| anchor.contains(p))))
+        {
+            self.close();
+        }
+    }
+}
+
+impl FileType {
+    pub(super) fn for_path(path: &str) -> Self {
+        Self {
+            format: match extension(path).as_str() {
+                "pdf" => Format::Pdf,
+                "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
+                _ => Format::Text,
+            },
+            language: Language::detect(path, ""),
+        }
+    }
+}
+
+pub(super) fn menus(
+    ui: &mut Ui,
+    icons: &Icons,
+    options: &mut Options,
+    (file, actual, encoding): (FileType, Format, &str),
+    tight: bool,
+    narrow: bool,
+) -> Response {
+    let lang = options.language.unwrap_or(file.language);
+    let svg = file.format == Format::Image && file.language == Language::XML;
+    let title = name(actual, lang, svg);
+    let toggle = ui
+        .add_sized(
+            vec2(
+                if narrow {
+                    56.
+                } else if tight {
+                    93.
+                } else {
+                    132.
+                },
+                27.,
+            ),
+            Button::new(label(if narrow { "View" } else { title }, FG))
+                .right_text(icons.image(Icon::ChevronDown, DIM))
+                .truncate(),
+        )
+        .on_hover_text(hint(
+            ui,
+            &format!("Change view or language · {title}"),
+            keys::VIEWER,
+        ));
+    if matches!(actual, Format::Text | Format::JsonExplorer) {
+        let selected = if options.encoding == 0 {
+            if encoding.is_empty() {
+                "Auto"
+            } else {
+                encoding
+            }
+        } else {
+            ENCODINGS[options.encoding]
+        };
+        ComboBox::from_id_salt("encoding")
+            .selected_text(if narrow { "Aa" } else { selected })
+            .width(if narrow {
+                50.
+            } else if tight {
+                86.
+            } else {
+                110.
+            })
+            .show_ui(ui, |ui| {
+                for (i, enc) in ENCODINGS.iter().enumerate() {
+                    ui.selectable_value(&mut options.encoding, i, *enc);
+                }
+            })
+            .response
+            .on_hover_text(format!("Text encoding · {selected}"));
+    }
+    toggle
+}
+
+pub(super) fn pdf_controls(
+    ui: &mut Ui,
+    icons: &Icons,
+    pdf: &Pagination,
+    active: bool,
+    loading: bool,
+) -> Option<usize> {
+    let [a, b] = pdf.counts;
+    let count = a.max(b);
+    let mut page = pdf.page + 1;
+    ui.horizontal(|ui| {
+        ui.add_space(8.);
+        let ctx = ui.ctx().clone();
+        let key = |k| active && !loading && ctx.input(|i| i.key_pressed(k));
+        if icons
+            .button(ui, Icon::ArrowLeft, "", false)
+            .on_hover_text("Previous page   Page Up")
+            .clicked()
+            || key(Key::PageUp)
+        {
+            page = page.saturating_sub(1).max(1);
+        }
+        ui.add(
+            DragValue::new(&mut page)
+                .range(1..=count)
+                .speed(0.1)
+                .update_while_editing(false),
+        );
+        ui.label(label(format!("of {count}"), DIM));
+        if icons
+            .button(ui, Icon::ArrowRight, "", false)
+            .on_hover_text("Next page   Page Down")
+            .clicked()
+            || key(Key::PageDown)
+        {
+            page = (page + 1).min(count);
+        }
+        if loading {
+            ui.spinner();
+        }
+        if a != b && a.min(b) > 0 {
+            ui.label(label(format!("Previous {a}    Current {b}"), DIM));
+        }
+    });
+    (page != pdf.page + 1).then_some(page - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn relevant_views_first_and_searchable_by_extension() {
+        let list = |path, q| choices(FileType::for_path(path), Options::default(), q);
+        let svg = list("a.svg", "");
+        assert_eq!(svg[1].format, Format::Image);
+        assert_eq!(svg[2].language, Some(Language::XML));
+        let json = list("a.json", "");
+        assert_eq!(json[1].language, Some(Language::JSON));
+        assert_eq!(json[2].format, Format::JsonExplorer);
+        assert_eq!(list("foo", "pdf")[0].format, Format::Pdf);
+        assert_eq!(list("foo", ".tsx")[0].language, Some(Language("TSX")));
+        assert_eq!(list("foo", "rs")[0].language, Some(Language("Rust")));
+        assert_eq!(list("foo", "text")[0].language, Some(Language::PLAIN));
+    }
+}

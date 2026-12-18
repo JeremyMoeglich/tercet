@@ -74,7 +74,7 @@ impl Overview {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        text: &Arc<Text>,
+        (text, styles): (&Arc<Text>, Option<&crate::document::Styles>),
         split: bool,
         flow: &Arc<Flow>,
         extent: Extent,
@@ -89,12 +89,11 @@ impl Overview {
             }
         } else {
             let key = Arc::downgrade(flow);
-            let colored = text
-                .lines
-                .iter()
-                .flatten()
-                .next_back()
-                .is_some_and(|l| l.colors.get().is_some());
+            let colored = styles.is_some_and(|s| {
+                s.lines
+                    .iter()
+                    .all(|side| side.last().is_none_or(|l| l.get().is_some()))
+            });
             if !self.flow.ptr_eq(&key)
                 || colored != self.colored
                 || self.split != split
@@ -145,10 +144,15 @@ impl Overview {
                     let r = rows[row];
                     let side =
                         usize::from(r.b.is_some() && (r.a.is_none() || flow.pieces(row, 1) > part));
-                    let line = &text.lines[side][[r.a, r.b][side].unwrap()];
+                    let index = [r.a, r.b][side].unwrap();
+                    let line = &text.lines[side][index];
                     let piece = flow.piece(row, side, part, line.raw.len());
                     let start = piece.bytes.start;
-                    (&line.raw[piece.bytes], line.colors.get(), start)
+                    (
+                        &line.raw[piece.bytes],
+                        styles.and_then(|s| s.lines[side][index].get()),
+                        start,
+                    )
                 };
                 for side in 0..2 {
                     if changed[side] {

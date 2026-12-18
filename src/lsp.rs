@@ -1,6 +1,6 @@
 //! Local language servers for the working tree. A worker owns the processes.
 //! Their readers also handle server requests and progress while the UI is idle.
-use crate::{document::extension, git::Snapshot, search::Hit};
+use crate::{git::Snapshot, language::Language, search::Hit};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -14,23 +14,24 @@ use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
+    pub language: Language,
     pub path: String,
     pub line: usize,
     pub column: usize,
     pub word: String,
     pub base: bool,
 }
-fn server(ext: &str) -> Option<(&'static str, &'static str)> {
-    Some(match ext {
-        "rs" => ("rust-analyzer", "rust"),
-        "ts" | "mts" | "cts" => ("typescript-language-server", "typescript"),
-        "tsx" => ("typescript-language-server", "typescriptreact"),
-        "js" | "mjs" | "cjs" => ("typescript-language-server", "javascript"),
-        "jsx" => ("typescript-language-server", "javascriptreact"),
-        "py" => ("basedpyright-langserver", "python"),
-        "go" => ("gopls", "go"),
-        "c" => ("clangd", "c"),
-        "cpp" | "cc" | "h" | "hpp" | "cxx" => ("clangd", "cpp"),
+fn server(language: Language) -> Option<(&'static str, &'static str)> {
+    Some(match language.0 {
+        "Rust" => (RA, "rust"),
+        "TypeScript" => (TS, "typescript"),
+        "TSX" => (TS, "typescriptreact"),
+        "JavaScript" => (TS, "javascript"),
+        "JSX" => (TS, "javascriptreact"),
+        "Python" => ("basedpyright-langserver", "python"),
+        "Go" => ("gopls", "go"),
+        "C" => ("clangd", "c"),
+        "C++" => ("clangd", "cpp"),
         _ => return None,
     })
 }
@@ -78,8 +79,8 @@ fn on_path(name: &str) -> Option<PathBuf> {
 const TS: &str = "typescript-language-server";
 const RA: &str = "rust-analyzer";
 
-pub fn primary(path: &str) -> bool {
-    matches!(server(&extension(path)), Some((RA | TS, _)))
+pub fn primary(language: Language) -> bool {
+    matches!(server(language), Some((RA | TS, _)))
 }
 
 fn executable(name: &str) -> Option<PathBuf> {
@@ -290,6 +291,7 @@ fn listen(
 }
 
 struct OpenFile {
+    language: &'static str,
     uri: String,
     text: String,
     version: i32,
@@ -460,7 +462,7 @@ impl Server {
         bail!("Language server busy")
     }
 
-    fn open(&mut self, path: &Path, language: &str, force: bool) -> Result<()> {
+    fn open(&mut self, path: &Path, language: &'static str, force: bool) -> Result<()> {
         let uri = Url::from_file_path(path)
             .map_err(|_| anyhow::anyhow!("Invalid file path"))?
             .to_string();
@@ -468,15 +470,18 @@ impl Server {
         ensure!(meta.is_file(), "Not a regular file");
         let stamp = (meta.len(), meta.modified().ok());
         if !force
-            && self
-                .file
-                .as_ref()
-                .is_some_and(|f| f.uri == uri && f.stamp == stamp && stamp.1.is_some())
+            && self.file.as_ref().is_some_and(|f| {
+                f.uri == uri && f.language == language && f.stamp == stamp && stamp.1.is_some()
+            })
         {
             return Ok(());
         }
         let text = std::fs::read_to_string(path)?;
-        if let Some(f) = self.file.as_mut().filter(|f| f.uri == uri) {
+        if let Some(f) = self
+            .file
+            .as_mut()
+            .filter(|f| f.uri == uri && f.language == language)
+        {
             f.stamp = stamp;
             if f.text == text {
                 return Ok(());
@@ -494,6 +499,7 @@ impl Server {
                 }),
             )?;
             self.file = Some(OpenFile {
+                language,
                 uri,
                 text,
                 version,
@@ -513,6 +519,7 @@ impl Server {
                 }),
             )?;
             self.file = Some(OpenFile {
+                language,
                 uri,
                 text,
                 version: 1,
@@ -609,11 +616,12 @@ impl Session {
         &mut self,
         s: &Snapshot,
         path: &str,
+        language: Language,
         force: bool,
         cancel: &impl Fn() -> bool,
     ) -> Result<&mut Server> {
         ensure!(s.right.is_none(), "Historical source");
-        let (name, language) = server(&extension(path)).context("No server")?;
+        let (name, language) = server(language).context("No server")?;
         if self.root != s.root {
             self.clear();
             self.root.clone_from(&s.root);
@@ -636,8 +644,14 @@ impl Session {
         Ok(server)
     }
 
-    pub fn prepare(&mut self, s: &Snapshot, path: &str, cancel: impl Fn() -> bool) -> Result<()> {
-        self.document(s, path, true, &cancel).map(|_| ())
+    pub fn prepare(
+        &mut self,
+        s: &Snapshot,
+        path: &str,
+        language: Language,
+        cancel: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.document(s, path, language, true, &cancel).map(|_| ())
     }
 
     pub fn hover(
@@ -647,7 +661,7 @@ impl Session {
         cancel: impl Fn() -> bool,
     ) -> Result<String> {
         ensure!(!pos.base, "Historical source");
-        let server = self.document(s, &pos.path, false, &cancel)?;
+        let server = self.document(s, &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
         hover_text(&result["contents"]).context("No hover")
     }
@@ -659,7 +673,7 @@ impl Session {
         cancel: impl Fn() -> bool,
     ) -> Result<Hit> {
         ensure!(!pos.base, "Historical source");
-        let server = self.document(s, &pos.path, false, &cancel)?;
+        let server = self.document(s, &pos.path, pos.language, false, &cancel)?;
         let mut target = (pos.line, pos.column);
         for attempt in 0..2 {
             let v = server.query("textDocument/definition", target.0, target.1, &cancel)?;
@@ -777,7 +791,7 @@ mod tests {
         assert_eq!(end_position("a\r\n🪶b"), json!({"line":1,"character":3}));
         assert_eq!(end_position("a\n"), json!({"line":1,"character":0}));
         for path in ["x.tsx", "x.mts", "x.cts", "x.jsx", "x.rs"] {
-            assert!(primary(path));
+            assert!(primary(Language::detect(path, "")));
         }
     }
 

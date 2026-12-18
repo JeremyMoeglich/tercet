@@ -42,6 +42,16 @@ const ICONS: &[Icon] = &[
     Icon::CodeXml,
     Icon::X,
     Icon::ListFilter,
+    Icon::Check,
+    Icon::Image,
+    Icon::Binary,
+    Icon::Braces,
+    Icon::Brackets,
+    Icon::Copy,
+    Icon::Hash,
+    Icon::Quote,
+    Icon::ToggleLeft,
+    Icon::CircleOff,
 ];
 
 const COLS: usize = 32;

@@ -78,13 +78,13 @@ fn ink(in: Strip) -> vec4f {
     let size = in.rect.zw;
     let uv = p / size;
     let d = min(p, size - p);
-    if in.kind >= 2u {
+    if in.kind == 2u || in.kind == 3u {
         let y = size.y - p.y;
         let edge = 1.0 - smoothstep(2.0 - 0.5 * pixel, 2.0 + 0.5 * pixel, y);
         return vec4f(mix(rgb(0x9291ff), spectrum(uv.x), edge), max(edge, 0.16 * exp(-y / 11.0)));
     }
     let color = row(p, size, pixel, in.kind == 1u);
-    if in.kind == 0u { return vec4f(color, 1.0); }
+    if in.kind != 1u { return vec4f(color, 1.0); }
     let distance = length(max(vec2f(4.0) - d, vec2f(0))) - 4.0;
     return vec4f(color, clamp(0.5 - distance * in.scale, 0.0, 1.0));
 }

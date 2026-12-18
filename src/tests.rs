@@ -221,6 +221,7 @@ fn semantic_navigation() -> Result<()> {
     let jump = lsp::Session::new(std::sync::Arc::new(|_, _| {})).lookup(
         &s,
         &lsp::Position {
+            language: crate::language::Language::detect("main.cpp", ""),
             path: "main.cpp".into(),
             line: 1,
             column: 19,
@@ -256,6 +257,7 @@ fn rust_definition_across_modules() -> Result<()> {
     let s = git::index(root, &Compare::default_for(root))?;
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
+        language: crate::language::Language::detect("src/lib.rs", ""),
         path: "src/lib.rs".into(),
         line: 1,
         column: 39,
@@ -263,7 +265,7 @@ fn rust_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(&s, &pos.path, || false)?;
+    client.prepare(&s, &pos.path, pos.language, || false)?;
     let jump = client.lookup(&s, &pos, || false)?;
     eprintln!("rust cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "src/math.rs");
@@ -300,6 +302,7 @@ fn ts_definition_across_modules() -> Result<()> {
     let s = git::index(root, &Compare::default_for(root))?;
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
+        language: crate::language::Language::detect("main.ts", ""),
         path: "main.ts".into(),
         line: 1,
         column: 10,
@@ -307,7 +310,7 @@ fn ts_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(&s, &pos.path, || false)?;
+    client.prepare(&s, &pos.path, pos.language, || false)?;
     let jump = client.lookup(&s, &pos, || false)?;
     eprintln!("ts cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "math.ts");
@@ -337,7 +340,7 @@ fn ts_definition_across_modules() -> Result<()> {
         root.join(&var.path),
         "import {sum} from './math';\nconst n = 'changed';\n",
     )?;
-    client.prepare(&s, &var.path, || false)?;
+    client.prepare(&s, &var.path, var.language, || false)?;
     let hint = client.hover(&s, &var, || false)?;
     assert!(
         hint.contains("changed") || hint.contains("string"),
@@ -406,11 +409,23 @@ fn syntax_does_not_block_the_document() {
     let t = Text::new("fn original() {}", "fn changed() {}", "rs");
     let line = &t.lines[1][0];
     assert_eq!(line.raw, "fn changed() {}");
-    assert!(line.colors.get().is_none());
-    t.colorize(|| true, || {});
-    assert!(line.colors.get().is_none());
-    t.colorize(|| false, || {});
-    assert!(!line.colors.get().unwrap().is_empty());
+    let rust = t.file_type.language;
+    assert!(t.styles(rust).is_none());
+    t.colorize(rust, || true, || {});
+    assert!(t.styles(rust).is_none());
+    t.colorize(rust, || false, || {});
+    assert!(
+        !t.styles(rust).unwrap().lines[1][0]
+            .get()
+            .unwrap()
+            .is_empty()
+    );
+    let ts = crate::language::Language("TypeScript");
+    assert!(t.styles(ts).is_none());
+    t.colorize(ts, || false, || {});
+    assert!(t.styles(rust).is_none());
+    assert!(t.styles(ts).unwrap().lines[1][0].get().is_some());
+    assert!(t.styles(crate::language::Language::PLAIN).is_none());
 }
 
 #[test]
