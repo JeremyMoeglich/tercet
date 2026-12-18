@@ -1,6 +1,7 @@
 //! A local, read-only column browser over the two Git revisions.
 pub mod format;
 mod index;
+pub mod input;
 mod preview;
 use self::index::{Index, snippet};
 use crate::{
@@ -66,14 +67,15 @@ impl Search {
                     }
                     if pattern.is_match(&data.key(id))
                         || (paths && pattern.is_match(&data.pointer(id)))
-                        || (0..2).any(|s| {
-                            let raw = data.raw(id, s);
-                            !raw.starts_with(['[', '{'])
-                                && (pattern.is_match(raw)
-                                    || raw.contains('\\')
-                                        && serde_json::from_str::<String>(raw)
-                                            .is_ok_and(|s| pattern.is_match(&s)))
-                        })
+                        || !data.is_records(id)
+                            && (0..2).any(|s| {
+                                let raw = data.raw(id, s);
+                                !raw.starts_with(['[', '{'])
+                                    && (pattern.is_match(raw)
+                                        || raw.contains('\\')
+                                            && serde_json::from_str::<String>(raw)
+                                                .is_ok_and(|s| pattern.is_match(&s)))
+                            })
                     {
                         found.push(id);
                     }
@@ -156,8 +158,11 @@ impl Search {
     }
 }
 
-fn kind(raw: &str) -> (&'static str, Icon, Color32) {
-    match raw.as_bytes().first() {
+fn kind(data: &Index, id: usize) -> (&'static str, Icon, Color32) {
+    if data.is_records(id) {
+        return ("JSON Lines", Icon::ListTree, ACCENT);
+    }
+    match data.value(id).as_bytes().first() {
         Some(b'{') => ("Object", Icon::Braces, ACCENT),
         Some(b'[') => ("Array", Icon::Brackets, Color32::from_rgb(140, 193, 248)),
         Some(b'"') => ("String", Icon::Quote, Color32::from_rgb(245, 207, 143)),
@@ -189,9 +194,10 @@ impl Explorer {
         data: [Option<String>; 2],
         file_type: FileType,
         encoding: &'static str,
+        lines: bool,
         cancel: &impl Fn() -> bool,
     ) -> anyhow::Result<Self> {
-        let data = Arc::new(Index::parse(data, file_type, encoding, cancel)?);
+        let data = Arc::new(Index::parse(data, file_type, encoding, lines, cancel)?);
         let root = &data.nodes[0];
         let first = root
             .children
@@ -234,7 +240,7 @@ impl Explorer {
         let mut id = 0;
         for key in path {
             let children = self.data.nodes[id].children.clone();
-            let next = if self.data.value(id).starts_with('[') {
+            let next = if self.data.is_array(id) {
                 key.parse()
                     .ok()
                     .and_then(|index| children.into_iter().nth(index))
@@ -342,7 +348,7 @@ impl Explorer {
 
     fn array(&self, path: &[usize]) -> Option<usize> {
         path.windows(2)
-            .rposition(|pair| self.data.value(pair[0]).starts_with('['))
+            .rposition(|pair| self.data.is_array(pair[0]))
     }
 
     pub fn show(
@@ -528,7 +534,7 @@ impl Explorer {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
         let p = ui.painter();
         p.rect_filled(bar.shrink(1.), 0, HEADER);
-        let (title, icon, color) = kind(data.value(column.parent));
+        let (title, icon, color) = kind(data, column.parent);
         icons.paint(p, icon, bar.left_center() + vec2(18., 0.), 16., color);
         let title = if column.parent == 0 {
             title.into()
@@ -584,8 +590,7 @@ impl Explorer {
                     id == self.selected,
                     on_path || response.hovered(),
                 );
-                let raw = data.value(id);
-                let (_, icon, color) = kind(raw);
+                let (_, icon, color) = kind(data, id);
                 let center = r.left_center();
                 let status = if n.span[0].is_empty() {
                     PLUS
@@ -649,8 +654,7 @@ impl Explorer {
         let id = self.selected;
         let data = &self.data;
         let node = &data.nodes[id];
-        let raw = data.value(id);
-        let (ty, icon, color) = kind(raw);
+        let (ty, icon, color) = kind(data, id);
         let mut pick = None;
         let bounds = ui.max_rect();
         ui.painter().rect_filled(bounds.shrink(1.), 0, PANEL);
@@ -686,10 +690,12 @@ impl Explorer {
         ui.label(label(
             format!(
                 "{}    ·    {}",
-                if tail.is_empty() {
-                    "Array items"
-                } else {
+                if !tail.is_empty() {
                     "Related values"
+                } else if data.is_records(path[level]) {
+                    "Records"
+                } else {
+                    "Array items"
                 },
                 siblings.len()
             ),
@@ -763,7 +769,7 @@ impl Explorer {
                     x += 21.;
                 }
                 let color = if enabled {
-                    field.map_or(ink.dim, |n| kind(data.value(n)).2)
+                    field.map_or(ink.dim, |n| kind(data, n).2)
                 } else {
                     ink.dim
                 };
@@ -792,6 +798,23 @@ impl Explorer {
 mod tests {
     use super::*;
     #[test]
+    fn single_record_ndjson_has_a_record_column_and_source_coordinates() -> anyhow::Result<()> {
+        let mut e = Explorer::parse(
+            [None, Some("// first\n\n  {\"name\":\"A\",}\n".into())],
+            "ndjson".into(),
+            "UTF-8",
+            input::lines_path("test.NDJSON"),
+            &|| false,
+        )?;
+        assert_eq!(e.source(), (2, false));
+        assert_eq!(e.data.pointer(e.selected), "/0");
+        e.restore(&["0".into(), "name".into()]);
+        assert_eq!(e.source(), (2, false));
+        assert_eq!(e.data.pointer(e.selected), "/0/name");
+        Ok(())
+    }
+
+    #[test]
     fn deleted_fields_jump_to_the_old_source_and_restore_by_key() -> anyhow::Result<()> {
         let mut e = Explorer::parse(
             [
@@ -800,6 +823,7 @@ mod tests {
             ],
             Default::default(),
             "UTF-8",
+            false,
             &|| false,
         )?;
         assert_eq!(e.source(), (1, true));
@@ -821,6 +845,7 @@ mod tests {
             ],
             Default::default(),
             "UTF-8",
+            false,
             &|| false,
         )?;
         e.select(e.navigate(Key::ArrowRight, false).unwrap());

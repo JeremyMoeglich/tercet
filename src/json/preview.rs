@@ -12,8 +12,8 @@ struct Code {
     offsets: Vec<usize>,
 }
 impl Code {
-    fn new(raw: &str) -> anyhow::Result<Self> {
-        let mut text = pretty(raw)?;
+    fn new(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> anyhow::Result<Self> {
+        let mut text = pretty(raw, lines, cancel)?;
         if text.ends_with('\n') {
             text.pop();
         }
@@ -103,8 +103,12 @@ impl Preview {
                     {
                         continue;
                     }
-                    let result =
-                        Code::new(request.data.raw(request.id, side)).map_err(|e| e.to_string());
+                    let result = Code::new(
+                        &request.data.source[side][request.data.fragment(request.id, side)],
+                        request.data.is_records(request.id),
+                        || request.output.strong_count() == 0,
+                    )
+                    .map_err(|e| e.to_string());
                     if let Some(output) = request.output.upgrade() {
                         let _ = output[side].set(result);
                         request.ctx.request_repaint();
@@ -160,7 +164,7 @@ impl Preview {
                         .on_hover_text("Copy original JSON")
                         .clicked()
                     {
-                        transfer.raw(ui.ctx(), data.source[side].clone(), node.span[side].clone());
+                        transfer.raw(ui.ctx(), data.source[side].clone(), data.fragment(id, side));
                     }
                     if let Some(Ok(code)) = preview
                         && code.offsets.len() > 2
@@ -219,7 +223,7 @@ mod tests {
     #[test]
     fn preview_keeps_quotes_and_complete_long_arrays() -> anyhow::Result<()> {
         let raw = r#""🌳\nblue""#;
-        let scalar = Code::new(raw)?;
+        let scalar = Code::new(raw, false, || false)?;
         assert_eq!(scalar.highlight(0, 1).text, raw);
         let source = format!(
             "[{}]",
@@ -228,7 +232,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        let array = Code::new(&source)?;
+        let array = Code::new(&source, false, || false)?;
         let end = array.offsets.len() - 1;
         assert_eq!(array.highlight(end - 2, end).text, "  5999\n]");
         assert!(array.highlight(0, 4).sections.len() >= 7);

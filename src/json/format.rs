@@ -1,4 +1,5 @@
 //! Shared by the formatted document and selected-fragment previews.
+use super::input;
 use crate::{
     document::{Line, Spans},
     pages::{Input, Source},
@@ -7,46 +8,88 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Color32;
 use oxc_allocator::Allocator;
-use oxc_formatter_json::{JsonFormatOptions, JsonVariant};
+use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
 use std::{io::Cursor, sync::OnceLock};
 
-pub(super) fn pretty(raw: &str) -> Result<String> {
-    // Oxc parses a JS expression. Only feed it JSON, and keep pathological
-    // nesting out of its recursive parser. RawValue never rounds numbers.
-    serde_json::from_str::<&serde_json::value::RawValue>(raw)?;
-    let mut depth = 0;
-    let mut in_string = false;
-    let mut bytes = raw.bytes();
-    while let Some(b) = bytes.next() {
-        match b {
-            b'\\' if in_string => {
-                bytes.next();
-            }
-            b'"' => in_string = !in_string,
-            b'{' | b'[' if !in_string => {
-                depth += 1;
-                ensure!(depth <= 128, "Deep JSON. Use the original source.");
-            }
-            b'}' | b']' if !in_string => depth -= 1,
-            _ => {}
+fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
+    arena.reset();
+    let comments = raw != clean && raw.contains('/');
+    let options = if comments {
+        JsonFormatOptions {
+            variant: JsonVariant::Jsonc,
+            // Force expanded containers just like JsonStringify.
+            line_width: 1u16.try_into().unwrap(),
+            trailing_commas: TrailingCommas::Never,
+            ..Default::default()
         }
-    }
-    let arena = Allocator::new();
-    let options = JsonFormatOptions {
-        variant: JsonVariant::JsonStringify,
-        ..Default::default()
+    } else {
+        JsonFormatOptions {
+            variant: JsonVariant::JsonStringify,
+            ..Default::default()
+        }
     };
-    let formatted =
-        oxc_formatter_json::format(&arena, raw, options).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(formatted
+    let text = if comments { raw } else { clean };
+    let formatted = oxc_formatter_json::format(arena, text, options)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
         .print()
         .map_err(|e| anyhow::anyhow!("{e:?}"))?
-        .into_code())
+        .into_code();
+    if comments {
+        input::restore_literals(raw, &formatted)
+    } else {
+        Ok(formatted)
+    }
+}
+
+pub(super) fn pretty(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> Result<String> {
+    // Oxc accepts JS expressions. Validate the JSON values first.
+    let clean = input::clean(raw)?;
+    let mut arena = Allocator::new();
+    if !lines && !input::looks_like_lines(&clean) {
+        if !clean.trim().is_empty() {
+            serde_json::from_str::<&serde_json::value::RawValue>(&clean)?;
+        }
+        return print(&mut arena, raw, &clean);
+    }
+
+    // Expand each record independently, keeping inter-record comments and
+    // blank lines. No synthetic commas or brackets enter the displayed text.
+    let gap = |output: &mut String, start: usize, end: usize| {
+        // Only a record separator can survive masking in this gap. Commas
+        // inside comments must stay in the original text.
+        if let Some(i) = clean[start..end].find(',') {
+            output.push_str(&raw[start..start + i]);
+            output.push_str(&raw[start + i + 1..end]);
+        } else {
+            output.push_str(&raw[start..end]);
+        }
+    };
+    let mut output = String::with_capacity(raw.len());
+    let mut end = 0;
+    for record in input::records(&clean) {
+        ensure!(!cancel(), "Cancelled");
+        let value = record?.get();
+        let span = input::range(&clean, value);
+        gap(&mut output, end, span.start);
+        let text = print(&mut arena, &raw[span.clone()], value)?;
+        output.push_str(text.trim_end_matches('\n'));
+        end = span.end;
+    }
+    gap(&mut output, end, raw.len());
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    Ok(output)
 }
 
 // Preserve the source encoding label in the UI. Downstream diffing and
 // paging always read the formatter's output as UTF-8.
-pub fn source(src: &mut Source, encoding: usize) -> Result<()> {
+pub fn source(
+    src: &mut Source,
+    encoding: usize,
+    path: &str,
+    cancel: impl Fn() -> bool,
+) -> Result<()> {
     let enc = src.encoding(encoding);
     let bytes = src.all()?;
     let (text, errors) = enc.decode_with_bom_removal(&bytes);
@@ -54,7 +97,9 @@ pub fn source(src: &mut Source, encoding: usize) -> Result<()> {
     let bytes = if text.trim().is_empty() {
         Vec::new()
     } else {
-        pretty(&text).context("Cannot format JSON")?.into_bytes()
+        pretty(&text, input::lines_path(path), cancel)
+            .context("Cannot format JSON")?
+            .into_bytes()
     };
     let size = bytes.len() as u64;
     *src = Source::from_input(Input::Bytes(Cursor::new(bytes)), size)?;
@@ -212,16 +257,77 @@ impl Lexer {
 mod tests {
     use super::*;
     #[test]
+    fn jsonc_keeps_comments_and_literals_in_expanded_output() -> Result<()> {
+        let text = r#"// header
+{"key":/* 42 */[1.2300e+14, -0, 1234567890123456789012345,], "url":"https://host/\\\"/*,}*/", // hi
+"escape":"\u00ff",/*last*/} // end"#;
+        let output = pretty(text, false, || false)?;
+        for part in [
+            "// header",
+            "/* 42 */",
+            "1.2300e+14",
+            "-0",
+            "1234567890123456789012345",
+            "// hi",
+            "/*last*/",
+            "// end",
+            r#""\u00ff""#,
+        ] {
+            assert!(output.contains(part), "{part} missing in {output}");
+        }
+        let compact = |s: &str| {
+            input::clean(s)
+                .unwrap()
+                .split_ascii_whitespace()
+                .collect::<String>()
+        };
+        assert_eq!(compact(&output), compact(text));
+        assert!(output.lines().count() > 8, "{output}");
+        assert_eq!(pretty("[1,2,]", false, || false)?, "[\n  1,\n  2\n]\n");
+        Ok(())
+    }
+
+    #[test]
+    fn formats_each_record_and_locates_invalid_lines() -> Result<()> {
+        let lines = "// heading\n{\"id\":1,} // one\n\n/* next */ [true,null,]\n\"// hi\"";
+        let expected =
+            "// heading\n{\n  \"id\": 1\n} // one\n\n/* next */ [\n  true,\n  null\n]\n\"// hi\"\n";
+        for force in [true, false] {
+            assert_eq!(pretty(lines, force, || false)?, expected);
+            let err = pretty("{}\n// skip\n\n{bad}", force, || false).unwrap_err();
+            assert!(err.to_string().contains("line 4"), "{err:#}");
+        }
+        let copied = "{\"id\":1}, // comma, too\n2 /*,*/,\n";
+        assert_eq!(
+            pretty(copied, false, || false)?,
+            "{\n  \"id\": 1\n} // comma, too\n2 /*,*/\n"
+        );
+        assert!(pretty(lines, true, || true).is_err());
+        for invalid in [
+            "{} {}",
+            "[,]",
+            "[1,,]",
+            "[1,/* x */,]",
+            "/*/",
+            "[] /*",
+            "{\"bad\": foo()}",
+        ] {
+            assert!(pretty(invalid, false, || false).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn oxc_expands_without_changing_tokens() -> Result<()> {
         let text =
             r#"{"b":[true,null,-0,1.2300e+14,123456789012345678901234567890],"a":"\u00ff\n"}"#;
-        let output = pretty(text)?;
+        let output = pretty(text, false, || false)?;
         assert!(output.starts_with("{\n  \"b\": [\n    true,"), "{output:?}");
         assert_eq!(output.split_ascii_whitespace().collect::<String>(), text);
         for value in [r#""\u0061\t""#, "-123", "true", "null", "[]", "{}"] {
-            assert_eq!(pretty(value)?.trim(), value);
+            assert_eq!(pretty(value, false, || false)?.trim(), value);
         }
-        assert!(pretty("not_json()").is_err());
+        assert!(pretty("not_json()", false, || false).is_err());
         Ok(())
     }
 
@@ -237,7 +343,7 @@ mod tests {
         for (i, bytes) in [old, new].into_iter().enumerate() {
             let size = bytes.len() as u64;
             let mut input = Source::from_input(Input::Bytes(Cursor::new(bytes)), size)?;
-            source(&mut input, 0)?;
+            source(&mut input, 0, "data.json", || false)?;
             assert_eq!(input.original_encoding, Some(["UTF-8", "UTF-16LE"][i]));
             assert_eq!(input.encoding(2), encoding_rs::UTF_8);
             sides[i] = String::from_utf8(input.all()?)?;

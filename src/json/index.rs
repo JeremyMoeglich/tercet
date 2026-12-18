@@ -1,5 +1,6 @@
 //! A structural comparison. Keep original scalar spellings (including big
 //! integers) and object order. Only visible rows need text layout.
+use super::input;
 use crate::pages::FileType;
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
@@ -50,6 +51,7 @@ pub(super) struct Index {
     pub source: [Arc<String>; 2],
     pub nodes: Vec<Node>,
     pub compare: bool,
+    records: bool,
     pub file_type: FileType,
     pub encoding: &'static str,
 }
@@ -59,27 +61,36 @@ impl Index {
         data: [Option<String>; 2],
         file_type: FileType,
         encoding: &'static str,
+        lines: bool,
         cancel: &impl Fn() -> bool,
     ) -> Result<Self> {
         let compare = data.iter().all(Option::is_some);
         let source = data.map(|s| Arc::new(s.unwrap_or_default()));
+        let [a, b] = source.each_ref().map(|s| input::clean(s));
+        let clean = [a?, b?];
+        let clean = clean.each_ref().map(|s| s.as_ref());
+        let records = lines || clean.into_iter().any(input::looks_like_lines);
         let mut index = Self {
             source: source.clone(),
             nodes: vec![Node::default()],
             compare,
+            records,
             file_type,
             encoding,
         };
-        let [a, b] = source.each_ref().map(|s| {
-            if s.is_empty() {
+        let [a, b] = clean.map(|s| {
+            if records || s.trim().is_empty() {
                 Ok(None)
             } else {
                 serde_json::from_str::<&RawValue>(s).map(Some)
             }
         });
         let pair = [a?, b?];
-        ensure!(pair.iter().any(Option::is_some), "Empty JSON document");
-        index.build(0, pair, 0, cancel)?;
+        ensure!(
+            records || pair.iter().any(Option::is_some),
+            "Empty JSON document"
+        );
+        index.build(0, pair, clean, 0, cancel)?;
         Ok(index)
     }
 
@@ -87,6 +98,7 @@ impl Index {
         &mut self,
         id: usize,
         pair: Pair<'_>,
+        clean: [&str; 2],
         depth: usize,
         cancel: &impl Fn() -> bool,
     ) -> Result<bool> {
@@ -96,12 +108,19 @@ impl Index {
         let mut arrays = [Vec::new(), Vec::new()];
         let mut changed = false;
         for (i, v) in pair.into_iter().enumerate() {
+            if self.records && id == 0 {
+                // A virtual array keeps record navigation and comparison by
+                // ordinal without inserting brackets into either revision.
+                self.nodes[0].span[i] = 0..self.source[i].len();
+                for record in input::records(clean[i]) {
+                    ensure!(!cancel(), "Cancelled");
+                    arrays[i].push(record?);
+                }
+                continue;
+            }
             let Some(v) = v else { continue };
             let raw = v.get();
-            // RawValue borrows from the input. Store offsets so the index can
-            // travel to the UI without self-references or a copy per scalar.
-            let start = raw.as_ptr() as usize - self.source[i].as_ptr() as usize;
-            self.nodes[id].span[i] = start..start + raw.len();
+            self.nodes[id].span[i] = input::range(clean[i], raw);
             match raw.as_bytes()[0] {
                 b'{' => {
                     let Object(entries) = serde_json::from_str(raw)?;
@@ -115,6 +134,7 @@ impl Index {
         }
         if self.compare {
             changed = match pair {
+                [None, None] => false,
                 [Some(l), Some(r)] => match (l.get().as_bytes()[0], r.get().as_bytes()[0]) {
                     (b'{', b'{') | (b'[', b'[') => false,
                     _ => l.get() != r.get(),
@@ -131,10 +151,11 @@ impl Index {
             .map(|(k, v)| (Some(k.into_boxed_str()), v));
         let items = (0..arrays[0].len().max(arrays[1].len()))
             .map(|i| (None, arrays.each_ref().map(|s| s.get(i).copied())));
+        let child_depth = if self.is_records(id) { 0 } else { depth + 1 };
         for (i, (key, child)) in entries.chain(items).enumerate() {
             self.nodes[start + i].parent = id;
             self.nodes[start + i].key = key;
-            changed |= self.build(start + i, child, depth + 1, cancel)?;
+            changed |= self.build(start + i, child, clean, child_depth, cancel)?;
         }
         self.nodes[id].changed = changed;
         Ok(changed)
@@ -153,6 +174,24 @@ impl Index {
                 let offset = self.nodes[siblings.clone()].partition_point(|n| n.key.is_some());
                 (id - siblings.start - offset).to_string().into()
             }
+        }
+    }
+
+    pub fn is_records(&self, id: usize) -> bool {
+        id == 0 && self.records
+    }
+
+    pub fn is_array(&self, id: usize) -> bool {
+        self.is_records(id) || self.value(id).starts_with('[')
+    }
+
+    // Include comments before and after the root when previewing or copying
+    // the whole document. Child spans cover only the requested value.
+    pub fn fragment(&self, id: usize, side: usize) -> Range<usize> {
+        if id == 0 {
+            0..self.source[side].len()
+        } else {
+            self.nodes[id].span[side].clone()
         }
     }
 
@@ -255,9 +294,40 @@ mod tests {
             [Some(a.into()), Some(b.into())],
             Default::default(),
             "UTF-8",
+            false,
             &|| false,
         )
     }
+    #[test]
+    fn jsonc_tracks_the_original_bytes_and_compares_values() -> Result<()> {
+        let raw = "// 前\r\n{ /* ó\n */ \"x\": [\"// ,] 🪶\", /* a */ 4,], } // end";
+        let index = parse(raw, r#"{"x":["// ,] 🪶",4]}"#)?;
+        assert!(!index.nodes.iter().any(|n| n.changed));
+        assert_eq!(&index.source[0][index.fragment(0, 0)], raw);
+        assert_eq!(index.raw(1, 0), r#"["// ,] 🪶", /* a */ 4,]"#);
+        assert_eq!(index.raw(2, 0), r#""// ,] 🪶""#);
+        assert_eq!(index.raw(3, 0), "4");
+        assert!(parse("{\"x\":1, /*hey*/ \"x\":2,}", "{}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn records_compare_by_position_without_counting_blank_or_comment_lines() -> Result<()> {
+        let a = "{\"id\":1}\r\n\r\n// x\n{\"id\":2,}\ntrue";
+        let b = "/* first */ {\"id\":1,},\n{\"id\":3}, // trailing";
+        let t = parse(a, b)?;
+        assert!(t.is_records(0));
+        assert_eq!(t.nodes[0].children, 1..4);
+        assert!(!t.nodes[1].changed);
+        assert!(t.nodes[2].changed && t.nodes[3].changed);
+        assert_eq!(t.pointer(5), "/1/id");
+        assert_eq!(t.raw(5, 0), "2");
+        assert_eq!(t.raw(5, 1), "3");
+        assert_eq!(t.raw(3, 0), "true");
+        assert_eq!(t.raw(0, 0), a);
+        Ok(())
+    }
+
     #[test]
     fn compares_keys_in_source_order_and_arrays_by_index() -> Result<()> {
         let t = parse(
@@ -282,6 +352,7 @@ mod tests {
             ],
             Default::default(),
             "UTF-8",
+            false,
             &|| false,
         )?;
         assert_eq!(t.pointer(5), "/0/a/b");

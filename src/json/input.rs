@@ -1,0 +1,141 @@
+//! Prepare a strict JSON view without moving any bytes. The index borrows
+//! from this view only while parsing, then reads the same ranges in the source.
+use anyhow::{Context, Result, ensure};
+use serde_json::value::RawValue;
+use std::{borrow::Cow, ops::Range};
+
+pub fn lines_path(path: &str) -> bool {
+    path.rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson"))
+}
+
+pub(super) fn range(source: &str, part: &str) -> Range<usize> {
+    let start = part.as_ptr() as usize - source.as_ptr() as usize;
+    start..start + part.len()
+}
+
+// Keep strings and comments opaque. Serde validates the resulting values,
+// so this scanner doesn't need to interpret escapes, numbers or keywords.
+fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        text = text.trim_start_matches([' ', '\n', '\r', '\t']);
+        let bytes = text.as_bytes();
+        let end = match bytes.first()? {
+            b'"' => {
+                let mut i = 1;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    i += 1;
+                    if b == b'"' {
+                        break;
+                    }
+                    if b == b'\\' && i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                i
+            }
+            b'/' if text.starts_with("//") => text.find(['\n', '\r']).unwrap_or(text.len()),
+            b'/' if text.starts_with("/*") => text[2..].find("*/").map_or(text.len(), |i| i + 4),
+            b'0'..=b'9' | b'-' => bytes
+                .iter()
+                .take_while(|b| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'-' | b'+'))
+                .count(),
+            _ => text.ceil_char_boundary(1),
+        };
+        let token = &text[..end];
+        text = &text[end..];
+        Some(token)
+    })
+}
+
+pub(super) fn clean(raw: &str) -> Result<Cow<'_, str>> {
+    let mut masked = None;
+    let mut depth = 0usize;
+    let mut comma = None;
+    let mut previous = "";
+    for token in tokens(raw) {
+        if token.starts_with("//") || token.starts_with("/*") {
+            if let Some(body) = token.strip_prefix("/*") {
+                ensure!(body.ends_with("*/"), "Unterminated JSON block comment");
+            }
+            let bytes = masked.get_or_insert_with(|| raw.as_bytes().to_vec());
+            for b in &mut bytes[range(raw, token)] {
+                if !matches!(*b, b'\n' | b'\r') {
+                    *b = b' ';
+                }
+            }
+            continue;
+        }
+        match token {
+            "{" | "[" => {
+                depth += 1;
+                ensure!(depth <= 128, "Deep JSON. Use the original source.");
+            }
+            "}" | "]" => {
+                depth = depth.saturating_sub(1);
+                if let Some(i) = comma {
+                    masked.get_or_insert_with(|| raw.as_bytes().to_vec())[i] = b' ';
+                }
+            }
+            _ => {}
+        }
+        // Never turn a missing element ([,] or [1,,]) into a valid array.
+        comma =
+            (token == "," && !matches!(previous, "[" | "{" | ",")).then(|| range(raw, token).start);
+        previous = token;
+    }
+    Ok(match masked {
+        Some(bytes) => Cow::Owned(String::from_utf8(bytes)?),
+        None => Cow::Borrowed(raw),
+    })
+}
+
+// Also accept rows pasted from an array, where each complete record may
+// still be followed by one comma. Comments have already been masked.
+fn record(line: &str) -> &str {
+    line.trim_end().strip_suffix(',').unwrap_or(line)
+}
+
+pub(super) fn looks_like_lines(clean: &str) -> bool {
+    let mut lines = clean.lines().filter(|s| !s.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let value = record(first);
+    (value.len() != first.len() || lines.next().is_some())
+        && serde_json::from_str::<&RawValue>(value).is_ok()
+}
+
+pub(super) fn records(clean: &str) -> impl Iterator<Item = Result<&RawValue>> {
+    clean
+        .lines()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .map(|(i, s)| {
+            serde_json::from_str(record(s))
+                .with_context(|| format!("Invalid JSON on line {}", i + 1))
+        })
+}
+
+// Oxc's JSONC printer normalizes numeric exponents and fractional zeroes.
+// Keep its layout and comments, but show literal changes in code review.
+pub(super) fn restore_literals(raw: &str, formatted: &str) -> Result<String> {
+    let literals = |token: &&str| matches!(token.as_bytes()[0], b'"' | b'-' | b'0'..=b'9');
+    let mut original = tokens(raw).filter(literals);
+    let mut output = String::with_capacity(formatted.len());
+    let mut start = 0;
+    for literal in tokens(formatted).filter(literals) {
+        let span = range(formatted, literal);
+        output.push_str(&formatted[start..span.start]);
+        output.push_str(original.next().context("Extra literal in formatted JSON")?);
+        start = span.end;
+    }
+    ensure!(
+        original.next().is_none(),
+        "Missing literal in formatted JSON"
+    );
+    output.push_str(&formatted[start..]);
+    Ok(output)
+}

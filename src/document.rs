@@ -336,9 +336,10 @@ impl Loader {
         let file_type = FileType::detect(name, &sources, options.encoding);
         let mut format = options.resolve(file_type);
         if format == Format::JsonFormatted {
-            for source in sources.iter_mut().flatten() {
+            for (src, path) in sources.iter_mut().zip([old, path]) {
+                let Some(source) = src else { continue };
                 ensure!(!cancelled(), "Cancelled");
-                crate::json::format::source(source, options.encoding)?;
+                crate::json::format::source(source, options.encoding, path, &cancelled)?;
             }
         }
         let max = sources
@@ -389,8 +390,14 @@ impl Loader {
                     data[i] = Some(text.into_owned());
                 }
             }
-            let explorer = crate::json::Explorer::parse(data, file_type, encoding, &cancelled)
-                .context("Cannot show JSON explorer")?;
+            let explorer = crate::json::Explorer::parse(
+                data,
+                file_type,
+                encoding,
+                crate::json::input::lines_path(name),
+                &cancelled,
+            )
+            .context("Cannot show JSON explorer")?;
             return Ok(Document::Json(Box::new(explorer)));
         }
         let mut data = [String::new(), String::new()];
