@@ -1,3 +1,4 @@
+mod picker;
 mod viewer;
 use crate::icons::Icons;
 use crate::{
@@ -72,9 +73,13 @@ fn settings() -> BTreeMap<PathBuf, Compare> {
         .unwrap_or_default()
 }
 pub fn remembered(root: &Path) -> Compare {
-    settings()
-        .remove(root)
-        .unwrap_or_else(|| Compare::default_for(root))
+    if let Some(mut cmp) = settings().remove(root) {
+        // Older reviews stored short branch names and a separate merge flag.
+        cmp.qualify(root);
+        cmp
+    } else {
+        Compare::default_for(root)
+    }
 }
 fn remember(root: &Path, cmp: &Compare) -> anyhow::Result<()> {
     let mut map = settings();
@@ -141,8 +146,7 @@ struct Lookup {
 pub struct App {
     root: PathBuf,
     cmp: Compare,
-    draft: Compare,
-    revisions: Vec<(String, String)>,
+    revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
     vectors: crate::document::svg::Vectors,
@@ -214,9 +218,8 @@ impl App {
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
             root,
-            cmp: cmp.clone(),
-            draft: cmp,
-            revisions: vec![],
+            cmp,
+            revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
             icons,
@@ -505,6 +508,9 @@ impl App {
         }
     }
     fn close(&mut self) {
+        if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
+            self.revisions = Default::default();
+        }
         self.dialog = None;
         self.hover_projects = false;
         self.lookup = None;
@@ -522,12 +528,8 @@ impl App {
         self.search_error.clear();
         match d {
             Dialog::Base | Dialog::Target => {
-                self.draft = self.cmp.clone();
-                self.revisions.clear();
-                self.revisions.push(("HEAD".into(), "Latest commit".into()));
-                self.revisions
-                    .push(("HEAD~1".into(), "Previous commit".into()));
-                self.jobs.revisions(self.root.clone());
+                self.jobs
+                    .revisions(self.root.clone(), self.cmp.clone(), d == Dialog::Base);
             }
             Dialog::Projects => {
                 self.projects = recent_projects();
@@ -574,7 +576,20 @@ impl App {
                     }
                 }
                 Event::Revisions(id, rows) if id == self.jobs.query.load(Ordering::Relaxed) => {
-                    self.revisions.extend(rows)
+                    self.revisions.loaded(rows);
+                }
+                Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    match result {
+                        Ok(cmp) if self.cmp == cmp => self.close(),
+                        Ok(cmp) => {
+                            self.save = true;
+                            self.switch(ctx, self.root.clone(), cmp);
+                        }
+                        Err(error) => {
+                            self.revisions.reject(error);
+                            self.focus = true;
+                        }
+                    }
                 }
                 Event::Busy => self.busy = true,
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
@@ -907,27 +922,27 @@ impl App {
             let target = if self.cmp.live() {
                 "Working tree"
             } else {
-                &self.cmp.target
+                crate::git::ref_label(&self.cmp.target)
             };
-            let from = if self.cmp.merge {
-                format!("{} (base)", self.cmp.base)
-            } else {
-                self.cmp.base.clone()
-            };
+            let from = crate::git::ref_label(&self.cmp.base);
             let limit = if compact { 12 } else { 22 };
             let base = self
                 .icons
                 .button(
                     ui,
                     Icon::GitCompare,
-                    &short(&from, limit),
+                    &short(from, limit),
                     self.dialog == Some(Dialog::Base),
                 )
                 .on_hover_ui(|ui| {
-                    ui.label(hint(ui, "Change base", keys::BASE));
+                    ui.label(hint(ui, "Change source", keys::BASE));
                     ui.label(&self.cmp.base);
                     if let Some(s) = &self.s {
-                        let name = if self.cmp.merge { "Merge base" } else { "Base" };
+                        let name = if crate::git::branch_ref(&self.cmp.base) {
+                            "Split point"
+                        } else {
+                            "Start"
+                        };
                         ui.label(label(format!("{name}   {:.8}", s.left), DIM));
                     }
                 });
@@ -1921,9 +1936,12 @@ impl App {
             self.viewer_picker(ctx);
             return;
         }
+        if matches!(d, Dialog::Base | Dialog::Target) {
+            self.revision_picker(ctx, d == Dialog::Base);
+            return;
+        }
         let mut pick = None;
         let mut switch = None;
-        let mut apply = false;
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let id = Id::unique("chooser");
         let definitions = d == Dialog::Definition;
@@ -1933,18 +1951,11 @@ impl App {
             .corner_radius(10)
             .stroke(Stroke::new(1., BORDER));
         let projects = d == Dialog::Projects;
-        let revision = matches!(d, Dialog::Base | Dialog::Target);
-        let anchor = if revision {
-            self.revision_button
-        } else {
-            self.project_button
-        };
+        let anchor = self.project_button;
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.).clamp(
                 360.,
-                if revision {
-                    860.
-                } else if projects {
+                if projects {
                     400.
                 } else if definitions {
                     480.
@@ -1954,8 +1965,7 @@ impl App {
             );
             ui.set_width(width);
             let title = match d {
-                Dialog::Base => "Comparison base",
-                Dialog::Target => "Comparison target",
+                Dialog::Base | Dialog::Target => unreachable!(),
                 Dialog::Trees => "Switch worktree",
                 Dialog::Projects => "Recent projects",
                 Dialog::Paths => "Go to file",
@@ -1976,106 +1986,6 @@ impl App {
                 }
             });
             ui.add_space(6.);
-            if revision {
-                let base = d == Dialog::Base;
-                let input = if base {
-                    &mut self.draft.base
-                } else {
-                    &mut self.draft.target
-                };
-                let mut field = TextEdit::singleline(input)
-                    .hint_text(if base {
-                        "Branch, tag or commit"
-                    } else {
-                        "Working tree"
-                    })
-                    .margin(7)
-                    .desired_width(width)
-                    .show(ui);
-                if self.focus {
-                    field.response.request_focus();
-                    field
-                        .state
-                        .cursor
-                        .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
-                    field.state.store(ui.ctx(), field.response.id);
-                    self.focus = false;
-                }
-                if field.response.changed() {
-                    self.query = input.trim().to_lowercase();
-                }
-                ui.horizontal(|ui| {
-                    if base {
-                        ui.checkbox(&mut self.draft.merge, "Use merge base");
-                    } else if button(ui, "Working tree", input.is_empty()).clicked() {
-                        input.clear();
-                        apply = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !base || !input.trim().is_empty() {
-                            apply |= self
-                                .icons
-                                .button(ui, Icon::CornerDownLeft, "Apply", true)
-                                .clicked()
-                                || key(Key::Enter);
-                        }
-                    });
-                });
-                let matches: Vec<_> = self
-                    .revisions
-                    .iter()
-                    .filter(|(r, detail)| {
-                        self.query.is_empty()
-                            || r.to_lowercase().contains(&self.query)
-                            || detail.to_lowercase().contains(&self.query)
-                    })
-                    .collect();
-                ui.spacing_mut().item_spacing.y = 0.;
-                let height = (ctx.content_rect().bottom() - ui.cursor().top() - 38.).max(80.);
-                ScrollArea::vertical()
-                    .id_salt(("refs", base, &self.query))
-                    .min_scrolled_height((matches.len() as f32 * 26.).min(height))
-                    .max_height(height)
-                    .show_rows(ui, 26., matches.len(), |ui, range| {
-                        let selected = range.clone().find(|&i| *input == matches[i].0);
-                        for i in range {
-                            let (name, info) = matches[i];
-                            let (rect, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 26.),
-                                Sense::click(),
-                            );
-                            let p = ui.painter().with_clip_rect(rect);
-                            let ink = self.foil.row(
-                                &p,
-                                Surface::Picker,
-                                rect,
-                                selected == Some(i),
-                                res.hovered(),
-                            );
-                            let p = p.with_clip_rect(rect.shrink2(vec2(8., 0.)));
-                            p.text(
-                                rect.left_center() + vec2(8., 0.),
-                                Align2::LEFT_CENTER,
-                                short(name, 29),
-                                FontId::monospace(13.),
-                                ink.fg,
-                            );
-                            let x = rect.left() + if name.len() <= 12 { 124. } else { 264. };
-                            p.text(
-                                pos2(x, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                info,
-                                FontId::proportional(13.),
-                                ink.dim,
-                            );
-                            if res.on_hover_text(format!("{name}    {info}")).clicked() {
-                                input.clone_from(name);
-                                apply = true;
-                            }
-                        }
-                    });
-                return;
-            }
             if d != Dialog::Definition {
                 let hint = match d {
                     Dialog::Paths => "File name or path, optionally :line",
@@ -2247,7 +2157,7 @@ impl App {
                 ));
             }
         };
-        let close = if projects || revision {
+        let close = if projects {
             let menu = Area::new(Id::unique("anchored-picker").with(d as u8))
                 .order(Order::Foreground)
                 .movable(false)
@@ -2278,14 +2188,6 @@ impl App {
         if let Some(path) = switch {
             let cmp = remembered(&path);
             self.switch(ctx, path, cmp);
-        } else if apply {
-            self.save = true;
-            if d == Dialog::Base {
-                self.draft.base = self.draft.base.trim().into();
-            } else {
-                self.draft.target = self.draft.target.trim().into();
-            }
-            self.switch(ctx, self.root.clone(), self.draft.clone());
         } else if let Some(hit) = pick {
             self.open(hit, self.preferred_mode)
         } else if close {

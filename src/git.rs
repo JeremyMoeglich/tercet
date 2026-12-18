@@ -62,23 +62,111 @@ fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
 pub struct Compare {
     pub base: String,
     pub target: String,
-    pub merge: bool,
 }
 impl Compare {
     pub fn default_for(root: &Path) -> Self {
-        let base = ["main", "master", "origin/HEAD"]
-            .into_iter()
-            .find(|r| resolve(root, r).is_ok())
-            .unwrap_or("HEAD");
+        let base = [
+            "refs/heads/main",
+            "refs/heads/master",
+            "refs/remotes/origin/HEAD",
+        ]
+        .into_iter()
+        .find(|r| resolve(root, r).is_ok())
+        .unwrap_or("HEAD");
         Self {
             base: base.into(),
             target: String::new(),
-            merge: true,
         }
     }
     pub fn live(&self) -> bool {
         self.target.is_empty()
     }
+
+    // Keep a branch distinct from a commit at its tip, including when a
+    // tag has the same short name. HEAD and revision expressions stay exact.
+    pub fn qualify(&mut self, root: &Path) {
+        for rev in [&mut self.base, &mut self.target] {
+            if rev.is_empty() || rev == "HEAD" {
+                continue;
+            }
+            if let Ok(name) = line(
+                root,
+                &[
+                    "rev-parse",
+                    "--symbolic-full-name",
+                    "--verify",
+                    "--end-of-options",
+                    rev,
+                ],
+            ) && (branch_ref(&name) || name.starts_with("refs/tags/"))
+            {
+                *rev = name;
+            }
+        }
+    }
+
+    // Validate a prospective picker change before replacing the current review.
+    // CLI snapshot comparisons may intentionally be reversed or identical.
+    pub fn check(&self, root: &Path) -> Result<()> {
+        ensure!(
+            !self.base.is_empty(),
+            "The working tree can only be a target"
+        );
+        self.endpoints(root, true).map(|_| ())
+    }
+
+    fn endpoints(&self, root: &Path, check: bool) -> Result<(String, Option<String>)> {
+        let right = (!self.live())
+            .then(|| resolve(root, &self.target))
+            .transpose()?;
+        if self.live() && self.base == "HEAD" && resolve(root, "HEAD").is_err() {
+            let empty = run(
+                git(root).args(["hash-object", "-t", "tree", "--stdin"]),
+                Some(vec![]),
+            )?;
+            return Ok((String::from_utf8(empty)?.trim().to_owned(), None));
+        }
+        let mut left = resolve(root, &self.base)?;
+        let target = right.as_deref().unwrap_or("HEAD");
+        if branch_ref(&self.base) {
+            left = line(root, &["merge-base", &left, target])
+                .context("No shared history with this branch")?;
+        } else if check {
+            ensure!(
+                git(root)
+                    .args(["merge-base", "--is-ancestor", &left, target])
+                    .output()?
+                    .status
+                    .success(),
+                "The source commit must be an ancestor of the target"
+            );
+        }
+        if check {
+            ensure!(
+                right.as_ref() != Some(&left),
+                "Choose a target after the start of the range"
+            );
+        }
+        Ok((left, right))
+    }
+}
+
+pub fn branch_ref(name: &str) -> bool {
+    (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+        && !name.contains(['^', '~', ':'])
+        && !name.contains("@{")
+}
+
+pub fn ref_label(name: &str) -> &str {
+    for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+        if let Some(short) = name.strip_prefix(prefix) {
+            return short;
+        }
+    }
+    if matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return &name[..9];
+    }
+    name
 }
 
 pub fn resolve(root: &Path, rev: &str) -> Result<String> {
@@ -262,29 +350,7 @@ fn generated(
 pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
     let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
         .unwrap_or_else(|_| "detached".into());
-    let right = if compare.live() {
-        None
-    } else {
-        Some(resolve(root, &compare.target)?)
-    };
-    let unborn = compare.live() && compare.base == "HEAD" && resolve(root, "HEAD").is_err();
-    let mut left = if unborn {
-        String::from_utf8(run(
-            git(root).args(["hash-object", "-t", "tree", "--stdin"]),
-            Some(vec![]),
-        )?)?
-        .trim()
-        .to_owned()
-    } else {
-        resolve(root, &compare.base)?
-    };
-    if compare.merge && !unborn {
-        left = line(
-            root,
-            &["merge-base", &left, right.as_deref().unwrap_or("HEAD")],
-        )
-        .context("No common ancestor")?;
-    }
+    let (left, right) = compare.endpoints(root, false)?;
     let listing = if let Some(r) = &right {
         run(
             git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),

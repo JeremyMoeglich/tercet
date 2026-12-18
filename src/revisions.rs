@@ -1,0 +1,306 @@
+//! The range picker has two different actions at a branch tip. A label
+//! selects the moving ref, while the commit row pins an object ID.
+use crate::git::{self, Compare};
+use anyhow::Result;
+use std::{collections::HashMap, path::Path};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Worktree,
+    Head,
+    Branch,
+    Tag,
+    Commit,
+}
+
+#[derive(Default)]
+pub struct Node {
+    pub lane: usize,
+    pub color: usize,
+    pub merge: bool,
+    // Connections from the lane centers at the top of this row to its bottom.
+    pub lines: Vec<(usize, usize, usize)>,
+    pub tip: bool,
+}
+
+pub struct Row {
+    pub kind: Kind,
+    pub name: String,
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+    pub labels: Vec<usize>,
+    pub node: Node,
+    pub disabled: Option<&'static str>,
+    pub split: Option<usize>,
+}
+
+impl Row {
+    fn new(kind: Kind, name: &str, oid: &str) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            oid: oid.into(),
+            subject: String::new(),
+            author: String::new(),
+            date: String::new(),
+            labels: vec![],
+            node: Node::default(),
+            disabled: None,
+            split: None,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self.kind {
+            Kind::Worktree => "Working tree",
+            Kind::Commit if self.subject.is_empty() => "(no subject)",
+            Kind::Commit => &self.subject,
+            _ => git::ref_label(&self.name),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    pub rows: Vec<Row>,
+    pub graph_len: usize,
+    pub lanes: usize,
+}
+
+impl History {
+    pub fn load(root: &Path, cmp: &Compare, source: bool) -> Result<Self> {
+        let head = git::resolve(root, "HEAD").ok();
+        let fixed = if source { &cmp.target } else { &cmp.base };
+        let other = if fixed.is_empty() || fixed == "HEAD" {
+            head.clone()
+        } else {
+            git::resolve(root, fixed).ok()
+        };
+        let mut command = git::git(root);
+        command.args([
+            "log",
+            "--no-show-signature",
+            "--topo-order",
+            "-1000",
+            "-z",
+            "--format=%H%x00%P%x00%an%x00%cs%x00%s",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ]);
+        command.args(head.iter()).args(other.iter()).arg("--");
+        let log = git::run(&mut command, None)?;
+        let mut rows = vec![Row::new(
+            Kind::Worktree,
+            "",
+            head.as_deref().unwrap_or_default(),
+        )];
+        let mut parents: Vec<Vec<&str>> = vec![head.as_deref().into_iter().collect()];
+        let text = String::from_utf8_lossy(&log);
+        let mut fields = text.split_terminator('\0');
+        let mut by_id = HashMap::new();
+        while let (Some(oid), Some(links), Some(author), Some(date), Some(subject)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) {
+            let mut item = Row::new(Kind::Commit, oid, oid);
+            item.author = author.into();
+            item.date = date.into();
+            item.subject = subject.into();
+            by_id.insert(oid, rows.len());
+            rows.push(item);
+            parents.push(links.split_ascii_whitespace().collect());
+        }
+        let graph_len = rows.len();
+        let lanes = layout(&mut rows, &parents);
+        let refs = git::run(git::git(root).args([
+            "for-each-ref", "--sort=-committerdate",
+            "--format=%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)",
+            "refs/heads", "refs/remotes", "refs/tags",
+        ]), None)?;
+        let mut add = |kind, name: &str, oid: &str| {
+            let index = rows.len();
+            let mut item = Row::new(kind, name, oid);
+            if let Some(&j) = by_id.get(oid) {
+                rows[j].labels.push(index);
+                item.subject.clone_from(&rows[j].subject);
+                item.date.clone_from(&rows[j].date);
+            }
+            rows.push(item);
+        };
+        if let Some(oid) = &head {
+            add(Kind::Head, "HEAD", oid);
+        }
+        for line in refs.split(|b| *b == b'\n') {
+            let Ok(line) = std::str::from_utf8(line) else {
+                continue;
+            };
+            let mut fields = line.split('\t');
+            let Some(name) = fields.next() else { continue };
+            let oid = match (fields.next(), fields.next(), fields.next(), fields.next()) {
+                (Some("commit"), Some(oid), _, _) | (_, _, Some("commit"), Some(oid)) => oid,
+                _ => continue,
+            };
+            let kind = if git::branch_ref(name) {
+                Kind::Branch
+            } else {
+                Kind::Tag
+            };
+            add(kind, name, oid);
+        }
+        if let Some(fixed_id) = other.as_deref() {
+            restrict(&mut rows, &parents, &by_id, fixed_id, cmp, source);
+        }
+        if source {
+            rows[0].disabled = Some("The working tree can only be a target");
+        }
+        Ok(Self {
+            rows,
+            graph_len,
+            lanes,
+        })
+    }
+}
+
+// Git's topological order places children before parents. Compute eligibility
+// for the entire visible history in two walks. A truncated path is unknown,
+// not unrelated. A real Git ancestry check runs on every pick, including
+// typed expressions and refs outside the graph.
+fn restrict(
+    rows: &mut [Row],
+    parents: &[Vec<&str>],
+    ids: &HashMap<&str, usize>,
+    fixed: &str,
+    cmp: &Compare,
+    source: bool,
+) {
+    let Some(&pivot) = ids.get(fixed) else { return };
+    let mut ancestors = vec![false; parents.len()];
+    ancestors[pivot] = true;
+    let mut incomplete = vec![false; parents.len()];
+    let mut descendants = vec![false; parents.len()];
+    let mut common = vec![None; parents.len()];
+    for (i, links) in parents.iter().enumerate().skip(1) {
+        if ancestors[i] {
+            for &j in links.iter().filter_map(|p| ids.get(p)) {
+                ancestors[j] = true;
+            }
+        }
+    }
+    for i in (1..parents.len()).rev() {
+        descendants[i] = i == pivot;
+        common[i] = ancestors[i].then_some(i);
+        for p in &parents[i] {
+            if let Some(&j) = ids.get(p) {
+                descendants[i] |= descendants[j];
+                // The first shared ancestor in topological order is a
+                // split point. Git resolves the final pair on selection.
+                if let Some(k) = common[j] {
+                    common[i] = Some(common[i].map_or(k, |n| n.min(k)));
+                }
+                incomplete[i] |= incomplete[j];
+            } else {
+                incomplete[i] = true;
+            }
+        }
+    }
+    for row in rows {
+        let Some(&i) = ids.get(row.oid.as_str()) else {
+            continue;
+        };
+        let live = if source {
+            cmp.live()
+        } else {
+            row.kind == Kind::Worktree
+        };
+        let branch = if source {
+            row.kind == Kind::Branch
+        } else {
+            git::branch_ref(&cmp.base)
+        };
+        let (before, after) = if source {
+            (ancestors[i], descendants[i])
+        } else {
+            (descendants[i], ancestors[i])
+        };
+        if branch {
+            row.split = common[i];
+        }
+        row.disabled = if branch && common[i].is_none() && !incomplete[i] && !incomplete[pivot] {
+            Some("This branch and the target have no shared history")
+        } else if branch && after && !live {
+            Some("The target is already on the source branch. Choose an earlier source commit")
+        } else if !branch && i == pivot && !live {
+            Some("Choose two different commits")
+        } else if !branch && !before {
+            Some("The source commit must be an ancestor of the target")
+        } else {
+            None
+        };
+    }
+}
+
+// Lanes track the next parent expected on each path. New tips take a new
+// color, first parents retain it, and shared parents join the existing lane.
+fn layout(rows: &mut [Row], parents: &[Vec<&str>]) -> usize {
+    let mut lanes: Vec<(&str, usize)> = vec![];
+    let mut colors = 0;
+    let mut width = 1;
+    for (row, links) in rows.iter_mut().zip(parents) {
+        let lane = lanes
+            .iter()
+            .position(|&(id, _)| id == row.name)
+            .unwrap_or(lanes.len());
+        let tip = lane == lanes.len();
+        let color = if tip {
+            colors += 1;
+            colors - 1
+        } else {
+            lanes[lane].1
+        };
+        let mut node = Node {
+            lane,
+            color,
+            tip,
+            merge: links.len() > 1,
+            lines: vec![],
+        };
+        let mut next: Vec<_> = lanes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != lane)
+            .map(|(i, &(id, c))| (id, c, Some(i)))
+            .collect();
+        for (j, &parent) in links.iter().enumerate() {
+            if next.iter().any(|&(id, _, _)| id == parent) {
+                continue;
+            }
+            let col = if j == 0 {
+                color
+            } else {
+                colors += 1;
+                colors - 1
+            };
+            next.insert((lane + j).min(next.len()), (parent, col, None));
+        }
+        lanes.clear();
+        for (to, (id, c, old)) in next.into_iter().enumerate() {
+            lanes.push((id, c));
+            if let Some(from) = old {
+                node.lines.push((from, to, c));
+            }
+            if links.contains(&id) {
+                node.lines
+                    .push((lane, to, if to == lane { color } else { c }));
+            }
+        }
+        width = width.max(lanes.len()).max(lane + 1);
+        row.node = node;
+    }
+    width
+}

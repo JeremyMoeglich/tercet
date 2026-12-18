@@ -113,7 +113,6 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let cmp = Compare {
         base: "HEAD".into(),
         target: "main".into(),
-        merge: false,
     };
     let s = git::index(root, &cmp)?;
     assert_eq!(s.changes.len(), 1);
@@ -168,7 +167,7 @@ fn diverged_branch_and_worktree() -> Result<()> {
     let mut cmp = Compare::default_for(root);
     let s = git::index(root, &cmp)?;
     assert!(!s.changes.contains_key("unrelated"));
-    cmp.merge = false;
+    cmp.base = git::resolve(root, "main")?;
     assert_eq!(git::index(root, &cmp)?.changes["unrelated"].kind, 'D');
     assert_eq!(git::worktrees(root)?.len(), 2);
     assert_eq!(
@@ -179,6 +178,133 @@ fn diverged_branch_and_worktree() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<()> {
+    use crate::revisions::{History, Kind};
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("base"), "start")?;
+    commit(root);
+    let start = git::resolve(root, "HEAD")?;
+    run(root, &["switch", "-qc", "feature"]);
+    fs::write(root.join("feature"), "first")?;
+    commit(root);
+    let first = git::resolve(root, "HEAD")?;
+    fs::write(root.join("feature"), "second")?;
+    commit(root);
+    run(root, &["switch", "-q", "main"]);
+    fs::write(root.join("main"), "unrelated edit")?;
+    commit(root);
+    let main = git::resolve(root, "main")?;
+    run(root, &["tag", "-am", "release", "v1"]);
+    run(root, &["update-ref", "refs/remotes/origin/main", &main]);
+    run(root, &["switch", "--orphan", "separate"]);
+    fs::write(root.join("other"), "other root")?;
+    commit(root);
+    run(root, &["switch", "-q", "feature"]);
+
+    let mut cmp: Compare =
+        serde_json::from_str(r#"{"base":"main","target":"feature~1","merge":false}"#)?;
+    cmp.qualify(root);
+    assert_eq!(cmp.base, "refs/heads/main");
+    cmp.check(root)?;
+    let index = git::index(root, &cmp)?;
+    assert_eq!(index.left, start);
+    assert_eq!(index.right.as_ref(), Some(&first));
+    assert_eq!(index.changes.keys().collect::<Vec<_>>(), ["feature"]);
+    let sources = History::load(root, &cmp, true)?;
+    let get = |name: &str| sources.rows.iter().find(|r| r.name == name).unwrap();
+    assert!(get("refs/heads/main").disabled.is_none());
+    assert_eq!(
+        sources.rows[get("refs/heads/main").split.unwrap()].oid,
+        start
+    );
+    assert!(get("refs/remotes/origin/main").disabled.is_none());
+    assert!(get(&main).disabled.is_some());
+    assert!(get("refs/tags/v1").disabled.is_some());
+    assert!(get("refs/heads/separate").disabled.is_some());
+    assert!(get(&first).disabled.is_some());
+    assert!(get("HEAD").disabled.is_some());
+    assert!(get(&start).disabled.is_none());
+    assert!(get("").disabled.is_some());
+    assert!(
+        get(&main)
+            .labels
+            .iter()
+            .any(|&i| sources.rows[i].name == "refs/heads/main")
+    );
+    let targets = History::load(root, &cmp, false)?;
+    assert!(
+        targets
+            .rows
+            .iter()
+            .find(|r| r.name == first)
+            .unwrap()
+            .disabled
+            .is_none()
+    );
+    assert!(
+        targets
+            .rows
+            .iter()
+            .find(|r| r.name == start)
+            .unwrap()
+            .disabled
+            .is_some()
+    );
+    // The corresponding exact commit can't be used across the fork.
+    cmp.base = main;
+    assert!(cmp.check(root).is_err());
+    cmp.base = first;
+    let targets = History::load(root, &cmp, false)?;
+    for row in &targets.rows {
+        cmp.target.clone_from(&row.name);
+        assert_eq!(
+            cmp.check(root).is_ok(),
+            row.disabled.is_none(),
+            "{}",
+            row.name
+        );
+        if row.kind == Kind::Worktree || row.name == "refs/heads/feature" {
+            assert!(row.disabled.is_none());
+        }
+    }
+    assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
+    Ok(())
+}
+
+#[test]
+fn graph_follows_both_merge_parents_and_allows_head_to_worktree() -> Result<()> {
+    use crate::revisions::History;
+    let dir = init();
+    let root = dir.path();
+    let mut cmp = Compare::default_for(root);
+    cmp.check(root)?;
+    assert_eq!(History::load(root, &cmp, true)?.graph_len, 1);
+    fs::write(root.join("a"), "base")?;
+    commit(root);
+    run(root, &["switch", "-qc", "topic"]);
+    fs::write(root.join("b"), "branch")?;
+    commit(root);
+    run(root, &["switch", "-q", "main"]);
+    fs::write(root.join("c"), "trunk")?;
+    commit(root);
+    run(root, &["merge", "--no-ff", "-m", "Merge topic", "topic"]);
+    cmp.check(root)?;
+    let graph = History::load(root, &cmp, true)?;
+    assert_eq!(graph.graph_len, 5);
+    assert_eq!(graph.lanes, 2);
+    assert!(graph.rows[1].node.merge);
+    assert_eq!(graph.rows[1].node.lines.len(), 2);
+    assert!(graph.rows[1..].iter().all(|r| r.disabled.is_none()));
+    cmp.base = "HEAD^2".into();
+    cmp.target = "HEAD".into();
+    cmp.check(root)?;
+    cmp.base = "HEAD".into();
+    assert!(cmp.check(root).is_err());
+    Ok(())
+}
+
 #[test]
 fn initial_commit_and_empty_files() -> Result<()> {
     let t = init();
@@ -551,7 +677,6 @@ fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
         Compare {
             base: "HEAD~1".into(),
             target: "HEAD".into(),
-            merge: false,
         },
     ] {
         if !cmp.live() {

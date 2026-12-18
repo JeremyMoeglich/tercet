@@ -22,7 +22,8 @@ use std::{
 
 pub enum Event {
     Busy,
-    Revisions(u64, Vec<(String, String)>),
+    Revisions(u64, Result<crate::revisions::History, String>),
+    Range(u64, Result<Compare, String>),
     Folder(u64, Result<Option<PathBuf>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot(u64, Arc<Snapshot>),
@@ -489,39 +490,21 @@ impl Jobs {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Definition(id, s, pos));
     }
-    pub fn revisions(&self, root: PathBuf) {
+    pub fn revisions(&self, root: PathBuf, cmp: Compare, source: bool) {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
-            let mut rows = vec![];
-            for args in [
-                &[
-                    "for-each-ref",
-                    "--sort=-committerdate",
-                    "--format=%(refname:short)%09%(objectname:short)",
-                    "refs/heads",
-                    "refs/remotes",
-                    "refs/tags",
-                ][..],
-                &[
-                    "log",
-                    "HEAD",
-                    "--branches",
-                    "--remotes",
-                    "--tags",
-                    "-1000",
-                    "--date-order",
-                    "--format=%h%x09%s",
-                ],
-            ] {
-                if let Ok(data) = git::line(&root, args) {
-                    rows.extend(data.lines().filter_map(|line| {
-                        let (name, detail) = line.split_once('\t')?;
-                        Some((name.to_owned(), detail.to_owned()))
-                    }));
-                }
-            }
-            emit(Event::Revisions(id, rows));
+            let history = crate::revisions::History::load(&root, &cmp, source);
+            emit(Event::Revisions(id, history.map_err(|e| e.to_string())));
+        });
+    }
+    pub fn check_range(&self, root: PathBuf, mut cmp: Compare) {
+        let emit = self.send.clone();
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        thread::spawn(move || {
+            cmp.qualify(&root);
+            let result = cmp.check(&root).map(|_| cmp).map_err(|e| e.to_string());
+            emit(Event::Range(id, result));
         });
     }
     pub fn reveal(&self, root: PathBuf, path: String) {

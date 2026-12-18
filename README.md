@@ -27,7 +27,17 @@ tercet . --base HEAD --direct
 
 With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory.
 
-The default live comparison starts at the merge base of HEAD and the first available ref among main, master, origin/HEAD and HEAD. It includes committed, staged, unstaged and untracked changes in the net diff. A pair of CLI revisions uses direct comparison. The base and target buttons work independently. The base picker controls merge-base calculation. The target picker offers the working tree. Both accept Git revisions and list refs and up to 1,000 recent commits from HEAD, branches, remotes and tags. Tercet remembers successful changes per worktree in `tercet/reviews.json` under the system configuration directory.
+The default review compares the current working tree with the point where its branch split from `main`, `master` or `origin/HEAD`, in that order. If none exists, the review starts at HEAD. The diff includes committed, staged, unstaged and untracked changes.
+
+## Choosing a range
+
+The source and target pickers share a graph of up to 1,000 recent commits. Click a branch label to follow that branch or the commit row to pin the exact revision. **Branches** includes local and remote branches. **Tags** lists tagged revisions. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select.
+
+- A **branch source** starts at its last shared commit with the target. For example, comparing `master` to a commit on `feature` excludes changes made only on `master` after the split. The graph marks the actual **Start** separately from the branch tip. Hover a choice to preview its split point when it falls within the graph.
+- An **exact source** (commit, tag or HEAD) must precede the target in its ancestry. The picker dims invalid choices and explains them on hover.
+- A **branch target** uses its tip. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
+
+Tercet remembers the two choices per worktree in `tercet/reviews.json`. On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI still supports direct snapshot comparisons in either direction.
 
 ## Controls
 
@@ -37,7 +47,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | --- | --- |
 | Ctrl+O | Filter recent projects or open the folder chooser |
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
-| Ctrl+D / Ctrl+Shift+D | Choose the base / target |
+| Ctrl+D / Ctrl+Shift+D | Choose the source / target |
 | Ctrl+L | Filter the tree by file, folder or path |
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |

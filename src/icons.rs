@@ -12,6 +12,7 @@ use vello_svg::{kurbo::Affine, usvg};
 const ICONS: &[Icon] = &[
     Icon::GitBranch,
     Icon::GitCompare,
+    Icon::Tag,
     Icon::GitCommitHorizontal,
     Icon::ChevronDown,
     Icon::ChevronRight,

@@ -15,6 +15,7 @@ mod moves;
 mod pages;
 mod paint;
 mod reveal;
+mod revisions;
 mod scroll;
 mod search;
 mod selection;
@@ -93,8 +94,11 @@ fn main() -> Result<()> {
     let mut cmp = app::remembered(&repo);
     if base.is_some() || !target.is_empty() || direct {
         cmp.base = base.unwrap_or(cmp.base);
-        cmp.merge = !direct && target.is_empty();
         cmp.target = target;
+        cmp.qualify(&repo);
+        if direct && git::branch_ref(&cmp.base) {
+            cmp.base = git::resolve(&repo, &cmp.base)?;
+        }
     }
     if inspect {
         let start = std::time::Instant::now();
