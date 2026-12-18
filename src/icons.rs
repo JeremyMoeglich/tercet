@@ -20,6 +20,8 @@ const ICONS: &[Icon] = &[
     Icon::ArrowDown,
     Icon::ArrowRight,
     Icon::FileSearch,
+    Icon::FileText,
+    Icon::FileClock,
     Icon::Search,
     Icon::CaseSensitive,
     Icon::Regex,
@@ -147,6 +149,31 @@ impl Icons {
         Image::new((self.atlas.id, Vec2::splat(16.)))
             .uv(self.uv(icon))
             .tint(color)
+    }
+    pub fn row_action(&self, ui: &Ui, response: Response, icon: Icon, title: &str) -> bool {
+        let r = response.rect;
+        let hot = response.hovered() || response.is_pointer_button_down_on();
+        let p = ui.painter();
+        if hot {
+            let alpha = if response.is_pointer_button_down_on() {
+                48
+            } else {
+                28
+            };
+            p.rect_filled(r.shrink(2.), 5, Color32::from_white_alpha(alpha));
+        }
+        self.paint(
+            p,
+            icon,
+            r.center(),
+            16.,
+            if hot { Color32::WHITE } else { FG },
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, title));
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(title)
+            .clicked()
     }
     pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
         let color = if active { ACCENT } else { FG };

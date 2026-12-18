@@ -163,7 +163,10 @@ pub struct App {
     doc: Option<Result<Document, String>>,
     view: View,
     transfer: crate::transfer::Transfer,
+    // Toolbar choices persist. Tree shortcuts and history affect this file
+    // only, and added/deleted files can further restrict the visible mode.
     preferred_mode: Mode,
+    file_mode: Mode,
     block: usize,
     from_bottom: bool,
     history: Vec<Visit>,
@@ -230,6 +233,7 @@ impl App {
             current: None,
             doc: None,
             preferred_mode: Mode::Compare,
+            file_mode: Mode::Compare,
             block: 0,
             from_bottom: false,
             transfer: Default::default(),
@@ -321,7 +325,7 @@ impl App {
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
         if let (Some(s), Some(hit)) = (&self.s, &self.current) {
             let only = s.changes.get(&hit.path).and_then(|c| Mode::only(c.kind));
-            let mode = only.unwrap_or(self.preferred_mode);
+            let mode = only.unwrap_or(self.file_mode);
             if self.view.mode != mode {
                 self.doc = None;
                 self.view.mode = mode;
@@ -348,17 +352,46 @@ impl App {
             });
         }
     }
+    fn change_mode(&mut self, mode: Mode) {
+        self.close();
+        // Anchor the new view to a nearby source line instead of jumping
+        // back to the first change every time the mode changes.
+        if let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(file) = &mut self.current
+        {
+            let rows = self.view.rows(t);
+            let top = self.view.top();
+            file.line = rows
+                .get((top + 6).min(rows.len().saturating_sub(1)))
+                .and_then(|row| {
+                    if mode == Mode::Previous {
+                        row.a
+                            .map(|n| t.number(0, n))
+                            .or_else(|| row.b.map(|n| t.number(1, n)))
+                    } else {
+                        row.b
+                            .map(|n| t.number(1, n))
+                            .or_else(|| row.a.map(|n| t.number(0, n)))
+                    }
+                });
+        }
+        self.file_mode = mode;
+        self.view.preferred_column = None;
+        self.doc = None;
+        self.pending = true;
+        self.load(None);
+    }
     fn visit(&self) -> Option<Visit> {
         Some(Visit {
             hit: self.current.clone()?,
             viewport: (!self.pending).then_some((self.view.anchor, self.view.focus)),
-            mode: self.preferred_mode,
+            mode: self.file_mode,
             split: self.view.split,
             options: self.view.options,
             block: self.block,
         })
     }
-    fn open(&mut self, mut hit: Hit, record: bool) {
+    fn open(&mut self, mut hit: Hit, mode: Mode) {
         let mode = if hit.base {
             // Search hits from the left revision use the pre-rename path.
             if let Some(s) = &self.s
@@ -372,15 +405,28 @@ impl App {
             hit.base = false;
             Mode::Previous
         } else {
-            self.preferred_mode
+            mode
         };
-        if record && let Some(previous) = self.visit() {
-            if hit.line.is_none() && previous.hit.path == hit.path && previous.mode == mode {
+        if let Some(previous) = self.visit() {
+            let same = hit.line.is_none() && previous.hit.path == hit.path;
+            if same
+                && (self.view.mode == mode
+                    || self
+                        .s
+                        .as_ref()
+                        .and_then(|s| s.changes.get(&hit.path))
+                        .and_then(|c| Mode::only(c.kind))
+                        .is_some())
+            {
                 self.close();
                 return;
             }
             self.history.push(previous);
             self.forward.clear();
+            if same {
+                self.change_mode(mode);
+                return;
+            }
         }
         self.restore(Visit {
             hit,
@@ -392,25 +438,18 @@ impl App {
         });
     }
     fn follow(&mut self, link: crate::moves::Link, line: usize) {
-        if let Some(previous) = self.visit() {
-            self.history.push(previous);
-            self.forward.clear();
-        }
-        self.restore(Visit {
-            hit: Hit {
+        let mode = if link.side == 0 {
+            Mode::Current
+        } else {
+            Mode::Previous
+        };
+        self.open(
+            Hit {
                 line: Some(line),
                 ..Hit::file(link.key)
             },
-            mode: if link.side == 0 {
-                Mode::Current
-            } else {
-                Mode::Previous
-            },
-            split: self.view.split,
-            viewport: None,
-            options: Options::default(),
-            block: 0,
-        });
+            mode,
+        );
     }
     fn restore(&mut self, visit: Visit) {
         self.close();
@@ -418,7 +457,7 @@ impl App {
         self.view.zoom = Default::default();
         self.doc = None;
         self.pending = visit.viewport.is_none();
-        self.preferred_mode = visit.mode;
+        self.file_mode = visit.mode;
         self.view.split = visit.split;
         self.view.options = visit.options;
         self.block = visit.block;
@@ -557,7 +596,7 @@ impl App {
                         if let Some((p, _)) = first
                             && self.dialog.is_none()
                         {
-                            self.open(Hit::file(p), false);
+                            self.open(Hit::file(p), self.preferred_mode);
                         }
                     } else {
                         self.load(None);
@@ -691,7 +730,7 @@ impl App {
                     self.searching = false;
                     match hits {
                         Ok(mut h) if definition && h.len() == 1 => {
-                            self.open(h.pop().unwrap(), true)
+                            self.open(h.pop().unwrap(), self.file_mode)
                         }
                         Ok(h) if definition && !h.is_empty() => {
                             let word = self.lookup.take().map(|n| n.word).unwrap_or_default();
@@ -1041,6 +1080,11 @@ impl App {
                 });
         });
         ui.add_space(5.);
+        enum Action {
+            Toggle,
+            Open(Mode),
+            Reveal,
+        }
         let mut selected = None;
         ui.spacing_mut().item_spacing.y = 0.;
         if self.rows.is_empty() && (self.busy || self.filtering) {
@@ -1083,14 +1127,23 @@ impl App {
             .show_rows(ui, 27., self.rows.len(), |ui, range| {
                 for i in range {
                     let row = &self.rows[i];
-                    let (r, res) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+                    let hover = ui.rect_contains_pointer(r);
+                    // Register distinct hit regions even before hover so the
+                    // first press goes to the right action on a fast pointer.
+                    let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
+                    let (body, reveal) = r.split_left_right_at_x(r.right() - 30.);
+                    let (body, open) = body
+                        .split_left_right_at_x(body.right() - if row.folder { 0. } else { 26. });
+                    let res = ui.interact(body, id, Sense::click());
+                    let reveal = ui.interact(reveal, id.with("reveal"), Sense::click());
+                    let open = (!row.folder)
+                        .then(|| ui.interact(open, id.with("current"), Sense::click()));
                     let active =
                         !row.folder && self.current.as_ref().is_some_and(|h| h.path == row.path);
                     let paint = ui.painter();
-                    let ink = self
-                        .foil
-                        .row(paint, Surface::File, r, active, res.hovered());
+                    let ink = self.foil.row(paint, Surface::File, r, active, hover);
                     let at = |x| pos2(r.left() + x, r.center().y);
                     let x = 14. + 14. * row.indent.min(10) as f32;
                     let ch = s.changes.get(&row.path);
@@ -1114,6 +1167,28 @@ impl App {
                             15.,
                             ink.dim,
                         );
+                    }
+                    if hover {
+                        if self.icons.row_action(
+                            ui,
+                            reveal,
+                            Icon::FolderOpen,
+                            "Reveal in file explorer",
+                        ) {
+                            selected = Some((row.path.clone(), Action::Reveal));
+                        }
+                        if let Some(open) = open {
+                            let (icon, title, mode) = if ch.is_some_and(|c| c.kind == 'D') {
+                                (Icon::FileClock, "Open in Previous", Mode::Previous)
+                            } else {
+                                (Icon::FileText, "Open in Current", Mode::Current)
+                            };
+                            if self.icons.row_action(ui, open, icon, title) {
+                                selected = Some((row.path.clone(), Action::Open(mode)));
+                            }
+                        }
+                        end = body.right() - 4.;
+                    } else if row.folder {
                         let count = if self.all && row.changed > 0 {
                             format!("{}/{}", row.changed, row.count)
                         } else {
@@ -1172,7 +1247,7 @@ impl App {
                             end -= 22.;
                         }
                     }
-                    if !row.folder && self.moves.contains_key(&row.path) {
+                    if !hover && !row.folder && self.moves.contains_key(&row.path) {
                         self.icons.paint(
                             paint,
                             Icon::Waypoints,
@@ -1197,7 +1272,17 @@ impl App {
                         color,
                     );
                     if res.clicked() {
-                        selected = Some((row.path.clone(), row.folder));
+                        selected = Some((
+                            row.path.clone(),
+                            if row.folder {
+                                Action::Toggle
+                            } else {
+                                Action::Open(self.preferred_mode)
+                            },
+                        ));
+                    }
+                    if !res.hovered() {
+                        continue;
                     }
                     res.on_hover_text(if let Some(c) = ch {
                         let state = match c.kind {
@@ -1224,23 +1309,25 @@ impl App {
                     });
                 }
             });
-        if let Some((p, folder)) = selected {
-            if folder {
-                let toggled = if self.filter.trim().is_empty() {
-                    &mut self.toggled
-                } else {
-                    &mut self.collapsed
-                };
-                if !toggled.insert(p.clone()) {
-                    toggled.remove(&p);
+        if let Some((p, action)) = selected {
+            match action {
+                Action::Open(mode) => self.open(Hit::file(p), mode),
+                Action::Reveal => self.jobs.reveal(s.root.clone(), p),
+                Action::Toggle => {
+                    let toggled = if self.filter.trim().is_empty() {
+                        &mut self.toggled
+                    } else {
+                        &mut self.collapsed
+                    };
+                    if !toggled.insert(p.clone()) {
+                        toggled.remove(&p);
+                    }
+                    if self.filtering {
+                        self.filter();
+                    } else {
+                        self.rows = self.tree.rows(toggled, self.all);
+                    }
                 }
-                if self.filtering {
-                    self.filter();
-                } else {
-                    self.rows = self.tree.rows(toggled, self.all);
-                }
-            } else {
-                self.open(Hit::file(p), true);
             }
         }
     }
@@ -1524,33 +1611,8 @@ impl App {
             return;
         }
         if mode != self.view.mode {
-            self.close();
-            // Anchor the new view to a nearby source line instead of jumping
-            // back to the first change every time the mode changes.
-            if let Some(Ok(Document::Text(t))) = &self.doc
-                && let Some(file) = &mut self.current
-            {
-                let rows = self.view.rows(t);
-                let top = self.view.top();
-                file.line = rows
-                    .get((top + 6).min(rows.len().saturating_sub(1)))
-                    .and_then(|row| {
-                        if mode == Mode::Previous {
-                            row.a
-                                .map(|n| t.number(0, n))
-                                .or_else(|| row.b.map(|n| t.number(1, n)))
-                        } else {
-                            row.b
-                                .map(|n| t.number(1, n))
-                                .or_else(|| row.a.map(|n| t.number(0, n)))
-                        }
-                    });
-            }
             self.preferred_mode = mode;
-            self.view.preferred_column = None;
-            self.doc = None;
-            self.pending = true;
-            self.load(None);
+            self.change_mode(mode);
         }
         if options != self.view.options {
             self.view.options = options;
@@ -2131,7 +2193,7 @@ impl App {
             }
             self.switch(ctx, self.root.clone(), self.draft.clone());
         } else if let Some(hit) = pick {
-            self.open(hit, true)
+            self.open(hit, self.preferred_mode)
         } else if close {
             self.close();
         }

@@ -515,6 +515,15 @@ impl Jobs {
             emit(Event::Revisions(id, rows));
         });
     }
+    pub fn reveal(&self, root: PathBuf, path: String) {
+        let id = self.generation;
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            if let Err(e) = crate::reveal::reveal(&root, &path) {
+                emit(Event::Error(id, format!("Could not reveal {path} · {e}")));
+            }
+        });
+    }
     pub fn folder(&self, start: PathBuf) {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;

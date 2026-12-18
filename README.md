@@ -51,7 +51,11 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Alt+Up / Alt+Down | Previous or next change in this file |
 | Ctrl+R | Refresh the comparison |
 
-Choose **Changes** or **All files** above the filter. Hover over **Changes** to see how many files contributed to the line totals and whether Git excluded untracked files from rename detection. The refresh button sits at the right of the tree header. All files keeps deleted paths visible for review. Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
+Choose **Changes** or **All files** above the filter. Hover over **Changes** to see how many files contributed to the line totals and whether Git excluded untracked files from rename detection. All files keeps deleted paths visible for review.
+
+Hover over a tree row to replace its counts with actions. **Open in Current** opens just that file in Current, leaving your usual view unchanged. Deleted files offer **Open in Previous**. **Reveal in file explorer** selects the file or folder in the working tree. For missing paths it opens the nearest existing folder.
+
+Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
 
 Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 

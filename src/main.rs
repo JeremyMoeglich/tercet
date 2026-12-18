@@ -12,6 +12,7 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
+mod reveal;
 mod scroll;
 mod search;
 mod selection;
