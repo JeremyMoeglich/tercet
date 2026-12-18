@@ -526,10 +526,7 @@ impl App {
         let mut hover = None;
         let count = picker.matches.len();
         ui.spacing_mut().item_spacing.y = 0.;
-        let mut area = ScrollArea::vertical()
-            .id_salt("range-list")
-            .max_height(height)
-            .min_scrolled_height((count as f32 * HEIGHT).min(height));
+        let mut area = picker_list(height).id_salt("range-list");
         if reset || up || down {
             let center = picker.selected.map_or(0., |i| (i as f32 + 0.5) * HEIGHT);
             area = area.vertical_scroll_offset((center - height / 2.).max(0.));

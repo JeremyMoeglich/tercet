@@ -341,7 +341,7 @@ impl App {
                         }
                         ui.add_space(3.);
                         ui.spacing_mut().item_spacing.y = 0.;
-                        let mut scroll = ScrollArea::vertical().max_height(height).id_salt("views");
+                        let mut scroll = picker_list(height).id_salt("views");
                         if first || edit.changed() || key(Key::ArrowDown) || key(Key::ArrowUp) {
                             scroll = scroll.vertical_scroll_offset(
                                 self.chosen.saturating_sub((height / 54.) as usize) as f32 * 27.,

@@ -127,6 +127,16 @@ enum Dialog {
     Trees,
     Projects,
 }
+
+// Use the full available height in the first frame. Otherwise egui starts
+// from the previous popup size and grows the list a few rows per frame.
+fn picker_list(height: f32) -> ScrollArea {
+    ScrollArea::vertical()
+        .min_scrolled_height(height)
+        .max_height(height)
+        .animated(false)
+}
+
 struct Visit {
     hit: Hit,
     // Preserve fractional offsets and removed lines, which have no target line number.
@@ -1953,7 +1963,8 @@ impl App {
         let mut pick = None;
         let mut switch = None;
         let key = |k| ctx.input(|i| i.key_pressed(k));
-        let id = Id::unique("chooser");
+        let id = Id::unique("chooser").with(d as u8);
+        let search = matches!(d, Dialog::Paths | Dialog::Content);
         let definitions = d == Dialog::Definition;
         let frame = Frame::new()
             .fill(POPUP)
@@ -2018,7 +2029,7 @@ impl App {
                 }
                 if r.changed() {
                     self.chosen = 0;
-                    if matches!(d, Dialog::Content | Dialog::Paths) {
+                    if search {
                         self.search();
                     }
                 }
@@ -2067,19 +2078,23 @@ impl App {
                 self.chosen = self.chosen.saturating_sub(1);
             }
             self.chosen = self.chosen.min(count.saturating_sub(1));
-            if !self.search_error.is_empty() {
-                ui.label(label(&self.search_error, MINUS));
-            } else if count == 0 && !self.searching && !self.query.is_empty() {
-                ui.label(label("No matches", DIM));
-            }
             let height = if d == Dialog::Paths { 30. } else { 48. };
+            let list_height = (ctx.content_rect().height() - 225.)
+                .clamp(0., if definitions { 240. } else { 480. });
+            let message = if !self.search_error.is_empty() {
+                Some(label(&self.search_error, MINUS))
+            } else if count == 0 && !self.searching && !self.query.is_empty() {
+                Some(label("No matches", DIM))
+            } else {
+                None
+            };
+            if !search && let Some(message) = &message {
+                ui.label(message.clone());
+            }
             ui.spacing_mut().item_spacing.y = 0.;
-            let mut list = ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 225.).min(if definitions {
-                    240.
-                } else {
-                    480.
-                }))
+            // Keep the search field stationary while async results change.
+            let mut list = picker_list(list_height)
+                .auto_shrink([true, !search])
                 .id_salt(("hits", d as u8));
             if nav {
                 list = list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
@@ -2155,16 +2170,21 @@ impl App {
                     );
                 }
             });
-            if count > 0 && d != Dialog::Projects {
+            if search || (count > 0 && d != Dialog::Projects) {
                 ui.add_space(7.);
-                ui.label(label(
-                    format!(
-                        "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
-                        self.chosen + 1,
-                        count
-                    ),
-                    DIM,
-                ));
+                let status = if count > 0 {
+                    label(
+                        format!(
+                            "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
+                            self.chosen + 1,
+                            count
+                        ),
+                        DIM,
+                    )
+                } else {
+                    message.unwrap_or_else(|| label("Esc   Close", DIM))
+                };
+                ui.add(Label::new(status).truncate());
             }
         };
         let close = if projects {
