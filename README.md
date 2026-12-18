@@ -131,7 +131,7 @@ cargo test --release -- --include-ignored
 
 ## Releases
 
-A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) packages and tests all platforms without publishing. Pushing a tag matching the package version, such as `v0.1.0`, publishes the five downloads and `SHA256SUMS` after verification.
+A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) packages and tests all platforms without publishing. Pushing a `v` tag matching the version in `Cargo.toml` publishes the five downloads and `SHA256SUMS` after verification.
 
 ## License
 

@@ -1,6 +1,6 @@
 [package]
 name = "tercet"
-version = "0.1.0"
+version = "0.2.0"
 description = "Native Git review for branches, commits and working trees"
 repository = "https://github.com/JeremyMoeglich/tercet"
 license = "MIT OR Apache-2.0"
