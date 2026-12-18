@@ -36,7 +36,7 @@ pub enum Event {
     Stats(u64, Stats),
     Done(u64),
     Error(u64, String),
-    File(u64, Result<Document, String>),
+    File(u64, Result<Document, String>, Option<crate::track::Remap>),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
     Hover(u64, String),
@@ -64,6 +64,7 @@ pub struct Request {
     pub mode: Mode,
     pub options: crate::pages::Options,
     pub page: Option<(Arc<crate::pages::Book>, usize)>,
+    pub reading: Option<crate::track::Reading>,
 }
 struct Filter {
     id: u64,
@@ -269,7 +270,16 @@ impl Jobs {
                         .load(&r.snapshot, &r.path, r.mode, r.options, r.block, cancel)
                         .map_err(|e| format!("{e:#}"))
                 };
-                let result = if let Ok(Document::Text(t)) = &result
+                let mut remap = None;
+                let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result) {
+                    reading
+                        .reload(t, cancel)
+                        .map(|(text, mapping)| {
+                            remap = Some(mapping);
+                            Document::Text(text)
+                        })
+                        .map_err(|e| e.to_string())
+                } else if let Ok(Document::Text(t)) = &result
                     && (r.line.is_some() || r.block != 0)
                     && r.page.is_none()
                     && let Some(book) = &t.book
@@ -300,7 +310,7 @@ impl Jobs {
                     }),
                     _ => None,
                 };
-                emit(Event::File(id, result));
+                emit(Event::File(id, result, remap));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {

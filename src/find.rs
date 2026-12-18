@@ -168,6 +168,7 @@ pub struct Find {
     results: Option<Matches>,
     current: usize,
     pub reveal: bool,
+    refreshing: bool,
     requested: Option<usize>,
 }
 impl Find {
@@ -185,12 +186,17 @@ impl Find {
         self.invalidate();
     }
     pub fn invalidate(&mut self) {
+        self.refreshing = false;
         self.pattern.index = None;
         self.requested = None;
         self.dirty = true;
         self.results = None;
         self.error = None;
         self.reveal = false;
+    }
+    pub fn refresh(&mut self) {
+        self.invalidate();
+        self.refreshing = true;
     }
     pub fn turn_page(&mut self, page: usize) {
         if let Some(matches) = self.results.take() {
@@ -215,8 +221,10 @@ impl Find {
         self.pending = false;
         match result {
             Ok(m) => {
-                self.reveal =
-                    m.count != 0 && (self.pattern.index.is_none() || self.requested.is_some());
+                self.reveal = !self.refreshing
+                    && m.count != 0
+                    && (self.pattern.index.is_none() || self.requested.is_some());
+                self.refreshing = false;
                 self.current = self.requested.take().unwrap_or_else(|| {
                     m.lines.iter().find(|l| l.row >= top).map_or_else(
                         || {
@@ -454,4 +462,22 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
     let next = pattern.scan(&last, false, || false).unwrap();
     assert_eq!(next.on_line(1, 1), Some(2));
     Ok(())
+}
+
+#[test]
+fn refreshing_matches_does_not_scroll_to_a_distant_result() {
+    let t = Text::single("match\nsecond\nthird", "txt", 1);
+    let mut find = Find::default();
+    find.show(Some("match".into()));
+    for reveal in [true, false, true] {
+        if reveal {
+            find.invalidate();
+        } else {
+            find.refresh();
+        }
+        find.dirty = false;
+        find.receive(find.pattern.scan(&t, false, || false), 2);
+        assert_eq!(find.reveal, reveal);
+        assert_eq!(find.active(&t, &t.unified), Some((0, 1, 0)));
+    }
 }

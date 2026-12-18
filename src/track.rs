@@ -1,0 +1,499 @@
+//! Follow the text being read across live reloads. A display row is not a
+//! file coordinate: the same lines occupy different rows in split and
+//! unified diffs, and wrapping can change their distances on screen.
+use crate::{
+    document::{Line, Row, Text},
+    selection::columns,
+    view::View,
+};
+use anyhow::Result;
+use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Reading {
+    text: Arc<Text>,
+    point: crate::wrap::Anchor,
+    line: usize,
+}
+
+pub struct Remap {
+    original: Reading,
+    edits: [Vec<Hunk>; 2],
+    moved: Option<(usize, Hunk)>,
+}
+
+fn source(row: Row, side: usize) -> Option<usize> {
+    [row.a, row.b][side]
+}
+
+impl View {
+    pub fn capture_reading(&self, text: &Arc<Text>) -> Option<Reading> {
+        let text = self
+            .paging
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|t| t.page == self.reading_page)
+            .unwrap_or(text);
+        let row = *self.rows(text).get(self.reading.row)?;
+        let side = self.reading.side;
+        Some(Reading {
+            text: text.clone(),
+            point: self.reading,
+            line: source(row, side)?,
+        })
+    }
+
+    pub fn track(&mut self, after: &Text, map: &Remap) {
+        let before = &map.original.text;
+        let old = self.rows(before);
+        let new = self.rows(after);
+        let locate = |row: usize, side: usize, column: usize| {
+            let from = source(*old.get(row)?, side)?;
+            let (to, deleted) = map.line(side, from, after.lines[side].len())?;
+            let row = new.iter().position(|&r| source(r, side) == Some(to))?;
+            let a = &before.lines[side][from].raw;
+            let b = &after.lines[side][to].raw;
+            Some((
+                row,
+                if deleted {
+                    0
+                } else {
+                    remap_column(a, b, column)
+                },
+                deleted,
+            ))
+        };
+        // Honor scrolling during the load while we're still on the same page.
+        let mut point = if self.reading_page == before.page {
+            self.reading
+        } else {
+            map.original.point
+        };
+        if let Some((row, col, _)) = locate(point.row, point.side, point.column) {
+            point.row = row;
+            point.column = col;
+            self.anchor = point;
+            self.offset = None;
+        } else {
+            self.anchor.row = self.anchor.row.min(new.len().saturating_sub(1));
+        }
+        let selection = self.selection.and_then(|mut s| {
+            if s.head_page != before.page || s.anchor_page != before.page {
+                // Select All refers to the source, independent of the page.
+                s.whole?;
+                s.anchor = (self.anchor.row, 0);
+                s.head = s.anchor;
+                s.anchor_page = after.page;
+                s.head_page = after.page;
+                return Some(s);
+            }
+            let endpoint = |(row, col)| {
+                let r: &Row = old.get(row)?;
+                let (row, col, deleted) =
+                    locate(row, s.pane.unwrap_or(usize::from(r.b.is_some())), col)?;
+                (!deleted || s.empty() || s.whole.is_some()).then_some((row, col))
+            };
+            let (head, anchor) = (endpoint(s.head)?, endpoint(s.anchor)?);
+            if head != anchor && head.cmp(&anchor) != s.head.cmp(&s.anchor) {
+                return None;
+            }
+            s.head = head;
+            s.anchor = anchor;
+            s.head_page = after.page;
+            s.anchor_page = after.page;
+            Some(s)
+        });
+        self.focus = self.focus.and_then(|row| {
+            if self.selection.is_some_and(|s| s.head_page != before.page) {
+                return None;
+            }
+            if let (Some(a), Some(b)) = (self.selection, selection)
+                && a.head.0 == row
+            {
+                return Some(b.head.0);
+            }
+            let side = usize::from(old.get(row)?.b.is_some());
+            locate(row, side, 0).map(|p| p.0)
+        });
+        self.selection = selection;
+        self.preferred_column = None;
+    }
+}
+
+// Keep a caret in an unchanged prefix or suffix attached to the same text.
+// Editor columns count expanded tabs and Unicode characters, not bytes.
+fn remap_column(a: &str, b: &str, col: usize) -> usize {
+    if col == usize::MAX || a == b {
+        return col;
+    }
+    let width = |c: char| if c == '\t' { 4 } else { 1 };
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| width(c))
+        .sum::<usize>();
+    if col < prefix || (col == prefix && b.starts_with(a)) {
+        return col;
+    }
+    let suffix = a
+        .chars()
+        .rev()
+        .zip(b.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| width(c))
+        .sum::<usize>();
+    let end = columns(a).saturating_sub(col);
+    if end <= suffix {
+        columns(b).saturating_sub(end)
+    } else {
+        col.min(columns(b))
+    }
+}
+
+impl Remap {
+    fn between(original: &Reading, new: &Text) -> Self {
+        let edits = std::array::from_fn(|side| {
+            let a = &original.text.lines[side];
+            let b = &new.lines[side];
+            if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.raw == b.raw) {
+                return vec![];
+            }
+            let mut input = InternedInput::default();
+            input.update_before(a.iter().map(|l| l.raw.trim()));
+            input.update_after(b.iter().map(|l| l.raw.trim()));
+            Diff::compute(Algorithm::Histogram, &input)
+                .hunks()
+                .collect()
+        });
+        Self {
+            original: original.clone(),
+            edits,
+            moved: None,
+        }
+    }
+
+    // Return the destination and whether the line was deleted outright.
+    fn line(&self, side: usize, line: usize, len: usize) -> Option<(usize, bool)> {
+        let last = len.checked_sub(1)?;
+        if let Some((s, block)) = &self.moved
+            && side == *s
+            && block.before.contains(&(line as u32))
+        {
+            return Some((
+                block.after.start as usize + (line - block.before.start as usize),
+                false,
+            ));
+        }
+        let edits = &self.edits[side];
+        let i = edits.partition_point(|h| h.before.start as usize <= line);
+        let Some(h) = edits[..i].last() else {
+            return Some((line.min(last), false));
+        };
+        let replaced = line < h.before.end as usize;
+        let to = if replaced {
+            // Within a replacement follow the corresponding line, or the
+            // next surviving line when this whole range was removed.
+            h.after.start as usize
+                + (line - h.before.start as usize).min(h.after.len().saturating_sub(1))
+        } else {
+            h.after.end as usize + (line - h.before.end as usize)
+        };
+        Some((to.min(last), replaced && h.after.is_empty()))
+    }
+}
+
+impl Reading {
+    // A diff is order-preserving, so a moved function can look like a
+    // deletion. Only override it for a distinct match, using nearby lines
+    // to tell repeated statements and closing braces apart.
+    fn matching_block(&self, new: &Text) -> Option<Hunk> {
+        let a = &self.text.lines[self.point.side];
+        let b = &new.lines[self.point.side];
+        let at = self.line;
+        let needle = a[at].raw.trim();
+        let same = |x: &Line, y: &Line| x.raw.trim() == y.raw.trim();
+        let mut best = 0;
+        let mut found = None;
+        for (i, line) in b.iter().enumerate() {
+            if line.raw.trim() != needle {
+                continue;
+            }
+            let score = (-4isize..=4)
+                .filter(|&delta| {
+                    let (Some(x), Some(y)) = (
+                        at.checked_add_signed(delta).and_then(|n| a.get(n)),
+                        i.checked_add_signed(delta).and_then(|n| b.get(n)),
+                    ) else {
+                        return false;
+                    };
+                    x.raw.trim().len() >= 3 && same(x, y)
+                })
+                .count();
+            if score > best {
+                best = score;
+                found = Some(i);
+            } else if score == best {
+                found = None;
+            }
+        }
+        let i = found?;
+        if best == 1
+            && (needle.len() < 3 || a.iter().filter(|l| l.raw.trim() == needle).nth(1).is_some())
+        {
+            return None;
+        }
+        let left = a[..at]
+            .iter()
+            .rev()
+            .zip(b[..i].iter().rev())
+            .take_while(|(x, y)| same(x, y))
+            .count();
+        let right = a[at..]
+            .iter()
+            .zip(&b[i..])
+            .take_while(|(x, y)| same(x, y))
+            .count();
+        Some(Hunk {
+            before: (at - left) as u32..(at + right) as u32,
+            after: (i - left) as u32..(i + right) as u32,
+        })
+    }
+
+    // All file reads and alignment work stay on the cancellable loader.
+    pub fn reload(
+        &self,
+        first: &Arc<Text>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<(Arc<Text>, Remap)> {
+        let mut text = first.clone();
+        if let Some(book) = &first.book {
+            let page = if book.hex {
+                self.text.page.min(book.count()?.0.saturating_sub(1))
+            } else {
+                book.page_for_line(
+                    self.point.side,
+                    self.text.number(self.point.side, self.line),
+                    &cancel,
+                )?
+            };
+            if page != first.page {
+                text = Arc::new(book.page(page, &cancel)?);
+            }
+        }
+        let mut map = Remap::between(self, &text);
+        let side = self.point.side;
+        let lines = &text.lines[side];
+        if map.edits[side].is_empty()
+            || text.book.as_ref().is_some_and(|b| b.hex)
+            || map
+                .line(side, self.line, lines.len())
+                .is_some_and(|(n, deleted)| {
+                    !deleted && lines[n].raw.trim() == self.text.lines[side][self.line].raw.trim()
+                })
+        {
+            return Ok((text, map));
+        }
+        let mut block = self.matching_block(&text);
+        if block.is_none()
+            && let Some(book) = &text.book
+        {
+            // A small insertion can move the anchor across a page seam. If
+            // indexing has finished, also try the distance from EOF for a
+            // large insertion or deletion above the viewport.
+            let (count, done) = book.count()?;
+            let from_end = self
+                .text
+                .book
+                .as_ref()
+                .and_then(|b| b.count().ok())
+                .filter(|&(_, old_done)| old_done && done)
+                .and_then(|(old, _)| count.checked_sub(old.saturating_sub(self.text.page)))
+                .filter(|&p| p.abs_diff(text.page) > 1);
+            let page = text.page;
+            for candidate in [page.checked_sub(1), Some(page + 1), from_end]
+                .into_iter()
+                .flatten()
+            {
+                if candidate == page || (done && candidate >= count) || cancel() {
+                    continue;
+                }
+                let Ok(other) = book.page(candidate, &cancel) else {
+                    continue;
+                };
+                if let Some(matched) = self.matching_block(&other) {
+                    block = Some(matched);
+                    map = Remap::between(self, &other);
+                    text = Arc::new(other);
+                    break;
+                }
+            }
+        }
+        map.moved = block.map(|h| (self.point.side, h));
+        Ok((text, map))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::Mode,
+        pages::{Book, Input, ROWS, Source},
+        selection::Selection,
+        view::HEIGHT,
+        wrap::Flow,
+    };
+    use eframe::egui::vec2;
+
+    fn current(data: &str) -> Arc<Text> {
+        Arc::new(Text::single(data, "txt", 1))
+    }
+
+    fn reload(view: &mut View, old: &Arc<Text>, new: &Arc<Text>) -> Arc<Text> {
+        let reading = view.capture_reading(old).unwrap();
+        let (after, map) = reading.reload(new, || false).unwrap();
+        view.track(&after, &map);
+        after
+    }
+
+    #[test]
+    fn repeated_line_stays_at_the_same_pixel_without_a_visible_caret() {
+        let old = current("first\ncall()\nsecond\ncall()\nthird\ncall()\nend");
+        let new = current("new\ncall()\nfirst\ncall()\nsecond\ncall()\nthird\ncall()\nchanged");
+        let mut view = View::default();
+        let flow = Flow::default();
+        let scroll = vec2(12., HEIGHT + 0.5);
+        assert!(flow.caret_anchor(scroll, 4. * HEIGHT, 0, 1, 0).is_none());
+        view.reading = flow.center_anchor(scroll, 4. * HEIGHT, &old.unified);
+        assert_eq!(view.reading.row, 3);
+        reload(&mut view, &old, &new);
+        assert_eq!(flow.resolve(view.anchor), scroll + vec2(0., 2. * HEIGHT));
+        view.reading = view.anchor;
+        reload(&mut view, &new, &old);
+        assert_eq!(flow.resolve(view.anchor), scroll);
+    }
+
+    #[test]
+    fn selected_word_follows_wrapped_line_after_edits_above_and_before_it() {
+        let old = current("one\nshort\nhello 東京 word\nend");
+        let new = current("one\nthis now takes many lines\nextra\n\thello 東京 word\nend");
+        let before = Flow::new(&old, [8, 0]);
+        let after = Flow::new(&new, [8, 0]);
+        let mut view = View::default();
+        let mut s = Selection::caret(0, None, (2, 9));
+        s.head.1 = 13;
+        view.selection = Some(s);
+        view.focus = Some(2);
+        let y = before.visual(2, 1, 13) as f32 * HEIGHT;
+        view.reading = before
+            .caret_anchor(vec2(0., y - 25.), 150., 2, 1, 13)
+            .unwrap();
+        reload(&mut view, &old, &new);
+        let s = view.selection.unwrap();
+        assert_eq!(s.text(&new, &new.unified), "word");
+        assert_eq!(s.head, (3, 17));
+        assert_eq!(view.focus, Some(3));
+        assert_eq!(
+            after.visual(3, 1, 17) as f32 * HEIGHT - after.resolve(view.anchor).y,
+            25.
+        );
+    }
+
+    #[test]
+    fn follows_a_moved_function_and_drops_a_deleted_selection() {
+        let rest = "other\none\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let func = "fn active() {\n    run();\n}\n";
+        let old = current(&format!("{func}{rest}"));
+        let moved = current(&format!("{rest}{func}"));
+        let mut view = View::default();
+        let mut s = Selection::caret(0, None, (1, 4));
+        s.head.1 = 7;
+        view.selection = Some(s);
+        view.reading = Flow::default()
+            .caret_anchor(vec2(0., 0.), 100., 1, 1, 7)
+            .unwrap();
+        reload(&mut view, &old, &moved);
+        assert_eq!(view.anchor.row, 9);
+        assert_eq!(view.selection.unwrap().text(&moved, &moved.unified), "run");
+        view.reading = view.anchor;
+        reload(&mut view, &moved, &current(rest));
+        assert_eq!(view.anchor.row, 7);
+        assert!(view.selection.is_none());
+    }
+
+    #[test]
+    fn extra_diff_rows_are_accounted_for_in_both_layouts_and_panes() {
+        let base = "start\nold\ncontext\nremoved\nend";
+        let old = Arc::new(Text::new(base, "start\nold\ncontext\nadded\nend", "txt"));
+        let new = Arc::new(Text::new(
+            base,
+            "start\nnew\nextra\ncontext\nadded\nend",
+            "txt",
+        ));
+        for split in [false, true] {
+            for side in [0, 1] {
+                let mut view = View {
+                    mode: Mode::Compare,
+                    split,
+                    ..Default::default()
+                };
+                let rows = view.rows(&old);
+                let row = rows
+                    .iter()
+                    .position(|&r| source(r, side) == Some(3))
+                    .unwrap();
+                view.reading = Flow::default()
+                    .caret_anchor(vec2(0., HEIGHT), 160., row, side, 2)
+                    .unwrap();
+                view.selection = Some(Selection::caret(0, split.then_some(side), (row, 2)));
+                reload(&mut view, &old, &new);
+                let expected = row + if split { 1 } else { 2 };
+                assert_eq!(view.anchor.row, expected);
+                assert_eq!(view.selection.unwrap().head, (expected, 2));
+                assert_eq!(source(view.rows(&new)[expected], side), Some(3 + side));
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_crosses_a_large_file_page_seam_in_both_directions() -> Result<()> {
+        let page = |data: &str| -> Result<_> {
+            let input = Input::Bytes(std::io::Cursor::new(data.as_bytes().to_vec()));
+            let source = Source::from_input(input, data.len() as u64)?;
+            let book = Book::new(
+                [None, Some(source)],
+                Mode::Current,
+                false,
+                false,
+                0,
+                "txt".into(),
+            )?;
+            Ok(Arc::new(book.page(0, || false)?))
+        };
+        let data = (0..ROWS * 3)
+            .map(|i| format!("line {i}\n"))
+            .collect::<String>();
+        let old = page(&data)?;
+        let new = page(&("inserted\n".repeat(50) + &data))?;
+        let mut view = View::default();
+        let row = ROWS - 10;
+        let scroll = vec2(0., (row - 4) as f32 * HEIGHT);
+        view.reading = Flow::default().center_anchor(scroll, HEIGHT * 8., &old.unified);
+        view.selection = Some(Selection::caret(0, None, (row, 3)));
+        let after = reload(&mut view, &old, &new);
+        assert_eq!((after.page, view.anchor.row), (1, 40));
+        assert_eq!(after.lines[1][40].raw, old.lines[1][row].raw);
+        assert_eq!(view.selection.unwrap().head_page, 1);
+        view.reading = view.anchor;
+        view.reading_page = after.page;
+        // Scroll up just enough that the selected line is on a visible neighbor.
+        view.paging.neighbors[1] = Some(after);
+        let restored = reload(&mut view, &new, &old);
+        assert_eq!((restored.page, view.anchor.row), (0, row));
+        assert_eq!(Flow::default().resolve(view.anchor), scroll);
+        Ok(())
+    }
+}

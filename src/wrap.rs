@@ -14,8 +14,8 @@ use unicode_width::UnicodeWidthStr;
 pub struct Anchor {
     pub row: usize,
     pub jump: bool,
-    side: usize,
-    column: usize,
+    pub side: usize,
+    pub column: usize,
     offset: Vec2,
 }
 
@@ -235,6 +235,43 @@ impl Flow {
     pub fn resolve(&self, anchor: Anchor) -> Vec2 {
         let mut point = anchor.offset;
         point.y += self.visual(anchor.row, anchor.side, anchor.column) as f32 * HEIGHT;
+        point
+    }
+
+    // Keep a point inside the viewport at the same screen coordinate, even
+    // when the rows above it wrap differently in the next revision.
+    pub fn caret_anchor(
+        &self,
+        scroll: Vec2,
+        height: f32,
+        row: usize,
+        side: usize,
+        column: usize,
+    ) -> Option<Anchor> {
+        let y = self.visual(row, side, column) as f32 * HEIGHT;
+        (y >= scroll.y && y + HEIGHT <= scroll.y + height).then_some(Anchor {
+            row,
+            side,
+            column,
+            offset: scroll - vec2(0., y),
+            jump: false,
+        })
+    }
+
+    pub fn center_anchor(
+        &self,
+        scroll: Vec2,
+        height: f32,
+        rows: &[crate::document::Row],
+    ) -> Anchor {
+        let last = (self.start(rows.len()) - 1) as f32 * HEIGHT;
+        let y = (scroll.y + height * 0.5).clamp(0., last);
+        let mut point = self.anchor(vec2(scroll.x, y));
+        point.offset.y += scroll.y - y;
+        let row = rows[point.row];
+        if [row.a, row.b][point.side].is_none() {
+            point.side = 1 - point.side;
+        }
         point
     }
 }

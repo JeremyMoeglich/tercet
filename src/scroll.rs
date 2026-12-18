@@ -158,7 +158,13 @@ impl Extent {
 }
 
 impl Paging {
-    pub fn scroll(&mut self, extent: Extent, y: f32) -> f32 {
+    pub fn scroll(&mut self, extent: Extent, origin: f32, y: f32) -> f32 {
+        // Restoring a line near the start of this page can leave some of
+        // the previous page visible. Keep the caret's page active until
+        // the user actually scrolls back across the seam.
+        if extent.page > 0 && origin <= y && y < 0. && y > -extent.visible {
+            return y;
+        }
         let (y, target) = extent.advance(y);
         if self.target.is_none() {
             self.target = target;
@@ -323,6 +329,18 @@ mod tests {
                 assert!((here.progress(y) - fraction).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn restored_page_can_show_previous_rows_without_turning_back() {
+        let file = extent(1, ROWS * 3);
+        let mut paging = Paging::default();
+        let start = -8. * HEIGHT;
+        assert_eq!(paging.scroll(file, start, start), start);
+        assert_eq!(paging.scroll(file, start, -HEIGHT), -HEIGHT);
+        assert!(paging.target.is_none());
+        paging.scroll(file, -HEIGHT, -HEIGHT - 1.);
+        assert_eq!(paging.target.unwrap().page, 0);
     }
 
     #[test]

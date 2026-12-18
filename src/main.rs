@@ -21,6 +21,7 @@ mod search;
 mod selection;
 mod text_menu;
 mod theme;
+mod track;
 mod transfer;
 mod tree;
 mod view;

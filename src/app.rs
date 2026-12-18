@@ -359,8 +359,8 @@ impl App {
             if page.is_none() {
                 if self.doc.is_none() {
                     self.view.gutter = None;
+                    self.view.paging = Default::default();
                 }
-                self.view.paging = Default::default();
                 self.from_bottom = false;
                 self.view.landing = None;
                 self.jobs.cancel_find();
@@ -374,6 +374,12 @@ impl App {
                 line: self.pending.then_some(hit.line).flatten(),
                 block: if self.pending { 0 } else { self.block },
                 mode: self.view.mode,
+                reading: match &self.doc {
+                    Some(Ok(Document::Text(t))) if !self.pending && page.is_none() => {
+                        self.view.capture_reading(t)
+                    }
+                    _ => None,
+                },
                 page,
                 options: self.view.options,
             });
@@ -705,7 +711,7 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, mut doc) if id == self.jobs.file => {
+                Event::File(id, mut doc, remap) if id == self.jobs.file => {
                     if let (Ok(Document::Json(explorer)), Some(hit)) = (&mut doc, &self.current)
                         && let Some(path) = self.json_paths.get(&hit.path)
                     {
@@ -779,8 +785,13 @@ impl App {
                             None
                         };
                         self.view.paging = Default::default();
-                        self.view.find.invalidate();
-                        self.view.selection = None;
+                        if let (Some(map), Ok(Document::Text(new))) = (remap, &doc) {
+                            self.view.track(new, &map);
+                            self.view.find.refresh();
+                        } else {
+                            self.view.find.invalidate();
+                            self.view.selection = None;
+                        }
                     }
                     self.from_bottom = false;
                     self.doc = Some(doc);

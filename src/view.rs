@@ -25,6 +25,8 @@ pub struct View {
     pub wrap: bool,
     pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
+    pub reading: crate::wrap::Anchor,
+    pub reading_page: usize,
     pub layouts: crate::wrap::Cache,
     pub overview: crate::minimap::Overview,
     pub mode: Mode,
@@ -409,7 +411,7 @@ impl View {
         if ui.rect_contains_pointer(outer) {
             offset.y -= ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
         }
-        let y = self.paging.scroll(extent, offset.y);
+        let y = self.paging.scroll(extent, self.scroll.y, offset.y);
         let scroll = ScrollArea::new([!wrap, false])
             .auto_shrink([false, false])
             .max_width(w)
@@ -855,6 +857,36 @@ impl View {
         });
         self.scroll = vec2(out.state.clamped_offset().x, y);
         self.anchor = flow.anchor(self.scroll);
+        // A visible selection or the middle of the viewport can belong to
+        // either adjacent page while the top row still belongs to this one.
+        let caret = self.selection.and_then(|s| {
+            if s.whole.is_some() || (s.head_page == current && self.focus.is_none() && s.empty()) {
+                return None;
+            }
+            let (_, lines, layout, origin) = page_at(s.head_page)?;
+            let (row, column) = s.head;
+            let r = lines.get(row)?;
+            let side = s.pane.unwrap_or(usize::from(r.b.is_some()));
+            let top = self.scroll - vec2(0., origin);
+            let point = layout.caret_anchor(top, viewport.height(), row, side, column)?;
+            Some((s.head_page, point))
+        });
+        (self.reading_page, self.reading) = caret.unwrap_or_else(|| {
+            let middle = self.scroll.y + viewport.height() * 0.5;
+            let (page, lines, layout, origin) = page_rows
+                .into_iter()
+                .flatten()
+                .find(|(_, lines, layout, origin)| {
+                    middle >= *origin
+                        && middle < *origin + layout.start(lines.len()) as f32 * HEIGHT
+                })
+                .unwrap_or((t, rows, &flow, 0.));
+            let top = self.scroll - vec2(0., origin);
+            (
+                page.page,
+                layout.center_anchor(top, viewport.height(), lines),
+            )
+        });
         let map = self.minimap.then(|| {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()

@@ -918,6 +918,11 @@ impl Book {
         line: usize,
         cancel: impl Fn() -> bool,
     ) -> Result<usize> {
+        let side = if self.same && self.mode == Mode::Compare {
+            1
+        } else {
+            side
+        };
         let Some(side) = &self.sides[side] else {
             return Ok(0);
         };
