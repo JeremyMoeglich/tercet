@@ -4,6 +4,7 @@ use crate::{
     lsp, search,
     tree::Tree,
     view::identifier,
+    watch::{Changes, Watch},
 };
 use anyhow::Result;
 use std::{fs, path::Path};
@@ -479,21 +480,122 @@ fn ts_definition_across_modules() -> Result<()> {
 fn live_notifications_coalesce_writes() -> Result<()> {
     let t = sample();
     let root = t.path();
-    let s = git::index(root, &Compare::default_for(root))?;
-    let mut watch = crate::watch::Watch::new();
-    watch.update(&s);
+    let cmp = Compare::default_for(root);
+    let s = git::index(root, &cmp)?;
+    let mut watch = None;
+    Watch::sync(&mut watch, &s, &cmp.base)?;
+    let mut watch = watch.unwrap();
     for _ in 0..15 {
         fs::write(root.join("src/Cargo.lock"), "x")?;
     }
-    assert!(watch.due().is_none());
+    assert!(watch.due(&s).is_none());
     // Native notification delivery is asynchronous, especially on macOS.
     let start = std::time::Instant::now();
-    while watch.due().is_none() {
+    while watch.due(&s).is_none() {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(start.elapsed() >= std::time::Duration::from_millis(200));
-    assert!(watch.due().is_none());
+    assert!(watch.due(&s).is_none());
+    Ok(())
+}
+
+#[test]
+fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
+    let t = sample();
+    let linked = tempfile::tempdir()?;
+    let root = linked.path();
+    run(
+        t.path(),
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            root.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let cmp = Compare::default_for(root);
+    let s = git::index(root, &cmp)?;
+    let mut watch = None;
+    Watch::sync(&mut watch, &s, &cmp.base)?;
+    let mut watch = watch.unwrap();
+    let common = root.join(git::line(root, &["rev-parse", "--git-common-dir"])?);
+    let private = root.join(git::line(root, &["rev-parse", "--git-dir"])?);
+    assert_ne!(common, private);
+    fs::create_dir(root.join("ignored"))?;
+    fs::write(root.join("ignored/build.log"), "log")?;
+    let noise = [
+        (private.join("index.lock"), true),
+        (common.join("index"), false),
+        (common.join("FETCH_HEAD"), true),
+        (common.join("logs/HEAD"), false),
+        (common.join("refs/heads/feature"), false),
+        (root.join("src"), false),
+        (root.join("src/.temp-gone"), true),
+        (root.join("ignored/build.log"), true),
+    ];
+    let mut batch = noise
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert!(watch.relevant(&s, Changes::Paths(batch.clone())).is_none());
+    for path in [
+        private.join("HEAD"),
+        private.join("index"),
+        common.join("refs/heads/main"),
+        common.join("packed-refs"),
+    ] {
+        let changes = watch
+            .relevant(&s, Changes::Paths([(path, true)].into()))
+            .unwrap();
+        assert!(matches!(changes, Changes::Paths(p) if p.is_empty()));
+    }
+    let edit = root.join("src/lib.rs");
+    batch.insert(edit.clone(), false);
+    let changes = watch.relevant(&s, Changes::Paths(batch)).unwrap();
+    assert!(changes.affects(&s, &s, "src/lib.rs"));
+    assert!(!changes.affects(&s, &s, "src/same.rs"));
+    assert!(matches!(changes, Changes::Paths(p) if p.len() == 1 && p.contains_key(&edit)));
+    fs::rename(root.join("src"), root.join("moved"))?;
+    let paths = [(root.join("src"), false), (root.join("moved"), true)];
+    let changes = watch.relevant(&s, Changes::Paths(paths.into())).unwrap();
+    assert!(changes.affects(&s, &s, "src/lib.rs"));
+    assert!(changes.affects(&s, &s, "moved/lib.rs"));
+    assert!(matches!(
+        watch.relevant(&s, Changes::All),
+        Some(Changes::All)
+    ));
+    Ok(())
+}
+
+#[test]
+fn live_notifications_distinguish_edits_from_tree_changes() -> Result<()> {
+    let t = sample();
+    let root = t.path();
+    let cmp = Compare::default_for(root);
+    let before = git::index(root, &cmp)?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn zeta() {}\nfn main(){zeta();}\n",
+    )?;
+    let after = git::index(root, &cmp)?;
+    assert_eq!(before.changes, after.changes);
+    let edit = Changes::Paths([(root.join("src/lib.rs"), false)].into());
+    assert!(edit.affects(&before, &after, "src/lib.rs"));
+    assert!(!edit.affects(&before, &after, "src/new.rs"));
+    let metadata = Changes::Paths(Default::default());
+    fs::remove_file(root.join("src/lib.rs"))?;
+    let deleted = git::index(root, &cmp)?;
+    assert!(metadata.affects(&after, &deleted, "src/lib.rs"));
+    let head = git::index(
+        root,
+        &Compare {
+            base: "HEAD".into(),
+            target: String::new(),
+        },
+    )?;
+    assert!(metadata.affects(&deleted, &head, "src/same.rs"));
+    assert!(Changes::All.affects(&after, &after, "src/same.rs"));
     Ok(())
 }
 

@@ -21,12 +21,16 @@ use std::{
 };
 
 pub enum Event {
-    Busy,
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
     Folder(u64, Result<Option<PathBuf>, String>),
     Found(u64, Result<Matches, String>),
-    Snapshot(u64, Arc<Snapshot>),
+    Snapshot {
+        id: u64,
+        snapshot: Arc<Snapshot>,
+        changes: Changes,
+        tree_changed: bool,
+    },
     Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Stats(u64, Stats),
@@ -107,7 +111,7 @@ impl Jobs {
                 let (id, snapshot) = work.try_iter().last().unwrap_or(job);
                 let stale = || current.load(Ordering::Relaxed) != id;
                 let links = crate::moves::detect(&snapshot, stale);
-                if !stale() && !links.is_empty() {
+                if !stale() {
                     emit(Event::Moves(Arc::downgrade(&snapshot), links));
                 }
             }
@@ -117,46 +121,73 @@ impl Jobs {
         let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
         let emit = send.clone();
         thread::spawn(move || {
-            let mut watch = Watch::new();
+            let mut watch: Option<Watch> = None;
+            let mut previous: Option<Arc<Snapshot>> = None;
+            let mut missed_edits = false;
             let mut last = None;
             loop {
                 let changes = match rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(job) => {
                         last = Some(rx.try_iter().last().unwrap_or(job));
-                        watch = Watch::new();
+                        watch = None;
+                        previous = None;
                         Changes::All
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(_) => match watch.due() {
-                        Some(changes) => changes,
-                        None => continue,
-                    },
+                    Err(_) => {
+                        let (Some(watch), Some(s)) = (&mut watch, &previous) else {
+                            continue;
+                        };
+                        let Some(changes) = watch.due(s) else {
+                            continue;
+                        };
+                        changes
+                    }
                 };
                 let Some((id, root, cmp)) = &last else {
                     continue;
                 };
-                let _ = updates.send(Language::Changed(root.clone(), changes));
-                let revision = version.fetch_add(1, Ordering::Relaxed) + 1;
-                emit(Event::Busy);
+                let _ = updates.send(Language::Changed(root.clone(), changes.clone()));
                 let start = std::time::Instant::now();
                 match git::index(root, cmp) {
                     Ok(s) => {
-                        watch.update(&s);
-
+                        let watching = Watch::sync(&mut watch, &s, &cmp.base);
+                        let tree_changed = previous
+                            .as_ref()
+                            .is_none_or(|old| old.files != s.files || old.changes != s.changes);
                         eprintln!(
                             "{} changes · {} files · Git scan in {:.2?}",
                             s.changes.len(),
                             s.files.len(),
                             start.elapsed()
                         );
-                        emit(Event::Snapshot(*id, s.snapshot.clone()));
+                        previous = Some(s.snapshot.clone());
+                        emit(Event::Snapshot {
+                            id: *id,
+                            snapshot: s.snapshot.clone(),
+                            changes: if missed_edits { Changes::All } else { changes },
+                            tree_changed,
+                        });
+                        missed_edits = false;
+                        if let Err(e) = watching {
+                            emit(Event::Error(
+                                *id,
+                                format!("Live updates limited ({e}). Refresh with Ctrl+R."),
+                            ));
+                        }
+                        let revision = version.fetch_add(1, Ordering::Relaxed) + 1;
                         let _ = analyze.send((revision, s.snapshot.clone()));
                         match git::stats(&s) {
                             Ok(stats) => emit(Event::Stats(*id, stats)),
                             Err(e) => emit(Event::Error(*id, format!("Counts: {e:#}"))),
                         }
                     }
-                    Err(e) => emit(Event::Error(*id, format!("{e:#}"))),
+                    Err(e) => {
+                        // The next successful scan must include edits from
+                        // this batch, even when it touches different paths.
+                        missed_edits = true;
+                        emit(Event::Error(*id, format!("{e:#}")));
+                    }
                 }
                 emit(Event::Done(*id));
             }

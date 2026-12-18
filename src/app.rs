@@ -347,7 +347,9 @@ impl App {
                 self.view.preferred_column = None;
             }
             if page.is_none() {
-                self.view.gutter = None;
+                if self.doc.is_none() {
+                    self.view.gutter = None;
+                }
                 self.view.paging = Default::default();
                 self.from_bottom = false;
                 self.view.landing = None;
@@ -591,19 +593,27 @@ impl App {
                         }
                     }
                 }
-                Event::Busy => self.busy = true,
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
                     self.tree = tree;
                     self.rows = rows;
                     self.filtering = false;
                 }
-                Event::Snapshot(id, s) if id == self.jobs.generation => {
+                Event::Snapshot {
+                    id,
+                    snapshot: s,
+                    changes,
+                    tree_changed,
+                } if id == self.jobs.generation => {
                     self.problem.clear();
-
-                    self.stats.clear();
-                    self.moves.clear();
+                    let reload = self.current.as_ref().is_some_and(|hit| {
+                        self.s
+                            .as_ref()
+                            .is_none_or(|old| changes.affects(old, &s, &hit.path))
+                    });
                     self.s = Some(s.clone());
-                    self.filter();
+                    if tree_changed {
+                        self.filter();
+                    }
                     if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
                         self.search();
                     }
@@ -637,7 +647,7 @@ impl App {
                         {
                             self.open(Hit::file(p), self.preferred_mode);
                         }
-                    } else {
+                    } else if reload {
                         self.load(None);
                     }
                 }
@@ -690,14 +700,6 @@ impl App {
                         && let Some(path) = self.json_paths.get(&hit.path)
                     {
                         explorer.restore(path);
-                    }
-                    if self.view.mode == Mode::Current
-                        && self.view.gutter.is_none()
-                        && let (Some(s), Some(hit), Ok(Document::Text(t))) =
-                            (&self.s, &self.current, &doc)
-                    {
-                        self.view.gutter =
-                            crate::gutter::Gutter::start(ctx, s, &hit.path, t, self.view.options);
                     }
                     self.block = match &doc {
                         Ok(Document::Text(t)) => {
@@ -756,6 +758,16 @@ impl App {
                         }
                         self.view.find.turn_page(new.page);
                     } else {
+                        // Keep the gutter with its document until the replacement
+                        // arrives. Page turns above reuse the same whole-file map.
+                        self.view.gutter = if self.view.mode == Mode::Current
+                            && let (Some(s), Some(hit), Ok(Document::Text(t))) =
+                                (&self.s, &self.current, &doc)
+                        {
+                            crate::gutter::Gutter::start(ctx, s, &hit.path, t, self.view.options)
+                        } else {
+                            None
+                        };
                         self.view.paging = Default::default();
                         self.view.find.invalidate();
                         self.view.selection = None;
@@ -1057,26 +1069,24 @@ impl App {
                             } else {
                                 "Reading changes"
                             });
-                    } else {
-                        if self
-                            .icons
-                            .button(ui, Icon::RefreshCw, "", false)
-                            .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
-                            .clicked()
-                        {
-                            self.refresh();
-                        }
-                        if self.s.is_some() {
-                            let count = self.tree.total.to_string();
-                            if ui.available_width() >= 8. * count.len() as f32 + 4. {
-                                ui.label(label(count, DIM)).on_hover_text(
-                                    if self.filter.trim().is_empty() {
-                                        "Files in the tree"
-                                    } else {
-                                        "Files matching the filter"
-                                    },
-                                );
-                            }
+                    } else if self
+                        .icons
+                        .button(ui, Icon::RefreshCw, "", false)
+                        .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
+                        .clicked()
+                    {
+                        self.refresh();
+                    }
+                    if self.s.is_some() && (self.tree.total > 0 || !self.filtering) {
+                        let count = self.tree.total.to_string();
+                        if ui.available_width() >= 8. * count.len() as f32 + 4. {
+                            ui.label(label(count, DIM)).on_hover_text(
+                                if self.filter.trim().is_empty() {
+                                    "Files in the tree"
+                                } else {
+                                    "Files matching the filter"
+                                },
+                            );
                         }
                     }
                 });

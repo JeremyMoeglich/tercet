@@ -237,7 +237,7 @@ pub fn summary(root: &Path) -> Result<String> {
     ))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub kind: char,
     pub old: Option<String>,
@@ -257,7 +257,6 @@ pub struct Snapshot {
     pub branch: String,
     pub changes: BTreeMap<String, Change>,
     pub files: Vec<String>,
-    pub dirs: HashSet<PathBuf>,
     pub bulk: bool,
 }
 
@@ -320,6 +319,17 @@ fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
 
 fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
     paths.flat_map(|x| x.bytes().chain([0])).collect()
+}
+
+pub fn ignored(root: &Path, paths: &[String]) -> HashSet<PathBuf> {
+    // check-ignore rejects literal pathspecs. The ./ prefix keeps names
+    // starting with a colon from being interpreted as pathspec magic.
+    let data = run(
+        git(root).args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]),
+        Some(nul(paths.iter().map(String::as_str))),
+    )
+    .unwrap_or_default(); // No matches (exit 1) or an error: keep the events.
+    fields(&data).map(|p| root.join(p)).collect()
 }
 
 fn generated(
@@ -444,22 +454,6 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
     }
     files.sort_unstable();
     files.dedup();
-    let mut dirs = HashSet::from([root.to_owned()]);
-    if right.is_none() {
-        for p in &files {
-            for parent in Path::new(p).ancestors().skip(1) {
-                if !dirs.insert(root.join(parent)) {
-                    break;
-                }
-            }
-        }
-        for arg in ["--git-dir", "--git-common-dir"] {
-            let d = root.join(line(root, &["rev-parse", arg])?);
-            dirs.insert(d.join("refs/heads"));
-            dirs.insert(d.join("logs"));
-            dirs.insert(d);
-        }
-    }
     if !changes.is_empty() {
         generated(root, right.as_deref(), &mut changes)?;
     }
@@ -481,7 +475,6 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
             branch,
             changes,
             files,
-            dirs,
             bulk,
         }),
         temp,

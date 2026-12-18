@@ -116,7 +116,7 @@ Historical revisions and failed server lookups use a declaration search in the r
 
 ## Large repositories
 
-- The tree and code panes only draw visible rows. Live mode coalesces native file notifications in known project and Git directories. Use Ctrl+R for missed events, including files added under previously empty unwatched paths.
+- The tree and code panes only draw visible rows. Live mode watches known project folders and the Git files that affect the comparison. Background refreshes keep the last counts visible and leave unrelated files open with their selections intact. If a folder cannot be watched or a new file appears inside a previously empty, unwatched folder, use Ctrl+R to refresh.
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
 - Automatic move analysis runs separately from file loading and uses one Git batch reader. It skips deferred files, binary and image previews, and files over 16 MiB. It skips the analysis for comparisons above 5,000 eligible files or a million nonblank lines across both sides. These budgets apply only to move discovery.
 - Mark generated paths in `.gitattributes` with `linguist-generated=true` or `generated`. Their counts are deferred. Above 5,000 changes the same applies to extensions occurring over 1,000 times. If over 5,000 candidates remain, the automatic counts are skipped. Binary files and files over 4 MiB on either side also skip automatic counts.
