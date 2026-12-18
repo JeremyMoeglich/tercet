@@ -4,6 +4,7 @@ use crate::{
     moves::{self, Link},
     search::Hit,
     selection::Selection,
+    text_menu::{self, Action},
     theme::*,
 };
 use eframe::egui::{text::LayoutJob, *};
@@ -34,7 +35,7 @@ pub struct View {
     pub paging: crate::scroll::Paging,
     pub turn: i8,
     pub landing: Option<(bool, usize)>,
-    pub copying: bool,
+    pub copying: Option<Selection>,
     pub follow: Option<(Link, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
@@ -72,6 +73,13 @@ impl View {
         self.selection = None;
         self.preferred_column = None;
         self.split = split;
+    }
+    pub fn open_find(&mut self, text: Option<&Text>) {
+        let seed = self.selection.take().and_then(|s| {
+            let t = text?;
+            (s.single_line() && s.head_page == t.page).then(|| s.text(t, self.rows(t)))
+        });
+        self.find.show(seed);
     }
     pub fn jump(&mut self, t: &Text, line: Option<usize>) {
         let rows = self.rows(t);
@@ -121,6 +129,9 @@ impl View {
         active: bool,
     ) -> Option<Position> {
         let mut jump = None;
+        let mut select_all = false;
+        let mut copy = false;
+        let popup_open = Popup::is_any_open(ui.ctx());
         let mut pointed = None;
         let rows = self.rows(t);
         if rows.is_empty() {
@@ -136,6 +147,21 @@ impl View {
         let unified = !split && self.mode == Mode::Compare;
         let language = self.options.language.unwrap_or(t.file_type.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
+        let symbol_at = |t: &Text, side: usize, n: usize, col: usize| {
+            let (column, word) = identifier(&t.lines[side][n].raw, col)?;
+            Some(Position {
+                language,
+                line: t.number(side, n),
+                column,
+                word,
+                base: side == 0,
+                path: if side == 0 {
+                    old.to_owned()
+                } else {
+                    hit.path.clone()
+                },
+            })
+        };
         let wrap = self.wrap && !hex;
         let outer = ui.available_rect_before_wrap();
         let rail = if self.minimap {
@@ -202,7 +228,7 @@ impl View {
                 self.offset = Some(vec2(self.scroll.x, (y - 6. * HEIGHT).max(0.)));
             }
         }
-        let keys = active && !ui.ctx().egui_wants_keyboard_input();
+        let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
         let mut moved = false;
         let top = self.top();
         let initial = self
@@ -372,22 +398,7 @@ impl View {
                 let (i, col) = cursor.head;
                 let r = rows[i];
                 let side = cursor.pane.unwrap_or(usize::from(r.b.is_some()));
-                if let Some(n) = [r.a, r.b][side]
-                    && let Some((column, word)) = identifier(&t.lines[side][n].raw, col)
-                {
-                    jump = Some(Position {
-                        language,
-                        line: t.number(side, n),
-                        column,
-                        word,
-                        base: side == 0,
-                        path: if side == 0 {
-                            old.to_owned()
-                        } else {
-                            hit.path.clone()
-                        },
-                    });
-                }
+                jump = [r.a, r.b][side].and_then(|n| symbol_at(t, side, n, col));
             }
         }
         let mut offset = self.offset.take().unwrap_or(self.scroll);
@@ -554,6 +565,7 @@ impl View {
                                 }
                             }
                             if active
+                                && !popup_open
                                 && !down
                                 && (over_link
                                     || (!padding && pointer.x < origin.x + galley.size().x))
@@ -637,62 +649,97 @@ impl View {
                     if padding {
                         continue;
                     }
-                    if active
-                        && !hex
-                        && response.hovered()
-                        && let Some(ptr) = response.hover_pos()
-                        && ptr.x >= (r.left() + gutter).max(origin.x)
-                        && ptr.x < origin.x + galley.size().x
-                    {
-                        // Hit the glyph under the pointer. Cursor placement
-                        // otherwise rounds the last half of it to the next cell.
-                        let mut idx = column(ptr);
+                    let right_click = active && response.secondary_clicked();
+                    let menu =
+                        right_click || (active && popup_open && response.context_menu_opened());
+                    // The pointer moves over the menu. Keep the original glyph
+                    // as the definition target until the menu closes.
+                    let pointer = if right_click {
+                        response.interact_pointer_pos()
+                    } else if menu {
+                        Popup::position_of_id(ui.ctx(), Popup::default_response_id(&response))
+                    } else if active && !popup_open {
+                        response.hover_pos()
+                    } else {
+                        None
+                    };
+                    let mut symbol = None;
+                    if let Some(ptr) = pointer {
+                        // Cursor placement rounds the right half of a glyph
+                        // to the next cell. Hit testing should keep that glyph.
+                        let col = column(ptr);
+                        let mut idx = col;
                         let cursor = text::CCursor::new(idx - piece.start);
                         if idx > piece.start
                             && galley.pos_from_cursor(cursor).left() > ptr.x - origin.x
                         {
                             idx -= 1;
                         }
-                        if let Some((column, word)) = identifier(&line.raw, idx) {
-                            let cmd = ui.input(|s| s.modifiers.command);
-                            if cmd {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            let base = side == 0;
-                            let p = Position {
-                                language,
-                                line: t.number(side, n),
-                                column,
-                                word,
-                                base,
-                                path: if base {
-                                    old.to_owned()
-                                } else {
-                                    hit.path.clone()
-                                },
-                            };
-                            if cmd && response.clicked() {
-                                jump = Some(p);
-                            } else if !base && !down && !cmd && crate::lsp::primary(language) {
-                                if let Some(hover) = &self.hover
-                                    && hover.target == p
-                                    && let Some(text) = &hover.text
-                                {
-                                    Tooltip::for_widget(&response)
-                                        .at_pointer()
-                                        .gap(10.)
-                                        .width(520.)
-                                        .show(|ui| {
-                                            ui.set_max_width(520.);
-                                            ui.label(RichText::new(text).monospace().color(FG));
-                                        });
-                                }
-                                pointed = Some(p);
-                            }
+                        if right_click
+                            && !self.selection.as_ref().is_some_and(|s| {
+                                s.range(t.page, i, side)
+                                    .is_some_and(|range| range.contains(&idx))
+                            })
+                        {
+                            self.focus = (current == t.page).then_some(i);
+                            self.preferred_column = None;
+                            self.selection =
+                                Some(Selection::caret(t.page, split.then_some(side), (i, col)));
+                        }
+                        if !hex
+                            && ptr.x >= (r.left() + gutter).max(origin.x)
+                            && ptr.x < origin.x + galley.size().x
+                        {
+                            symbol = symbol_at(t, side, n, idx);
                         }
                     }
-                    if response.secondary_clicked() {
-                        ui.ctx().copy_text(line.raw.clone());
+                    if menu {
+                        let selection = self.selection.filter(|s| !s.empty());
+                        let copy_action = if selection.is_some() {
+                            Action::Copy
+                        } else {
+                            Action::CopyLine
+                        };
+                        match text_menu::show(
+                            &response,
+                            copy_action,
+                            selection.is_some_and(|s| s.single_line()),
+                            symbol.is_some(),
+                        ) {
+                            Some(Action::Copy) => copy = true,
+                            Some(Action::CopyLine) => {
+                                let mut line = Selection::caret(t.page, Some(side), (i, 0));
+                                line.head.1 = usize::MAX;
+                                self.copying = Some(line);
+                            }
+                            Some(Action::SelectAll) => select_all = true,
+                            Some(Action::Find) => self.open_find(Some(t)),
+                            Some(Action::Definition) => jump = symbol,
+                            _ => {}
+                        }
+                    } else if let Some(p) = symbol {
+                        let cmd = ui.input(|s| s.modifiers.command);
+                        if cmd {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if cmd && response.clicked() {
+                            jump = Some(p);
+                        } else if !p.base && !down && !cmd && crate::lsp::primary(language) {
+                            if let Some(hover) = &self.hover
+                                && hover.target == p
+                                && let Some(text) = &hover.text
+                            {
+                                Tooltip::for_widget(&response)
+                                    .at_pointer()
+                                    .gap(10.)
+                                    .width(520.)
+                                    .show(|ui| {
+                                        ui.set_max_width(520.);
+                                        ui.label(RichText::new(text).monospace().color(FG));
+                                    });
+                            }
+                            pointed = Some(p);
+                        }
                     }
                     let mut clip = r;
                     clip.min.x += gutter;
@@ -847,18 +894,16 @@ impl View {
             }
         }
         if keys {
-            if ui.input(|i| {
-                i.events.iter().any(|e| {
-                matches!(e,Event::Key{key:Key::A,pressed:true,modifiers,..} if modifiers.command)
-            })
-            }) && let Some(s) = &mut self.selection
-            {
-                s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
-                s.dragging = false;
-                ui.ctx().request_repaint();
-            }
-            self.copying = ui.input(|i| i.events.contains(&Event::Copy))
-                && self.selection.as_ref().is_some_and(|s| !s.empty());
+            select_all |= ui.input(text_menu::select_all);
+            copy |= ui.input(|i| i.events.contains(&Event::Copy));
+        }
+        if select_all && let Some(s) = &mut self.selection {
+            s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
+            s.dragging = false;
+            ui.ctx().request_repaint();
+        }
+        if copy {
+            self.copying = self.selection.filter(|s| !s.empty());
         }
         if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
             self.hover = pointed.map(|target| Hover {

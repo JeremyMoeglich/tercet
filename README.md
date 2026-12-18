@@ -56,7 +56,7 @@ Choose **Changes** or **All files** above the filter. Hover over **Changes** to 
 
 Hover over a tree row to replace its counts with actions. **Open in Current** opens just that file in Current, leaving your usual view unchanged. Deleted files offer **Open in Previous**. **Reveal in file explorer** selects the file or folder in the working tree. For missing paths it opens the nearest existing folder.
 
-Click a file path in the header to copy it. Drag to select text, double-click a word, or right-click a line to copy it.
+Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
 Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 

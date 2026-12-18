@@ -786,7 +786,9 @@ impl App {
     }
     fn shortcuts(&mut self, ctx: &Context) {
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
-        if self.transfer.modal() {
+        if self.transfer.modal()
+            || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
+        {
             return;
         }
         if self.transfer.busy() && pressed(keys::ESCAPE) {
@@ -813,24 +815,15 @@ impl App {
         } else if pressed(keys::SEARCH) {
             self.dialog(Dialog::Content);
         } else if pressed(keys::FIND) {
+            Popup::close_all(ctx);
             if let Some(Ok(Document::Json(explorer))) = &mut self.doc {
                 explorer.focus_search = true;
                 return;
             }
-            let seed = if let Some(Ok(Document::Text(t))) = &self.doc
-                && let Some(s) = &self.view.selection
-                && s.whole.is_none()
-                && s.head_page == s.anchor_page
-                && s.head_page == t.page
-                && s.head.0 == s.anchor.0
-                && s.head != s.anchor
-            {
-                Some(s.text(t, self.view.rows(t)))
-            } else {
-                None
-            };
-            self.view.selection = None;
-            self.view.find.show(seed);
+            self.view.open_find(match &self.doc {
+                Some(Ok(Document::Text(t))) => Some(t),
+                _ => None,
+            });
         } else if pressed(keys::WORKTREES) {
             self.dialog(Dialog::Trees);
         } else if pressed(keys::REFRESH) {
@@ -1804,8 +1797,7 @@ impl App {
             self.follow(link, line);
             return;
         }
-        if std::mem::take(&mut self.view.copying)
-            && let Some(s) = self.view.selection
+        if let Some(s) = self.view.copying.take()
             && let Some(Ok(Document::Text(t))) = &self.doc
         {
             self.transfer.start(

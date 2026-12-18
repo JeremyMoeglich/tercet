@@ -375,7 +375,7 @@ impl Explorer {
         active: bool,
     ) -> Option<(usize, bool)> {
         let mut source = false;
-        if active && !ui.ctx().egui_wants_keyboard_input() {
+        if active && !Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
                 for event in &input.events {
                     if let Event::Key {
@@ -407,7 +407,7 @@ impl Explorer {
                 }
             });
         }
-        if active && ui.input(|i| i.key_pressed(Key::Escape)) {
+        if active && !Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.search = Default::default();
         }
         let mut pick = None;

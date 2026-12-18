@@ -2,7 +2,12 @@ use super::{
     format::{Lexer, pretty},
     index::Index,
 };
-use crate::{icons::Icons, theme::*, transfer::Transfer};
+use crate::{
+    icons::Icons,
+    text_menu::{self, Action},
+    theme::*,
+    transfer::Transfer,
+};
 use eframe::egui::{text::LayoutJob, *};
 use lucide_static_svg::Icon;
 use std::{
@@ -47,14 +52,21 @@ impl Code {
         job
     }
 
-    fn show(&self, ui: &mut Ui, limit: f32) {
+    fn show(
+        &self,
+        ui: &mut Ui,
+        limit: f32,
+        selection: &mut FragmentSelection,
+        transfer: &mut Transfer,
+    ) {
         let n = self.offsets.len() - 1;
         if self.text.len() <= 16 * 1024 {
             ScrollArea::vertical()
                 .max_height(limit)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.add(Label::new(self.highlight(0, n)).wrap().selectable(true));
+                    let label = Label::new(self.highlight(0, n)).wrap();
+                    selection.show(ui, label, self, 0, transfer);
                 });
         } else {
             // Virtualize long arrays and objects, retaining every line.
@@ -64,13 +76,124 @@ impl Code {
                 .max_height(limit)
                 .auto_shrink([false, true])
                 .show_rows(ui, h, n, |ui, range| {
-                    ui.add(
-                        Label::new(self.highlight(range.start, range.end))
-                            .extend()
-                            .selectable(true),
-                    );
+                    let label = Label::new(self.highlight(range.start, range.end)).extend();
+                    selection.show(ui, label, self, self.offsets[range.start], transfer);
                 });
         }
+    }
+}
+
+// egui's shared label selection resets on a secondary press. Keep the
+// fragment's cursor here so it survives clicking the menu and can select
+// the whole document even when only visible rows have been laid out.
+#[derive(Default)]
+struct FragmentSelection {
+    widget: Option<Id>,
+    start: usize,
+    cursor: text_selection::TextCursorState,
+    all: bool,
+}
+
+impl FragmentSelection {
+    fn active(&mut self, ui: &Ui, response: &Response, menu: bool) -> bool {
+        // show_rows changes the label's auto ID as it scrolls. The enclosing
+        // fragment scope stays the same for this node and side.
+        let id = ui.scope_id();
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        if self.widget != Some(id) {
+            if !response.secondary_clicked() && !(pressed && response.hovered()) {
+                return false;
+            }
+            *self = Self {
+                widget: Some(id),
+                ..Default::default()
+            };
+        }
+        if !menu && ((pressed && !response.hovered()) || ui.input(|i| i.key_pressed(Key::Escape))) {
+            *self = Self::default();
+            return false;
+        }
+        true
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        label: Label,
+        code: &Code,
+        start: usize,
+        transfer: &mut Transfer,
+    ) {
+        let (origin, mut galley, response) = label.selectable(true).layout_in_ui(ui);
+        let response = response.on_hover_cursor(CursorIcon::Text);
+        let menu = response.secondary_clicked() || response.context_menu_opened();
+        if self.active(ui, &response, menu) {
+            if self.start != start {
+                self.start = start;
+                self.cursor = Default::default();
+            }
+            let drag = response.dragged_by(PointerButton::Primary);
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let at = galley.cursor_from_pos(ptr - origin);
+                if response.secondary_clicked() {
+                    if let Some(range) = self.cursor.range(&galley) {
+                        let [a, b] = range.sorted_cursors();
+                        if !(a.index..=b.index).contains(&at.index) {
+                            self.cursor = Default::default();
+                        }
+                    }
+                } else if (ui.input(|i| i.pointer.primary_pressed()) || drag || response.clicked())
+                    && self
+                        .cursor
+                        .pointer_interaction(ui, &response, at, &galley, drag)
+                {
+                    self.all = false;
+                }
+            }
+            let mut selected = self.cursor.range(&galley).filter(|r| !r.is_empty());
+            let action = if menu {
+                let copy = if self.all || selected.is_some() {
+                    Action::Copy
+                } else {
+                    Action::CopyFragment
+                };
+                text_menu::show(&response, copy, false, false)
+            } else {
+                None
+            };
+            let keys =
+                !menu && !Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input();
+            if action == Some(Action::SelectAll) || (keys && ui.input(text_menu::select_all)) {
+                self.all = true;
+            }
+            if self.all {
+                selected = Some(text::CCursorRange::select_all(&galley));
+            }
+            if action == Some(Action::CopyFragment) {
+                transfer.raw(ui.ctx(), code.text.clone(), 0..code.text.len());
+            }
+            if let Some(range) = selected {
+                if action == Some(Action::Copy)
+                    || (keys && ui.input(|i| i.events.contains(&Event::Copy)))
+                {
+                    let bytes = if self.all {
+                        0..code.text.len()
+                    } else {
+                        let local =
+                            super::input::range(galley.text(), range.slice_str(galley.text()));
+                        start + local.start..start + local.end
+                    };
+                    transfer.raw(ui.ctx(), code.text.clone(), bytes);
+                }
+                text_selection::visuals::paint_text_selection(
+                    &mut galley,
+                    ui.visuals(),
+                    &range,
+                    None,
+                );
+            }
+        }
+        ui.painter().galley(origin, galley, CODE);
     }
 }
 
@@ -118,6 +241,7 @@ pub(super) struct Preview {
     send: Option<mpsc::Sender<Request>>,
     id: Option<usize>,
     output: Arc<Output>,
+    selection: FragmentSelection,
 }
 
 impl Preview {
@@ -133,6 +257,7 @@ impl Preview {
             return sides;
         }
         self.id = Some(id);
+        self.selection = Default::default();
         self.output = Arc::default();
 
         // Ordinary selections must be ready for the very first paint. A
@@ -228,7 +353,9 @@ impl Preview {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         match preview {
-                            Some(Ok(code)) => code.show(ui, available.max(34.)),
+                            Some(Ok(code)) => {
+                                code.show(ui, available.max(34.), &mut self.selection, transfer)
+                            }
                             Some(Err(e)) => {
                                 ui.label(label(e, MINUS));
                             }

@@ -18,6 +18,7 @@ mod reveal;
 mod scroll;
 mod search;
 mod selection;
+mod text_menu;
 mod theme;
 mod transfer;
 mod tree;

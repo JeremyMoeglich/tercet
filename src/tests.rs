@@ -675,6 +675,83 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
 }
 
 #[test]
+fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
+    use crate::{document::Mode, search::Hit, selection::Selection, view::View};
+    use eframe::egui::{
+        Context, Event, OutputCommand, PointerButton, RawInput, Rect, Shape, pos2, vec2,
+    };
+    let text = std::sync::Arc::new(Text::new("sunshine(message)", "storm(message)", "rs"));
+    let ctx = Context::default();
+    let mut view = View {
+        mode: Mode::Compare,
+        split: true,
+        split_fraction: 0.5,
+        selection: Some(Selection {
+            pane: Some(0),
+            head: (0, 8),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let frame = |view: &mut View, events, target: &str| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(940., 440.))),
+            events,
+            ..Default::default()
+        };
+        let mut jump = None;
+        let output = ctx.run_ui(input, |ui| {
+            jump = view.show(ui, &text, &Hit::file("new.rs"), "old.rs", &[], true);
+        });
+        assert!(
+            !output
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(_)))
+        );
+        let button = output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == target => Some(t.pos + vec2(4., 4.)),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        (jump, button)
+    };
+    let click = |view: &mut View, pos, button| {
+        let event = |pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(view, vec![Event::PointerMoved(pos), event(true)], "");
+        frame(view, vec![event(false)], "").0
+    };
+    frame(&mut view, vec![], "");
+    for action in ["Copy", "Go to definition", "Select all"] {
+        click(&mut view, pos2(85., 11.), PointerButton::Secondary);
+        let (_, button) = frame(&mut view, vec![], action);
+        assert!(view.copying.is_none());
+        assert_eq!(view.selection.unwrap().text(&text, &text.split), "sunshine");
+        let jump = click(&mut view, button.unwrap(), PointerButton::Primary);
+        match action {
+            "Copy" => assert_eq!(
+                view.copying.take().unwrap().text(&text, &text.split),
+                "sunshine"
+            ),
+            "Go to definition" => {
+                let p = jump.unwrap();
+                assert!(p.base);
+                assert_eq!(p.path, "old.rs");
+                assert_eq!(p.word, "sunshine");
+            }
+            _ => assert_eq!(view.selection.unwrap().whole, Some(0)),
+        }
+        frame(&mut view, vec![], "");
+    }
+}
+
+#[test]
 fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
     use crate::{document::Mode, search::Hit, view::View};
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};

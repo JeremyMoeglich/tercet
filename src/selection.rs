@@ -208,6 +208,12 @@ impl Selection {
     pub fn empty(&self) -> bool {
         self.whole.is_none() && self.anchor_page == self.head_page && self.anchor == self.head
     }
+    pub fn single_line(&self) -> bool {
+        self.whole.is_none()
+            && self.head_page == self.anchor_page
+            && self.head.0 == self.anchor.0
+            && self.head != self.anchor
+    }
     pub fn enter(
         &mut self,
         t: &Text,
