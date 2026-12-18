@@ -35,6 +35,8 @@ const ICONS: &[Icon] = &[
     Icon::CornerDownLeft,
     Icon::Columns2,
     Icon::Rows2,
+    Icon::TextWrap,
+    Icon::Map,
     Icon::CodeXml,
     Icon::X,
     Icon::ListFilter,

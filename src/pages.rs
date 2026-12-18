@@ -202,6 +202,9 @@ pub fn is_svg(b: &[u8]) -> bool {
 #[derive(Default)]
 struct Index {
     blocks: Vec<(u64, usize, usize)>, // byte offset, byte length, original line
+    // Sparse minimap markers from the existing alignment pass. Each bit
+    // represents sixteen rows. Unchanged blocks have no entry.
+    changes: Vec<(usize, u64)>,
     tail_rows: usize,
     done: bool,
     error: Option<String>,
@@ -266,24 +269,26 @@ impl Side {
         }
         Ok((index.blocks.len(), index.done))
     }
+    fn block(&self, page: usize) -> Option<(u64, usize, usize)> {
+        if let Some(size) = self.direct {
+            let offset = page as u64 * HEX_BYTES as u64;
+            Some((
+                offset,
+                size.saturating_sub(offset).min(HEX_BYTES as u64) as usize,
+                0,
+            ))
+        } else {
+            self.index.lock().unwrap().blocks.get(page).copied()
+        }
+    }
     fn read(
         &self,
         page: usize,
         hex: bool,
         endings: &mut Vec<&'static str>,
     ) -> Result<(String, Vec<usize>)> {
-        let (offset, len, line) = if let Some(size) = self.direct {
-            let offset = (page * HEX_BYTES) as u64;
-            (
-                offset,
-                size.saturating_sub(offset).min(HEX_BYTES as u64) as usize,
-                0,
-            )
-        } else {
-            let Some(block) = self.index.lock().unwrap().blocks.get(page).copied() else {
-                return Ok(Default::default());
-            };
-            block
+        let Some((offset, len, line)) = self.block(page) else {
+            return Ok(Default::default());
         };
         let mut buf = vec![0; len];
         self.file.read_exact_at(&mut buf, offset)?;
@@ -505,14 +510,15 @@ impl Window {
         (block, rows)
     }
 }
-fn aligned_cut(old: &[u8], new: &[u8]) -> [usize; 2] {
+fn aligned_cut(old: &[u8], new: &[u8]) -> ([usize; 2], [u64; 2]) {
     use imara_diff::{Algorithm, Diff, InternedInput};
     if old == new {
-        return [ROWS; 2];
+        return ([ROWS; 2], [0; 2]);
     }
     let input = InternedInput::new(old, new);
     let diff = Diff::compute(Algorithm::Histogram, &input);
     let (mut a, mut b, mut left) = (0, 0, ROWS);
+    let mut changes = [0u64; 2];
     for h in diff.hunks() {
         let common = h.before.start as usize - a;
         if common >= left {
@@ -521,6 +527,13 @@ fn aligned_cut(old: &[u8], new: &[u8]) -> [usize; 2] {
         a += common;
         b += common;
         left -= common;
+        let first = (ROWS - left) * 64 / ROWS;
+        for (mask, n) in changes.iter_mut().zip([h.before.len(), h.after.len()]) {
+            if n > 0 {
+                let last = (ROWS - left + n.min(left) - 1) * 64 / ROWS;
+                *mask |= (u64::MAX << first) & (u64::MAX >> (63 - last));
+            }
+        }
         a += h.before.len().min(left);
         b += h.after.len().min(left);
         left = left.saturating_sub(h.before.len().max(h.after.len()));
@@ -528,7 +541,7 @@ fn aligned_cut(old: &[u8], new: &[u8]) -> [usize; 2] {
             break;
         }
     }
-    [a + left, b + left]
+    ([a + left, b + left], changes)
 }
 fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
     let [Some(a), Some(b)] = sides else {
@@ -555,11 +568,15 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
                 if windows.iter().all(|w| w.data.is_empty()) || cancel() {
                     break;
                 }
-                let cut = aligned_cut(&windows[0].data, &windows[1].data);
+                let (cut, changes) = aligned_cut(&windows[0].data, &windows[1].data);
                 for i in 0..2 {
                     let (block, rows) = windows[i].take(cut[i]);
                     if let Some(idx) = outputs[i].upgrade() {
                         let mut idx = idx.lock().unwrap();
+                        if changes[i] != 0 {
+                            let page = idx.blocks.len();
+                            idx.changes.push((page, changes[i]));
+                        }
                         idx.blocks.push(block);
                         idx.tail_rows = rows;
                     }
@@ -655,6 +672,51 @@ impl Book {
             .unwrap_or_default()
             .clamp(1, ROWS)
     }
+    // A bounded sample of indexed data, read off the UI thread. Avoid building
+    // Texts, diffing again or walking every block when the file is huge.
+    pub fn sample(&self, page: usize, within: f64) -> Option<String> {
+        let read = |s: &Side| {
+            let (offset, len, _) = s.block(page)?;
+            if len == 0 {
+                return None;
+            }
+            if self.hex {
+                let start = ((within * ROWS as f64) as usize * 16).min((len - 1) / 16 * 16);
+                let mut bytes = [0; 16];
+                let row = &mut bytes[..(len - start).min(16)];
+                s.file.read_exact_at(row, offset + start as u64).ok()?;
+                return Some(hex_dump(row, offset + start as u64));
+            }
+            let start = (within * len as f64) as usize;
+            let mut buf = [0; 256];
+            let buf = &mut buf[..(len - start).min(256)];
+            s.file.read_exact_at(buf, offset + start as u64).ok()?;
+            let mut lines = buf.split(|&b| b == b'\n');
+            let partial = lines.next()?;
+            Some(String::from_utf8_lossy(lines.next().unwrap_or(partial)).into_owned())
+        };
+        self.sides.iter().rev().flatten().find_map(read)
+    }
+
+    pub fn change_at(&self, side: usize, first: usize, end: usize) -> bool {
+        let Some(s) = &self.sides[side] else {
+            return false;
+        };
+        let idx = s.index.lock().unwrap();
+        let start = idx.changes.partition_point(|&(page, _)| page < first / 64);
+        for &(page, mask) in &idx.changes[start..] {
+            if page * 64 >= end {
+                break;
+            }
+            let lo = first.saturating_sub(page * 64);
+            let hi = (end - page * 64).min(64);
+            if mask & (u64::MAX << lo) & (u64::MAX >> (64 - hi)) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
     // Emit decoded source bytes, not the visual segments inserted for layout.
     // Avoid re-running the diff when all of a single side was selected.
     pub fn write_side(
@@ -826,6 +888,11 @@ mod tests {
         assert!(t.lines[1][0].raw.starts_with("100000000  00 48 69 21"));
         assert!(t.lines[1][0].raw.ends_with(".Hi!"));
         assert_eq!(b.tail_rows(t.page + 1), 1);
+        assert!(
+            b.sample(t.page, 0.)
+                .unwrap()
+                .starts_with("100000000  00 48 69 21")
+        );
         Ok(())
     }
 
@@ -939,6 +1006,11 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     }
     assert_eq!(output, [original, changed]);
     assert_eq!(count, 11);
+    assert!(!b.change_at(0, 0, 63));
+    assert!(b.change_at(0, 63, 64));
+    assert!(b.change_at(1, 63, 64));
+    assert!(b.change_at(1, 64, 65));
+    assert!(!b.change_at(1, 65, 448));
     assert_eq!(b.page_for_line(0, 2040, || false)?, 2);
     Ok(())
 }

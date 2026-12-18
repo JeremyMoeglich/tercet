@@ -1,0 +1,326 @@
+// The document, selection and find index always use logical rows and expanded
+// character columns. Only the viewport needs to know where a line folds.
+use crate::{document::Text, view::HEIGHT};
+use eframe::egui::{Vec2, vec2};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, Weak},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Anchor {
+    pub row: usize,
+    side: usize,
+    column: usize,
+    offset: Vec2,
+}
+
+impl Anchor {
+    pub fn near(row: usize, x: f32) -> Self {
+        Self {
+            row,
+            offset: vec2(x, -(row.min(6) as f32) * HEIGHT),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+struct Cut {
+    byte: usize,
+    column: usize,
+}
+
+#[derive(Default)]
+pub struct Flow {
+    // One sentinel beyond the final row. An empty table is the identity.
+    starts: Vec<usize>,
+    cuts: [HashMap<usize, Vec<Cut>>; 2],
+}
+
+#[derive(Default)]
+struct Entry {
+    text: Weak<Text>,
+    widths: [usize; 2],
+    flow: Arc<Flow>,
+}
+
+// Keep only the active page and its neighbors. A resize that doesn't change
+// the number of columns doesn't invalidate the break points.
+#[derive(Default)]
+pub struct Cache([Entry; 3]);
+impl Cache {
+    pub fn get(&mut self, text: &Arc<Text>, widths: [usize; 2]) -> Arc<Flow> {
+        let slot = &mut self.0[text.page % 3];
+        let key = Arc::downgrade(text);
+        if !key.ptr_eq(&slot.text) || slot.widths != widths {
+            *slot = Entry {
+                text: key,
+                widths,
+                flow: Arc::new(Flow::new(text, widths)),
+            };
+        }
+        slot.flow.clone()
+    }
+}
+
+// Use whitespace when possible, and split long runs at grapheme boundaries.
+// The common ASCII path needs no allocation or shaping of off-screen text.
+fn breaks(mut raw: &str, width: usize) -> Vec<Cut> {
+    let mut cuts = Vec::new();
+    let mut start = Cut::default();
+    while raw.len().saturating_mul(4) > width {
+        let mut end = Cut::default();
+        let mut space = None;
+        let mut cells = 0;
+        let prefix = &raw.as_bytes()[..raw.len().min(width + 1)];
+        if prefix.is_ascii() && !prefix.contains(&b'\t') {
+            if raw.len() <= width {
+                break;
+            }
+            let n = prefix[..width]
+                .iter()
+                .rposition(u8::is_ascii_whitespace)
+                .filter(|&i| prefix[..i].iter().any(|b| !b.is_ascii_whitespace()))
+                .map_or(width, |i| i + 1);
+            end = Cut { byte: n, column: n };
+        } else {
+            for g in raw.graphemes(true) {
+                let (w, columns) = if g == "\t" {
+                    (4, 4)
+                } else {
+                    (g.width(), g.chars().count())
+                };
+                if cells + w > width && end.byte > 0 {
+                    break;
+                }
+                cells += w;
+                end.byte += g.len();
+                end.column += columns;
+                if g.trim().is_empty() {
+                    space = Some(end);
+                }
+            }
+            if end.byte == raw.len() {
+                break;
+            }
+            if let Some(boundary) = space
+                && !raw[..boundary.byte].trim().is_empty()
+            {
+                end = boundary;
+            }
+        }
+        start.byte += end.byte;
+        start.column += end.column;
+        cuts.push(start);
+        raw = &raw[end.byte..];
+    }
+    cuts
+}
+
+pub struct Piece {
+    pub bytes: Range<usize>,
+    pub start: usize,
+    pub end: usize,
+}
+impl Piece {
+    pub fn local(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if range.start >= self.end
+            || range.end < self.start
+            || (range.end == self.start && range.start < range.end)
+        {
+            return None;
+        }
+        let end = if range.end > self.end || range.end == usize::MAX {
+            usize::MAX
+        } else {
+            range.end - self.start
+        };
+        Some(range.start.saturating_sub(self.start)..end)
+    }
+}
+impl Flow {
+    // [0, 0] disables wrap. A zero second width denotes unified/single view.
+    pub fn new(t: &Text, widths: [usize; 2]) -> Self {
+        let mut flow = Self::default();
+        let split = widths[1] != 0;
+        if widths[0] == 0 || widths.iter().all(|&w| w == 0 || w >= t.max_width) {
+            return flow;
+        }
+        let rows = if split { &t.split } else { &t.unified };
+        flow.starts.reserve(rows.len() + 1);
+        flow.starts.push(0);
+        let mut total = 0;
+        for (i, row) in rows.iter().enumerate() {
+            let mut height = 1;
+            for (s, n) in [row.a, row.b].into_iter().enumerate() {
+                let Some(n) = n else { continue };
+                if !split && s == 0 && row.b.is_some() {
+                    continue;
+                }
+                let cuts = breaks(
+                    &t.lines[s][n].raw,
+                    if split { widths[s] } else { widths[0] },
+                );
+                if !cuts.is_empty() {
+                    height = height.max(cuts.len() + 1);
+                    flow.cuts[s].insert(i, cuts);
+                }
+            }
+            total += height;
+            flow.starts.push(total);
+        }
+        flow
+    }
+    pub fn start(&self, row: usize) -> usize {
+        self.starts.get(row).copied().unwrap_or(row)
+    }
+    pub fn row(&self, visual: usize) -> usize {
+        if self.starts.is_empty() {
+            return visual;
+        }
+        self.starts
+            .partition_point(|&s| s <= visual)
+            .saturating_sub(1)
+    }
+    fn cuts(&self, row: usize, side: usize) -> &[Cut] {
+        self.cuts[side].get(&row).map_or(&[], Vec::as_slice)
+    }
+    pub fn visual(&self, row: usize, side: usize, column: usize) -> usize {
+        self.start(row) + self.cuts(row, side).partition_point(|c| c.column <= column)
+    }
+    pub fn pieces(&self, row: usize, side: usize) -> usize {
+        self.cuts(row, side).len() + 1
+    }
+    pub fn piece(&self, row: usize, side: usize, part: usize, len: usize) -> Piece {
+        let cuts = self.cuts(row, side);
+        let first = if part == 0 {
+            Cut::default()
+        } else {
+            cuts[part - 1]
+        };
+        let last = cuts.get(part).copied().unwrap_or(Cut {
+            byte: len,
+            column: usize::MAX,
+        });
+        Piece {
+            bytes: first.byte..last.byte,
+            start: first.column,
+            end: last.column,
+        }
+    }
+    pub fn anchor(&self, scroll: Vec2) -> Anchor {
+        let visual = (scroll.y / HEIGHT) as usize;
+        let row = self.row(visual);
+        let part = visual - self.start(row);
+        let side = usize::from(self.pieces(row, 1) > part);
+        let column = if part == 0 {
+            0
+        } else {
+            self.cuts(row, side)[part - 1].column
+        };
+        Anchor {
+            row,
+            column,
+            side,
+            offset: scroll - vec2(0., visual as f32 * HEIGHT),
+        }
+    }
+    pub fn resolve(&self, anchor: Anchor) -> Vec2 {
+        let mut point = anchor.offset;
+        point.y += self.visual(anchor.row, anchor.side, anchor.column) as f32 * HEIGHT;
+        point
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selection::Selection;
+    use eframe::egui::{Key, Modifiers};
+
+    #[test]
+    fn whitespace_tabs_and_graphemes_round_trip() {
+        for (raw, width, expected) in [
+            ("    abcdefghij", 8, vec!["    abcd", "efghij"]),
+            ("hello there", 7, vec!["hello ", "there"]),
+            ("\t東京a", 6, vec!["\t東", "京a"]),
+            ("abce\u{301}👩‍💻ab", 4, vec!["abce\u{301}", "👩‍💻ab"]),
+            ("", 5, vec![""]),
+        ] {
+            let cuts = breaks(raw, width);
+            let mut rest = raw;
+            let mut out = vec![];
+            for cut in cuts {
+                assert_eq!(crate::selection::columns(&raw[..cut.byte]), cut.column);
+                out.push(&raw[raw.len() - rest.len()..cut.byte]);
+                rest = &raw[cut.byte..];
+            }
+            out.push(rest);
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn split_uses_taller_side_and_keeps_source_selection() {
+        let t = Text::new("abcdefghijklm\nend", "123456789\nend", "txt");
+        let flow = Flow::new(&t, [5, 8]);
+        assert_eq!((flow.pieces(0, 0), flow.pieces(0, 1)), (3, 2));
+        assert_eq!((flow.start(1), flow.start(2)), (3, 4));
+        let mut caret = Selection::caret(0, Some(1), (0, 0));
+        let mut goal = None;
+        for pos in [(0, 8), (1, 0)] {
+            caret.move_key(
+                &t,
+                &t.split,
+                Key::ArrowDown,
+                Modifiers::SHIFT,
+                (5, &flow),
+                &mut goal,
+            );
+            assert_eq!(caret.head, pos);
+        }
+        assert_eq!(caret.text(&t, &t.split), "123456789\n");
+        let mut left = Selection::caret(0, Some(0), (0, 2));
+        left.move_key(
+            &t,
+            &t.split,
+            Key::PageDown,
+            Modifiers::SHIFT,
+            (2, &flow),
+            &mut None,
+        );
+        assert_eq!(left.text(&t, &t.split), "cdefghijkl");
+    }
+
+    #[test]
+    fn up_across_a_page_enters_the_final_continuation() {
+        let previous = Text::single("zero\nabcdefghijk", "txt", 1);
+        let flow = Flow::new(&previous, [4, 0]);
+        let mut cursor = Selection::caret(1, None, (0, 1));
+        cursor.enter(&previous, &previous.unified, &flow, true, true, 1);
+        assert_eq!((cursor.head_page, cursor.head), (0, (1, 9)));
+        assert_eq!((cursor.anchor_page, cursor.anchor), (1, (0, 1)));
+        assert_eq!(cursor.text(&previous, &previous.unified), "jk");
+    }
+
+    #[test]
+    fn scroll_restores_source_position_after_reflow() {
+        let t = Text::single("zero\n0123456789abcdef\nlast", "txt", 1);
+        let a = Flow::new(&t, [4, 0]);
+        let b = Flow::new(&t, [8, 0]);
+        let anchor = a.anchor(vec2(0., 3. * HEIGHT + 0.25));
+        assert_eq!(anchor.row, 1);
+        assert_eq!(a.resolve(anchor).y, 3. * HEIGHT + 0.25);
+        assert_eq!(b.resolve(anchor).y, 2. * HEIGHT + 0.25);
+        assert_eq!(Flow::default().resolve(anchor).y, HEIGHT + 0.25);
+        let mid = a.piece(1, 1, 1, 16);
+        assert_eq!(mid.local(0..4), None);
+        assert_eq!(mid.local(4..4), Some(0..0));
+        assert_eq!(mid.local(6..10), Some(2..usize::MAX));
+        assert_eq!(mid.local(8..9), None);
+    }
+}

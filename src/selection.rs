@@ -56,13 +56,14 @@ impl Selection {
         rows: &[Row],
         key: Key,
         mods: Modifiers,
-        height: usize,
+        (height, flow): (usize, &crate::wrap::Flow),
         preferred: &mut Option<usize>,
     ) -> i8 {
         self.whole = None;
+        let side_at = |row: usize| self.pane.unwrap_or(usize::from(rows[row].b.is_some()));
         let line = |row: usize| {
             let r = rows.get(row)?;
-            let side = self.pane.unwrap_or(usize::from(r.b.is_some()));
+            let side = side_at(row);
             Some(t.lines[side][[r.a, r.b][side]?].raw.as_str())
         };
         let (row, col) = self.head;
@@ -79,24 +80,16 @@ impl Selection {
             *preferred = None;
         }
         let back = matches!(key, Key::Home | Key::PageUp | Key::ArrowUp | Key::ArrowLeft);
-        let mut advance = |from: usize, count: usize| {
-            let mut at = from;
-            for _ in 0..count {
-                let found = if back {
-                    (0..at).rev().find(|&i| line(i).is_some())
-                } else {
-                    (at + 1..rows.len()).find(|&i| line(i).is_some())
-                };
-                if let Some(i) = found {
-                    at = i;
-                } else {
-                    if at == from {
-                        turn = if back { -1 } else { 1 };
-                    }
-                    break;
-                }
-            }
-            at
+        let mut advance = |from: usize| {
+            let found = if back {
+                (0..from).rev().find(|&i| line(i).is_some())
+            } else {
+                (from + 1..rows.len()).find(|&i| line(i).is_some())
+            };
+            found.unwrap_or_else(|| {
+                turn = if back { -1 } else { 1 };
+                from
+            })
         };
         match key {
             Key::Home | Key::End => {
@@ -147,7 +140,7 @@ impl Selection {
                     };
                     next.1 = columns(&raw[..raw.len() - rest.len()]);
                 } else {
-                    next.0 = advance(row, 1);
+                    next.0 = advance(row);
                     if next.0 != row {
                         next.1 = if back {
                             columns(line(next.0).unwrap())
@@ -163,10 +156,38 @@ impl Selection {
                 } else {
                     1
                 };
-                next.0 = advance(row, distance);
-                let goal = *preferred.get_or_insert(col);
+                let side = side_at(row);
+                let mut part = flow.visual(row, side, col) - flow.start(row);
+                let start = flow.piece(row, side, part, raw.len()).start;
+                let goal = *preferred.get_or_insert(col - start);
+                let mut remaining = distance;
+                while remaining > 0 {
+                    let end = flow.pieces(next.0, side_at(next.0)) - 1;
+                    let step = remaining.min(if back { part } else { end - part });
+                    part = if back { part - step } else { part + step };
+                    remaining -= step;
+                    if remaining == 0 {
+                        break;
+                    }
+                    let target = advance(next.0);
+                    if target == next.0 {
+                        break;
+                    }
+                    next.0 = target;
+                    part = if back {
+                        flow.pieces(target, side_at(target)) - 1
+                    } else {
+                        0
+                    };
+                    remaining -= 1;
+                }
+                if remaining < distance {
+                    turn = 0;
+                }
                 let raw = line(next.0).unwrap_or_default();
-                next.1 = columns(&raw[..byte_at(raw, goal)]);
+                let piece = flow.piece(next.0, side_at(next.0), part, raw.len());
+                let target = (piece.start + goal).min(piece.end - 1);
+                next.1 = columns(&raw[..byte_at(raw, target)]);
             }
             _ => {}
         }
@@ -187,7 +208,15 @@ impl Selection {
     pub fn empty(&self) -> bool {
         self.whole.is_none() && self.anchor_page == self.head_page && self.anchor == self.head
     }
-    pub fn enter(&mut self, t: &Text, rows: &[Row], bottom: bool, extend: bool, col: usize) {
+    pub fn enter(
+        &mut self,
+        t: &Text,
+        rows: &[Row],
+        flow: &crate::wrap::Flow,
+        bottom: bool,
+        extend: bool,
+        col: usize,
+    ) {
         let valid = |i: &usize| {
             self.pane
                 .is_none_or(|s| [rows[*i].a, rows[*i].b][s].is_some())
@@ -203,8 +232,11 @@ impl Selection {
         let row = rows[i];
         let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
         let raw = &t.lines[side][[row.a, row.b][side].unwrap()].raw;
+        let part = if bottom { flow.pieces(i, side) - 1 } else { 0 };
+        let piece = flow.piece(i, side, part, raw.len());
+        let target = piece.start.saturating_add(col).min(piece.end - 1);
         self.head_page = t.page;
-        self.head = (i, columns(&raw[..byte_at(raw, col)]));
+        self.head = (i, columns(&raw[..byte_at(raw, target)]));
         self.whole = None;
         if !extend {
             self.anchor = self.head;
@@ -322,19 +354,41 @@ fn keyboard_skips_split_gaps_and_keeps_visual_column() {
     let t = Text::new("one\n\tβeta\nend", "one\n\tβeta\nadded\nend", "rs");
     let mut s = Selection::caret(0, Some(0), (1, 0));
     let mut col = None;
-    s.move_key(&t, &t.split, Key::ArrowRight, Modifiers::NONE, 10, &mut col);
+    let flow = crate::wrap::Flow::default();
+    s.move_key(
+        &t,
+        &t.split,
+        Key::ArrowRight,
+        Modifiers::NONE,
+        (10, &flow),
+        &mut col,
+    );
     assert_eq!(s.head, (1, 4));
     s.move_key(
         &t,
         &t.split,
         Key::ArrowRight,
         Modifiers::SHIFT,
-        10,
+        (10, &flow),
         &mut col,
     );
     assert_eq!(s.text(&t, &t.split), "β");
-    s.move_key(&t, &t.split, Key::ArrowDown, Modifiers::NONE, 10, &mut col);
+    s.move_key(
+        &t,
+        &t.split,
+        Key::ArrowDown,
+        Modifiers::NONE,
+        (10, &flow),
+        &mut col,
+    );
     assert_eq!(s.head, (3, 3));
-    s.move_key(&t, &t.split, Key::ArrowUp, Modifiers::NONE, 10, &mut col);
+    s.move_key(
+        &t,
+        &t.split,
+        Key::ArrowUp,
+        Modifiers::NONE,
+        (10, &flow),
+        &mut col,
+    );
     assert_eq!(s.head, (1, 5));
 }

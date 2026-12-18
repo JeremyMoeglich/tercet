@@ -1,0 +1,201 @@
+// A file overview drawn as one cached GPU mesh. Only the viewport overlay
+// moves on scroll. Small changes get a lane even between sampled lines.
+use crate::{
+    document::Text,
+    pages::{Book, ROWS},
+    scroll::Extent,
+    theme::*,
+    wrap::Flow,
+};
+use eframe::egui::{Mesh, Rect, Shape, Ui, pos2, vec2};
+use std::sync::{Arc, OnceLock, Weak};
+
+#[derive(Default)]
+pub struct Overview {
+    mesh: Option<(Rect, Arc<Mesh>)>,
+    flow: Weak<Flow>,
+    colored: bool,
+    split: bool,
+    tail: usize,
+    book: Weak<Book>,
+    count: usize,
+    samples: Arc<OnceLock<Vec<Sample>>>,
+}
+
+struct Sample {
+    text: String,
+    changes: [bool; 2],
+}
+
+impl Overview {
+    fn sample(&mut self, ui: &Ui, book: &Arc<Book>, extent: Extent) {
+        let key = Arc::downgrade(book);
+        let done = book.count().is_ok_and(|(_, done)| done);
+        if key.ptr_eq(&self.book)
+            && ((extent.count == self.count && extent.tail_rows == self.tail)
+                || (!done && extent.count < self.count * 2))
+        {
+            return;
+        }
+        self.book = key.clone();
+        self.count = extent.count;
+        self.tail = extent.tail_rows;
+        self.mesh = None;
+        self.samples = Arc::default();
+        let slot = Arc::downgrade(&self.samples);
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            const N: usize = 1024;
+            let blocks = (extent.count - 1) as f64 + extent.tail_rows as f64 / ROWS as f64;
+            let mut samples = Vec::with_capacity(N);
+            for i in 0..N {
+                let Some(book) = key.upgrade() else { return };
+                if slot.strong_count() == 0 {
+                    return;
+                }
+                let at = |i| blocks * i as f64 / N as f64;
+                let block = at(i);
+                let text = book
+                    .sample(block as usize, block.fract())
+                    .unwrap_or_default();
+                let first = (block * 64.) as usize;
+                let end = (at(i + 1) * 64.).ceil() as usize;
+                let changes = [0, 1].map(|s| book.change_at(s, first, end));
+                samples.push(Sample { text, changes });
+            }
+            if let Some(slot) = slot.upgrade() {
+                let _ = slot.set(samples);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn paint(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        text: &Arc<Text>,
+        split: bool,
+        flow: &Arc<Flow>,
+        extent: Extent,
+    ) {
+        let painter = ui.painter().with_clip_rect(rect);
+
+        let paged = extent.count > 1;
+        if paged {
+            self.sample(ui, text.book.as_ref().unwrap(), extent);
+            if self.samples.get().is_none() {
+                return;
+            }
+        } else {
+            let key = Arc::downgrade(flow);
+            let colored = text
+                .lines
+                .iter()
+                .flatten()
+                .next_back()
+                .is_some_and(|l| l.colors.get().is_some());
+            if !self.flow.ptr_eq(&key)
+                || colored != self.colored
+                || self.split != split
+                || self.count != 0
+            {
+                *self = Self {
+                    flow: key,
+                    colored,
+                    split,
+                    ..Default::default()
+                };
+            }
+        }
+        if self.mesh.as_ref().is_none_or(|(r, _)| *r != rect) {
+            let mut mesh = Mesh::default();
+            let rows = if split { &text.split } else { &text.unified };
+            let total = if paged {
+                self.samples.get().unwrap().len()
+            } else {
+                flow.start(rows.len())
+            };
+            let n = total.min(rect.height().max(1.) as usize);
+            let step = rect.height() / n as f32;
+            let mut changes = vec![[false; 2]; n];
+            if !paged {
+                for (i, row) in rows.iter().enumerate().filter(|(_, r)| r.changed) {
+                    let start = flow.start(i) * n / total;
+                    let end = (flow.start(i + 1) * n).div_ceil(total);
+                    for lane in &mut changes[start..end] {
+                        lane[0] |= row.a.is_some();
+                        lane[1] |= row.b.is_some();
+                    }
+                }
+            }
+            for (i, mut changed) in changes.into_iter().enumerate() {
+                let first = i * total / n;
+                let last = (i + 1) * total / n;
+                let y = rect.top() + i as f32 * step;
+                let (raw, colors, offset) = if let Some(samples) = self.samples.get() {
+                    for sample in &samples[first..last] {
+                        changed[0] |= sample.changes[0];
+                        changed[1] |= sample.changes[1];
+                    }
+                    (samples[first].text.as_str(), None, 0)
+                } else {
+                    let row = flow.row(first);
+                    let part = first - flow.start(row);
+                    let r = rows[row];
+                    let side =
+                        usize::from(r.b.is_some() && (r.a.is_none() || flow.pieces(row, 1) > part));
+                    let line = &text.lines[side][[r.a, r.b][side].unwrap()];
+                    let piece = flow.piece(row, side, part, line.raw.len());
+                    let start = piece.bytes.start;
+                    (&line.raw[piece.bytes], line.colors.get(), start)
+                };
+                for side in 0..2 {
+                    if changed[side] {
+                        let x = rect.right() - 7. + side as f32 * 3.;
+                        mesh.add_colored_rect(
+                            Rect::from_min_size(pos2(x, y), vec2(2.5, step.max(2.))),
+                            DIFF[side].sign,
+                        );
+                    }
+                }
+                let ink = match changed {
+                    [true, false] => MINUS,
+                    [false, true] => PLUS,
+                    _ => DIM,
+                };
+                let height = (step * 0.69).clamp(0.75, 2.);
+                let cell = ((rect.width() - 13.) / 92.).max(0.65);
+                let mut x = rect.left() + 6.;
+                let mut run = None;
+                for (byte, ch) in raw.char_indices().chain(std::iter::once((raw.len(), ' '))) {
+                    let full = x + cell > rect.right() - 8.;
+                    if ch.is_whitespace() || full {
+                        if let Some((start, color)) = run.take() {
+                            mesh.add_colored_rect(
+                                Rect::from_min_size(
+                                    pos2(start, y + (step - height) * 0.5),
+                                    vec2(x - start, height),
+                                ),
+                                color,
+                            );
+                        }
+                        if full {
+                            break;
+                        }
+                    } else if run.is_none() {
+                        let color = colors
+                            .and_then(|c| {
+                                c.get(c.partition_point(|&(end, _)| end <= byte + offset))
+                            })
+                            .map_or(ink, |&(_, c)| c);
+                        run = Some((x, color.gamma_multiply(0.55)));
+                    }
+                    x += if ch == '\t' { 4. * cell } else { cell };
+                }
+            }
+            self.mesh = Some((rect, Arc::new(mesh)));
+        }
+        painter.add(Shape::Mesh(self.mesh.as_ref().unwrap().1.clone()));
+    }
+}

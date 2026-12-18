@@ -234,8 +234,21 @@ impl Find {
             Err(e) => self.error = Some(e),
         }
     }
-    pub fn active_row(&self) -> Option<usize> {
-        Some(self.results.as_ref()?.active(self.current)?.row)
+    pub fn active(&self, t: &Text, rows: &[crate::document::Row]) -> Option<(usize, usize, usize)> {
+        let m = self.results.as_ref()?;
+        if m.page != t.page {
+            return None;
+        }
+        let hit = m.active(self.current)?;
+        let row = rows[hit.row];
+        let side = hit.side.unwrap_or(usize::from(row.b.is_some()));
+        let raw = &t.lines[side][[row.a, row.b][side]?].raw;
+        let pos = m
+            .expression
+            .find_iter(raw)
+            .nth(self.current - hit.first)?
+            .start();
+        Some((hit.row, side, columns(&raw[..pos])))
     }
     pub fn paint(
         &self,
@@ -257,9 +270,6 @@ impl Find {
         };
         let (mut last, mut col) = (0, 0);
         for (i, hit) in m.expression.find_iter(raw).enumerate() {
-            if hit.start() > 16384 {
-                break;
-            }
             let start = col + columns(&raw[last..hit.start()]);
             col = start + columns(hit.as_str());
             last = hit.end();
@@ -400,6 +410,7 @@ fn occurrences_context_and_unicode_columns() {
     let mut spans = vec![];
     f.paint(0, 0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
     assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
+    assert_eq!(f.active(&t, &t.split), Some((0, 1, 10)));
     p.case = true;
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 2);
     p.regex = true;

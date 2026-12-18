@@ -23,6 +23,7 @@ use std::{
 mod keys {
     use super::{Key, KeyboardShortcut, Modifiers};
 
+    pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
     pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
     pub const PROJECTS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
     pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
@@ -120,7 +121,7 @@ enum Dialog {
 struct Visit {
     hit: Hit,
     // Preserve fractional offsets and removed lines, which have no target line number.
-    viewport: Option<(Vec2, Option<usize>)>,
+    viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
     mode: Mode,
     split: bool,
     options: Options,
@@ -234,6 +235,8 @@ impl App {
             view: View {
                 fraction: 0.5,
                 split_fraction: 0.5,
+                wrap: true,
+                minimap: true,
                 ..Default::default()
             },
             history: vec![],
@@ -340,10 +343,7 @@ impl App {
     fn visit(&self) -> Option<Visit> {
         Some(Visit {
             hit: self.current.clone()?,
-            viewport: (!self.pending).then_some((
-                self.view.offset.unwrap_or(self.view.scroll),
-                self.view.focus,
-            )),
+            viewport: (!self.pending).then_some((self.view.anchor, self.view.focus)),
             mode: self.preferred_mode,
             split: self.view.split,
             options: self.view.options,
@@ -415,7 +415,8 @@ impl App {
         self.view.options = visit.options;
         self.block = visit.block;
         self.view.preferred_column = None;
-        self.view.offset = visit.viewport.map(|(scroll, _)| scroll);
+        self.view.offset = None;
+        self.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
         self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         self.view.find.close();
         self.load(None);
@@ -609,16 +610,17 @@ impl App {
                         self.view.offset = Some(vec2(self.view.scroll.x, 0.));
                         self.view.focus = None;
                         self.view.preferred_column = None;
-                        self.view.scroll = Vec2::ZERO;
+                        self.view.anchor = Default::default();
                         if self.from_bottom {
                             self.view.focus = self.view.rows(new).len().checked_sub(1);
                         }
-                        if let Some((extend, col)) = self.view.landing.take() {
-                            let rows = self.view.rows(new);
-                            if let Some(s) = &mut self.view.selection {
-                                s.enter(new, rows, self.from_bottom, extend, col);
-                                self.view.focus = Some(s.head.0);
-                            }
+                        if self.view.landing.is_some() {
+                            // Wait for the new pane widths to position the caret
+                            // on the first or last visual row of this page.
+                            self.view
+                                .paging
+                                .landing
+                                .get_or_insert(crate::scroll::Position::Pixels(0.));
                         } else if self
                             .view
                             .selection
@@ -686,6 +688,10 @@ impl App {
         }
         if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
+        } else if pressed(keys::WRAP)
+            && matches!(&self.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
+        {
+            self.view.wrap = !self.view.wrap;
         } else if pressed(keys::TREE_FILTER) {
             self.focus_filter = true;
         } else if pressed(keys::PROJECTS) {
@@ -1344,16 +1350,30 @@ impl App {
                             .clicked()
                             && self.view.split != split
                         {
-                            let line = self
-                                .view
-                                .rows(t)
-                                .get(self.view.focus.unwrap_or(self.view.top()))
-                                .and_then(|r| r.b.or(r.a));
-                            self.view.find.invalidate();
-                            self.view.selection = None;
-                            self.view.split = split;
-                            self.view.jump(t, line);
+                            self.view.change_split(t, split);
                         }
+                    }
+                }
+                if matches!(detected, Format::Text | Format::Hex) {
+                    if self.view.mode == Mode::Compare {
+                        ui.add_space(6.);
+                    }
+                    if detected == Format::Text
+                        && self
+                            .icons
+                            .button(ui, Icon::TextWrap, "", self.view.wrap)
+                            .on_hover_text(hint(ui, "Wrap lines", keys::WRAP))
+                            .clicked()
+                    {
+                        self.view.wrap = !self.view.wrap;
+                    }
+                    if self
+                        .icons
+                        .button(ui, Icon::Map, "", self.view.minimap)
+                        .on_hover_text("Toggle minimap")
+                        .clicked()
+                    {
+                        self.view.minimap = !self.view.minimap;
                     }
                 }
                 if let Some(Ok(Document::Images(pics))) = &self.doc

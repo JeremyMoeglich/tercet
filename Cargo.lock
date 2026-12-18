@@ -3182,6 +3182,8 @@ dependencies = [
  "serde_json",
  "syntect",
  "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
  "url",
  "vello",
  "vello_svg",

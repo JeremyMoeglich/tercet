@@ -7,6 +7,7 @@ mod git;
 mod icons;
 mod jobs;
 mod lsp;
+mod minimap;
 mod moves;
 mod pages;
 mod paint;
@@ -20,6 +21,7 @@ mod view;
 mod watch;
 #[cfg(windows)]
 mod windows_file;
+mod wrap;
 #[cfg(target_os = "linux")]
 mod xclipboard;
 

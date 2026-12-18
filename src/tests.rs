@@ -585,7 +585,7 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
             .all(|l| l.here.start == 2 && l.there.start == 2),
         "{links:?}"
     );
-    let t = Text::new(&old, &new, "rs");
+    let t = std::sync::Arc::new(Text::new(&old, &new, "rs"));
     for split in [false, true] {
         let draw = |links: &[crate::moves::Link]| {
             let mut view = View {
@@ -616,4 +616,60 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
         assert_eq!(draw(links), draw(&[]));
     }
     Ok(())
+}
+
+#[test]
+fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
+    use crate::{document::Mode, search::Hit, view::View};
+    use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+    let text = std::sync::Arc::new(Text::single(
+        &format!("{}\n", "token ".repeat(35)).repeat(500),
+        "txt",
+        1,
+    ));
+    let ctx = Context::default();
+    let mut view = View {
+        wrap: true,
+        minimap: true,
+        mode: Mode::Current,
+        ..Default::default()
+    };
+    let frame = |view: &mut View, events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(940., 440.))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            view.show(
+                ui,
+                &text,
+                &Hit::file("example.txt"),
+                "example.txt",
+                &[],
+                true,
+            );
+        })
+        .drop_without_applying_deltas();
+    };
+    frame(&mut view, vec![]);
+    // Well inside the overview, away from the narrow scrollbar at the edge.
+    let pos = pos2(870., 220.);
+    let press = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut view, vec![Event::PointerMoved(pos), press(true)]);
+    frame(&mut view, vec![press(false)]);
+    frame(&mut view, vec![]);
+    let row = view.top();
+    assert!((240..251).contains(&row), "landed on row {row}");
+    view.wrap = false;
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), row);
+    view.wrap = true;
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), row);
 }

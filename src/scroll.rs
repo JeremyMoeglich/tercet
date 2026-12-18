@@ -1,5 +1,10 @@
-use crate::{document::Text, pages::ROWS, theme::DIM, view::HEIGHT};
-use eframe::egui::{Rect, Sense, Ui, pos2, vec2};
+use crate::{
+    document::Text,
+    pages::ROWS,
+    theme::{ACCENT, DIM},
+    view::HEIGHT,
+};
+use eframe::egui::{Color32, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::Arc;
 
 // Only the thumb uses file-wide coordinates. Keep wheel deltas and row
@@ -39,7 +44,18 @@ pub struct Extent {
 impl Extent {
     // Use blocks as the coordinate system. Adjust for the actual tail and
     // subtract the viewport, so a one-row tail gets no track of its own.
+    pub fn total(self) -> f32 {
+        if self.count == 1 {
+            self.height
+        } else {
+            ((self.count - 1) as f32 * ROWS as f32 + self.tail_rows as f32) * HEIGHT
+        }
+    }
+
     fn range(self) -> f64 {
+        if self.count == 1 {
+            return 1.;
+        }
         (self.count - 1) as f64
             + (self.tail_rows as f64 - f64::from(self.visible / HEIGHT)) / ROWS as f64
     }
@@ -49,7 +65,9 @@ impl Extent {
     }
 
     fn limit(self) -> f32 {
-        if self.page + 1 == self.count {
+        if self.count == 1 {
+            (self.height - self.visible).max(0.)
+        } else if self.page + 1 == self.count {
             self.height - self.visible
         } else if self.page + 2 == self.count {
             self.height
@@ -65,6 +83,14 @@ impl Extent {
         }
         let within = f64::from(y) / f64::from(self.limit());
         ((self.page as f64 + self.span() * within) / self.range()).clamp(0., 1.)
+    }
+
+    // A click is a location in the file, independent of the minimum thumb
+    // size. Dragging the existing viewport keeps the pointer's grab point.
+    fn centered(self, fraction: f64) -> f64 {
+        let total = f64::from(self.total());
+        let visible = f64::from(self.visible);
+        ((fraction * total - 0.5 * visible) / (total - visible).max(1.)).clamp(0., 1.)
     }
 
     fn seek(self, progress: f64) -> Target {
@@ -129,13 +155,13 @@ impl Paging {
         y
     }
 
-    pub fn bar(&mut self, ui: &mut Ui, viewport: Rect, extent: Extent, y: f32) {
-        let track = Rect::from_min_max(pos2(viewport.right() - 13., viewport.top()), viewport.max);
-        let len = track.height();
-        if len <= 0. {
+    pub fn bar(&mut self, ui: &mut Ui, track: Rect, map: Option<Rect>, extent: Extent, y: f32) {
+        let len = map.unwrap_or(track).height();
+        if len <= 0. || extent.visible >= extent.total() {
+            self.grab = None;
             return;
         }
-        let total_height = extent.range() as f32 * ROWS as f32 * HEIGHT + extent.visible;
+        let total_height = extent.total();
         let size = (len * extent.visible / total_height).max(24.).min(len);
         let travel = len - size;
         let response = ui.interact(
@@ -166,10 +192,18 @@ impl Paging {
                 if (0.0..=size).contains(&grab) {
                     grab
                 } else {
-                    size / 2.
+                    let local = origin.y - track.top();
+                    local - extent.centered(f64::from(local / len)) as f32 * travel
                 }
             });
-            progress = (f64::from(ptr.y - track.top() - grab) / f64::from(travel)).clamp(0., 1.);
+            let local = ptr.y - track.top();
+            progress = if local <= 1. {
+                0.
+            } else if local >= len - 1. {
+                1.
+            } else {
+                (f64::from(local - grab) / f64::from(travel)).clamp(0., 1.)
+            };
             self.target = Some(extent.seek(progress));
             ui.ctx().request_repaint();
         }
@@ -177,6 +211,33 @@ impl Paging {
             self.grab = None;
         }
         let hover = response.hovered() || dragging;
+        if map.is_some() {
+            let frame = Rect::from_min_size(
+                pos2(track.left(), track.top() + travel * progress as f32),
+                vec2(track.width(), size),
+            );
+            response.on_hover_and_drag_cursor(if dragging {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            });
+            let ink = if hover { 58 } else { 31 };
+            let painter = ui.painter();
+            painter.rect_filled(
+                frame,
+                0,
+                Color32::from_rgba_unmultiplied(189, 177, 251, ink),
+            );
+            for y in [frame.top(), frame.bottom()] {
+                painter.hline(
+                    frame.x_range(),
+                    y,
+                    Stroke::new(1., ACCENT.gamma_multiply(if hover { 0.85 } else { 0.42 })),
+                );
+            }
+            painter.rect_filled(Rect::from_min_size(frame.min, vec2(2., size)), 0, ACCENT);
+            return;
+        }
         let width = if hover { 9. } else { 5. };
         let thumb = Rect::from_min_size(
             pos2(
@@ -208,6 +269,24 @@ mod tests {
             next: (total > (page + 1) * ROWS)
                 .then(|| (total - (page + 1) * ROWS).min(ROWS) as f32 * HEIGHT),
         }
+    }
+
+    #[test]
+    fn one_page_uses_rendered_height_and_centers_clicks() {
+        let mut file = extent(0, 12);
+        assert_eq!(file.advance(100.).0, 0.);
+        file.height = HEIGHT * 200.;
+        for line in [34., 100., 152.] {
+            let target = file.seek(file.centered(line / 200.));
+            assert_eq!(target.page, 0);
+            assert_eq!(
+                file.offset(target.position),
+                line as f32 * HEIGHT - file.visible * 0.5
+            );
+        }
+        let huge = extent(0, 10_000_000);
+        let hit = huge.seek(huge.centered(0.125));
+        assert_eq!(hit.page, (1_250_000 - 17) / ROWS);
     }
 
     #[test]

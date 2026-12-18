@@ -12,6 +12,11 @@ pub const HEIGHT: f32 = 22.;
 
 #[derive(Default)]
 pub struct View {
+    pub wrap: bool,
+    pub minimap: bool,
+    pub anchor: crate::wrap::Anchor,
+    pub layouts: crate::wrap::Cache,
+    pub overview: crate::minimap::Overview,
     pub mode: Mode,
     pub split: bool,
     pub split_fraction: f32,
@@ -33,7 +38,7 @@ pub struct View {
 }
 impl View {
     pub fn top(&self) -> usize {
-        (self.scroll.y / HEIGHT) as usize
+        self.anchor.row
     }
     pub fn rows<'a>(&self, t: &'a Text) -> &'a [crate::document::Row] {
         if self.split && self.mode == Mode::Compare {
@@ -41,6 +46,23 @@ impl View {
         } else {
             &t.unified
         }
+    }
+    pub fn change_split(&mut self, t: &Text, split: bool) {
+        let before = self.rows(t);
+        let after = if split { &t.split } else { &t.unified };
+        let remap = |i| {
+            let row: &crate::document::Row = before.get(i)?;
+            after.iter().position(|other| match row.b {
+                Some(n) => other.b == Some(n),
+                None => other.a == row.a,
+            })
+        };
+        self.anchor.row = remap(self.top()).unwrap_or_default();
+        self.focus = self.focus.and_then(remap);
+        self.find.invalidate();
+        self.selection = None;
+        self.preferred_column = None;
+        self.split = split;
     }
     pub fn jump(&mut self, t: &Text, line: Option<usize>) {
         let rows = self.rows(t);
@@ -55,10 +77,8 @@ impl View {
         } else {
             rows.iter().position(|r| r.changed)
         };
-        self.offset = Some(vec2(
-            0.,
-            self.focus.unwrap_or(0).saturating_sub(6) as f32 * HEIGHT,
-        ));
+        self.offset = None;
+        self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
     }
     pub fn step(&mut self, t: &Text, back: bool) {
         let rows = self.rows(t);
@@ -76,7 +96,8 @@ impl View {
             if r.changed && (i == 0 || !rows[i - 1].changed) {
                 self.focus = Some(i);
                 self.selection = None;
-                self.offset = Some(vec2(self.scroll.x, i.saturating_sub(6) as f32 * HEIGHT));
+                self.anchor = crate::wrap::Anchor::near(i, self.scroll.x);
+                self.offset = None;
                 break;
             }
         }
@@ -84,7 +105,7 @@ impl View {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        t: &Text,
+        t: &std::sync::Arc<Text>,
         hit: &Hit,
         old: &str,
         links: &[Link],
@@ -99,29 +120,84 @@ impl View {
         let split = self.split && self.mode == Mode::Compare;
         let unified = !split && self.mode == Mode::Compare;
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
-        let w = ui.available_width();
-        let left = ui.available_rect_before_wrap().left();
+        let wrap = self.wrap && !hex;
+        let outer = ui.available_rect_before_wrap();
+        let rail = if self.minimap {
+            (outer.width() * 0.095).clamp(46., 112.)
+        } else {
+            14.
+        };
+        let (viewport, track) =
+            outer.split_left_right_at_x((outer.right() - rail).max(outer.left()));
+        let w = viewport.width();
+        let left = viewport.left();
+        let split_at = divider_position(viewport, self.split_fraction);
+        let [prev, next] = self.paging.neighbors.clone();
+        let texts = [prev.as_ref(), Some(t), next.as_ref()]
+            .into_iter()
+            .flatten();
+        let max_width = texts.clone().map(|t| t.max_width).max().unwrap_or_default();
+        let digits = texts
+            .flat_map(|t| {
+                (0..2).map(move |s| t.numbers[s].last().map_or(t.lines[s].len(), |n| n + 1))
+            })
+            .max()
+            .unwrap_or(1)
+            .max(1)
+            .ilog10()
+            + 1;
+        let column = 11. + 7. * digits.max(3) as f32;
+        let gutter = if hex {
+            20.
+        } else if unified {
+            column * 2. + 19.
+        } else {
+            column + 19.
+        };
+        let widths = if wrap {
+            let advance = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.), 'M'));
+            let columns = |width: f32| ((width - gutter - 12.) / advance).floor().max(4.) as usize;
+            if split {
+                [
+                    columns(split_at - left),
+                    columns(viewport.right() - split_at),
+                ]
+            } else {
+                [columns(w), 0]
+            }
+        } else {
+            [0, 0]
+        };
+        let flow = self.layouts.get(t, widths);
+        let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths));
+        let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths));
+        self.scroll = flow.resolve(self.anchor);
+        if wrap {
+            self.scroll.x = 0.;
+        }
+        let visible = ((viewport.height() / HEIGHT) as usize)
+            .saturating_sub(1)
+            .max(1);
         let reveal = std::mem::take(&mut self.find.reveal);
-        if reveal && let Some(row) = self.find.active_row() {
+        if reveal && let Some((row, side, column)) = self.find.active(t, rows) {
             self.focus = None;
-            let visible = (ui.available_height() / HEIGHT) as usize;
-            if row < self.top() || row >= self.top() + visible.saturating_sub(1) {
-                self.offset = Some(vec2(self.scroll.x, row.saturating_sub(6) as f32 * HEIGHT));
+            let y = flow.visual(row, side, column) as f32 * HEIGHT;
+            if y < self.scroll.y || y + HEIGHT > self.scroll.y + viewport.height() {
+                self.offset = Some(vec2(self.scroll.x, (y - 6. * HEIGHT).max(0.)));
             }
         }
         let keys = active && !ui.ctx().egui_wants_keyboard_input();
         let mut moved = false;
-        let visible = ((ui.available_height() / HEIGHT) as usize)
-            .saturating_sub(1)
-            .max(1);
         let top = self.top();
         let initial = self
             .focus
-            .filter(|&row| row >= top && row < top + visible)
-            .or(self.focus.filter(|_| self.offset.is_some()))
+            .filter(|&row| {
+                row >= top
+                    && row < rows.len()
+                    && flow.start(row) as f32 * HEIGHT < self.scroll.y + viewport.height()
+            })
             .unwrap_or(top)
             .min(rows.len() - 1);
-        let viewport = ui.available_rect_before_wrap();
         let (count, tail_rows) = t
             .book
             .as_ref()
@@ -137,29 +213,38 @@ impl View {
                 ))
             })
             .unwrap_or((1, 0));
-        let paged = count > 1;
-        let [prev, next] = self.paging.neighbors.clone();
-        let height = |text: &Text| self.rows(text).len() as f32 * HEIGHT;
+        let height = |text: &Text, flow: &crate::wrap::Flow| {
+            flow.start(self.rows(text).len()) as f32 * HEIGHT
+        };
         let extent = crate::scroll::Extent {
             page: t.page,
             count,
             tail_rows,
-            height: height(t),
+            height: height(t, &flow),
             visible: viewport.height(),
-            previous: prev.as_deref().map(height),
-            next: next.as_deref().map(height),
+            previous: prev
+                .as_deref()
+                .zip(prev_flow.as_deref())
+                .map(|(t, f)| height(t, f)),
+            next: next
+                .as_deref()
+                .zip(next_flow.as_deref())
+                .map(|(t, f)| height(t, f)),
         };
-        let pages = [
-            (prev.as_deref(), -extent.previous.unwrap_or(0.)),
-            (Some(t), 0.),
-            (next.as_deref(), extent.height),
+        let page_rows = [
+            prev.as_deref()
+                .zip(prev_flow.as_deref())
+                .map(|(t, f)| (t, self.rows(t), f, -extent.previous.unwrap_or(0.))),
+            Some((t.as_ref(), rows, flow.as_ref(), 0.)),
+            next.as_deref()
+                .zip(next_flow.as_deref())
+                .map(|(t, f)| (t, self.rows(t), f, extent.height)),
         ];
-        let page_rows = pages.map(|(page, origin)| page.map(|t| (t, self.rows(t), origin)));
         let page_at = |page| {
             page_rows
                 .into_iter()
                 .flatten()
-                .find(|(text, _, _)| text.page == page)
+                .find(|(text, _, _, _)| text.page == page)
         };
         let cursor = self.selection.get_or_insert_with(|| {
             Selection::caret(
@@ -168,6 +253,19 @@ impl View {
                 (initial, 0),
             )
         });
+        if let Some(position) = self.paging.landing
+            && let Some((extend, col)) = self.landing.take()
+        {
+            cursor.enter(
+                t,
+                rows,
+                &flow,
+                matches!(position, crate::scroll::Position::Bottom),
+                extend,
+                col,
+            );
+            self.focus = Some(cursor.head.0);
+        }
         if keys && !cursor.dragging {
             ui.input(|input| {
                 for event in &input.events {
@@ -195,9 +293,9 @@ impl View {
                                 && modifiers.command
                                 && matches!(key, Key::Home | Key::End))
                         {
-                            cursor.enter(t, rows, false, modifiers.shift, 0);
+                            cursor.enter(t, rows, &flow, false, modifiers.shift, 0);
                         }
-                        let Some((text, lines, _)) = page_at(cursor.head_page) else {
+                        let Some((text, lines, map, _)) = page_at(cursor.head_page) else {
                             continue;
                         };
                         self.turn = cursor.move_key(
@@ -205,7 +303,7 @@ impl View {
                             lines,
                             *key,
                             *modifiers,
-                            visible,
+                            (visible, map),
                             &mut self.preferred_column,
                         );
                         if modifiers.command
@@ -222,11 +320,18 @@ impl View {
                             };
                             if self.turn.abs() == 1
                                 && let Some(page) = text.page.checked_add_signed(self.turn as isize)
-                                && let Some((dest, rows, _)) = page_at(page)
+                                && let Some((dest, rows, layout, _)) = page_at(page)
                             {
-                                cursor.enter(dest, rows, self.turn < 0, modifiers.shift, col);
+                                cursor.enter(
+                                    dest,
+                                    rows,
+                                    layout,
+                                    self.turn < 0,
+                                    modifiers.shift,
+                                    col,
+                                );
                                 self.turn = 0;
-                            } else {
+                            } else if t.book.is_some() {
                                 self.landing = Some((modifiers.shift, col));
                             }
                         }
@@ -234,10 +339,11 @@ impl View {
                     }
                 }
             });
-            if moved && let Some((_, _, origin)) = page_at(cursor.head_page) {
+            if moved && let Some((_, lines, map, origin)) = page_at(cursor.head_page) {
                 let row = cursor.head.0;
                 self.focus = (cursor.head_page == t.page).then_some(row);
-                let y = origin + row as f32 * HEIGHT;
+                let side = cursor.pane.unwrap_or(usize::from(lines[row].b.is_some()));
+                let y = origin + map.visual(row, side, cursor.head.1) as f32 * HEIGHT;
                 let top = self.scroll.y.clamp(y - (visible - 1) as f32 * HEIGHT, y);
                 if top != self.scroll.y {
                     self.offset = Some(vec2(self.scroll.x, top));
@@ -245,7 +351,7 @@ impl View {
             }
             if !hex
                 && ui.input(|i| i.key_pressed(Key::F12))
-                && let Some((t, rows, _)) = page_at(cursor.head_page)
+                && let Some((t, rows, _, _)) = page_at(cursor.head_page)
             {
                 let (i, col) = cursor.head;
                 let r = rows[i];
@@ -271,75 +377,54 @@ impl View {
         if let Some(position) = self.paging.landing.take() {
             offset.y = extent.offset(position);
         }
-        let mut y = offset.y;
-        if paged {
-            if ui.rect_contains_pointer(viewport) {
-                y -= ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
-            }
-            y = self.paging.scroll(extent, y);
-            offset.y = 0.;
+        if ui.rect_contains_pointer(outer) {
+            offset.y -= ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
         }
-        let scroll = ScrollArea::new([true, !paged])
+        let y = self.paging.scroll(extent, offset.y);
+        let scroll = ScrollArea::new([!wrap, false])
             .auto_shrink([false, false])
-            .scroll_offset(offset)
-            .id_salt(("code", &hit.path, self.mode));
+            .max_width(w)
+            .horizontal_scroll_offset(if wrap { 0. } else { offset.x })
+            .id_salt(("code", &hit.path, self.mode, wrap));
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let split_at = divider_position(ui.available_rect_before_wrap(), self.split_fraction);
         let pane_width = if split {
-            (split_at - left).min(left + w - split_at)
+            (split_at - left).min(viewport.right() - split_at)
         } else {
             w
         };
-        let texts = pages.iter().filter_map(|(text, _)| *text);
-        let max_width = texts.clone().map(|t| t.max_width).max().unwrap_or_default();
-        let digits = texts
-            .flat_map(|t| {
-                (0..2).map(move |s| t.numbers[s].last().map_or(t.lines[s].len(), |n| n + 1))
-            })
-            .max()
-            .unwrap_or(0)
-            .max(1)
-            .ilog10()
-            + 1;
-        let column = 11. + 7. * digits.max(3) as f32;
-        let gutter = if hex {
-            20.
-        } else if unified {
-            column * 2. + 19.
+        let width = if wrap {
+            w
         } else {
-            column + 19.
+            w + (gutter + 8. + max_width as f32 * 8.6 - pane_width).max(0.)
         };
-        let width = w + (gutter + 8. + max_width as f32 * 8.6 - pane_width).max(0.);
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
         let current = t.page;
         let out = scroll.show_viewport(ui, |ui, area| {
-            ui.set_min_size(vec2(
-                width,
-                if paged {
-                    viewport.height()
-                } else {
-                    extent.height
-                },
-            ));
-            let top = if paged { y } else { area.top() };
+            ui.set_min_size(vec2(width, viewport.height()));
+            let top = y;
             let visible = page_rows
                 .into_iter()
                 .flatten()
-                .flat_map(|(page, rows, origin)| {
+                .flat_map(|(page, rows, map, origin)| {
                     let first = ((top - origin) / HEIGHT).floor() as usize;
                     let end = ((top + area.height() - origin) / HEIGHT).ceil() as usize;
-                    (first..end.min(rows.len())).map(move |i| (page, rows[i], i, origin))
+                    (first..end.min(map.start(rows.len()))).map(move |visual| {
+                        let i = map.row(visual);
+                        (
+                            page,
+                            rows[i],
+                            i,
+                            origin + visual as f32 * HEIGHT,
+                            map,
+                            visual - map.start(i),
+                        )
+                    })
                 });
-            for (t, row, i, start) in visible {
-                let rect = Rect::from_min_size(
-                    pos2(
-                        left - area.left(),
-                        viewport.top() + start + i as f32 * HEIGHT - top,
-                    ),
-                    vec2(width, HEIGHT),
-                );
+            let mut marks = [Vec::new(), Vec::new()];
+            let mut marked = [None, None];
+            for (t, row, i, start, map, part) in visible {
                 let painter = ui.painter();
                 let sides = if split {
                     0..2
@@ -350,8 +435,11 @@ impl View {
                 };
                 for side in sides {
                     let n = if side == 0 { row.a } else { row.b };
-                    let dx = left - rect.left();
-                    let mut r = Rect::from_min_size(pos2(left, rect.top()), vec2(w, HEIGHT));
+                    let dx = area.left();
+                    let mut r = Rect::from_min_size(
+                        pos2(left, viewport.top() + start - top),
+                        vec2(w, HEIGHT),
+                    );
                     if split {
                         r = pane(r, split_at, side);
                     }
@@ -382,7 +470,7 @@ impl View {
                     let Some(n) = n else { continue };
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if hex || (split && j != side) {
+                        if part != 0 || hex || (split && j != side) {
                             continue;
                         }
                         if let Some(m) = m {
@@ -395,7 +483,7 @@ impl View {
                             );
                         }
                     }
-                    if changed {
+                    if changed && part == 0 {
                         painter.text(
                             at(gutter - 10.),
                             Align2::CENTER_CENTER,
@@ -405,7 +493,10 @@ impl View {
                         );
                     }
                     let line = &t.lines[side][n];
-                    let galley = painter.layout_job(layout(line));
+                    let parts = map.pieces(i, side);
+                    let piece = map.piece(i, side, part.min(parts - 1), line.raw.len());
+                    let padding = part >= parts;
+                    let galley = painter.layout_job(layout(line, piece.bytes.clone()));
                     let origin = pos2(
                         r.left() + gutter + 4. - dx,
                         r.center().y - galley.size().y * 0.5,
@@ -413,7 +504,7 @@ impl View {
                     let response = ui
                         .interact(
                             r,
-                            ui.scope_id().with((t.page, i, side)),
+                            ui.scope_id().with((t.page, i, part, side)),
                             Sense::click_and_drag(),
                         )
                         .on_hover_cursor(CursorIcon::Text);
@@ -432,7 +523,8 @@ impl View {
                             }
                             if active
                                 && !down
-                                && (over_link || pointer.x < origin.x + galley.size().x)
+                                && (over_link
+                                    || (!padding && pointer.x < origin.x + galley.size().x))
                             {
                                 response.clone().on_hover_ui_at_pointer(|ui| {
                                     ui.set_max_width(ui.spacing().tooltip_width);
@@ -461,10 +553,15 @@ impl View {
                         }
                     }
                     let column = |p: Pos2| -> usize {
-                        galley
-                            .cursor_from_pos(vec2(p.x - origin.x, galley.size().y / 2.))
-                            .index
-                            .into()
+                        if padding {
+                            return crate::selection::columns(&line.raw);
+                        }
+                        piece.start
+                            + usize::from(
+                                galley
+                                    .cursor_from_pos(vec2(p.x - origin.x, galley.size().y / 2.))
+                                    .index,
+                            )
                     };
                     if pressing
                         && !over_link
@@ -505,14 +602,17 @@ impl View {
                             }
                         }
                     }
+                    if padding {
+                        continue;
+                    }
                     if !hex
                         && response.hovered()
                         && let Some(ptr) = response.hover_pos()
                         && ptr.x >= r.left() + gutter
                         && ptr.x < origin.x + galley.size().x
                     {
-                        let idx = galley.cursor_from_pos(ptr - origin).index;
-                        if let Some((column, word)) = identifier(&line.raw, idx.into()) {
+                        let idx = column(ptr);
+                        if let Some((column, word)) = identifier(&line.raw, idx) {
                             let cmd = ui.input(|s| s.modifiers.command);
                             if cmd {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -547,39 +647,54 @@ impl View {
                             origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
                         }
                     };
-                    if let Some((from, to)) = line.highlight {
+                    if let Some((from, to)) = line.highlight
+                        && let Some(span) = piece.local(from..to)
+                    {
                         code.rect_filled(
-                            Rect::from_x_y_ranges(x(from)..=x(to), r.y_range()),
+                            Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
                             2,
                             DIFF[side].word,
                         );
                     }
-                    self.find
-                        .paint(t.page, i, side, &line.raw, |start, end, active| {
-                            let (a, b) = (x(start), x(end));
-                            let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
-                                .shrink2(vec2(0., 1.));
-                            code.rect_filled(mark, 2, if active { CURRENT_MATCH } else { MATCH });
-                            if active {
-                                code.rect_stroke(
-                                    mark,
-                                    2,
-                                    Stroke::new(1., MATCH_EDGE),
-                                    StrokeKind::Inside,
-                                );
-                                if reveal && (a < clip.left() || b > clip.right()) {
-                                    self.offset = Some(vec2(
-                                        (dx + a - clip.left() - 24.).max(0.),
-                                        self.scroll.y,
-                                    ));
-                                    ui.ctx().request_repaint();
-                                }
+                    if marked[side] != Some((t.page, i)) {
+                        marks[side].clear();
+                        self.find
+                            .paint(t.page, i, side, &line.raw, |start, end, active| {
+                                marks[side].push((start, end, active));
+                            });
+                        marked[side] = Some((t.page, i));
+                    }
+                    let first_mark = marks[side].partition_point(|&(_, end, _)| end < piece.start);
+                    for &(start, end, active) in &marks[side][first_mark..] {
+                        if start >= piece.end {
+                            break;
+                        }
+                        let Some(span) = piece.local(start..end) else {
+                            continue;
+                        };
+                        let (a, b) = (x(span.start), x(span.end));
+                        let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
+                            .shrink2(vec2(0., 1.));
+                        code.rect_filled(mark, 2, if active { CURRENT_MATCH } else { MATCH });
+                        if active {
+                            code.rect_stroke(
+                                mark,
+                                2,
+                                Stroke::new(1., MATCH_EDGE),
+                                StrokeKind::Inside,
+                            );
+                            if !wrap && reveal && (a < clip.left() || b > clip.right()) {
+                                self.offset =
+                                    Some(vec2((dx + a - clip.left() - 24.).max(0.), self.scroll.y));
+                                ui.ctx().request_repaint();
                             }
-                        });
+                        }
+                    }
                     if let Some(span) = self
                         .selection
                         .as_ref()
                         .and_then(|s| s.range(t.page, i, side))
+                        .and_then(|range| piece.local(range))
                     {
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
@@ -593,14 +708,19 @@ impl View {
                         && sel.whole.is_none()
                         && sel.head.0 == i
                         && sel.pane.is_none_or(|s| s == side)
+                        && map.visual(i, side, sel.head.1) == map.start(i) + part
                     {
-                        let cx = x(sel.head.1);
+                        let cx = x(if sel.head.1 == usize::MAX {
+                            usize::MAX
+                        } else {
+                            sel.head.1 - piece.start
+                        });
                         code.vline(
                             cx,
                             (r.top() + 2.)..=(r.bottom() - 2.),
                             Stroke::new(1.5, CARET),
                         );
-                        if moved && (cx < clip.left() + 2. || cx > clip.right() - 8.) {
+                        if !wrap && moved && (cx < clip.left() + 2. || cx > clip.right() - 8.) {
                             let margin = if cx < clip.left() + 2. {
                                 24.
                             } else {
@@ -617,10 +737,26 @@ impl View {
                 }
             }
         });
-        self.scroll = out.state.clamped_offset();
-        if paged {
-            self.scroll.y = y;
-            self.paging.bar(ui, out.inner_rect, extent, y);
+        self.scroll = vec2(out.state.clamped_offset().x, y);
+        self.anchor = flow.anchor(self.scroll);
+        let map = self.minimap.then(|| {
+            ui.painter().rect_filled(track, 0, HEADER);
+            ui.painter()
+                .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));
+            // Give short files natural line spacing instead of stretching
+            // a few dozen lines over the full window height.
+            let mut track = track;
+            track.max.y = track
+                .bottom()
+                .min(track.top() + extent.total() / HEIGHT * 3.);
+            self.overview.paint(ui, track, t, split, &flow, extent);
+            track
+        });
+        self.paging.bar(ui, track, map, extent, y);
+        if t.book.is_none()
+            && let Some(target) = self.paging.target.take()
+        {
+            self.paging.landing = Some(target.position);
         }
         if let Some(offset) = &mut self.offset {
             offset.y = self.scroll.y;
@@ -664,9 +800,8 @@ impl View {
     }
 }
 
-fn layout(line: &Line) -> LayoutJob {
+fn layout(line: &Line, bytes: std::ops::Range<usize>) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let raw = &line.raw[..line.raw.floor_char_boundary(16384.min(line.raw.len()))];
     let mut append = |s: &str, c: Color32| {
         job.append(
             &s.replace('\t', "    "),
@@ -674,15 +809,19 @@ fn layout(line: &Line) -> LayoutJob {
             TextFormat::simple(FontId::monospace(14.), c),
         )
     };
-    let mut start = 0;
+    let mut start = bytes.start;
     for &(end, color) in line.colors.get().into_iter().flatten() {
-        let end = end.min(raw.len());
-        append(&raw[start..end], color);
-        start = end;
+        let end = end.min(bytes.end);
+        if start < end {
+            append(&line.raw[start..end], color);
+            start = end;
+        }
+        if start == bytes.end {
+            break;
+        }
     }
-    append(&raw[start..], CODE);
-    if raw.len() < line.raw.len() {
-        append("   … [line clipped]", DIM);
+    if start < bytes.end || bytes.is_empty() {
+        append(&line.raw[start..bytes.end], CODE);
     }
     job
 }

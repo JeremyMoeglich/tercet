@@ -530,10 +530,7 @@ impl Text {
         let max_width = lines
             .iter()
             .flatten()
-            .map(|l| {
-                l.raw.len().min(16384)
-                    + l.raw.bytes().take(16384).filter(|b| *b == b'\t').count() * 3
-            })
+            .map(|l| l.raw.len() + l.raw.bytes().filter(|b| *b == b'\t').count() * 3)
             .max()
             .unwrap_or_default();
         let syntax = (bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000))
