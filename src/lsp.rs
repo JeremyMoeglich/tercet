@@ -248,10 +248,11 @@ fn listen(
                 if !rust && idle != progress.tasks.is_empty() {
                     tx.send(Incoming::Indexing(!progress.tasks.is_empty()))?;
                 }
-                // Rust's project graph is usable before cache priming finishes.
+                // rust-analyzer can answer local queries as soon as the
+                // source roots are loaded, before the larger indexing pass.
                 if rust
-                    && v["params"]["token"] == "rustAnalyzer/cachePriming"
-                    && v["params"]["value"]["kind"] == "begin"
+                    && v["params"]["token"] == "rustAnalyzer/Roots Scanned"
+                    && v["params"]["value"]["kind"] == "end"
                 {
                     tx.send(Incoming::Indexing(false))?;
                 }
@@ -389,6 +390,7 @@ impl Server {
             "processId":std::process::id(), "rootUri":uri.as_str(),
             "capabilities":{
                 "window":{"workDoneProgress":true},
+                "workspace":{"didChangeWatchedFiles":{"dynamicRegistration":name==TS}},
                 "experimental":{"serverStatusNotification":true},
                 "textDocument":{
                     "definition":{"linkSupport":true},
@@ -565,6 +567,42 @@ impl Session {
 
     pub fn clear(&mut self) {
         self.servers.clear();
+    }
+
+    pub fn changed(&mut self, root: &Path, changes: crate::watch::Changes) -> Result<()> {
+        // tsrs relies on the client for file events on some platforms. Reuse
+        // the worktree watcher so imported types stay live too.
+        if self.root != root {
+            return Ok(());
+        }
+        let crate::watch::Changes::Paths(paths) = changes else {
+            self.servers.retain(|s| s.name != TS);
+            return Ok(());
+        };
+        let Some(server) = self.servers.iter().find(|s| s.name == TS) else {
+            return Ok(());
+        };
+        let files = paths
+            .into_iter()
+            .filter_map(|(path, created)| {
+                if !path.starts_with(root) {
+                    return None;
+                }
+                let uri = Url::from_file_path(&path).ok()?;
+                let kind = if !path.exists() {
+                    3
+                } else if created {
+                    1
+                } else {
+                    2
+                };
+                Some(json!({"uri":uri.as_str(),"type":kind}))
+            })
+            .collect::<Vec<_>>();
+        if !files.is_empty() {
+            server.notify("workspace/didChangeWatchedFiles", json!({"changes":files}))?;
+        }
+        Ok(())
     }
 
     fn document(

@@ -322,6 +322,17 @@ fn ts_definition_across_modules() -> Result<()> {
     };
     let hint = client.hover(&s, &var, || false)?;
     assert!(hint.contains("number"), "{hint}");
+    let dependency = root.join("math.ts");
+    fs::write(
+        &dependency,
+        "export function sum(a:number,b:number) { return String(a+b); }\n",
+    )?;
+    client.changed(
+        root,
+        crate::watch::Changes::Paths([(dependency, false)].into()),
+    )?;
+    let hint = client.hover(&s, &var, || false)?;
+    assert!(hint.contains("string"), "{hint}");
     fs::write(
         root.join(&var.path),
         "import {sum} from './math';\nconst n = 'changed';\n",
@@ -345,15 +356,15 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     for _ in 0..15 {
         fs::write(root.join("src/Cargo.lock"), "x")?;
     }
-    assert!(!watch.due());
+    assert!(watch.due().is_none());
     // Native notification delivery is asynchronous, especially on macOS.
     let start = std::time::Instant::now();
-    while !watch.due() {
+    while watch.due().is_none() {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(start.elapsed() >= std::time::Duration::from_millis(200));
-    assert!(!watch.due());
+    assert!(watch.due().is_none());
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use crate::{
     lsp::{self, Position},
     search::{self, Hit},
     tree::Tree,
-    watch::Watch,
+    watch::{Changes, Watch},
 };
 use eframe::egui;
 use std::{
@@ -39,6 +39,8 @@ pub enum Event {
     Summary(PathBuf, String),
 }
 enum Language {
+    Shutdown,
+    Changed(PathBuf, Changes),
     Reset,
     Prepare(u64, Arc<Snapshot>, String),
     Hover(u64, Arc<Snapshot>, Position),
@@ -75,7 +77,7 @@ pub struct Jobs {
     load: Option<Sender<(u64, Request)>>,
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
-    language: Option<Sender<Language>>,
+    language: Sender<Language>,
     language_worker: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
@@ -107,27 +109,30 @@ impl Jobs {
                 }
             }
         });
+        let (language, language_rx) = mpsc::channel();
+        let updates = language.clone();
         let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
         let emit = send.clone();
         thread::spawn(move || {
             let mut watch = Watch::new();
             let mut last = None;
             loop {
-                match rx.recv_timeout(Duration::from_millis(120)) {
+                let changes = match rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(job) => {
                         last = Some(rx.try_iter().last().unwrap_or(job));
                         watch = Watch::new();
+                        Changes::All
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(_) => {
-                        if !watch.due() {
-                            continue;
-                        }
-                    }
-                }
+                    Err(_) => match watch.due() {
+                        Some(changes) => changes,
+                        None => continue,
+                    },
+                };
                 let Some((id, root, cmp)) = &last else {
                     continue;
                 };
+                let _ = updates.send(Language::Changed(root.clone(), changes));
                 let revision = version.fetch_add(1, Ordering::Relaxed) + 1;
                 emit(Event::Busy);
                 let start = std::time::Instant::now();
@@ -327,7 +332,7 @@ impl Jobs {
                 }
             }
         });
-        let (language, rx) = mpsc::channel();
+        let rx = language_rx;
         let hover_id = Arc::new(AtomicU64::new(0));
         let hovering = hover_id.clone();
         let current = query.clone();
@@ -340,6 +345,10 @@ impl Jobs {
             }));
             while let Ok(job) = rx.recv() {
                 match job {
+                    Language::Shutdown => break,
+                    Language::Changed(root, changes) => {
+                        let _ = session.changed(&root, changes);
+                    }
                     Language::Reset => session.clear(),
                     Language::Prepare(id, s, path) => {
                         let cancel = || file.load(Ordering::Relaxed) != id;
@@ -384,7 +393,7 @@ impl Jobs {
             loader: Some(loader),
             svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
             search,
-            language: Some(language),
+            language,
             language_worker: Some(language_worker),
             hover_id,
             generation: 0,
@@ -436,7 +445,7 @@ impl Jobs {
         self.cancel();
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
-        self.language.take();
+        let _ = self.language.send(Language::Shutdown);
         if let Some(worker) = self.language_worker.take() {
             let _ = worker.join();
         }
@@ -450,22 +459,14 @@ impl Jobs {
     }
     pub fn reset_language(&self) {
         self.active_file.store(u64::MAX, Ordering::Relaxed);
-        let _ = self.language.as_ref().unwrap().send(Language::Reset);
+        let _ = self.language.send(Language::Reset);
     }
     pub fn prepare(&self, s: Arc<Snapshot>, path: String) {
-        let _ = self
-            .language
-            .as_ref()
-            .unwrap()
-            .send(Language::Prepare(self.file, s, path));
+        let _ = self.language.send(Language::Prepare(self.file, s, path));
     }
     pub fn hover(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.hover_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self
-            .language
-            .as_ref()
-            .unwrap()
-            .send(Language::Hover(id, s, pos));
+        let _ = self.language.send(Language::Hover(id, s, pos));
     }
     pub fn cancel(&self) {
         self.cancel_hover();
@@ -477,11 +478,7 @@ impl Jobs {
     }
     pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self
-            .language
-            .as_ref()
-            .unwrap()
-            .send(Language::Definition(id, s, pos));
+        let _ = self.language.send(Language::Definition(id, s, pos));
     }
     pub fn revisions(&self, root: PathBuf) {
         let emit = self.send.clone();
