@@ -4,7 +4,7 @@
 
 A native, read-only Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
 
-- Switch between worktrees, filter the file tree or compare any two commits without changing your checkout.
+- Switch between worktrees, filter the file tree or choose a comparison range in the commit graph without changing your checkout.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
 - Search a project, explore JSON by field, inspect bytes in hex or compare images, SVGs and PDF pages with linked zoom and a wipe divider.
 
