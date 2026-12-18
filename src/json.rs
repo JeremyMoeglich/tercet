@@ -213,7 +213,7 @@ impl Explorer {
             reveal: false,
             focus_search: false,
             search: Search::default(),
-            preview: preview::Preview::new(),
+            preview: Default::default(),
         };
         viewer.select(first);
         Ok(viewer)

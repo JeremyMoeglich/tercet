@@ -5,7 +5,10 @@ use super::{
 use crate::{icons::Icons, theme::*, transfer::Transfer};
 use eframe::egui::{text::LayoutJob, *};
 use lucide_static_svg::Icon;
-use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock, Weak, mpsc},
+};
 
 struct Code {
     text: Arc<String>,
@@ -74,53 +77,88 @@ impl Code {
 type Output = [OnceLock<Result<Code, String>>; 2];
 struct Request {
     ctx: Context,
-    data: Arc<Index>,
-    id: usize,
+    source: [Arc<String>; 2],
+    ranges: [Option<Range<usize>>; 2],
+    records: bool,
     output: Weak<Output>,
 }
 
-// One worker for the open explorer. Rapid keyboard navigation supersedes
-// queued fragments and dropping the explorer closes the channel.
+// Start a worker only when a large fragment is selected. Rapid navigation
+// supersedes queued fragments and dropping the explorer closes the channel.
+fn worker() -> mpsc::Sender<Request> {
+    let (send, rx) = mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        while let Ok(request) = rx.recv() {
+            let request = rx.try_iter().last().unwrap_or(request);
+            for side in [1, 0] {
+                if request.output.strong_count() == 0 {
+                    break;
+                }
+                let Some(range) = &request.ranges[side] else {
+                    continue;
+                };
+                let result = Code::new(
+                    &request.source[side][range.clone()],
+                    request.records,
+                    || request.output.strong_count() == 0,
+                )
+                .map_err(|e| e.to_string());
+                if let Some(output) = request.output.upgrade() {
+                    let _ = output[side].set(result);
+                    request.ctx.request_repaint();
+                }
+            }
+        }
+    });
+    send
+}
+
+#[derive(Default)]
 pub(super) struct Preview {
-    send: mpsc::Sender<Request>,
+    send: Option<mpsc::Sender<Request>>,
     id: Option<usize>,
     output: Arc<Output>,
 }
 
 impl Preview {
-    pub fn new() -> Self {
-        let (send, rx) = mpsc::channel::<Request>();
-        std::thread::spawn(move || {
-            while let Ok(request) = rx.recv() {
-                let request = rx.try_iter().last().unwrap_or(request);
-                let node = &request.data.nodes[request.id];
-                for side in [1, 0] {
-                    if request.output.strong_count() == 0 {
-                        break;
-                    }
-                    if node.span[side].is_empty()
-                        || (side == 0 && !node.changed && !node.span[1].is_empty())
-                    {
-                        continue;
-                    }
-                    let result = Code::new(
-                        &request.data.source[side][request.data.fragment(request.id, side)],
-                        request.data.is_records(request.id),
-                        || request.output.strong_count() == 0,
-                    )
-                    .map_err(|e| e.to_string());
-                    if let Some(output) = request.output.upgrade() {
-                        let _ = output[side].set(result);
-                        request.ctx.request_repaint();
-                    }
-                }
-            }
-        });
-        Self {
-            send,
-            id: None,
-            output: Arc::default(),
+    fn prepare(&mut self, ctx: &Context, data: &Index, id: usize) -> Range<usize> {
+        let node = &data.nodes[id];
+        let sides = match (node.span[0].is_empty(), node.span[1].is_empty()) {
+            (true, true) => 0..0,
+            (_, true) => 0..1,
+            (false, false) if node.changed => 0..2,
+            _ => 1..2,
+        };
+        if self.id == Some(id) {
+            return sides;
         }
+        self.id = Some(id);
+        self.output = Arc::default();
+
+        // Ordinary selections must be ready for the very first paint. A
+        // JSONL root needs a separate Oxc invocation for each record.
+        let records = data.is_records(id);
+        let mut ranges = [None, None];
+        for side in sides.clone() {
+            let range = data.fragment(id, side);
+            let raw = &data.source[side][range.clone()];
+            if raw.len() > 16 * 1024 || (records && raw.lines().nth(512).is_some()) {
+                ranges[side] = Some(range);
+            } else {
+                let result = Code::new(raw, records, || false).map_err(|e| e.to_string());
+                let _ = self.output[side].set(result);
+            }
+        }
+        if ranges.iter().any(Option::is_some) {
+            let _ = self.send.get_or_insert_with(worker).send(Request {
+                ctx: ctx.clone(),
+                source: data.source.clone(),
+                ranges,
+                records,
+                output: Arc::downgrade(&self.output),
+            });
+        }
+        sides
     }
 
     pub fn show(
@@ -128,28 +166,15 @@ impl Preview {
         ui: &mut Ui,
         icons: &Icons,
         transfer: &mut Transfer,
-        data: &Arc<Index>,
+        data: &Index,
         id: usize,
         limit: f32,
     ) {
-        if self.id != Some(id) {
-            self.id = Some(id);
-            self.output = Arc::default();
-            let _ = self.send.send(Request {
-                ctx: ui.ctx().clone(),
-                data: data.clone(),
-                id,
-                output: Arc::downgrade(&self.output),
-            });
-        }
+        let sides = self.prepare(ui.ctx(), data, id);
         let node = &data.nodes[id];
-        let both = node.changed && node.span.iter().all(|s| !s.is_empty());
-        let per_side = if both { limit * 0.5 } else { limit };
-        for side in 0..2 {
+        let per_side = if sides.len() == 2 { limit * 0.5 } else { limit };
+        for side in sides {
             let value = data.raw(id, side);
-            if value.is_empty() || side == 0 && !both && !node.span[1].is_empty() {
-                continue;
-            }
             let preview = self.output[side].get();
             ui.push_id(("json-fragment", id, side), |ui| {
                 ui.horizontal(|ui| {
@@ -220,6 +245,61 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_navigation_never_waits_for_a_worker() -> anyhow::Result<()> {
+        let records = (0..1121).map(|i| format!("{{\"id\":{i}}}\n")).collect();
+        let data = Index::parse(
+            [None, Some(records)],
+            Default::default(),
+            "UTF-8",
+            true,
+            &|| false,
+        )?;
+        let mut preview = Preview::default();
+        let ctx = Context::default();
+        for (i, id) in data.nodes[0].children.clone().enumerate() {
+            assert_eq!(preview.prepare(&ctx, &data, id), 1..2);
+            let code = preview.output[1].get().unwrap().as_ref().unwrap();
+            assert_eq!(*code.text, format!("{{\n  \"id\": {i}\n}}"));
+        }
+        assert!(preview.send.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn only_large_sides_queue_and_navigation_discards_pending_output() -> anyhow::Result<()> {
+        let old = r#"{"x":true,"y":1}"#.to_owned();
+        let new = format!("{{\"x\":\"{}\",\"y\":2}}", "z".repeat(32 * 1024));
+        let data = Index::parse(
+            [Some(old), Some(new)],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        let (send, rx) = mpsc::channel();
+        let mut preview = Preview {
+            send: Some(send),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        assert_eq!(preview.prepare(&ctx, &data, 1), 0..2);
+        let pending = rx.try_recv().unwrap();
+        assert_eq!(pending.ranges, [None, Some(data.fragment(1, 1))]);
+        assert_eq!(
+            *preview.output[0].get().unwrap().as_ref().unwrap().text,
+            "true"
+        );
+        assert!(preview.output[1].get().is_none());
+        assert_eq!(preview.prepare(&ctx, &data, 2), 0..2);
+        assert!(pending.output.upgrade().is_none());
+        for (side, expected) in preview.output.iter().zip(["1", "2"]) {
+            assert_eq!(*side.get().unwrap().as_ref().unwrap().text, expected);
+        }
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
     #[test]
     fn preview_keeps_quotes_and_complete_long_arrays() -> anyhow::Result<()> {
         let raw = r#""🌳\nblue""#;
