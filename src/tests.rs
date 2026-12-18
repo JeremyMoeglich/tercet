@@ -1032,4 +1032,60 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
     view.wrap = true;
     frame(&mut view, vec![]);
     assert_eq!(view.top(), row);
+    view.offset = Some(vec2(0., 1e6));
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), text.unified.len() - 1);
+    assert!(view.scroll.y > view.top() as f32 * crate::view::HEIGHT);
+    view.wrap = false;
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), text.unified.len() - 1);
+}
+
+#[test]
+fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
+    use crate::{document::Mode, search::Hit, view::View};
+    use eframe::egui::{Context, Event, PointerButton, RawInput, Rect, pos2, vec2};
+    let text = std::sync::Arc::new(Text::single(&"example\n".repeat(12), "txt", 1));
+    let ctx = Context::default();
+    let mut view = View {
+        mode: Mode::Current,
+        ..Default::default()
+    };
+    let frame = |view: &mut View, events| {
+        ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(940., 440.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui, &text, &Hit::file("file.txt"), "file.txt", &[], true);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    view.jump(&text, Some(11));
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), 0);
+    view.offset = Some(vec2(0., 1e6));
+    frame(&mut view, vec![]);
+    assert_eq!(view.top(), 11);
+    let pos = pos2(52., 11.);
+    frame(
+        &mut view,
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    frame(&mut view, vec![Event::PointerMoved(pos2(52., 250.))]);
+    assert_eq!(
+        view.selection.unwrap().text(&text, &text.unified),
+        "example"
+    );
 }

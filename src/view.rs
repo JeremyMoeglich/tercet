@@ -268,11 +268,12 @@ impl View {
                 .as_deref()
                 .zip(prev_flow.as_deref())
                 .map(|(t, f)| height(t, f)),
-            next: next
-                .as_deref()
-                .zip(next_flow.as_deref())
-                .map(|(t, f)| height(t, f)),
         };
+        // Opening a change near EOF should still use the available space
+        // for context. Enter the extra space only through manual scrolling.
+        if self.anchor.jump && extent.page + 1 == extent.count {
+            self.scroll.y = self.scroll.y.min((extent.height - extent.visible).max(0.));
+        }
         let page_rows = [
             prev.as_deref()
                 .zip(prev_flow.as_deref())
@@ -634,10 +635,21 @@ impl View {
                         && let Some(ptr) = pointer
                     {
                         let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
-                        if r.top() <= y && y < r.bottom() {
+                        let past_end = y >= r.bottom()
+                            && t.page + 1 == extent.count
+                            && n + 1 == t.lines[side].len()
+                            && part + 1 == parts;
+                        if past_end || (r.top() <= y && y < r.bottom()) {
                             sel.whole = None;
                             sel.head_page = t.page;
-                            sel.head = (i, column(ptr));
+                            sel.head = (
+                                i,
+                                if past_end {
+                                    crate::selection::columns(&line.raw)
+                                } else {
+                                    column(ptr)
+                                },
+                            );
                             if response.triple_clicked() {
                                 sel.anchor.1 = 0;
                                 sel.head.1 = usize::MAX;
@@ -847,21 +859,16 @@ impl View {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));
-            // Give short files natural line spacing instead of stretching
-            // a few dozen lines over the full window height.
-            let mut track = track;
-            track.max.y = track
-                .bottom()
-                .min(track.top() + extent.total() / HEIGHT * 3.);
+            let (rail, content) = extent.minimap(track);
             self.overview.paint(
                 ui,
-                track,
+                content,
                 (t, t.styles(language).as_deref()),
                 split,
                 &flow,
                 extent,
             );
-            track
+            rail
         });
         self.paging.bar(ui, track, map, extent, y);
         if t.book.is_none()

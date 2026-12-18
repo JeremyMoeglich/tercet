@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Anchor {
     pub row: usize,
+    pub jump: bool,
     side: usize,
     column: usize,
     offset: Vec2,
@@ -22,6 +23,7 @@ impl Anchor {
     pub fn near(row: usize, x: f32) -> Self {
         Self {
             row,
+            jump: true,
             offset: vec2(x, -(row.min(6) as f32) * HEIGHT),
             ..Self::default()
         }
@@ -224,6 +226,7 @@ impl Flow {
         };
         Anchor {
             row,
+            jump: false,
             column,
             side,
             offset: scroll - vec2(0., visual as f32 * HEIGHT),

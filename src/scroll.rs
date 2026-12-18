@@ -11,6 +11,7 @@ use std::sync::Arc;
 // geometry local so a single pixel still moves the view past 2^24 pixels.
 #[derive(Clone, Copy, Debug)]
 pub enum Position {
+    // Arrive from the following page with the last row at the bottom.
     Bottom,
     Pixels(f32),
     Fraction(f64),
@@ -38,13 +39,10 @@ pub struct Extent {
     pub height: f32,
     pub visible: f32,
     pub previous: Option<f32>,
-    pub next: Option<f32>,
 }
 
 impl Extent {
-    // Use blocks as the coordinate system. Adjust for the actual tail and
-    // subtract the viewport, so a one-row tail gets no track of its own.
-    pub fn total(self) -> f32 {
+    fn content(self) -> f32 {
         if self.count == 1 {
             self.height
         } else {
@@ -52,12 +50,25 @@ impl Extent {
         }
     }
 
+    // Let the last visual row reach the top. The space after it belongs
+    // only to the scroll track, never to a page or the document's rows.
+    fn total(self) -> f32 {
+        self.content() + (self.visible - HEIGHT).max(0.)
+    }
+
+    pub fn minimap(self, track: Rect) -> (Rect, Rect) {
+        // Cap short files at three pixels per row. Leave the space below
+        // the code blank while the viewport can still travel through it.
+        let scale = (track.height() / self.total()).min(3. / HEIGHT);
+        let rect = |height| Rect::from_min_size(track.min, vec2(track.width(), height * scale));
+        (rect(self.total()), rect(self.content()))
+    }
+
     fn range(self) -> f64 {
         if self.count == 1 {
             return 1.;
         }
-        (self.count - 1) as f64
-            + (self.tail_rows as f64 - f64::from(self.visible / HEIGHT)) / ROWS as f64
+        (self.count - 1) as f64 + self.tail_rows.saturating_sub(1) as f64 / ROWS as f64
     }
 
     fn span(self) -> f64 {
@@ -65,19 +76,18 @@ impl Extent {
     }
 
     fn limit(self) -> f32 {
-        if self.count == 1 {
-            (self.height - self.visible).max(0.)
-        } else if self.page + 1 == self.count {
-            self.height - self.visible
-        } else if self.page + 2 == self.count {
-            self.height
-                - (self.visible - self.next.unwrap_or(self.tail_rows as f32 * HEIGHT)).max(0.)
+        if self.page + 1 == self.count {
+            (self.height - HEIGHT).max(0.)
         } else {
             self.height
         }
     }
 
     fn progress(self, y: f32) -> f64 {
+        if y < 0. {
+            let prev = self.previous.unwrap_or(ROWS as f32 * HEIGHT);
+            return ((self.page as f64 + f64::from(y / prev)) / self.range()).clamp(0., 1.);
+        }
         if self.limit() <= 0. {
             return 1.;
         }
@@ -99,7 +109,7 @@ impl Extent {
         if progress >= 1. {
             return Target {
                 page: self.count - 1,
-                position: Position::Bottom,
+                position: Position::Fraction(1.),
             };
         }
         let p = progress.max(0.) * self.range();
@@ -121,10 +131,11 @@ impl Extent {
 
     // Retain the overshoot at a seam, including fractional trackpad motion.
     fn advance(self, y: f32) -> (f32, Option<Target>) {
-        let bottom = self.limit();
         let y = if self.page == 0 { y.max(0.) } else { y };
-        if y < bottom.min(0.) && self.page > 0 {
-            let prev = self.previous.unwrap_or(self.height);
+        // A short last page can still show the preceding page above it.
+        // Keep the caret on this page when Ctrl+End lands at its bottom.
+        if y < (self.height - self.visible).min(0.) {
+            let prev = self.previous.unwrap_or(ROWS as f32 * HEIGHT);
             return (
                 y.max(-prev),
                 Some(Target {
@@ -133,7 +144,7 @@ impl Extent {
                 }),
             );
         }
-        if y >= self.height && self.page + 1 < self.count && bottom >= self.height {
+        if y >= self.height && self.page + 1 < self.count {
             return (
                 self.height,
                 Some(Target {
@@ -142,7 +153,7 @@ impl Extent {
                 }),
             );
         }
-        (y.min(bottom), None)
+        (y.min(self.limit()), None)
     }
 }
 
@@ -170,10 +181,6 @@ impl Paging {
             Sense::click_and_drag(),
         );
         let mut progress = match self.target {
-            Some(Target {
-                position: Position::Bottom,
-                ..
-            }) => 1.,
             Some(Target {
                 page,
                 position: Position::Fraction(f),
@@ -266,18 +273,30 @@ mod tests {
             height: (total - page * ROWS).min(ROWS) as f32 * HEIGHT,
             visible: 34. * HEIGHT,
             previous: (page > 0).then_some(ROWS as f32 * HEIGHT),
-            next: (total > (page + 1) * ROWS)
-                .then(|| (total - (page + 1) * ROWS).min(ROWS) as f32 * HEIGHT),
         }
+    }
+
+    #[test]
+    fn overscroll_stops_at_the_last_row_even_for_short_files() {
+        assert_eq!(extent(0, 1).advance(100.).0, 0.);
+        let file = extent(0, 12);
+        assert_eq!(file.advance(100.).0, 100.);
+        assert_eq!(file.advance(1e6).0, 11. * HEIGHT);
+        assert_eq!(file.advance(-10.).0, 0.);
+        let track = Rect::from_min_size(pos2(0., 0.), vec2(100., file.visible));
+        let (rail, code) = file.minimap(track);
+        assert_eq!(code.height(), 12. * 3.);
+        assert_eq!(rail.height() - code.height(), 33. * 3.);
+        assert_eq!(file.progress(11. * HEIGHT), 1.);
     }
 
     #[test]
     fn one_page_uses_rendered_height_and_centers_clicks() {
         let mut file = extent(0, 12);
-        assert_eq!(file.advance(100.).0, 0.);
         file.height = HEIGHT * 200.;
-        for line in [34., 100., 152.] {
-            let target = file.seek(file.centered(line / 200.));
+        for line in [34., 100., 152., 199.] {
+            let fraction = line * f64::from(HEIGHT) / f64::from(file.total());
+            let target = file.seek(file.centered(fraction));
             assert_eq!(target.page, 0);
             assert_eq!(
                 file.offset(target.position),
@@ -285,7 +304,8 @@ mod tests {
             );
         }
         let huge = extent(0, 10_000_000);
-        let hit = huge.seek(huge.centered(0.125));
+        let hit =
+            huge.seek(huge.centered(1_250_000. * f64::from(HEIGHT) / f64::from(huge.total())));
         assert_eq!(hit.page, (1_250_000 - 17) / ROWS);
     }
 
@@ -299,7 +319,7 @@ mod tests {
                 let here = extent(target.page, total);
                 let y = here.offset(target.position);
                 let pixel = (target.page * ROWS) as f64 * HEIGHT as f64 + y as f64;
-                assert!((pixel - (total - 34) as f64 * HEIGHT as f64 * fraction).abs() < 0.01);
+                assert!((pixel - (total - 1) as f64 * HEIGHT as f64 * fraction).abs() < 0.01);
                 assert!((here.progress(y) - fraction).abs() < 1e-6);
             }
         }
@@ -332,21 +352,26 @@ mod tests {
             height: HEIGHT * 120.,
             ..extent(1, ROWS + 1)
         };
-        assert_eq!(last.offset(target.position), last.height - last.visible);
+        assert_eq!(last.offset(target.position), last.height - HEIGHT);
+        assert_eq!(last.offset(Position::Bottom), last.height - last.visible);
     }
 
     #[test]
-    fn short_last_page_shares_the_final_screen() {
+    fn one_row_tail_allows_overscroll_only_after_the_seam() {
         let total = ROWS + 1;
         let a = extent(0, total);
         let b = extent(1, total);
-        let (y, target) = a.advance(a.height);
-        assert!(target.is_none());
-        assert_eq!(y, a.height + HEIGHT - a.visible);
-        assert_eq!(a.progress(y), 1.);
+        let (y, target) = a.advance(a.height + 5.);
+        assert_eq!(y, a.height);
+        let target = target.unwrap();
+        assert_eq!(target.page, 1);
+        assert_eq!(b.advance(b.offset(target.position)).0, 0.);
+        assert_eq!(a.progress(y), b.progress(0.));
+        assert_eq!(b.progress(0.), 1.);
         let bottom = b.offset(Position::Bottom);
-        assert_eq!(b.advance(0.).0, bottom);
+        assert!(b.advance(bottom).1.is_none());
+        assert_eq!(b.progress(bottom), a.progress(a.height + bottom));
         let back = b.advance(bottom - 1.).1.unwrap();
-        assert_eq!(a.offset(back.position), y - 1.);
+        assert_eq!(a.offset(back.position), a.height + bottom - 1.);
     }
 }

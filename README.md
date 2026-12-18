@@ -70,7 +70,7 @@ Click a file path in the header to copy it. Drag to select text or double-click 
 
 Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 
-Click the minimap on the right to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions. The map button in the header switches to a narrow scrollbar. Both display preferences carry over between files for the session.
+Scroll past the end of a file to bring the last line to the top of the pane. Click the minimap on the right to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions. The map button in the header switches to a narrow scrollbar. Both display preferences carry over between files for the session.
 
 Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage. Windows and macOS then load the text for the native clipboard. Linux streams it over X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste on Linux. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
