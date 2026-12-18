@@ -335,6 +335,12 @@ impl Loader {
         let name = if mode == Mode::Previous { old } else { path };
         let file_type = FileType::detect(name, &sources, options.encoding);
         let mut format = options.resolve(file_type);
+        if format == Format::JsonFormatted {
+            for source in sources.iter_mut().flatten() {
+                ensure!(!cancelled(), "Cancelled");
+                crate::json::format::source(source, options.encoding)?;
+            }
+        }
         let max = sources
             .iter()
             .flatten()
@@ -394,7 +400,7 @@ impl Loader {
             for (i, src) in sources.iter_mut().enumerate() {
                 if let Some(src) = src {
                     let enc = src.encoding(options.encoding);
-                    encoding = enc.name();
+                    encoding = src.original_encoding.unwrap_or(enc.name());
                     src.input.read_to_end(&mut src.prefix)?;
                     data[i] = enc.decode_with_bom_removal(&src.prefix).0.into_owned();
                     let mut lines = 0;
@@ -445,7 +451,7 @@ pub struct Line {
     pub ending: &'static str,
     pub highlight: Option<(usize, usize)>,
 }
-type Spans = Vec<(usize, Color32)>;
+pub(crate) type Spans = Vec<(usize, Color32)>;
 pub struct Styles {
     language: Language,
     pub lines: [Vec<OnceLock<Spans>>; 2],
@@ -512,7 +518,7 @@ impl Text {
     // the old set while a new language starts on the same diff and lines.
     pub fn colorize(&self, language: Language, cancel: impl Fn() -> bool, repaint: impl Fn()) {
         static THEME: LazyLock<syntect::highlighting::Theme> = LazyLock::new(crate::theme::syntax);
-        if !self.can_color
+        if (!self.can_color && language != Language::JSON)
             || language == Language::PLAIN
             || self.book.as_ref().is_some_and(|b| b.hex)
             || cancel()
@@ -530,14 +536,30 @@ impl Text {
             *self.styles.write().unwrap() = Some(styles.clone());
             styles
         });
-        let syntax = language.syntax();
         let mut line_buf = String::new();
         for side in [1, 0] {
             let lines = &self.lines[side];
             if styles.lines[side].last().is_none_or(|l| l.get().is_some()) {
                 continue;
             }
-            let mut hl = HighlightLines::new(syntax, &THEME);
+            if language == Language::JSON {
+                let mut lexer = crate::json::format::Lexer::default();
+                let mut start = 0;
+                for rows in lines.split_inclusive(|l| !l.ending.is_empty()) {
+                    if cancel() {
+                        return;
+                    }
+                    let end = start + rows.len();
+                    lexer.highlight(rows, &styles.lines[side][start..end]);
+                    if start / 256 != end / 256 {
+                        repaint();
+                    }
+                    start = end;
+                }
+                repaint();
+                continue;
+            }
+            let mut hl = HighlightLines::new(language.syntax(), &THEME);
             for (i, line) in lines.iter().enumerate() {
                 if cancel() {
                     return;

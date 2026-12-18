@@ -6,12 +6,14 @@ use crate::{
 };
 
 impl Document {
-    pub(super) fn info(&self) -> (FileType, Format, &'static str) {
+    pub(super) fn info(&self, options: Options) -> (FileType, Format, &'static str) {
         match self {
             Self::Text(t) => (
                 t.file_type,
                 if t.book.as_ref().is_some_and(|b| b.hex) {
                     Format::Hex
+                } else if options.format == Format::JsonFormatted {
+                    Format::JsonFormatted
                 } else {
                     Format::Text
                 },
@@ -34,6 +36,19 @@ impl Document {
     }
 }
 
+// Move annotations use raw source coordinates.
+pub(super) fn links<'a>(
+    moves: &'a crate::moves::Links,
+    path: &str,
+    format: Format,
+) -> &'a [crate::moves::Link] {
+    if format == Format::JsonFormatted {
+        &[]
+    } else {
+        moves.get(path).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
 fn name(format: Format, lang: Language, svg: bool) -> &'static str {
     match format {
         Format::Auto => "Automatic",
@@ -42,6 +57,7 @@ fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Hex => "Hex",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
+        Format::JsonFormatted => "Formatted JSON",
         Format::Text => lang.0,
     }
 }
@@ -62,7 +78,7 @@ pub(super) fn alternative(
         (Format::Text, Format::Image) if source == Language::XML => {
             Some((Icon::Image, "Preview SVG", Format::Image, None))
         }
-        (Format::Text, _) if source == Language::JSON => Some((
+        (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => Some((
             Icon::Braces,
             "Open JSON explorer",
             Format::JsonExplorer,
@@ -97,6 +113,7 @@ fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
     {
         add(Format::Text, Some(Language::JSON));
         add(Format::JsonExplorer, None);
+        add(Format::JsonFormatted, Some(Language::JSON));
     }
     if options.format != Format::Auto && options.format != Format::Text
         || options.language.is_some()
@@ -127,6 +144,13 @@ fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
             list.push(c);
         }
     }
+    if !list.iter().any(|c| c.format == Format::JsonFormatted) {
+        list.push(Options {
+            format: Format::JsonFormatted,
+            language: Some(Language::JSON),
+            encoding: options.encoding,
+        });
+    }
     if q.is_empty() {
         return list;
     }
@@ -142,6 +166,14 @@ fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
                 Format::Hex => &["binary", "bytes"],
                 Format::Text if lang == Language::PLAIN => &["text", "source"],
                 Format::Text if lang == Language::XML => &["svg source"],
+                Format::JsonFormatted => &[
+                    "pretty",
+                    "pretty print",
+                    "format",
+                    "oxc",
+                    "oxfmt",
+                    "json format",
+                ],
                 Format::JsonExplorer => &[
                     "tree",
                     "structured",
@@ -208,6 +240,7 @@ impl App {
             && !self.loading
             && let Some(Ok(Document::Text(t))) = &self.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
+            && previous.format != Format::JsonFormatted
             && options.resolve(t.file_type) == Format::Text
         {
             self.view.overview = Default::default();
@@ -238,7 +271,7 @@ impl App {
             .doc
             .as_ref()
             .and_then(|d| d.as_ref().ok())
-            .map(|doc| doc.info().0)
+            .map(|doc| doc.info(self.view.options).0)
             .unwrap_or_else(|| FileType::for_path(&hit.path));
         let mut options = self.view.options;
         if options.format == Format::Text && options.language.is_none() {
@@ -349,6 +382,10 @@ impl App {
                                         self.icons.file(&p, "x.pdf", icon, ink.dim);
                                         ""
                                     }
+                                    Format::JsonFormatted => {
+                                        self.icons.paint(&p, Icon::ListTree, icon, 15., ink.dim);
+                                        "Oxc"
+                                    }
                                     Format::JsonExplorer => {
                                         self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
                                         ""
@@ -446,6 +483,8 @@ pub(super) fn menus(
                     56.
                 } else if tight {
                     93.
+                } else if actual.has_encoding() {
+                    150.
                 } else {
                     132.
                 },
@@ -460,7 +499,7 @@ pub(super) fn menus(
             &format!("Change view or language · {title}"),
             keys::VIEWER,
         ));
-    if matches!(actual, Format::Text | Format::JsonExplorer) {
+    if actual.has_encoding() {
         let selected = if options.encoding == 0 {
             if encoding.is_empty() {
                 "Auto"
@@ -549,6 +588,10 @@ mod tests {
         let json = list("a.json", "");
         assert_eq!(json[1].language, Some(Language::JSON));
         assert_eq!(json[2].format, Format::JsonExplorer);
+        assert_eq!(json[3].format, Format::JsonFormatted);
+        assert_eq!(list("data.json", "pretty")[0], json[3]);
+        assert_eq!(list("foo", "oxc")[0].format, Format::JsonFormatted);
+        assert_eq!(list("data.json", "json")[0].format, Format::Text);
         assert_eq!(list("foo", "pdf")[0].format, Format::Pdf);
         assert_eq!(list("foo", ".tsx")[0].language, Some(Language("TSX")));
         assert_eq!(list("foo", "rs")[0].language, Some(Language("Rust")));

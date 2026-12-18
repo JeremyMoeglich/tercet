@@ -51,6 +51,16 @@ pub enum Format {
     Image,
     Pdf,
     JsonExplorer,
+    JsonFormatted,
+}
+
+impl Format {
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::JsonFormatted)
+    }
+    pub fn has_encoding(self) -> bool {
+        self.is_text() || self == Self::JsonExplorer
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +181,7 @@ pub struct Source {
     pub input: Input,
     pub size: u64,
     pub prefix: Vec<u8>,
+    pub original_encoding: Option<&'static str>,
 }
 impl Source {
     pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
@@ -184,6 +195,7 @@ impl Source {
             input,
             size,
             prefix,
+            original_encoding: None,
         })
     }
     pub fn all(&mut self) -> Result<Vec<u8>> {
@@ -212,6 +224,9 @@ impl Source {
         }
     }
     pub fn encoding(&self, index: usize) -> &'static Encoding {
+        if self.original_encoding.is_some() {
+            return UTF_8;
+        }
         let bytes = &self.prefix;
         if let Some(enc) = Encoding::for_label(ENCODINGS[index].as_bytes()) {
             return enc;
@@ -730,7 +745,7 @@ impl Book {
         for (i, src) in sources.into_iter().enumerate() {
             if let Some(src) = src {
                 let enc = src.encoding(encoding);
-                name = enc.name();
+                name = src.original_encoding.unwrap_or(enc.name());
                 sides[i] = Some(Side::new(src, hex, enc)?);
             }
         }

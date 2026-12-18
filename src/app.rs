@@ -681,13 +681,8 @@ impl App {
                         && let (Some(s), Some(hit), Ok(Document::Text(t))) =
                             (&self.s, &self.current, &doc)
                     {
-                        self.view.gutter = crate::gutter::Gutter::start(
-                            ctx,
-                            s,
-                            &hit.path,
-                            t,
-                            self.view.options.encoding,
-                        );
+                        self.view.gutter =
+                            crate::gutter::Gutter::start(ctx, s, &hit.path, t, self.view.options);
                     }
                     self.block = match &doc {
                         Ok(Document::Text(t)) => {
@@ -1417,7 +1412,7 @@ impl App {
             path.clone()
         };
         let info = match &self.doc {
-            Some(Ok(doc)) => doc.info(),
+            Some(Ok(doc)) => doc.info(options),
             Some(Err(_)) => {
                 let file = FileType::for_path(path);
                 (file, options.resolve(file), "")
@@ -1426,11 +1421,7 @@ impl App {
         };
         let detected = info.1;
         let mut toggle = None;
-        let links = self
-            .moves
-            .get(&hit.path)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let links = viewer::links(&self.moves, &hit.path, detected);
         let mut follow = None;
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
@@ -1534,11 +1525,35 @@ impl App {
                     options.format = format;
                     options.language = language;
                 }
-                if matches!(detected, Format::Text | Format::Hex) {
+                if !tight
+                    && detected.is_text()
+                    && options.language.unwrap_or(info.0.language)
+                        == crate::language::Language::JSON
+                {
+                    let formatted = detected == Format::JsonFormatted;
+                    if self
+                        .icons
+                        .button(ui, Icon::ListTree, "", formatted)
+                        .on_hover_text(if formatted {
+                            "Show original JSON"
+                        } else {
+                            "Format JSON with Oxc"
+                        })
+                        .clicked()
+                    {
+                        options.format = if formatted {
+                            Format::Text
+                        } else {
+                            Format::JsonFormatted
+                        };
+                        options.language = Some(crate::language::Language::JSON);
+                    }
+                }
+                if detected.is_text() || detected == Format::Hex {
                     if self.view.mode == Mode::Compare {
                         ui.add_space(6.);
                     }
-                    if detected == Format::Text
+                    if detected.is_text()
                         && self
                             .icons
                             .button(ui, Icon::TextWrap, "", self.view.wrap)
@@ -1603,7 +1618,7 @@ impl App {
                     ui.add_space(6.);
                 }
                 let tight = tight && ui.available_width() < 360.;
-                let space = if matches!(detected, Format::Text | Format::JsonExplorer) {
+                let space = if detected.has_encoding() {
                     if tight { 198. } else { 282. }
                 } else if tight {
                     90.
@@ -1613,7 +1628,7 @@ impl App {
                 let menus = ui.available_width() > space + 70.;
                 let reserve = if menus {
                     space
-                } else if matches!(detected, Format::Text | Format::JsonExplorer) {
+                } else if detected.has_encoding() {
                     118.
                 } else {
                     66.
@@ -1702,10 +1717,7 @@ impl App {
                     t,
                     &hit,
                     &old,
-                    self.moves
-                        .get(&hit.path)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
+                    viewer::links(&self.moves, &hit.path, detected),
                     self.dialog.is_none() && !self.transfer.modal(),
                 ) && let Some(s) = self.s.clone()
                 {

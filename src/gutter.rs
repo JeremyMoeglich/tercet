@@ -3,7 +3,7 @@
 use crate::{
     document::Text,
     git::Snapshot,
-    pages::{self, Source},
+    pages::{self, Format, Options, Source},
     theme::{ACCENT, MINUS, PLUS},
 };
 use anyhow::Result;
@@ -46,7 +46,7 @@ impl Gutter {
         s: &Snapshot,
         path: &str,
         text: &Arc<Text>,
-        encoding: usize,
+        options: Options,
     ) -> Option<Self> {
         let change = s.changes.get(path)?;
         if change.kind == 'A' || text.book.as_ref().is_some_and(|b| b.hex) {
@@ -60,13 +60,18 @@ impl Gutter {
         let edits = Arc::new(Mutex::new(Vec::new()));
         let weak = Arc::downgrade(&edits);
         std::thread::spawn(move || {
-            let Ok(source) = Source::open(&root, Some(&base), &path) else {
+            let Ok(mut source) = Source::open(&root, Some(&base), &path) else {
                 return;
             };
+            if options.format == Format::JsonFormatted
+                && crate::json::format::source(&mut source, options.encoding).is_err()
+            {
+                return;
+            }
             let _ = compare(
                 source,
                 &text,
-                encoding,
+                options.encoding,
                 || weak.strong_count() == 0,
                 |batch| {
                     if !batch.is_empty()

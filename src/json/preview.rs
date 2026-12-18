@@ -1,0 +1,237 @@
+use super::{
+    format::{Lexer, pretty},
+    index::Index,
+};
+use crate::{icons::Icons, theme::*, transfer::Transfer};
+use eframe::egui::{text::LayoutJob, *};
+use lucide_static_svg::Icon;
+use std::sync::{Arc, OnceLock, Weak, mpsc};
+
+struct Code {
+    text: Arc<String>,
+    offsets: Vec<usize>,
+}
+impl Code {
+    fn new(raw: &str) -> anyhow::Result<Self> {
+        let mut text = pretty(raw)?;
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        let mut offsets = vec![0];
+        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        offsets.push(text.len());
+        Ok(Self {
+            text: Arc::new(text),
+            offsets,
+        })
+    }
+
+    fn highlight(&self, first: usize, end: usize) -> LayoutJob {
+        let text = &self.text[self.offsets[first]..self.offsets[end]];
+        let mut lexer = Lexer::default();
+        let mut job = LayoutJob::default();
+        for line in text.trim_end_matches('\n').split_inclusive('\n') {
+            let mut start = 0;
+            for (end, color) in lexer.spans(line) {
+                job.append(
+                    &line[start..end],
+                    0.,
+                    TextFormat::simple(FontId::monospace(13.), color),
+                );
+                start = end;
+            }
+        }
+        job
+    }
+
+    fn show(&self, ui: &mut Ui, limit: f32) {
+        let n = self.offsets.len() - 1;
+        if self.text.len() <= 16 * 1024 {
+            ScrollArea::vertical()
+                .max_height(limit)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(Label::new(self.highlight(0, n)).wrap().selectable(true));
+                });
+        } else {
+            // Virtualize long arrays and objects, retaining every line.
+            ui.spacing_mut().item_spacing.y = 0.;
+            let h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(13.)));
+            ScrollArea::both()
+                .max_height(limit)
+                .auto_shrink([false, true])
+                .show_rows(ui, h, n, |ui, range| {
+                    ui.add(
+                        Label::new(self.highlight(range.start, range.end))
+                            .extend()
+                            .selectable(true),
+                    );
+                });
+        }
+    }
+}
+
+type Output = [OnceLock<Result<Code, String>>; 2];
+struct Request {
+    ctx: Context,
+    data: Arc<Index>,
+    id: usize,
+    output: Weak<Output>,
+}
+
+// One worker for the open explorer. Rapid keyboard navigation supersedes
+// queued fragments and dropping the explorer closes the channel.
+pub(super) struct Preview {
+    send: mpsc::Sender<Request>,
+    id: Option<usize>,
+    output: Arc<Output>,
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        let (send, rx) = mpsc::channel::<Request>();
+        std::thread::spawn(move || {
+            while let Ok(request) = rx.recv() {
+                let request = rx.try_iter().last().unwrap_or(request);
+                let node = &request.data.nodes[request.id];
+                for side in [1, 0] {
+                    if request.output.strong_count() == 0 {
+                        break;
+                    }
+                    if node.span[side].is_empty()
+                        || (side == 0 && !node.changed && !node.span[1].is_empty())
+                    {
+                        continue;
+                    }
+                    let result =
+                        Code::new(request.data.raw(request.id, side)).map_err(|e| e.to_string());
+                    if let Some(output) = request.output.upgrade() {
+                        let _ = output[side].set(result);
+                        request.ctx.request_repaint();
+                    }
+                }
+            }
+        });
+        Self {
+            send,
+            id: None,
+            output: Arc::default(),
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        icons: &Icons,
+        transfer: &mut Transfer,
+        data: &Arc<Index>,
+        id: usize,
+        limit: f32,
+    ) {
+        if self.id != Some(id) {
+            self.id = Some(id);
+            self.output = Arc::default();
+            let _ = self.send.send(Request {
+                ctx: ui.ctx().clone(),
+                data: data.clone(),
+                id,
+                output: Arc::downgrade(&self.output),
+            });
+        }
+        let node = &data.nodes[id];
+        let both = node.changed && node.span.iter().all(|s| !s.is_empty());
+        let per_side = if both { limit * 0.5 } else { limit };
+        for side in 0..2 {
+            let value = data.raw(id, side);
+            if value.is_empty() || side == 0 && !both && !node.span[1].is_empty() {
+                continue;
+            }
+            let preview = self.output[side].get();
+            ui.push_id(("json-fragment", id, side), |ui| {
+                ui.horizontal(|ui| {
+                    let (title, color) = match (node.changed, side) {
+                        (false, _) => ("Value", DIM),
+                        (true, 0) => ("Previous", MINUS),
+                        _ => ("Current", PLUS),
+                    };
+                    ui.label(label(title, color));
+                    if icons
+                        .button(ui, Icon::Copy, "", false)
+                        .on_hover_text("Copy original JSON")
+                        .clicked()
+                    {
+                        transfer.raw(ui.ctx(), data.source[side].clone(), node.span[side].clone());
+                    }
+                    if let Some(Ok(code)) = preview
+                        && code.offsets.len() > 2
+                        && icons
+                            .button(ui, Icon::ListTree, "", false)
+                            .on_hover_text("Copy formatted JSON")
+                            .clicked()
+                    {
+                        transfer.raw(ui.ctx(), code.text.clone(), 0..code.text.len());
+                    }
+                });
+                let mut available = per_side - 58.;
+                if value.len() <= 4096
+                    && value.starts_with('"')
+                    && let Ok(text) = serde_json::from_str::<String>(value)
+                {
+                    if text.starts_with('#')
+                        && let Ok(color) = Color32::from_hex(&text)
+                    {
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+                        ui.painter().rect_filled(r, 5, color);
+                        available -= 47.;
+                    } else if (text.starts_with("https://") || text.starts_with("http://"))
+                        && let Ok(url) = url::Url::parse(&text)
+                        && let Some(host) = url.host_str()
+                    {
+                        ui.label(label(host, ACCENT));
+                        available -= 22.;
+                    }
+                }
+                Frame::new()
+                    .fill(FIELD)
+                    .inner_margin(9)
+                    .corner_radius(5)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        match preview {
+                            Some(Ok(code)) => code.show(ui, available.max(34.)),
+                            Some(Err(e)) => {
+                                ui.label(label(e, MINUS));
+                            }
+                            None => {
+                                ui.spinner();
+                            }
+                        }
+                    });
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_keeps_quotes_and_complete_long_arrays() -> anyhow::Result<()> {
+        let raw = r#""🌳\nblue""#;
+        let scalar = Code::new(raw)?;
+        assert_eq!(scalar.highlight(0, 1).text, raw);
+        let source = format!(
+            "[{}]",
+            (0..6000)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let array = Code::new(&source)?;
+        let end = array.offsets.len() - 1;
+        assert_eq!(array.highlight(end - 2, end).text, "  5999\n]");
+        assert!(array.highlight(0, 4).sections.len() >= 7);
+        Ok(())
+    }
+}

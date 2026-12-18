@@ -1,5 +1,7 @@
 //! A local, read-only column browser over the two Git revisions.
+pub mod format;
 mod index;
+mod preview;
 use self::index::{Index, snippet};
 use crate::{
     icons::Icons,
@@ -20,6 +22,7 @@ pub struct Explorer {
     reveal: bool,
     pub focus_search: bool,
     search: Search,
+    preview: preview::Preview,
 }
 struct Column {
     parent: usize,
@@ -204,6 +207,7 @@ impl Explorer {
             reveal: false,
             focus_search: false,
             search: Search::default(),
+            preview: preview::Preview::new(),
         };
         viewer.select(first);
         Ok(viewer)
@@ -635,7 +639,7 @@ impl Explorer {
         pick
     }
     fn inspector(
-        &self,
+        &mut self,
         ui: &mut Ui,
         icons: &Icons,
         foil: &Foil,
@@ -670,85 +674,8 @@ impl Explorer {
         ui.add(Label::new(RichText::new(short(&data.key(id), 110)).size(17.).strong()).wrap());
         ui.add_space(3.);
         let at = self.array(path);
-        let show_both = data.compare && node.changed && node.span.iter().all(|s| !s.is_empty());
-        let limit = (ui.available_height() * if at.is_some() { 0.49 } else { 0.95 }).max(80.);
-        ScrollArea::vertical()
-            .id_salt(("json-preview", id))
-            .max_height(limit)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for side in 0..2 {
-                    let value = data.raw(id, side);
-                    if value.is_empty() || side == 0 && !show_both && !node.span[1].is_empty() {
-                        continue;
-                    }
-                    let c = if node.changed {
-                        if side == 0 { MINUS } else { PLUS }
-                    } else {
-                        DIM
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(label(
-                            if !data.compare || !node.changed {
-                                "Value"
-                            } else if side == 0 {
-                                "Previous"
-                            } else {
-                                "Current"
-                            },
-                            c,
-                        ));
-                        if icons
-                            .button(ui, Icon::Copy, "", false)
-                            .on_hover_text("Copy original JSON")
-                            .clicked()
-                        {
-                            transfer.raw(
-                                ui.ctx(),
-                                data.source[side].clone(),
-                                node.span[side].clone(),
-                            );
-                        }
-                    });
-                    let text = if value.len() > 4096 {
-                        format!("{}…", &value[..value.floor_char_boundary(4096)])
-                    } else {
-                        serde_json::from_str::<String>(value).unwrap_or_else(|_| value.to_owned())
-                    };
-                    if text.starts_with('#')
-                        && let Ok(swatch) = Color32::from_hex(&text)
-                    {
-                        let (r, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
-                        ui.painter().rect_filled(r, 5, swatch);
-                    } else if (text.starts_with("https://") || text.starts_with("http://"))
-                        && let Ok(url) = url::Url::parse(&text)
-                        && let Some(host) = url.host_str()
-                    {
-                        ui.label(label(host, ACCENT));
-                    }
-                    Frame::new()
-                        .fill(FIELD)
-                        .inner_margin(9)
-                        .corner_radius(5)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.add(
-                                Label::new(
-                                    RichText::new(if text.is_empty() {
-                                        "\"\"".into()
-                                    } else {
-                                        text
-                                    })
-                                    .monospace()
-                                    .color(CODE),
-                                )
-                                .wrap()
-                                .selectable(true),
-                            );
-                        });
-                }
-            });
+        let limit = (ui.available_height() * if at.is_some() { 0.55 } else { 1. }).max(80.);
+        self.preview.show(ui, icons, transfer, data, id, limit);
         let Some(level) = at else {
             return pick;
         };

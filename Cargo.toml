@@ -25,6 +25,9 @@ tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 indexmap = "2"
+# Oxfmt 0.58.0. Its native JSON formatter is not published to crates.io.
+oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
+oxc_formatter_json = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 regex = "1"
 url = "2"
 unicode-segmentation = "1"

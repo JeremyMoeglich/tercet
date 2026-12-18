@@ -42,6 +42,7 @@ const ICONS: &[Icon] = &[
     Icon::CodeXml,
     Icon::X,
     Icon::ListFilter,
+    Icon::ListTree,
     Icon::Check,
     Icon::Image,
     Icon::Binary,
