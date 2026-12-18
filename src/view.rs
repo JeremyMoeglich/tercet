@@ -10,8 +10,16 @@ use eframe::egui::{text::LayoutJob, *};
 
 pub const HEIGHT: f32 = 22.;
 
+pub struct Hover {
+    pub target: Position,
+    pub since: std::time::Instant,
+    pub requested: bool,
+    pub text: Option<String>,
+}
+
 #[derive(Default)]
 pub struct View {
+    pub hover: Option<Hover>,
     pub wrap: bool,
     pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
@@ -112,8 +120,10 @@ impl View {
         active: bool,
     ) -> Option<Position> {
         let mut jump = None;
+        let mut pointed = None;
         let rows = self.rows(t);
         if rows.is_empty() {
+            self.hover = None;
             ui.centered_and_justified(|ui| ui.label("Empty file"));
             return None;
         }
@@ -605,13 +615,22 @@ impl View {
                     if padding {
                         continue;
                     }
-                    if !hex
+                    if active
+                        && !hex
                         && response.hovered()
                         && let Some(ptr) = response.hover_pos()
-                        && ptr.x >= r.left() + gutter
+                        && ptr.x >= (r.left() + gutter).max(origin.x)
                         && ptr.x < origin.x + galley.size().x
                     {
-                        let idx = column(ptr);
+                        // Hit the glyph under the pointer. Cursor placement
+                        // otherwise rounds the last half of it to the next cell.
+                        let mut idx = column(ptr);
+                        let cursor = text::CCursor::new(idx - piece.start);
+                        if idx > piece.start
+                            && galley.pos_from_cursor(cursor).left() > ptr.x - origin.x
+                        {
+                            idx -= 1;
+                        }
                         if let Some((column, word)) = identifier(&line.raw, idx) {
                             let cmd = ui.input(|s| s.modifiers.command);
                             if cmd {
@@ -631,6 +650,21 @@ impl View {
                             };
                             if cmd && response.clicked() {
                                 jump = Some(p);
+                            } else if !base && !down && !cmd && crate::lsp::primary(&p.path) {
+                                if let Some(hover) = &self.hover
+                                    && hover.target == p
+                                    && let Some(text) = &hover.text
+                                {
+                                    Tooltip::for_widget(&response)
+                                        .at_pointer()
+                                        .gap(10.)
+                                        .width(520.)
+                                        .show(|ui| {
+                                            ui.set_max_width(520.);
+                                            ui.label(RichText::new(text).monospace().color(FG));
+                                        });
+                                }
+                                pointed = Some(p);
                             }
                         }
                     }
@@ -796,6 +830,14 @@ impl View {
             self.copying = ui.input(|i| i.events.contains(&Event::Copy))
                 && self.selection.as_ref().is_some_and(|s| !s.empty());
         }
+        if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
+            self.hover = pointed.map(|target| Hover {
+                target,
+                since: std::time::Instant::now(),
+                requested: false,
+                text: None,
+            });
+        }
         jump
     }
 }
@@ -831,7 +873,7 @@ pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
         offset += if *c == '\t' { 4 } else { 1 };
         offset > index
     })?;
-    let valid = |c: char| c.is_alphanumeric() || c == '_';
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
     if !valid(c) {
         return None;
     }
@@ -840,7 +882,7 @@ pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
         .find(|c| !valid(c))
         .map_or(line.len(), |i| byte + i);
     Some((
-        line[..byte].encode_utf16().count(),
+        line[..start].encode_utf16().count(),
         line[start..end].to_owned(),
     ))
 }

@@ -33,8 +33,16 @@ pub enum Event {
     File(u64, Result<Document, String>),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
+    Hover(u64, String),
+    Progress(String, Option<String>),
     Worktrees(PathBuf, Vec<Worktree>),
     Summary(PathBuf, String),
+}
+enum Language {
+    Reset,
+    Prepare(u64, Arc<Snapshot>, String),
+    Hover(u64, Arc<Snapshot>, Position),
+    Definition(u64, Arc<Snapshot>, Position),
 }
 pub enum Query {
     Paths(String, bool),
@@ -67,7 +75,9 @@ pub struct Jobs {
     load: Option<Sender<(u64, Request)>>,
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
-    definitions: Sender<(u64, Arc<Snapshot>, Position)>,
+    language: Option<Sender<Language>>,
+    language_worker: Option<thread::JoinHandle<()>>,
+    pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
     pub file: u64,
     active_file: Arc<AtomicU64>,
@@ -317,36 +327,49 @@ impl Jobs {
                 }
             }
         });
-        let (definitions, rx) = mpsc::channel::<(u64, Arc<Snapshot>, Position)>();
+        let (language, rx) = mpsc::channel();
+        let hover_id = Arc::new(AtomicU64::new(0));
+        let hovering = hover_id.clone();
         let current = query.clone();
+        let file = active_file.clone();
         let emit = send.clone();
-        thread::spawn(move || {
-            let mut server = None;
-            loop {
-                let job = match rx.recv_timeout(Duration::from_secs(90)) {
-                    Ok(job) => job,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        server = None;
-                        continue;
+        let language_worker = thread::spawn(move || {
+            let progress = emit.clone();
+            let mut session = lsp::Session::new(Arc::new(move |name, status| {
+                progress(Event::Progress(name.to_owned(), status));
+            }));
+            while let Ok(job) = rx.recv() {
+                match job {
+                    Language::Reset => session.clear(),
+                    Language::Prepare(id, s, path) => {
+                        let cancel = || file.load(Ordering::Relaxed) != id;
+                        if !cancel() {
+                            let _ = session.prepare(&s, &path, cancel);
+                        }
                     }
-                    Err(_) => break,
-                };
-                let (id, s, pos) = rx.try_iter().last().unwrap_or(job);
-                let cancel = || current.load(Ordering::Relaxed) != id;
-                if cancel() {
-                    continue;
-                }
-                let hits = match lsp::lookup(&mut server, &s, &pos, cancel) {
-                    Ok(hit) => Ok(vec![hit]),
-                    Err(_) => {
+                    Language::Hover(id, s, pos) => {
+                        let cancel = || hovering.load(Ordering::Relaxed) != id;
+                        if !cancel()
+                            && let Ok(text) = session.hover(&s, &pos, cancel)
+                            && !cancel()
+                        {
+                            emit(Event::Hover(id, text));
+                        }
+                    }
+                    Language::Definition(id, s, pos) => {
+                        let cancel = || current.load(Ordering::Relaxed) != id;
                         if cancel() {
                             continue;
                         }
-                        search::grep(&s, &pos.word, pos.base, true, false, cancel)
+                        let hits = match session.lookup(&s, &pos, cancel) {
+                            Ok(hit) => Ok(vec![hit]),
+                            Err(_) if cancel() => continue,
+                            Err(_) => search::grep(&s, &pos.word, pos.base, true, false, cancel),
+                        };
+                        if !cancel() {
+                            emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
+                        }
                     }
-                };
-                if !cancel() {
-                    emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
                 }
             }
         });
@@ -361,7 +384,9 @@ impl Jobs {
             loader: Some(loader),
             svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
             search,
-            definitions,
+            language: Some(language),
+            language_worker: Some(language_worker),
+            hover_id,
             generation: 0,
             file: 0,
             active_file,
@@ -411,12 +436,39 @@ impl Jobs {
         self.cancel();
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
+        self.language.take();
+        if let Some(worker) = self.language_worker.take() {
+            let _ = worker.join();
+        }
         self.svg.shutdown();
         if let Some(worker) = self.loader.take() {
             let _ = worker.join();
         }
     }
+    pub fn cancel_hover(&self) {
+        self.hover_id.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn reset_language(&self) {
+        self.active_file.store(u64::MAX, Ordering::Relaxed);
+        let _ = self.language.as_ref().unwrap().send(Language::Reset);
+    }
+    pub fn prepare(&self, s: Arc<Snapshot>, path: String) {
+        let _ = self
+            .language
+            .as_ref()
+            .unwrap()
+            .send(Language::Prepare(self.file, s, path));
+    }
+    pub fn hover(&self, s: Arc<Snapshot>, pos: Position) {
+        let id = self.hover_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self
+            .language
+            .as_ref()
+            .unwrap()
+            .send(Language::Hover(id, s, pos));
+    }
     pub fn cancel(&self) {
+        self.cancel_hover();
         self.query.fetch_add(1, Ordering::Relaxed);
     }
     pub fn search(&self, s: Arc<Snapshot>, q: Query) {
@@ -425,7 +477,11 @@ impl Jobs {
     }
     pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.definitions.send((id, s, pos));
+        let _ = self
+            .language
+            .as_ref()
+            .unwrap()
+            .send(Language::Definition(id, s, pos));
     }
     pub fn revisions(&self, root: PathBuf) {
         let emit = self.send.clone();

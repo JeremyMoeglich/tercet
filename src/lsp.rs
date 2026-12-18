@@ -1,16 +1,18 @@
-// One lazy local server. No source files or workspace settings are written.
+//! Local language servers for the working tree. A worker owns the processes.
+//! Their readers also handle server requests and progress while the UI is idle.
 use crate::{document::extension, git::Snapshot, search::Hit};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Stdio},
-    sync::mpsc,
+    process::{Child, ChildStdin, Stdio},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use url::Url;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
     pub path: String,
     pub line: usize,
@@ -21,7 +23,7 @@ pub struct Position {
 fn server(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
         "rs" => ("rust-analyzer", "rust"),
-        "ts" => ("typescript-language-server", "typescript"),
+        "ts" | "mts" | "cts" => ("typescript-language-server", "typescript"),
         "tsx" => ("typescript-language-server", "typescriptreact"),
         "js" | "mjs" | "cjs" => ("typescript-language-server", "javascript"),
         "jsx" => ("typescript-language-server", "javascriptreact"),
@@ -67,18 +69,41 @@ fn npm_launcher_uses_windows_shim() -> Result<()> {
     Ok(())
 }
 
-fn executable(name: &str) -> PathBuf {
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| launcher(dir.join(name)))
+}
+
+const TS: &str = "typescript-language-server";
+const RA: &str = "rust-analyzer";
+
+pub fn primary(path: &str) -> bool {
+    matches!(server(&extension(path)), Some((RA | TS, _)))
+}
+
+fn executable(name: &str) -> Option<PathBuf> {
     if let Some(program) =
         std::env::var_os("TERCET_LSP_".to_owned() + &name.to_uppercase().replace('-', "_"))
     {
-        return program.into();
+        return Some(program.into());
     }
-    let zed = dirs::data_local_dir()
-        .unwrap_or_default()
-        .join("zed/languages");
+    if name == TS {
+        let tsrs = std::env::var_os("TERCET_LSP_TSRS")
+            .map(PathBuf::from)
+            .or_else(|| on_path("tsrs"))
+            .or_else(|| {
+                launcher(dirs::data_local_dir()?.join("tercet/languages/node_modules/.bin/tsrs"))
+            });
+        if tsrs.is_some() {
+            return tsrs;
+        }
+    }
+    let zed = dirs::data_local_dir().map(|dir| dir.join("zed/languages"));
     // Distributions may expose a rustup proxy with no installed component.
     if name == "rust-analyzer"
-        && let Ok(entries) = std::fs::read_dir(zed.join(name))
+        && let Some(dir) = &zed
+        && let Ok(entries) = std::fs::read_dir(dir.join(name))
         && let Some(p) = entries
             .flatten()
             .map(|e| e.path())
@@ -92,50 +117,224 @@ fn executable(name: &str) -> PathBuf {
             })
             .max()
     {
-        return p;
+        return Some(p);
     }
-    if let Some(path) = std::env::var_os("PATH")
-        && let Some(program) = std::env::split_paths(&path)
-            .filter(|dir| dir.is_absolute())
-            .find_map(|dir| launcher(dir.join(name)))
-    {
-        return program;
+    if let Some(program) = on_path(name) {
+        return Some(program);
     }
-    let fallback = match name {
-        "typescript-language-server" => zed.join("vtsls/node_modules/.bin/vtsls"),
+    let zed = zed?;
+    match name {
+        TS => on_path("vtsls").or_else(|| launcher(zed.join("vtsls/node_modules/.bin/vtsls"))),
         "basedpyright-langserver" => {
-            zed.join("basedpyright/node_modules/.bin/basedpyright-langserver")
+            launcher(zed.join("basedpyright/node_modules/.bin/basedpyright-langserver"))
         }
-        _ => return name.into(),
-    };
-    launcher(fallback).unwrap_or_else(|| name.into())
+        _ => None,
+    }
 }
 
-pub struct Server {
-    root: PathBuf,
+pub type Report = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
+
+struct Progress {
     name: String,
-    child: Child,
-    rx: mpsc::Receiver<Value>,
-    id: u32,
+    report: Report,
+    starting: bool,
+    tasks: Vec<(Value, String, String)>,
+    last: Option<String>,
 }
+
+impl Progress {
+    fn update(&mut self, params: &Value) {
+        let token = &params["token"];
+        let v = &params["value"];
+        match v["kind"].as_str() {
+            Some("begin") => {
+                self.tasks.retain(|(id, ..)| id != token);
+                self.tasks.push((
+                    token.clone(),
+                    v["title"].as_str().unwrap_or("Loading").to_owned(),
+                    String::new(),
+                ));
+            }
+            Some("end") => self.tasks.retain(|(id, ..)| id != token),
+            Some("report") => (),
+            _ => return,
+        }
+        if let Some((_, _, detail)) = self.tasks.iter_mut().find(|(id, ..)| id == token) {
+            if let Some(n) = v["percentage"].as_u64() {
+                *detail = format!("  {n}%");
+            } else if let Some(message) = v["message"].as_str() {
+                *detail = format!(
+                    "  ·  {}",
+                    message
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(80)
+                        .collect::<String>()
+                );
+            }
+        }
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let status = self
+            .tasks
+            .last()
+            .map(|(_, title, detail)| format!("{title}{detail}"))
+            .or_else(|| self.starting.then(|| "Starting".into()));
+        if self.last != status {
+            (self.report)(&self.name, status.clone());
+            self.last = status;
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.last.is_some() {
+            (self.report)(&self.name, None);
+        }
+    }
+}
+
+fn send(stdin: &Mutex<ChildStdin>, data: Value) -> Result<()> {
+    let text = data.to_string();
+    let mut pipe = stdin.lock().unwrap();
+    write!(pipe, "Content-Length: {}\r\n\r\n{}", text.len(), text)?;
+    pipe.flush()?;
+    Ok(())
+}
+
+fn read_message(r: &mut impl BufRead) -> Result<Value> {
+    let mut len = 0;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(r.read_line(&mut line)? > 0, "Language server closed stdout");
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(n) = line.strip_prefix("Content-Length:") {
+            len = n.trim().parse()?;
+        }
+    }
+    ensure!((1..=64 << 20).contains(&len), "Invalid message length");
+    let mut data = vec![0; len];
+    r.read_exact(&mut data)?;
+    Ok(serde_json::from_slice(&data)?)
+}
+
+enum Incoming {
+    Response(Value),
+    Indexing(bool),
+}
+
+fn listen(
+    mut r: impl BufRead,
+    stdin: std::sync::Weak<Mutex<ChildStdin>>,
+    tx: mpsc::Sender<Incoming>,
+    mut progress: Progress,
+    rust: bool,
+) -> Result<()> {
+    loop {
+        let v = read_message(&mut r)?;
+        let Some(stdin) = stdin.upgrade() else { break };
+        match v["method"].as_str() {
+            Some("$/progress") => {
+                let idle = progress.tasks.is_empty();
+                progress.update(&v["params"]);
+                if !rust && idle != progress.tasks.is_empty() {
+                    tx.send(Incoming::Indexing(!progress.tasks.is_empty()))?;
+                }
+                // Rust's project graph is usable before cache priming finishes.
+                if rust
+                    && v["params"]["token"] == "rustAnalyzer/cachePriming"
+                    && v["params"]["value"]["kind"] == "begin"
+                {
+                    tx.send(Incoming::Indexing(false))?;
+                }
+            }
+            Some("experimental/serverStatus") => {
+                progress.starting = v["params"]["quiescent"] == false;
+                progress.publish();
+                tx.send(Incoming::Indexing(progress.starting))?;
+            }
+            Some(method) if !v["id"].is_null() => {
+                let result = if method == "workspace/configuration" {
+                    Value::Array(vec![
+                        Value::Null;
+                        v["params"]["items"].as_array().map_or(0, Vec::len)
+                    ])
+                } else {
+                    Value::Null
+                };
+                send(
+                    &stdin,
+                    json!({"jsonrpc":"2.0","id":v["id"],"result":result}),
+                )?;
+            }
+            Some(_) => (),
+            None => {
+                if v["id"] == 1 && !rust {
+                    progress.starting = false;
+                    progress.publish();
+                }
+                tx.send(Incoming::Response(v))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct OpenFile {
+    uri: String,
+    text: String,
+    version: i32,
+    stamp: (u64, Option<std::time::SystemTime>),
+}
+
+struct Server {
+    name: &'static str,
+    child: Child,
+    stdin: Arc<Mutex<ChildStdin>>,
+    rx: mpsc::Receiver<Incoming>,
+    id: u32,
+    indexing: bool,
+    incremental: bool,
+    file: Option<OpenFile>,
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
+
 impl Server {
-    fn start(root: &Path, name: &str) -> Result<Self> {
-        let mut cmd = crate::command(executable(name));
+    fn start(
+        root: &Path,
+        name: &'static str,
+        report: Report,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Self> {
+        let program = executable(name).context("No installed server")?;
+        let label = program.file_stem().unwrap_or_default().to_string_lossy();
+        let mut cmd = crate::command(&program);
         match name {
             "clangd" => {
                 cmd.args(["--background-index=false", "--enable-config=false"]);
             }
-            "rust-analyzer" => {
+            RA => {
                 cmd.env("CARGO_NET_OFFLINE", "true");
             }
             "gopls" => {
                 cmd.env("GOPROXY", "off");
+            }
+            TS if label.eq_ignore_ascii_case("tsrs") || label.eq_ignore_ascii_case("tsgo") => {
+                cmd.args(["--lsp", "--stdio"]);
             }
             _ => {
                 cmd.arg("--stdio");
@@ -147,173 +346,427 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut r = BufReader::new(child.stdout.take().unwrap());
+        let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let writer = Arc::downgrade(&stdin);
+        let r = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
+        let mut progress = Progress {
+            name: if name == TS {
+                label.into_owned()
+            } else {
+                name.into()
+            },
+            report,
+            starting: true,
+            tasks: vec![],
+            last: None,
+        };
+        progress.publish();
         std::thread::spawn(move || {
-            loop {
-                let mut len = 0;
-                loop {
-                    let mut line = String::new();
-                    if r.read_line(&mut line).unwrap_or_default() == 0 {
-                        return;
-                    }
-                    if line.trim().is_empty() {
-                        break;
-                    }
-                    if let Some(n) = line.strip_prefix("Content-Length:") {
-                        len = n.trim().parse().unwrap_or_default();
-                    }
-                }
-                if len == 0 || len > 64 << 20 {
-                    return;
-                }
-                let mut data = vec![0; len];
-                if r.read_exact(&mut data).is_err() {
-                    return;
-                }
-                if let Ok(v) = serde_json::from_slice(&data)
-                    && tx.send(v).is_err()
-                {
-                    return;
-                }
-            }
+            let _ = listen(r, writer, tx, progress, name == RA);
         });
         let mut s = Server {
-            root: root.into(),
-            name: name.into(),
+            name,
             child,
+            stdin,
             rx,
             id: 0,
+            indexing: false,
+            incremental: false,
+            file: None,
         };
-        let uri = Url::from_directory_path(root).unwrap().to_string();
-        let init = if name == "rust-analyzer" {
-            json!({"cargo":{"buildScripts":{"enable":false},"extraArgs":["--locked"]},"procMacro":{"enable":false},"checkOnSave":false,"diagnostics":{"enable":false}})
+        let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
+        let init = if name == RA {
+            json!({
+                "cargo":{"buildScripts":{"enable":false},"metadataExtraArgs":["--locked"]},
+                "procMacro":{"enable":false},"checkOnSave":false,"diagnostics":{"enable":false},
+                "hover":{"memoryLayout":{"enable":false},"dropGlue":{"enable":false},"links":{"enable":false}}
+            })
         } else {
             Value::Null
         };
-        s.call("initialize",json!({"processId":std::process::id(),"rootUri":uri,"capabilities":{"textDocument":{"definition":{"linkSupport":true}}},"workspaceFolders":[{"name":"review","uri":uri}],"initializationOptions":init}))?;
+        let result = s.call("initialize",json!({
+            "processId":std::process::id(), "rootUri":uri.as_str(),
+            "capabilities":{
+                "window":{"workDoneProgress":true},
+                "experimental":{"serverStatusNotification":true},
+                "textDocument":{
+                    "definition":{"linkSupport":true},
+                    "hover":{"contentFormat":["markdown","plaintext"]}
+                }
+            },
+            "workspaceFolders":[{"name":"review","uri":uri.as_str()}],"initializationOptions":init
+        }), cancel)?;
+        let sync = &result["capabilities"]["textDocumentSync"];
+        s.incremental = sync == 2 || sync["change"] == 2;
         s.notify("initialized", json!({}))?;
         Ok(s)
     }
-    fn send(&mut self, data: Value) -> Result<()> {
-        let text = data.to_string();
-        let stdin = self.child.stdin.as_mut().unwrap();
-        write!(stdin, "Content-Length: {}\r\n\r\n{}", text.len(), text)?;
-        stdin.flush()?;
-        Ok(())
+
+    fn notify(&self, method: &str, params: Value) -> Result<()> {
+        send(
+            &self.stdin,
+            json!({"jsonrpc":"2.0","method":method,"params":params}),
+        )
     }
-    fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        self.send(json!({"jsonrpc":"2.0","method":method,"params":params}))
-    }
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.id += 1;
-        self.send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}))?;
-        let end = Instant::now() + Duration::from_secs(8);
+
+    fn receive(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<Value> {
         loop {
-            let v = self
-                .rx
-                .recv_timeout(end.saturating_duration_since(Instant::now()))?;
-            if !v["method"].is_null() {
-                if !v["id"].is_null() {
-                    let result = if v["method"] == "workspace/configuration" {
-                        Value::Array(vec![
-                            Value::Null;
-                            v["params"]["items"].as_array().map_or(0, Vec::len)
-                        ])
-                    } else {
-                        Value::Null
-                    };
-                    self.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || cancel() {
+                let _ = self.notify("$/cancelRequest", json!({"id":self.id}));
+                bail!("Cancelled or timed out")
+            }
+            match self.rx.recv_timeout(left.min(Duration::from_millis(32))) {
+                Ok(Incoming::Response(v)) => return Ok(v),
+                Ok(Incoming::Indexing(active)) => {
+                    self.indexing = active;
+                    return Ok(Value::Null);
                 }
-            } else if v["id"] == self.id {
-                if !v["error"].is_null() {
-                    bail!("{}", v["error"])
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(_) => bail!("Language server stopped"),
+            }
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value, cancel: &impl Fn() -> bool) -> Result<Value> {
+        let end = Instant::now() + Duration::from_secs(8);
+        for attempt in 0..3 {
+            ensure!(!cancel(), "Cancelled");
+            self.id += 1;
+            send(
+                &self.stdin,
+                json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}),
+            )?;
+            loop {
+                let v = self.receive(end, cancel)?;
+                if v["id"] != self.id {
+                    continue;
                 }
+                // Rust's initial project reload can invalidate a request
+                // already in flight, even when the file itself didn't change.
+                if method != "initialize"
+                    && attempt < 2
+                    && matches!(v["error"]["code"].as_i64(), Some(-32801 | -32802))
+                {
+                    break;
+                }
+                ensure!(v["error"].is_null(), "{}", v["error"]);
                 return Ok(v["result"].clone());
             }
         }
+        bail!("Language server busy")
+    }
+
+    fn open(&mut self, path: &Path, language: &str, force: bool) -> Result<()> {
+        let uri = Url::from_file_path(path)
+            .map_err(|_| anyhow::anyhow!("Invalid file path"))?
+            .to_string();
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.is_file(), "Not a regular file");
+        let stamp = (meta.len(), meta.modified().ok());
+        if !force
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|f| f.uri == uri && f.stamp == stamp && stamp.1.is_some())
+        {
+            return Ok(());
+        }
+        let text = std::fs::read_to_string(path)?;
+        if let Some(f) = self.file.as_mut().filter(|f| f.uri == uri) {
+            f.stamp = stamp;
+            if f.text == text {
+                return Ok(());
+            }
+            let mut change = json!({"text": text});
+            if self.incremental {
+                change["range"] =
+                    json!({"start":{"line":0,"character":0},"end":end_position(&f.text)});
+            }
+            let version = f.version + 1;
+            self.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":uri,"version":version},"contentChanges":[change]
+                }),
+            )?;
+            self.file = Some(OpenFile {
+                uri,
+                text,
+                version,
+                stamp,
+            });
+        } else {
+            if let Some(old) = self.file.take() {
+                self.notify(
+                    "textDocument/didClose",
+                    json!({"textDocument":{"uri":old.uri}}),
+                )?;
+            }
+            self.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument":{"uri":uri,"languageId":language,"version":1,"text":text}
+                }),
+            )?;
+            self.file = Some(OpenFile {
+                uri,
+                text,
+                version: 1,
+                stamp,
+            });
+        }
+        Ok(())
+    }
+
+    fn query(
+        &mut self,
+        method: &str,
+        line: usize,
+        column: usize,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Value> {
+        let params = json!({"textDocument":{"uri":self.file.as_ref().unwrap().uri},"position":{"line":line,"character":column}});
+        let result = self.call(method, params.clone(), cancel)?;
+        // During startup rust-analyzer can return nothing and vtsls
+        // can resolve to the import itself or a provisional "any" type.
+        if self.indexing
+            && (self.name == TS || result.is_null() || result.as_array().is_some_and(Vec::is_empty))
+        {
+            let end = Instant::now() + Duration::from_secs(8);
+            while self.indexing {
+                self.receive(end, cancel)?;
+            }
+            return self.call(method, params, cancel);
+        }
+        Ok(result)
     }
 }
-pub fn lookup(
-    slot: &mut Option<Server>,
-    s: &Snapshot,
-    pos: &Position,
-    cancel: impl Fn() -> bool,
-) -> Result<Hit> {
-    ensure!(!pos.base && s.right.is_none(), "Historical source");
-    let (name, language) = server(&extension(&pos.path)).context("No server")?;
-    if slot
-        .as_ref()
-        .is_none_or(|x| x.root != s.root || x.name != name)
-    {
-        *slot = Some(Server::start(&s.root, name)?);
-    }
-    let server = slot.as_mut().unwrap();
-    let path = s.root.join(&pos.path);
-    ensure!(!path.is_symlink(), "Symlink");
-    let uri = Url::from_file_path(&path).unwrap().to_string();
-    let text = std::fs::read_to_string(path)?;
-    server.notify(
-        "textDocument/didOpen",
-        json!({"textDocument":{"uri":uri,"languageId":language,"version":1,"text":text}}),
-    )?;
-    let mut found = None;
-    let mut target = (pos.line, pos.column);
-    // Servers often acknowledge initialization before parsing the first file.
-    for delay in [0, 140, 350, 700, 900, 1200] {
-        std::thread::sleep(Duration::from_millis(delay));
-        if cancel() {
-            break;
+
+fn end_position(text: &str) -> Value {
+    json!({"line":text.matches('\n').count(),"character":text.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+
+pub struct Session {
+    root: PathBuf,
+    servers: Vec<Server>,
+    report: Report,
+}
+
+impl Session {
+    pub fn new(report: Report) -> Self {
+        Self {
+            root: PathBuf::new(),
+            servers: vec![],
+            report,
         }
-        let result = server.call(
-            "textDocument/definition",
-            json!({"textDocument":{"uri":uri},"position":{"line":target.0,"character":target.1}}),
+    }
+
+    pub fn clear(&mut self) {
+        self.servers.clear();
+    }
+
+    fn document(
+        &mut self,
+        s: &Snapshot,
+        path: &str,
+        force: bool,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<&mut Server> {
+        ensure!(s.right.is_none(), "Historical source");
+        let (name, language) = server(&extension(path)).context("No server")?;
+        if self.root != s.root {
+            self.clear();
+            self.root.clone_from(&s.root);
+        }
+        let path = s.root.join(path);
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() <= 16 << 20,
+            "Use snapshot search for large sources"
         );
-        if result.is_err() {
-            break;
+        self.servers.retain_mut(|s| {
+            (matches!(s.name, RA | TS) || s.name == name) && matches!(s.child.try_wait(), Ok(None))
+        });
+        if !self.servers.iter().any(|s| s.name == name) {
+            self.servers
+                .push(Server::start(&s.root, name, self.report.clone(), cancel)?);
         }
-        if let Ok(v) = result {
-            let loc = if v.is_array() { &v[0] } else { &v };
-            if let Some(url) = loc["uri"].as_str().or(loc["targetUri"].as_str()) {
-                let path = Url::parse(url)?.to_file_path().ok().context("Not local")?;
-                if let Ok(rel) = path.strip_prefix(&s.root) {
-                    let line = loc
-                        .pointer("/range/start/line")
-                        .or_else(|| loc.pointer("/targetSelectionRange/start/line"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    // vtsls can first return the local import binding. Follow it once.
-                    if name == "typescript-language-server"
-                        && rel == Path::new(&pos.path)
-                        && text
-                            .lines()
-                            .nth(line as usize)
-                            .is_some_and(|l| l.trim_start().starts_with("import "))
-                        && target.0 != line as usize
-                    {
-                        target = (
-                            line as usize,
-                            loc.pointer("/targetSelectionRange/start/character")
-                                .or_else(|| loc.pointer("/range/start/character"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0) as usize,
-                        );
-                        continue;
-                    }
-                    found = Some(Hit {
-                        line: Some(line as usize),
-                        ..Hit::file(
-                            rel.iter()
-                                .map(|c| c.to_string_lossy())
-                                .collect::<Vec<_>>()
-                                .join("/"),
-                        )
-                    });
-                    break;
+        let server = self.servers.iter_mut().find(|s| s.name == name).unwrap();
+        server.open(&path, language, force)?;
+        Ok(server)
+    }
+
+    pub fn prepare(&mut self, s: &Snapshot, path: &str, cancel: impl Fn() -> bool) -> Result<()> {
+        self.document(s, path, true, &cancel).map(|_| ())
+    }
+
+    pub fn hover(
+        &mut self,
+        s: &Snapshot,
+        pos: &Position,
+        cancel: impl Fn() -> bool,
+    ) -> Result<String> {
+        ensure!(!pos.base, "Historical source");
+        let server = self.document(s, &pos.path, false, &cancel)?;
+        let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
+        hover_text(&result["contents"]).context("No hover")
+    }
+
+    pub fn lookup(
+        &mut self,
+        s: &Snapshot,
+        pos: &Position,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Hit> {
+        ensure!(!pos.base, "Historical source");
+        let server = self.document(s, &pos.path, false, &cancel)?;
+        let mut target = (pos.line, pos.column);
+        for attempt in 0..2 {
+            let v = server.query("textDocument/definition", target.0, target.1, &cancel)?;
+            let locations = v
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(&v));
+            let mut import = None;
+            for loc in locations {
+                let Some(path) = loc["targetUri"]
+                    .as_str()
+                    .or(loc["uri"].as_str())
+                    .and_then(|u| Url::parse(u).ok()?.to_file_path().ok())
+                else {
+                    continue;
+                };
+                let Ok(rel) = path.strip_prefix(&s.root) else {
+                    continue;
+                };
+                let Some(start) = loc
+                    .pointer("/targetSelectionRange/start")
+                    .or_else(|| loc.pointer("/range/start"))
+                else {
+                    continue;
+                };
+                let line = start["line"].as_u64().unwrap_or(0) as usize;
+                if attempt == 0
+                    && server.name == TS
+                    && rel == Path::new(&pos.path)
+                    && line != pos.line
+                    && server
+                        .file
+                        .as_ref()
+                        .unwrap()
+                        .text
+                        .lines()
+                        .nth(line)
+                        .is_some_and(|l| l.trim_start().starts_with("import "))
+                {
+                    import = Some((line, start["character"].as_u64().unwrap_or(0) as usize));
+                    continue;
                 }
+                return Ok(Hit {
+                    line: Some(line),
+                    ..Hit::file(
+                        rel.iter()
+                            .map(|c| c.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    )
+                });
             }
+            // Some TS servers resolve to the import first. Follow it immediately.
+            target = import.context("No local definition")?;
+        }
+        bail!("No local definition")
+    }
+}
+
+// MarkupContent and MarkedString can both carry fenced signatures. Treat
+// documentation as inert text and keep the tooltip small even for huge types.
+fn hover_text(contents: &Value) -> Option<String> {
+    let parts = contents
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(contents));
+    let mut out = String::new();
+    for part in parts {
+        let Some(text) = part.as_str().or(part["value"].as_str()) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim_end();
+            if line.trim_start().starts_with("```") || line.trim() == "---" || line.is_empty() {
+                continue;
+            }
+            if out.lines().count() >= 8 {
+                out.push('…');
+                return Some(out);
+            }
+            if out.len() + line.len() > 640 {
+                out.push_str(
+                    &line
+                        .chars()
+                        .take(640usize.saturating_sub(out.len()).min(120))
+                        .collect::<String>(),
+                );
+                out.push('…');
+                return Some(out);
+            }
+            out.push_str(line);
+            out.push('\n');
         }
     }
-    server.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}))?;
-    found.context("No local definition")
+    (!out.is_empty()).then(|| out.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signatures_and_utf16() {
+        let v = json!({"kind":"markdown","value":"\n```typescript\nconst count: number\n```\n\n---\n\nItems"});
+        assert_eq!(
+            hover_text(&v).as_deref(),
+            Some("const count: number\nItems")
+        );
+        assert_eq!(
+            hover_text(&json!([{"language":"rust","value":"let a: i32"},"Docs"])).as_deref(),
+            Some("let a: i32\nDocs")
+        );
+        assert_eq!(hover_text(&Value::Null), None);
+        assert!(hover_text(&json!("🪶".repeat(900))).unwrap().ends_with('…'));
+        assert_eq!(end_position("a\r\n🪶b"), json!({"line":1,"character":3}));
+        assert_eq!(end_position("a\n"), json!({"line":1,"character":0}));
+        for path in ["x.tsx", "x.mts", "x.cts", "x.jsx", "x.rs"] {
+            assert!(primary(path));
+        }
+    }
+
+    #[test]
+    fn nested_progress_restores_earlier_task_and_clears() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = Progress {
+            name: "test".into(),
+            report: Arc::new(move |_, v| tx.send(v).unwrap()),
+            starting: false,
+            tasks: vec![],
+            last: None,
+        };
+        p.update(&json!({"token":"a","value":{"kind":"begin","title":"Indexing"}}));
+        p.update(&json!({"token":"a","value":{"kind":"report","percentage":37}}));
+        p.update(&json!({"token":1,"value":{"kind":"begin","title":"Reading"}}));
+        p.update(&json!({"token":1,"value":{"kind":"end"}}));
+        p.update(&json!({"token":"a","value":{"kind":"end"}}));
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                Some("Indexing".into()),
+                Some("Indexing  37%".into()),
+                Some("Reading".into()),
+                Some("Indexing  37%".into()),
+                None
+            ]
+        );
+    }
 }

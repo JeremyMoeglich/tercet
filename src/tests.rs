@@ -203,7 +203,7 @@ fn split_and_unified_keep_line_numbers() {
     assert_eq!(t.split[2].b, Some(2));
     assert_eq!(t.split[3].a, Some(2));
     assert_eq!(t.split[3].b, Some(3));
-    assert_eq!(identifier("\t𐐒 hello", 8), Some((6, "hello".into())));
+    assert_eq!(identifier("\t𐐒 hello", 8), Some((4, "hello".into())));
 }
 
 #[test]
@@ -218,8 +218,7 @@ fn semantic_navigation() -> Result<()> {
     )?;
     commit(root);
     let s = git::index(root, &Compare::default_for(root))?;
-    let jump = lsp::lookup(
-        &mut None,
+    let jump = lsp::Session::new(std::sync::Arc::new(|_, _| {})).lookup(
         &s,
         &lsp::Position {
             path: "main.cpp".into(),
@@ -247,7 +246,7 @@ fn rust_definition_across_modules() -> Result<()> {
     )?;
     fs::write(
         root.join("src/lib.rs"),
-        "mod math;\npub fn result() -> i32 { math::sum(3, 5) }\n",
+        "mod math;\npub fn result() -> i32 { let n = math::sum(3, 5); n }\n",
     )?;
     fs::write(
         root.join("src/math.rs"),
@@ -255,20 +254,31 @@ fn rust_definition_across_modules() -> Result<()> {
     )?;
     commit(root);
     let s = git::index(root, &Compare::default_for(root))?;
-    let jump = lsp::lookup(
-        &mut None,
-        &s,
-        &lsp::Position {
-            path: "src/lib.rs".into(),
-            line: 1,
-            column: 32,
-            word: "sum".into(),
-            base: false,
-        },
-        || false,
-    )?;
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    let pos = lsp::Position {
+        path: "src/lib.rs".into(),
+        line: 1,
+        column: 39,
+        word: "sum".into(),
+        base: false,
+    };
+    let start = std::time::Instant::now();
+    client.prepare(&s, &pos.path, || false)?;
+    let jump = client.lookup(&s, &pos, || false)?;
+    eprintln!("rust cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
+    let start = std::time::Instant::now();
+    assert_eq!(client.lookup(&s, &pos, || false)?, jump);
+    eprintln!("rust warm definition {:?}", start.elapsed());
+    let var = lsp::Position {
+        word: "n".into(),
+        column: 29,
+        ..pos
+    };
+    let hint = client.hover(&s, &var, || false)?;
+    assert!(hint.contains("i32"), "{hint}");
+    assert!(!root.join("Cargo.lock").exists());
     Ok(())
 }
 
@@ -280,7 +290,7 @@ fn ts_definition_across_modules() -> Result<()> {
     fs::write(root.join("tsconfig.json"), "{}")?;
     fs::write(
         root.join("main.ts"),
-        "import {sum} from './math';\nconsole.log(sum(3, 5));\n",
+        "import {sum} from './math';\nconst n = sum(3, 5); console.log(n);\n",
     )?;
     fs::write(
         root.join("math.ts"),
@@ -288,20 +298,40 @@ fn ts_definition_across_modules() -> Result<()> {
     )?;
     commit(root);
     let s = git::index(root, &Compare::default_for(root))?;
-    let jump = lsp::lookup(
-        &mut None,
-        &s,
-        &lsp::Position {
-            path: "main.ts".into(),
-            line: 1,
-            column: 13,
-            word: "sum".into(),
-            base: false,
-        },
-        || false,
-    )?;
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    let pos = lsp::Position {
+        path: "main.ts".into(),
+        line: 1,
+        column: 10,
+        word: "sum".into(),
+        base: false,
+    };
+    let start = std::time::Instant::now();
+    client.prepare(&s, &pos.path, || false)?;
+    let jump = client.lookup(&s, &pos, || false)?;
+    eprintln!("ts cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "math.ts");
     assert_eq!(jump.line, Some(0));
+    let start = std::time::Instant::now();
+    assert_eq!(client.lookup(&s, &pos, || false)?, jump);
+    eprintln!("ts warm definition {:?}", start.elapsed());
+    let var = lsp::Position {
+        word: "n".into(),
+        column: 6,
+        ..pos
+    };
+    let hint = client.hover(&s, &var, || false)?;
+    assert!(hint.contains("number"), "{hint}");
+    fs::write(
+        root.join(&var.path),
+        "import {sum} from './math';\nconst n = 'changed';\n",
+    )?;
+    client.prepare(&s, &var.path, || false)?;
+    let hint = client.hover(&s, &var, || false)?;
+    assert!(
+        hint.contains("changed") || hint.contains("string"),
+        "{hint}"
+    );
     Ok(())
 }
 

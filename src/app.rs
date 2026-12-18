@@ -169,6 +169,7 @@ pub struct App {
     history: Vec<Visit>,
     forward: Vec<Visit>,
     lookup: Option<Lookup>,
+    progress: BTreeMap<String, (Instant, String)>,
     wheel: Vec2,
     pending: bool,
     loading: bool,
@@ -242,6 +243,7 @@ impl App {
             history: vec![],
             forward: vec![],
             lookup: None,
+            progress: BTreeMap::new(),
             wheel: Vec2::ZERO,
             pending: false,
             loading: false,
@@ -274,6 +276,8 @@ impl App {
     fn switch(&mut self, ctx: &Context, root: PathBuf, cmp: Compare) {
         self.close();
         self.jobs.file += 1;
+        self.jobs.reset_language();
+        self.progress.clear();
         self.recent_pending = self.root != root || self.s.is_none();
         if self.root != root {
             ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
@@ -328,6 +332,8 @@ impl App {
                 self.view.landing = None;
                 self.jobs.cancel_find();
             }
+            self.view.hover = None;
+            self.jobs.cancel_hover();
             self.loading = true;
             self.jobs.load(Request {
                 snapshot: s.clone(),
@@ -437,6 +443,7 @@ impl App {
         self.dialog = None;
         self.hover_projects = false;
         self.lookup = None;
+        self.view.hover = None;
         self.jobs.cancel();
         self.searching = false;
     }
@@ -575,7 +582,32 @@ impl App {
                             .get_or_insert(text);
                     }
                 }
+                Event::Progress(name, Some(status)) => {
+                    self.progress
+                        .entry(name)
+                        .or_insert_with(|| (Instant::now(), String::new()))
+                        .1 = status;
+                }
+                Event::Progress(name, None) => {
+                    self.progress.remove(&name);
+                }
+                Event::Hover(id, text) if id == self.jobs.hover_id.load(Ordering::Relaxed) => {
+                    if let Some(hover) = &mut self.view.hover
+                        && hover.requested
+                    {
+                        hover.text = Some(text);
+                    }
+                }
                 Event::File(id, doc) if id == self.jobs.file => {
+                    if let Ok(Document::Text(t)) = &doc
+                        && t.book.is_none()
+                        && self.view.mode != Mode::Previous
+                        && let (Some(s), Some(hit)) = (&self.s, &self.current)
+                        && s.right.is_none()
+                        && crate::lsp::primary(&hit.path)
+                    {
+                        self.jobs.prepare(s.clone(), hit.path.clone());
+                    }
                     if let Ok(Document::Text(t)) = &doc
                         && let Some(hit) = &self.current
                         && self.pending
@@ -1529,6 +1561,7 @@ impl App {
         }
         match &self.doc {
             Some(Ok(Document::Text(t))) => {
+                let was_hovering = self.view.hover.as_ref().is_some_and(|h| h.requested);
                 if let Some(pos) = self.view.show(
                     ui,
                     t,
@@ -1549,6 +1582,25 @@ impl App {
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                     self.jobs.definition(s, pos);
+                } else {
+                    if was_hovering && !self.view.hover.as_ref().is_some_and(|h| h.requested) {
+                        self.jobs.cancel_hover();
+                    }
+                    if let Some(hover) = &mut self.view.hover
+                        && !hover.requested
+                        && !self.loading
+                        && self.lookup.is_none()
+                        && let Some(s) = &self.s
+                        && s.right.is_none()
+                    {
+                        let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
+                        if wait.is_zero() {
+                            hover.requested = true;
+                            self.jobs.hover(s.clone(), hover.target.clone());
+                        } else {
+                            ui.ctx().request_repaint_after(wait);
+                        }
+                    }
                 }
             }
             Some(Ok(Document::Images(pics))) => images(
@@ -1632,9 +1684,21 @@ impl App {
             _ => None,
         }
         .filter(|state| !matches!(state, Ok((_, true))));
+        let progress = self.progress.iter().find(|(_, (since, _))| {
+            let wait = Duration::from_millis(120).saturating_sub(since.elapsed());
+            if !wait.is_zero() {
+                ui.ctx().request_repaint_after(wait);
+            }
+            wait.is_zero()
+        });
         // The empty viewer already shows comparison errors.
         let error = self.current.is_some() && !self.problem.is_empty();
-        if !error && !self.transfer.busy() && lookup.is_none() && indexing.is_none() {
+        if !error
+            && !self.transfer.busy()
+            && lookup.is_none()
+            && indexing.is_none()
+            && progress.is_none()
+        {
             return;
         }
 
@@ -1675,6 +1739,12 @@ impl App {
                     } else if error {
                         ui.add(Label::new(label(&self.problem, MINUS)).truncate())
                             .on_hover_text(&self.problem);
+                    }
+                    if let Some((name, (_, stage))) = progress {
+                        ui.add(Spinner::new().size(12.));
+                        ui.label(label(name, ACCENT));
+                        ui.add(Label::new(label(stage, DIM)).truncate())
+                            .on_hover_text(stage);
                     }
                 });
             });
