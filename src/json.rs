@@ -189,6 +189,21 @@ fn short(s: &str, n: usize) -> String {
     text
 }
 
+// Scroll only when navigating, so the wheel can still move a column
+// independently of its selection. Both lists use contiguous, fixed-height rows.
+fn row_list(ui: &Ui, salt: impl AsIdSalt, height: f32, reveal: Option<usize>) -> ScrollArea {
+    let list = ScrollArea::vertical().id_salt(&salt);
+    let Some(row) = reveal else {
+        return list;
+    };
+    // ScrollArea hashes its salt before passing it to make_persistent_id.
+    let id = ui.make_persistent_id(IdSalt::new(salt));
+    let offset = scroll_area::State::load(ui.ctx(), id).map_or(0., |s| s.clamped_offset().y);
+    let top = row as f32 * height;
+    let room = (ui.available_height() - height).max(0.);
+    list.vertical_scroll_offset(offset.clamp((top - room).max(0.), top))
+}
+
 impl Explorer {
     pub fn parse(
         data: [Option<String>; 2],
@@ -380,6 +395,10 @@ impl Explorer {
                             | Key::End => {
                                 if let Some(n) = self.navigate(*key, modifiers.alt) {
                                     self.select(n);
+                                } else {
+                                    // Even at the first or last item the wheel may
+                                    // have scrolled the selection out of view.
+                                    self.reveal = true;
                                 }
                             }
                             _ => {}
@@ -563,18 +582,10 @@ impl Explorer {
             ui.label(label("  No matching changes", DIM));
             return None;
         }
-        let mut list = ScrollArea::vertical().id_salt("fields");
-        if self.reveal
-            && let Some(pos) = selected.and_then(|id| column.members.binary_search(&id).ok())
-        {
-            let height = ui.available_height();
-            let offset = scroll_area::State::load(ui.ctx(), ui.make_persistent_id("fields"))
-                .map_or(0., |s| s.clamped_offset().y);
-            let y = pos as f32 * H;
-            if y < offset || y + H > offset + height {
-                list = list.vertical_scroll_offset((y - height * 0.4).max(0.));
-            }
-        }
+        let reveal = selected
+            .filter(|_| self.reveal)
+            .and_then(|id| column.members.binary_search(&id).ok());
+        let list = row_list(ui, "fields", H, reveal);
         let mut pick = None;
         list.show_rows(ui, H, column.members.len(), |ui, range| {
             for &id in &column.members[range] {
@@ -703,21 +714,17 @@ impl Explorer {
         ))
         .on_hover_text("Alt + Up / Down follows this path across records");
         ui.spacing_mut().item_spacing.y = 0.;
-        let mut related = ScrollArea::vertical().id_salt(("related", path[level]));
-        if self.reveal {
-            related = related.vertical_scroll_offset(
-                ((path[level + 1] - siblings.start) as f32 * 29. - ui.available_height() * 0.4)
-                    .max(0.),
-            );
-        }
-        related.show_rows(ui, 29., siblings.len(), |ui, range| {
+        const H: f32 = 29.;
+        let reveal = self.reveal.then_some(path[level + 1] - siblings.start);
+        let related = row_list(ui, ("related", path[level]), H, reveal);
+        related.show_rows(ui, H, siblings.len(), |ui, range| {
             for i in range {
                 let item = siblings.start + i;
                 let field = data.related(item, tail);
                 let target = field.unwrap_or(item);
                 let enabled = !self.changes_only || data.nodes[target].changed;
                 let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
                 let p = ui.painter().with_clip_rect(r);
                 let ink = foil.row(
                     &p,
@@ -797,6 +804,38 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn column_scroll_follows_both_edges_and_respects_manual_scroll() {
+        let ctx = Context::default();
+        let frame = |reveal, manual| {
+            let mut offset = 0.;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 160.))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let mut area = row_list(ui, "fields", 32., reveal);
+                if let Some(y) = manual {
+                    area = area.vertical_scroll_offset(y);
+                }
+                let result = area.show_rows(ui, 32., 100, |_, _| {});
+                offset = result.state.clamped_offset().y;
+            })
+            .drop_without_applying_deltas();
+            offset
+        };
+        // Five rows fit. Moving inside the viewport must not shift it.
+        assert_eq!(frame(None, Some(320.)), 320.);
+        assert_eq!(frame(None, None), 320.);
+        assert_eq!(frame(Some(13), None), 320.);
+        assert_eq!(frame(Some(15), None), 352.);
+        assert_eq!(frame(Some(10), None), 320.);
+        assert_eq!(frame(Some(1), None), 32.);
+        assert_eq!(frame(Some(99), None), 3040.);
+        assert_eq!(frame(Some(0), None), 0.);
+    }
+
     #[test]
     fn single_record_ndjson_has_a_record_column_and_source_coordinates() -> anyhow::Result<()> {
         let mut e = Explorer::parse(
