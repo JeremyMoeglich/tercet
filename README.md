@@ -103,6 +103,8 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
+Ctrl+P shows recent files in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
+
 Ctrl+Shift+F searches across files. Select text first to seed the query. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.

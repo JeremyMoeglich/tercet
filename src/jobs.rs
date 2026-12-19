@@ -71,7 +71,7 @@ pub enum Folder {
     Exact(PathBuf),
 }
 pub enum Query {
-    Paths(String, bool),
+    Paths(String, bool, Vec<String>),
     Content(String, search::Options, bool),
 }
 struct Filter {
@@ -295,10 +295,7 @@ impl Jobs {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(p, base) => match &s {
-                        Files::Comparison(s) => Ok(search::files(s, &p, base, cancel)),
-                        Files::Folder(root) => search::disk_files(root, &p, cancel),
-                    },
+                    Query::Paths(q, base, recent) => s.paths(&q, base, recent, cancel),
                     Query::Content(p, options, base) => {
                         thread::sleep(Duration::from_millis(130));
                         if cancel() {

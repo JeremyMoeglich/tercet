@@ -55,8 +55,6 @@ pub fn location(input: &str) -> (&str, Option<usize>, usize) {
     }
 }
 
-// Keep at most the best 200 paths, even when every file in a large
-// dependency tree matches. Empty queries stop at the first page.
 pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str) -> Option<u32> {
     let pattern = Pattern::new(query, case, Normalization::Smart, AtomKind::Fuzzy);
     let mut matcher = Matcher::new(config);
@@ -64,6 +62,8 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
     move |text| pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
 }
 
+// Keep at most the best 200 paths, even when every file in a large
+// dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
     query: &str,
     base: bool,
@@ -317,6 +317,66 @@ fn expression(query: &str, kind: Kind) -> Result<String> {
 }
 
 impl crate::files::Files {
+    pub fn paths(
+        &self,
+        query: &str,
+        base: bool,
+        recent: Vec<String>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Vec<Hit>> {
+        let path = std::path::Path::new(query);
+        let relative = if path.is_absolute() {
+            path.strip_prefix(self.root())
+                .map_err(|_| anyhow::anyhow!("Path is outside this scope"))?
+        } else {
+            path.strip_prefix(".").unwrap_or(path)
+        };
+        let query = relative.to_string_lossy();
+        #[cfg(windows)]
+        let query = query.replace('\\', "/");
+        // An explicit pasted disk path should not require visiting a
+        // dependency tree just to open a known file.
+        if let Self::Folder(root) = self
+            && let (name, line, column) = location(&query)
+            && name.contains('/')
+            && crate::files::listed_file(root, name)
+        {
+            return Ok(vec![Hit {
+                disk: true,
+                line,
+                column,
+                ..Hit::file(name)
+            }]);
+        }
+        let mut hits = match self {
+            Self::Comparison(s) => files(s, &query, base, &cancel),
+            Self::Folder(root) => disk_files(root, &query, &cancel)?,
+        };
+        if recent.is_empty() || cancel() {
+            return Ok(hits);
+        }
+        let mut first = vec![];
+        for path in recent {
+            let exists = match self {
+                Self::Comparison(s) => {
+                    s.files.binary_search(&path).is_ok() || s.changes.contains_key(&path)
+                }
+                Self::Folder(root) => crate::files::listed_file(root, &path),
+            };
+            if exists {
+                first.push(Hit {
+                    disk: matches!(self, Self::Folder(_)),
+                    preview: "Recent".into(),
+                    ..Hit::file(path)
+                });
+            }
+        }
+        hits.retain(|h| !first.iter().any(|r| r.path == h.path));
+        first.extend(hits);
+        first.truncate(200);
+        Ok(first)
+    }
+
     pub fn search(
         &self,
         query: &str,

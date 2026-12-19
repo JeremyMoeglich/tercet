@@ -201,6 +201,7 @@ fn picker_list(
     picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 
+#[derive(Clone)]
 struct Visit {
     hit: Hit,
     // Preserve fractional offsets and removed lines, which have no target line number.
@@ -579,6 +580,9 @@ impl App {
         if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
             self.revisions = Default::default();
         }
+        self.query.clear();
+        self.hits.clear();
+        self.search_error.clear();
         self.worktrees.clear();
         self.outline = Default::default();
         self.dialog = None;
@@ -594,9 +598,6 @@ impl App {
         self.dialog = Some(d);
         self.focus = true;
         self.chosen = 0;
-        self.query.clear();
-        self.hits.clear();
-        self.search_error.clear();
         match d {
             Dialog::Base | Dialog::Target => {
                 if let Some(cmp) = &self.review.cmp {

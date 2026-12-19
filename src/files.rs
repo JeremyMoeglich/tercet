@@ -87,6 +87,27 @@ pub fn relative(name: &str, disk: bool) -> Cow<'_, Path> {
     Cow::Borrowed(Path::new(name))
 }
 
+// A pasted or recently visited path can bypass walk(). Check the same
+// directory boundaries, including when a parent has become a symlink.
+pub fn listed_file(root: &Path, name: &str) -> bool {
+    let path = relative(name, true);
+    let mut parts = path.components().peekable();
+    let mut file = root.to_owned();
+    while let Some(std::path::Component::Normal(part)) = parts.next() {
+        file.push(part);
+        let Ok(meta) = file.symlink_metadata() else {
+            return false;
+        };
+        if parts.peek().is_none() {
+            return !meta.is_dir();
+        }
+        if !meta.is_dir() {
+            return false;
+        }
+    }
+    false
+}
+
 pub enum Walk {
     Descend,
     Skip,

@@ -49,6 +49,24 @@ impl Search {
     }
 }
 
+impl Review {
+    // The navigation stacks already have paths, view choices and positions.
+    // Keep comparisons and files on disk separate, even at the same path.
+    fn recent_files(&self) -> impl Iterator<Item = &Visit> {
+        self.history
+            .iter()
+            .rev()
+            .chain(self.forward.iter().rev())
+            .filter(|v| {
+                v.hit.disk == self.filter.all
+                    && self
+                        .current
+                        .as_ref()
+                        .is_none_or(|h| h.disk != v.hit.disk || h.path != v.hit.path)
+            })
+    }
+}
+
 impl App {
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
@@ -105,7 +123,18 @@ impl App {
                 });
                 return;
             }
-            Query::Paths(self.query.clone(), base)
+            let mut recent = vec![];
+            if self.query.is_empty() {
+                let mut seen = std::collections::HashSet::new();
+                recent.extend(
+                    self.review
+                        .recent_files()
+                        .filter(|v| seen.insert(&v.hit.path))
+                        .take(20)
+                        .map(|v| v.hit.path.clone()),
+                );
+            }
+            Query::Paths(self.query.clone(), base, recent)
         } else {
             let search = &mut self.review.search;
             search.active = None;
@@ -123,6 +152,20 @@ impl App {
             return;
         };
         self.chosen = index;
+        if self.dialog == Some(Dialog::Paths) && !hit.preview.is_empty() {
+            let recent = self
+                .review
+                .recent_files()
+                .find(|v| v.hit.path == hit.path)
+                .cloned();
+            if let Some(visit) = recent {
+                if let Some(current) = self.visit() {
+                    self.review.remember(current);
+                }
+                self.restore(visit);
+                return;
+            }
+        }
         let mode = if self.dialog == Some(Dialog::Content) {
             self.review.search.active = Some(index);
             self.review.search.result_mode(self.preferred_mode)
@@ -484,7 +527,18 @@ impl App {
                             h.path.clone()
                         };
                         if d == Dialog::Paths {
-                            (short(&name, (width / 8.) as usize), String::new())
+                            let mut w = width - 18.;
+                            if !h.preview.is_empty() {
+                                painter.text(
+                                    rect.right_center() - vec2(12., 0.),
+                                    Align2::RIGHT_CENTER,
+                                    &h.preview,
+                                    FontId::proportional(12.),
+                                    ink.dim,
+                                );
+                                w -= 60.;
+                            }
+                            (short(&name, (w / 8.6) as usize), String::new())
                         } else {
                             (h.preview.clone(), name)
                         }
