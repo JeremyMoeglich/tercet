@@ -8,7 +8,7 @@ pub fn columns(s: &str) -> usize {
     s.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
-fn byte_at(s: &str, column: usize) -> usize {
+pub fn byte_at(s: &str, column: usize) -> usize {
     let mut x = 0;
     for (byte, c) in s.char_indices() {
         let w = if c == '\t' { 4 } else { 1 };

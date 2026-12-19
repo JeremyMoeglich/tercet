@@ -435,7 +435,7 @@ impl Loader {
                     data[i] = Some(text.into_owned());
                 }
             }
-            let explorer = crate::json::Explorer::parse(
+            let mut explorer = crate::json::Explorer::parse(
                 data,
                 file_info,
                 encoding,
@@ -443,6 +443,9 @@ impl Loader {
                 &cancelled,
             )
             .context("Cannot show JSON explorer")?;
+            if let Some(Jump::Line { side, line, column }) = request.jump {
+                explorer.select_source(side, line, column);
+            }
             return Ok(Document::Json(Box::new(explorer)));
         }
         let mut data = [String::new(), String::new()];

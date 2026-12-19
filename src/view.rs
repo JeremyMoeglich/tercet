@@ -105,79 +105,101 @@ impl View {
         });
         self.find.show(seed);
     }
+    pub fn json_source(&self, t: &Text) -> bool {
+        self.options.format != crate::pages::Format::JsonFormatted
+            && !t.book.as_ref().is_some_and(|b| b.hex)
+            && self.options.language.unwrap_or(t.file_info.language)
+                == crate::language::Language::JSON
+    }
+
     pub fn location(&self, t: &Text) -> Option<(usize, usize)> {
-        if self.find.open
-            && let Some((row, side, _)) = self.find.active(t, self.rows(t))
+        self.source_position(t).map(|(side, line, _)| (side, line))
+    }
+
+    pub fn source_position(&self, t: &Text) -> Option<(usize, usize, usize)> {
+        let (text, row, side, column) = if self.find.open
+            && let Some((row, side, col)) = self.find.active(t, self.rows(t))
         {
-            let r = self.rows(t).get(row)?;
-            return Some((side, t.number(side, [r.a, r.b][side]?)));
+            (t, row, side, col)
+        } else {
+            let cursor = self.selection.as_ref();
+            let text = cursor
+                .and_then(|sel| {
+                    self.paging
+                        .neighbors
+                        .iter()
+                        .flatten()
+                        .find(|other| other.page == sel.head_page)
+                })
+                .map_or(t, |other| other.as_ref());
+            let (index, col) =
+                cursor.map_or_else(|| (self.focus.unwrap_or(self.top()), 0), |s| s.head);
+            let row = self.rows(text).get(index)?;
+            let side = cursor
+                .and_then(|s| s.pane)
+                .unwrap_or(usize::from(row.b.is_some()));
+            (text, index, side, col)
+        };
+        let row = self.rows(text).get(row)?;
+        let n = [row.a, row.b][side]?;
+        let (line, start) = text.position(side, n);
+        let raw = &text.lines[side][n].raw;
+        let byte = crate::selection::byte_at(raw, column);
+        Some((side, line, start + raw[..byte].encode_utf16().count()))
+    }
+
+    pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
+        let side = usize::from(self.mode != Mode::Previous && !base);
+        let mut target = None;
+        for (i, row) in self.rows(t).iter().enumerate() {
+            let Some(n) = [row.a, row.b][side] else {
+                continue;
+            };
+            target = Some((i, 0));
+            let (number, start) = t.position(side, n);
+            if number < line
+                || t.positions[side]
+                    .get(n + 1)
+                    .is_some_and(|p| *p <= (line, column))
+            {
+                continue;
+            }
+            // Source coordinates use UTF-16. Layout counts characters after expanding tabs.
+            let mut remaining = column.saturating_sub(start);
+            let mut col = 0;
+            for ch in t.lines[side][n].raw.chars() {
+                let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
+                    break;
+                };
+                remaining = rest;
+                col += if ch == '\t' { 4 } else { 1 };
+            }
+            target = Some((i, col));
+            break;
         }
-        let cursor = self.selection.as_ref();
-        let text = cursor
-            .and_then(|sel| {
-                self.paging
-                    .neighbors
-                    .iter()
-                    .flatten()
-                    .find(|other| other.page == sel.head_page)
-            })
-            .map_or(t, |other| other.as_ref());
-        let index = cursor.map_or_else(|| self.focus.unwrap_or(self.top()), |s| s.head.0);
-        let row = self.rows(text).get(index)?;
-        let side = cursor
-            .and_then(|s| s.pane)
-            .unwrap_or(usize::from(row.b.is_some()));
-        Some((side, text.number(side, [row.a, row.b][side]?)))
+        self.focus = target.map(|(i, _)| i);
+        self.selection = target.map(|point| {
+            Selection::caret(
+                t.page,
+                (self.split && self.mode == Mode::Compare).then_some(side),
+                point,
+            )
+        });
+        self.preferred_column = None;
     }
 
     pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
-        self.selection = None;
-        self.preferred_column = None;
-        let side = usize::from(self.mode != Mode::Previous && !base);
-        let mut col = 0;
-        let rows = self.rows(t);
-        self.focus = if let Some(line) = line {
-            // Column inputs, including language-server locations, count UTF-16
-            // units. Layout uses character indices after expanding tabs.
-            let mut last = None;
-            for (i, row) in rows.iter().enumerate() {
-                let Some(n) = [row.a, row.b][side] else {
-                    continue;
-                };
-                last = Some(i);
-                let (number, start) = t.position(side, n);
-                if number < line
-                    || t.positions[side]
-                        .get(n + 1)
-                        .is_some_and(|p| *p <= (line, column))
-                {
-                    continue;
-                }
-                let mut remaining = column.saturating_sub(start);
-                for ch in t.lines[side][n].raw.chars() {
-                    let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
-                        break;
-                    };
-                    remaining = rest;
-                    col += if ch == '\t' { 4 } else { 1 };
-                }
-                break;
-            }
-            if let Some(i) = last {
-                self.selection = Some(Selection::caret(
-                    t.page,
-                    (self.split && self.mode == Mode::Compare).then_some(side),
-                    (i, col),
-                ));
-            }
-            last
+        if let Some(line) = line {
+            self.place(t, line, base, column);
         } else {
-            rows.iter().position(|r| r.changed)
-        };
+            self.focus = self.rows(t).iter().position(|r| r.changed);
+            self.selection = None;
+            self.preferred_column = None;
+        }
         self.offset = None;
         self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
-        self.anchor.side = side;
-        self.anchor.column = col;
+        self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
+        self.anchor.column = self.selection.map_or(0, |s| s.head.1);
     }
     pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
         let rows = self.rows(t);
@@ -856,13 +878,13 @@ impl View {
                             copy_action,
                             &[
                                 source.then_some(Action::CopyLocation),
+                                self.json_source(t).then_some(Action::Explore),
                                 patch.then_some(Action::CopyHunk),
                                 git.then_some(Action::Origin),
                                 selection
                                     .is_some_and(|s| s.single_line())
                                     .then_some(Action::Find),
-                                symbol
-                                    .is_some()
+                                (symbol.is_some() && !self.json_source(t))
                                     .then_some(Action::Navigate(Target::Definition)),
                                 symbol
                                     .is_some()
@@ -875,7 +897,9 @@ impl View {
                                 line.head.1 = usize::MAX;
                                 self.copying = Some(line);
                             }
-                            Some(action @ (Action::Origin | Action::CopyHunk)) => {
+                            Some(
+                                action @ (Action::Origin | Action::CopyHunk | Action::Explore),
+                            ) => {
                                 self.line_action = Some((action, side, t.number(side, n)));
                             }
                             Some(Action::CopyLocation) => {

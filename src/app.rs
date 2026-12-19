@@ -37,6 +37,7 @@ mod keys {
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H);
     pub const COMMITS: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
+    pub const EXPLORE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F12);
     pub const ORIGIN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::H);
     pub const SYMBOLS: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
@@ -204,6 +205,7 @@ fn picker_list(
 #[derive(Clone)]
 struct Visit {
     hit: Hit,
+    json: Option<Arc<crate::json::Location>>,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
     mode: Mode,
@@ -445,8 +447,17 @@ impl App {
         self.load(None);
     }
     fn visit(&self) -> Option<Visit> {
+        let mut hit = self.review.current.clone()?;
+        if let Some(Ok(Document::Text(t))) = &self.review.doc
+            && let Some((side, line, column)) = self.review.view.source_position(t)
+        {
+            hit.line = Some(line);
+            hit.column = column;
+            hit.base = side == 0;
+        }
         Some(Visit {
-            hit: self.review.current.clone()?,
+            hit,
+            json: self.review.json.clone(),
             viewport: (!self.review.pending)
                 .then_some((self.review.view.anchor, self.review.view.focus)),
             mode: self.review.file_mode,
@@ -504,8 +515,16 @@ impl App {
             }
             options.format = Format::Text;
         }
+        let json = self
+            .review
+            .history
+            .iter()
+            .rev()
+            .find(|v| v.hit.disk == hit.disk && v.hit.path == hit.path)
+            .and_then(|v| v.json.clone());
         self.restore(Visit {
             hit,
+            json,
             viewport: None,
             mode,
             split: self.review.view.split,
@@ -530,6 +549,7 @@ impl App {
     fn restore(&mut self, visit: Visit) {
         self.close();
         self.review.current = Some(visit.hit);
+        self.review.json = visit.json;
         self.review.reveal = true;
         if self.review.expand_disk_path() {
             self.filter();
@@ -841,9 +861,8 @@ impl App {
                         self.review.view.land(t, jump);
                         continue;
                     }
-                    if let (Ok(Document::Json(explorer)), Some(hit)) =
-                        (&mut doc, &self.review.current)
-                        && let Some(path) = self.review.json_paths.get(&hit.path)
+                    if let Ok(Document::Json(explorer)) = &mut doc
+                        && let Some(path) = &self.review.json
                     {
                         explorer.restore(path);
                     }
@@ -932,8 +951,16 @@ impl App {
                         }
                     }
                     self.review.pending = false;
-                    if let (Some(jump), Ok(Document::Text(t))) = (jump, &doc) {
-                        self.review.view.land(t, jump);
+                    if let Ok(Document::Text(t)) = &doc {
+                        if let Some(jump) = jump {
+                            self.review.view.land(t, jump);
+                        } else if self.review.doc.is_none()
+                            && let Some(hit) = &self.review.current
+                            && let Some(line) = hit.line
+                        {
+                            // History restores the viewport independently of the caret.
+                            self.review.view.place(t, line, hit.base, hit.column);
+                        }
                     }
                     self.from_bottom = false;
                     self.review.doc = Some(doc);
@@ -1610,7 +1637,7 @@ impl App {
                 let active = self.dialog.is_none() && !self.transfer.modal();
                 let source = explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
                 if let Some(location) = explorer.take_location(source.is_some()) {
-                    self.review.json_paths.insert(hit.path.clone(), location);
+                    self.review.json = Some(Arc::new(location));
                 }
                 if let Some((line, column, base)) = source {
                     self.open(
@@ -1662,10 +1689,10 @@ impl App {
             }
         }
         if let Some((action, side, line)) = self.review.view.line_action.take() {
-            if action == crate::text_menu::Action::Origin {
-                self.line_origin(side, line);
-            } else {
-                self.copy_patch(ui.ctx(), hit.path.clone(), Some((side, line)));
+            match action {
+                crate::text_menu::Action::Origin => self.line_origin(side, line),
+                crate::text_menu::Action::Explore => self.explore_json(),
+                _ => self.copy_patch(ui.ctx(), hit.path.clone(), Some((side, line))),
             }
         }
         if let Some((link, line)) = self.review.view.follow.take() {

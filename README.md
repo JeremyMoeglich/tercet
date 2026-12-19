@@ -85,7 +85,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+F / F3 / Shift+F3 | Find in this file / next occurrence / previous occurrence |
 | Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
-| Ctrl+click or F12 | Jump to a symbol definition |
+| Ctrl+click or F12 | Jump to a symbol definition. F12 in JSON switches between a source position and its field |
 | Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
@@ -135,7 +135,7 @@ Click the language or viewer in the file header, or press Ctrl+Shift+L. Search b
 
 JSON opens as highlighted source. The list button in the header toggles **Formatted JSON**. Tercet runs Oxc locally on each revision before comparing them. This preserves literal spelling and leaves files untouched. Both formatted JSON and the explorer accept line comments, block comments and trailing commas. The formatted view shows comments and omits trailing commas. Formatted line numbers refer to the displayed text. Move links use original line numbers, so they appear only in the source view.
 
-Click the braces or choose **JSON explorer** to browse in columns. Columns keep their width as you drill down. The inspector shows the selected fragment as formatted, highlighted JSON and offers separate buttons to copy original and formatted JSON. Click a field or use the arrow keys to navigate. Click an ancestor in the path to go back. Related values show the same field in other array entries. Alt+Up and Alt+Down follow that field across records. Ctrl+F searches keys and values on both sides. Paste a JSON pointer such as `/users/1/name` to jump directly to it. F3 and Shift+F3 step through matches.
+Click the braces or choose **JSON explorer** to browse in columns. In JSON source, press F12 over a key, a value or the active Find result to inspect that field. Back and Forward remember the field and the source caret. Columns keep their width as you drill down. The inspector shows the selected fragment as formatted, highlighted JSON and offers separate buttons to copy original and formatted JSON. Click a field or use the arrow keys to navigate. Click an ancestor in the path to go back. Related values show the same field in other array entries. Alt+Up and Alt+Down follow that field across records. Ctrl+F searches keys and values on both sides. Paste a JSON pointer such as `/users/1/name` to jump directly to it. F3 and Shift+F3 step through matches.
 
 In Compare, **Changes only** filters the columns to changed fields and their parents. Objects match by key and arrays by index. The explorer ignores object order, comments, trailing commas and whitespace between tokens. It compares scalar spellings exactly. Ctrl+Up and Ctrl+Down step through changed fields in document order. An added, removed or replaced subtree counts as one change. Ctrl+Shift+C copies the JSON pointer. The quotation mark button copies the string as decoded text. **Copy JSON value** in the command menu preserves number spellings and uses the previous value for deleted fields. F12 opens the value at its exact source column, even in a one-line file. Alt+Left returns to the explorer and restores the selected field.
 

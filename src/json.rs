@@ -373,6 +373,10 @@ impl Explorer {
         self.moved = false;
     }
 
+    pub fn select_source(&mut self, side: usize, line: usize, column: usize) {
+        self.select(self.data.at_source(side, line, column));
+    }
+
     fn source(&self) -> (usize, usize, bool) {
         let span = &self.data.nodes[self.selected].span;
         let base = span[1].is_empty();

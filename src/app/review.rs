@@ -55,7 +55,7 @@ pub(super) struct Review {
     pub pending: bool,
     pub history: VecDeque<Visit>,
     pub interpretations: BTreeMap<String, Options>,
-    pub json_paths: BTreeMap<String, crate::json::Location>,
+    pub json: Option<Arc<crate::json::Location>>,
     pub forward: VecDeque<Visit>,
 }
 
@@ -95,7 +95,7 @@ impl Review {
             },
             history: Default::default(),
             interpretations: BTreeMap::new(),
-            json_paths: BTreeMap::new(),
+            json: None,
             forward: Default::default(),
             pending: false,
         }
@@ -231,7 +231,6 @@ impl Recent {
         next.view.background = current.view.background;
         if !project && !keep && next.s.is_none() {
             next.interpretations = std::mem::take(&mut current.interpretations);
-            next.json_paths = std::mem::take(&mut current.json_paths);
         }
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;

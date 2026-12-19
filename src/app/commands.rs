@@ -24,6 +24,7 @@ pub(super) enum Action {
     StepFile(bool),
     StepChange(bool),
     JsonChange(bool),
+    ExploreJson,
     JsonPointer,
     JsonValue,
     StepResult(bool),
@@ -67,6 +68,11 @@ const COMMANDS: &[Command] = &[
         "Previous changed JSON field",
         Some(keys::JSON_PREV),
         JsonChange(true),
+    ),
+    (
+        "Inspect JSON field in explorer",
+        Some(keys::EXPLORE),
+        ExploreJson,
     ),
     ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
     ("Copy JSON value or unquoted text", None, JsonValue),
@@ -225,6 +231,10 @@ impl App {
             Mark(_) => r.change().is_some() && !self.loading,
             StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
             SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
+            ExploreJson => {
+                !self.loading
+                    && matches!(&r.doc, Some(Ok(Document::Text(t))) if r.view.json_source(t))
+            }
             JsonChange(_) => matches!(&r.doc,Some(Ok(Document::Json(e))) if e.changes()>0),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Ok(Document::Json(_)))),
             StepMatch(_) | Find => {
@@ -320,6 +330,7 @@ impl App {
             StepFile(back) => self.step_file(back, false),
             StepChange(back) => self.step_change(back),
             StepResult(back) => self.step_result(back),
+            ExploreJson => self.explore_json(),
             StepMatch(back) => match &mut self.review.doc {
                 Some(Ok(Document::Json(e))) => e.step_match(back),
                 _ => self.review.view.find.step(back),

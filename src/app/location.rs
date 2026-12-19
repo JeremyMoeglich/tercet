@@ -56,6 +56,18 @@ impl App {
         }
     }
 
+    pub(super) fn explore_json(&mut self) {
+        let Some(mut visit) = self.visit() else {
+            return;
+        };
+        self.review.remember(visit.clone());
+        visit.options.format = Format::JsonExplorer;
+        visit.options.language = None;
+        visit.viewport = None;
+        visit.json = None;
+        self.restore(visit);
+    }
+
     pub(super) fn load_outline(&mut self) {
         let r = &self.review;
         let (Some(Ok(Document::Text(t))), Some(hit)) = (&r.doc, &r.current) else {

@@ -238,6 +238,49 @@ impl Index {
         self.raw(id, usize::from(!self.nodes[id].span[1].is_empty()))
     }
 
+    // Child ranges contain only the values. A key (including an escaped
+    // spelling) precedes its value. Object fields may be ordered differently
+    // in the two versions, so use source offsets rather than the visible order.
+    pub fn at_source(&self, side: usize, line: usize, column: usize) -> usize {
+        let source = &self.source[side];
+        let mut offset = source
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum::<usize>();
+        let mut left = column;
+        for c in source[offset..].chars() {
+            if c == '\n' || left < c.len_utf16() {
+                break;
+            }
+            left -= c.len_utf16();
+            offset += c.len_utf8();
+        }
+        let mut id = 0;
+        'descend: loop {
+            let node = &self.nodes[id];
+            let span = &node.span[side];
+            if !self.is_records(id)
+                && (offset <= span.start || offset >= span.end.saturating_sub(1))
+            {
+                return id;
+            }
+            let mut next = (usize::MAX, id);
+            for child in node.children.clone() {
+                let value = &self.nodes[child].span[side];
+                if value.is_empty() || value.end < offset {
+                    continue;
+                }
+                if value.start <= offset {
+                    id = child;
+                    continue 'descend;
+                }
+                next = next.min((value.start, child));
+            }
+            return next.1;
+        }
+    }
+
     pub fn path(&self, mut id: usize) -> Vec<usize> {
         let mut ids = vec![id];
         while id != 0 {
@@ -343,6 +386,9 @@ mod tests {
         assert_eq!(index.raw(1, 0), r#"["// ,] 🪶", /* a */ 4,]"#);
         assert_eq!(index.raw(2, 0), r#""// ,] 🪶""#);
         assert_eq!(index.raw(3, 0), "4");
+        let (before, _) = raw.rsplit_once('4').unwrap();
+        let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
+        assert_eq!(index.at_source(0, 2, col), 3);
         assert!(parse("{\"x\":1, /*hey*/ \"x\":2,}", "{}").is_err());
         Ok(())
     }
@@ -357,6 +403,8 @@ mod tests {
         assert!(!t.nodes[1].changed());
         assert!(t.nodes[2].changed() && t.nodes[3].changed());
         assert_eq!(t.pointer(5), "/1/id");
+        assert_eq!(t.at_source(0, 3, 2), 5);
+        assert_eq!(t.at_source(1, 1, 6), 5);
         assert_eq!(t.raw(5, 0), "2");
         assert_eq!(t.raw(5, 1), "3");
         assert_eq!(t.raw(3, 0), "true");
