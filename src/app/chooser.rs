@@ -87,7 +87,7 @@ impl App {
             self.focus = true;
             self.chosen = 0;
             self.searching = true;
-            self.review.search = chooser::Search {
+            self.review.search = Search {
                 base: pos.base,
                 disk,
                 options: crate::search::Options::WORD,
@@ -105,6 +105,14 @@ impl App {
         self.jobs.navigate(s, pos, target);
     }
 
+    pub(super) fn search_folder(&mut self, path: String) {
+        let saved = &mut self.review.search;
+        saved.invalidate();
+        saved.disk = self.review.filter.all;
+        saved.options.folder = format!("{path}/");
+        self.dialog(Dialog::Content);
+    }
+
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
         let seed = match (&r.doc, &r.view.selection) {
@@ -120,6 +128,7 @@ impl App {
         let saved = &mut r.search;
         if saved.disk != r.filter.all {
             saved.disk = r.filter.all;
+            saved.options.folder.clear();
             saved.invalidate();
         }
         self.query = std::mem::take(&mut saved.query);
@@ -186,7 +195,7 @@ impl App {
             if self.query.trim().is_empty() {
                 return;
             }
-            Query::Content(self.query.clone(), search.options, search.base)
+            Query::Content(self.query.clone(), search.options.clone(), search.base)
         };
         self.searching = true;
         self.jobs.search(files, q);
@@ -284,7 +293,8 @@ impl App {
             return;
         }
         let options = &mut state.options;
-        let before = (*options, state.base);
+        let flags = |o: &search::Options| (o.kind, o.case, o.word, o.area);
+        let before = (flags(options), state.base);
         ui.add_space(6.);
         if state.disk {
             ui.label(label("On disk", ACCENT))
@@ -347,7 +357,7 @@ impl App {
                 }
             }
         }
-        if before != (*options, state.base) {
+        if before != (flags(options), state.base) {
             self.focus = true;
             self.search();
         }
@@ -432,6 +442,22 @@ impl App {
                     ui.spinner();
                 }
             });
+            if d == Dialog::Content && !self.review.search.options.folder.is_empty() {
+                ui.horizontal(|ui| {
+                    let folder = &mut self.review.search.options.folder;
+                    let name = short(folder, (width / 9.) as usize);
+                    if self
+                        .icons
+                        .button(ui, Icon::X, &name, true)
+                        .on_hover_text(format!("{folder}\nRemove folder restriction"))
+                        .clicked()
+                    {
+                        folder.clear();
+                        self.search();
+                        self.focus = true;
+                    }
+                });
+            }
             ui.add_space(6.);
             let mut reset = self.focus;
             if d != Dialog::Definition {

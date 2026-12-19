@@ -301,7 +301,7 @@ impl Jobs {
                         if cancel() {
                             continue;
                         }
-                        s.search(&p, base, options, cancel)
+                        s.search(&p, base, &options, cancel)
                     }
                 };
                 if !cancel() {
@@ -393,7 +393,7 @@ impl Jobs {
                                     search::Options::WORD
                                 }
                             };
-                            s.search(&pos.word, pos.base, options, cancel)
+                            s.search(&pos.word, pos.base, &options, cancel)
                         };
                         if !cancel() {
                             emit(Event::Results(

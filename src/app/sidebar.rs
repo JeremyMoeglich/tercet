@@ -515,6 +515,7 @@ impl App {
         enum Action {
             Toggle,
             OnlyFolder,
+            SearchFolder,
             FolderScope,
             Review,
             History,
@@ -797,6 +798,7 @@ impl App {
                             };
                             if row.folder {
                                 action(ui, "Open folder as scope", Action::FolderScope);
+                                action(ui, "Search in folder", Action::SearchFolder);
                                 action(ui, "Filter to folder", Action::OnlyFolder);
                             } else if !all {
                                 if let Some(ch) = ch {
@@ -907,6 +909,7 @@ impl App {
                     let root = self.review.root.join(crate::files::relative(&p, all));
                     self.select_scope(ui.ctx(), scopes::Scope::new(root, None));
                 }
+                Action::SearchFolder => self.search_folder(p),
                 Action::OnlyFolder => {
                     self.review.filter.query = format!("./{p}/");
                     self.refilter();

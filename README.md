@@ -106,7 +106,7 @@ Use the checkmark on a changed file to track your reading. Click the progress co
 
 Ctrl+P lists up to 200 files with recent visits in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
 
-Ctrl+Shift+F searches across files. Select text first to seed the query. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
+Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
 - **Changes** searches the current or previous side using Git extended regular expressions in regex mode. Choose **Changed files** to include surrounding code, or **Added lines** on Current and **Removed lines** on Previous to search just the edits. Line filtering uses the exact comparison, including whitespace. Click an active filter again to clear it.

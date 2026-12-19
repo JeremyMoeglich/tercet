@@ -189,7 +189,7 @@ impl App {
         let r = &self.review;
 
         match action {
-            Open(Scopes) | Sidebar => true,
+            Open(Scopes | Commands) | Sidebar => true,
             PreviousScope => self.has_previous(),
             FolderScope => r.cmp.is_some(),
             ReopenScope => self.forgotten.is_some(),
@@ -198,7 +198,7 @@ impl App {
             List(false) if r.cmp.is_none() => false,
             Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
             Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
-            Filter | Fold(_) | List(_) | Open(Paths | Content) => {
+            Filter | Fold(_) | List(_) | StepResult(_) | Open(Paths | Content) => {
                 !r.root.as_os_str().is_empty()
                     && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
             }
@@ -244,7 +244,8 @@ impl App {
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Open(Base | Target | Trees) => r.cmp.is_some(),
             Refresh | PinScope => !r.root.as_os_str().is_empty(),
-            _ => r.s.is_some(),
+            Commits => r.s.is_some(),
+            Open(Log | Definition) => false,
         }
     }
 

@@ -189,12 +189,13 @@ pub enum Area {
     ChangedLines,
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub kind: Kind,
     pub case: bool,
     pub word: bool,
     pub area: Area,
+    pub folder: String, // root-relative, with a trailing slash when set
 }
 
 impl Options {
@@ -203,12 +204,14 @@ impl Options {
         case: true,
         word: true,
         area: Area::All,
+        folder: String::new(),
     };
     pub const DEFINITION: Self = Self {
         kind: Kind::Declaration,
         case: true,
         word: false,
         area: Area::All,
+        folder: String::new(),
     };
 }
 
@@ -400,7 +403,7 @@ impl crate::files::Files {
         &self,
         query: &str,
         base: bool,
-        options: Options,
+        options: &Options,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Vec<Hit>> {
         match self {
@@ -414,7 +417,7 @@ pub fn grep(
     s: &Snapshot,
     query: &str,
     base: bool,
-    options: Options,
+    options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     if query.trim().is_empty() {
@@ -470,15 +473,19 @@ pub fn grep(
             } else {
                 path
             };
-            paths.insert(name, path.as_str());
+            if name.starts_with(&options.folder) {
+                paths.insert(name, path.as_str());
+            }
         }
         if paths.is_empty() {
             return Ok(vec![]);
         }
-        // Large path lists are filtered in the stream before the result cap.
-        if paths.keys().map(|p| p.len() + 3).sum::<usize>() < 16000 {
-            c.args(paths.keys());
-        }
+    }
+    // Large path lists are filtered in the stream before the result cap.
+    if !paths.is_empty() && paths.keys().map(|p| p.len() + 3).sum::<usize>() < 16000 {
+        c.args(paths.keys());
+    } else if !options.folder.is_empty() {
+        c.arg(&options.folder);
     }
 
     let results = git::stream(&mut c, &cancel, |out| {
@@ -524,7 +531,7 @@ pub fn grep(
     Ok(finish(results, query, options, expr))
 }
 
-fn finish(mut results: Vec<Hit>, query: &str, options: Options, expr: String) -> Vec<Hit> {
+fn finish(mut results: Vec<Hit>, query: &str, options: &Options, expr: String) -> Vec<Hit> {
     if options.kind == Kind::Fuzzy {
         let case = if options.case {
             CaseMatching::Respect
@@ -571,7 +578,7 @@ fn finish(mut results: Vec<Hit>, query: &str, options: Options, expr: String) ->
 pub fn disk_grep(
     root: &std::path::Path,
     query: &str,
-    options: Options,
+    options: &Options,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     use crate::files::{self, Walk};
@@ -599,7 +606,14 @@ pub fn disk_grep(
     let mut hits = vec![];
     let mut line = Vec::new();
     let mut error = None;
-    let warning = files::walk(root, &cancel, |path, ty, file| {
+    let folder = files::relative(&options.folder, true);
+    if !folder.as_os_str().is_empty() {
+        ensure!(
+            files::entry_type(root, &folder).is_some_and(|ty| ty.is_dir()),
+            "Folder no longer available"
+        );
+    }
+    let warning = files::walk(&root.join(folder), &cancel, |path, ty, file| {
         if !ty.is_file() {
             return Walk::Descend;
         }
@@ -624,14 +638,21 @@ pub fn disk_grep(
                         line.pop();
                     }
                 } else if count == MAX as usize {
-                    reader.skip_until(b'\n')?;
+                    // A minified or generated file can contain gigabytes without a newline.
+                    while !cancel() {
+                        line.clear();
+                        let n = reader.by_ref().take(MAX).read_until(b'\n', &mut line)?;
+                        if n < MAX as usize || line.ends_with(b"\n") {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 if let Some(m) = re.find(&line) {
                     let mut hit = Hit {
                         disk: true,
                         line: Some(n),
-                        ..Hit::file(path)
+                        ..Hit::file(format!("{}{path}", options.folder))
                     };
                     excerpt(&mut line.as_slice(), m.start(), &mut hit)?;
                     hits.push(hit);

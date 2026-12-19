@@ -149,11 +149,11 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let s = git::index(root, &cmp)?;
     assert_eq!(s.changes.len(), 1);
     assert!(!s.files.iter().any(|p| p == "src/new.rs"));
-    let hits = search::grep(&s, "alpha", false, search::Options::DEFINITION, || false)?;
+    let hits = search::grep(&s, "alpha", false, &search::Options::DEFINITION, || false)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/lib.rs");
     assert_eq!(hits[0].line, Some(0));
-    let old = search::grep(&s, "beta", true, search::Options::DEFINITION, || false)?;
+    let old = search::grep(&s, "beta", true, &search::Options::DEFINITION, || false)?;
     assert!(old[0].base);
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
@@ -174,25 +174,25 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
         area: search::Area::ChangedFiles,
         ..Default::default()
     };
-    assert!(grep(&s, "unchanged", false, options, || false)?.is_empty());
+    assert!(grep(&s, "unchanged", false, &options, || false)?.is_empty());
     assert_eq!(
-        grep(&s, "move me", false, options, || false)?[0].path,
+        grep(&s, "move me", false, &options, || false)?[0].path,
         RENAMED
     );
     assert_eq!(
-        grep(&s, "move me", true, options, || false)?[0].path,
+        grep(&s, "move me", true, &options, || false)?[0].path,
         "former.txt"
     );
     options.case = true;
     options.word = true;
-    let hits = grep(&s, "cat", false, options, || false)?;
+    let hits = grep(&s, "cat", false, &options, || false)?;
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
     assert_eq!(hit.column, prefix.encode_utf16().count());
     assert_eq!(&hit.preview[hit.mark.clone()], "cat");
     options.kind = Kind::Regex;
-    assert_eq!(grep(&s, "cat [0-9]+", false, options, || false)?.len(), 1);
-    assert!(grep(&s, "[", false, options, || false).is_err());
+    assert_eq!(grep(&s, "cat [0-9]+", false, &options, || false)?.len(), 1);
+    assert!(grep(&s, "[", false, &options, || false).is_err());
     Ok(())
 }
 
@@ -229,7 +229,7 @@ fn changed_lines_filter_before_capping_and_follow_each_revision() -> Result<()> 
                 area: search::Area::ChangedLines,
                 ..Default::default()
             };
-            let mut list = search::grep(&s, "item", base, options, || false)?
+            let mut list = search::grep(&s, "item", base, &options, || false)?
                 .into_iter()
                 .map(|hit| (hit.path, hit.line.unwrap()))
                 .collect::<Vec<_>>();
@@ -384,7 +384,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         &s,
         "sagD",
         false,
-        search::Options {
+        &search::Options {
             kind: search::Kind::Fuzzy,
             ..Default::default()
         },
@@ -1453,7 +1453,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     let paths = search::disk_files(root, "ignored/.sample:2", || false)?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
-    let hits = search::disk_grep(root, "DISKONLY", Default::default(), || false)?;
+    let hits = search::disk_grep(root, "DISKONLY", &Default::default(), || false)?;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].disk);
     assert_eq!(
@@ -1490,7 +1490,7 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
     for &(name, data) in &names {
-        let hits = search::disk_grep(root, data, Default::default(), || false)?;
+        let hits = search::disk_grep(root, data, &Default::default(), || false)?;
         assert_eq!(hits.len(), 1);
         let hit = &hits[0];
         assert_eq!(root.join(hit.relative()), dir.join(name));
