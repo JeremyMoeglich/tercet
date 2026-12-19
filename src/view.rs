@@ -55,6 +55,7 @@ pub struct View {
     pub fraction: f32,
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
+    pub clicks: crate::selection::Clicks,
     pub occurrences: crate::selection::Occurrences,
 }
 impl View {
@@ -781,8 +782,10 @@ impl View {
                             && let Some(sel) = &mut self.selection
                             && sel.pane == split.then_some(side)
                         {
+                            self.clicks = Default::default();
                             sel.dragging = true;
                         } else {
+                            self.clicks.press(ui, response.id, ptr);
                             self.selection = Some(Selection::start(
                                 t.page,
                                 split.then_some(side),
@@ -811,13 +814,7 @@ impl View {
                                     column(ptr)
                                 },
                             );
-                            if response.triple_clicked() {
-                                sel.anchor.1 = 0;
-                                sel.head.1 = usize::MAX;
-                            } else if response.double_clicked() {
-                                sel.head.1 = glyph(ptr, sel.head.1);
-                                sel.word(&line.raw);
-                            }
+                            self.clicks.drag(sel, &line.raw, glyph(ptr, sel.head.1));
                         }
                     }
                     if padding {

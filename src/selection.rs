@@ -1,5 +1,5 @@
 use crate::document::{Row, Text};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Id, Key, Modifiers, Pos2, Ui};
 use std::ops::Range;
 
 // Columns use the galley's character indices, including four spaces per tab.
@@ -25,6 +25,54 @@ pub fn byte_at(s: &str, column: usize) -> usize {
 }
 
 type Point = (usize, usize);
+
+// egui's public double_clicked() is only true on release. Count presses
+// within this row so a held second press selects the word immediately.
+#[derive(Default)]
+pub struct Clicks {
+    last: Option<(Id, Pos2, f64, u8)>,
+    unit: Option<Selection>,
+}
+
+impl Clicks {
+    pub fn press(&mut self, ui: &Ui, id: Id, position: Pos2) {
+        let now = ui.input(|s| s.time);
+        let count = if let Some((prev, at, time, count)) = self.last
+            && id == prev
+            && count < 3
+            && ui.ctx().options(|o| {
+                now - time < o.input_options.max_double_click_delay
+                    && at.distance(position) < o.input_options.max_click_dist
+            }) {
+            count + 1
+        } else {
+            1
+        };
+        self.last = Some((id, position, now, count));
+        self.unit = None;
+    }
+
+    pub fn drag(&mut self, sel: &mut Selection, raw: &str, glyph: usize) {
+        let Some((_, _, _, count @ (2 | 3))) = self.last else {
+            return;
+        };
+        let mut unit = Selection::caret(sel.head_page, sel.pane, (sel.head.0, glyph));
+        if count == 2 {
+            unit.word(raw);
+        } else {
+            unit.anchor.1 = 0;
+            unit.head.1 = usize::MAX;
+        }
+        let start = *self.unit.get_or_insert(unit);
+        if (unit.head_page, unit.anchor) < (start.head_page, start.anchor) {
+            sel.anchor = start.head;
+            sel.head = unit.anchor;
+        } else {
+            sel.anchor = start.anchor;
+            sel.head = unit.head;
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
