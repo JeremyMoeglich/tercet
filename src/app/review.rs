@@ -54,7 +54,6 @@ pub(super) struct Review {
     pub block: usize,
     pub pending: bool,
     pub history: VecDeque<Visit>,
-    pub interpretations: BTreeMap<String, Options>,
     pub json: Option<Arc<crate::json::Location>>,
     pub forward: VecDeque<Visit>,
 }
@@ -94,7 +93,6 @@ impl Review {
                 ..Default::default()
             },
             history: Default::default(),
-            interpretations: BTreeMap::new(),
             json: None,
             forward: Default::default(),
             pending: false,
@@ -230,7 +228,6 @@ impl Recent {
         cmp: Option<Compare>,
         keep: bool,
     ) {
-        let project = root != current.root;
         let mut next = self
             .0
             .iter()
@@ -249,9 +246,6 @@ impl Recent {
         next.view.split_fraction = current.view.split_fraction;
         next.view.wipe = current.view.wipe;
         next.view.background = current.view.background;
-        if !project && !keep && next.s.is_none() {
-            next.interpretations = std::mem::take(&mut current.interpretations);
-        }
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
         if keep

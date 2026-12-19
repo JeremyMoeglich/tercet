@@ -137,6 +137,10 @@ impl Scopes {
             }
         });
         list.insert(0, scope);
+        Self::trim(list);
+    }
+
+    fn trim(list: &mut Vec<Scope>) {
         let mut count = 0;
         list.retain(|s| {
             if s.pinned {
@@ -277,8 +281,13 @@ impl App {
 
     fn pin(&mut self, scope: &Scope) {
         if let Err(e) = self.scopes.update(|list| {
-            if let Some(entry) = list.iter_mut().find(|s| s.same(scope)) {
-                entry.pinned = !scope.pinned;
+            if let Some(i) = list.iter().position(|s| s.same(scope)) {
+                list[i].pinned = !scope.pinned;
+                if scope.pinned && i > 1 {
+                    let entry = list.remove(i);
+                    list.insert(1, entry);
+                    Scopes::trim(list);
+                }
             }
         }) {
             self.problem = format!("Could not pin scope · {e}");
@@ -331,6 +340,7 @@ impl App {
         self.loading = false;
         self.scope_pending = None;
         self.inspection = None;
+        self.focus_after_scan = None;
         self.problem.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title("Tercet".into()));
         self.dialog(Dialog::Scopes);
@@ -414,7 +424,7 @@ impl App {
                     && self
                         .icons
                         .button(ui, Icon::Undo2, "Undo", false)
-                        .on_hover_text(hint(ui, "Reopen last removed scope", keys::REOPEN_SCOPE))
+                        .on_hover_text(hint(ui, "Reopen last forgotten scope", keys::REOPEN_SCOPE))
                         .clicked()
                 {
                     pick = Some(Choice::Undo);
@@ -443,12 +453,15 @@ impl App {
             self.search_error.clear();
         }
         let query = self.query.to_lowercase();
-        let items: Vec<_> = self
+        let mut items: Vec<_> = self
             .scopes
             .0
             .iter()
             .filter(|s| s.contains(&query))
             .collect();
+        // Preserve recency within each group. Ctrl+Tab still follows the
+        // ungrouped activation order, including pinned entries.
+        items.sort_by_key(|s| !s.pinned);
         let exact =
             !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.searching && ui.input(|i| i.key_pressed(Key::Enter));
@@ -497,23 +510,38 @@ impl App {
 
         const ROW: f32 = 52.;
         let height = room.clamp(ROW, ROW * 9.);
-        let list = picker_list(
-            ui,
-            height,
-            ROW,
-            items.len(),
-            &mut self.chosen,
-            reset || field.changed(),
-        )
-        .id_salt("scope-list");
+        let step = list_step(ui, (height / ROW) as usize);
+        self.chosen = self.chosen.saturating_add_signed(step).min(items.len() - 1);
+        let reveal = reset || field.changed() || step != 0;
+        let list = picker_scroll(ui, height, ROW, None)
+            .id_salt("scope-list")
+            .auto_shrink([false, true]);
         if enter {
             return Some(Choice::Open(items[self.chosen].clone()));
         }
-        list.show_rows(ui, ROW, items.len(), |ui, range| {
-            for i in range {
-                let scope = items[i];
+        list.show(ui, |ui| {
+            for (i, scope) in items.iter().copied().enumerate() {
+                if i == 0 || scope.pinned != items[i - 1].pinned {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.);
+                        ui.label(
+                            label(if scope.pinned { "Pinned" } else { "Recent" }, DIM).strong(),
+                        );
+                        if !scope.pinned {
+                            ui.label(label(format!("Last {RECENT}"), DIM).size(12.));
+                        }
+                    });
+                    ui.add_space(3.);
+                }
                 let active = scope.matches(&self.review);
                 let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
+                if reveal && self.chosen == i {
+                    ui.scroll_to_rect(row, Some(Align::Center));
+                }
+                if !ui.is_rect_visible(row) {
+                    continue;
+                }
                 let body = row.with_max_x(row.right() - 66.);
                 let hit = ui.interact(body, ui.scope_id().with(("scope", i)), Sense::click());
                 let ink = self.foil.row(
@@ -580,15 +608,17 @@ impl App {
                 };
                 if scope.pinned || ui.rect_contains_pointer(row) {
                     let (icon, title) = if scope.pinned {
-                        (Icon::PinOff, "Unpin this scope")
+                        (Icon::PinOff, "Unpin · Return to Recent")
                     } else {
-                        (Icon::Pin, "Keep this review when changing the comparison")
+                        (Icon::Pin, "Pin this scope to keep it")
                     };
                     if action(49, icon, title) {
                         pick = Some(Choice::Pin(scope.clone()));
                     }
                 }
-                if action(17, Icon::X, "Remove from scopes · Files are untouched") {
+                if ui.rect_contains_pointer(row)
+                    && action(17, Icon::X, "Forget this scope · Files are untouched")
+                {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
             }

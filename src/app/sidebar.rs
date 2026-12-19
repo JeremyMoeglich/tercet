@@ -70,10 +70,11 @@ impl Review {
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
     fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
-        if self.filter.all {
-            return None;
-        }
-        let current = self.current.as_ref().map(|h| h.path.as_str());
+        let current = self
+            .current
+            .as_ref()
+            .filter(|h| h.disk == self.filter.all)
+            .map(|h| h.path.as_str());
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
         self.tree.visit(&mut |path| {
@@ -180,7 +181,7 @@ impl App {
 
     pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) {
         if let Some(path) = self.review.neighbor(back, unreviewed) {
-            self.open(Hit::file(path), self.preferred_mode);
+            self.open(self.review.tree_hit(&path), self.preferred_mode);
         }
     }
 

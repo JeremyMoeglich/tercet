@@ -32,11 +32,11 @@ With no path, Tercet opens the current repository or shows the scope picker. Use
 
 ## Scopes
 
-A scope is a folder or a Git comparison. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
+A scope is a folder or a Git comparison. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly. If a revision disappears, you can switch worktrees, browse files on disk or compare HEAD with the working tree.
-- Editing the source or target updates this scope. Choose **Pin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
+- Editing the source or target updates this scope. Choose **Pin or unpin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
 The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
@@ -85,7 +85,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
 | Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
 | Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |
-| Alt+Page Down / Alt+Page Up | Next or previous changed file in the filtered tree |
+| Alt+Page Down / Alt+Page Up | Next or previous file in Changes or All files. On disk, walks the files already listed |
 | Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file |
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
@@ -143,7 +143,7 @@ Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ct
 
 ## File views
 
-Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with a review while it stays in memory.
+Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. The bounded navigation history remembers the last viewer for each file. A file on disk and a revision with the same path have independent viewer choices.
 
 JSON opens as highlighted source. The list button in the header toggles **Formatted JSON**. Tercet runs Oxc locally on each revision before comparing them. This preserves literal spelling and leaves files untouched. Both formatted JSON and the explorer accept line comments, block comments and trailing commas. The formatted view shows comments and omits trailing commas. Formatted line numbers refer to the displayed text. Move links use original line numbers, so they appear only in the source view.
 

@@ -517,25 +517,22 @@ impl App {
                 return;
             }
         }
-        let mut options = self
+        // A path in the worktree and the same name in a comparison can
+        // refer to entirely different files. Reuse only visits to this side.
+        let prior = self
             .review
-            .interpretations
-            .get(&hit.path)
-            .copied()
-            .unwrap_or_default();
+            .history
+            .iter()
+            .rev()
+            .find(|v| v.hit.disk == hit.disk && v.hit.path == hit.path);
+        let mut options = prior.map(|v| v.options).unwrap_or_default();
+        let json = prior.and_then(|v| v.json.clone());
         if hit.line.is_some() {
             if options.format == Format::JsonExplorer {
                 options.language = Some(crate::language::Language::JSON);
             }
             options.format = Format::Text;
         }
-        let json = self
-            .review
-            .history
-            .iter()
-            .rev()
-            .find(|v| v.hit.disk == hit.disk && v.hit.path == hit.path)
-            .and_then(|v| v.json.clone());
         self.restore(Visit {
             hit,
             json,

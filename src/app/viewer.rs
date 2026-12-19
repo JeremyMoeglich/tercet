@@ -310,15 +310,8 @@ impl App {
     }
 
     pub(super) fn interpret(&mut self, options: Options) {
-        let Some(hit) = &self.review.current else {
+        if self.review.current.is_none() {
             return;
-        };
-        if options == Options::default() {
-            self.review.interpretations.remove(&hit.path);
-        } else {
-            self.review
-                .interpretations
-                .insert(hit.path.clone(), options);
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);
         if options == previous && self.review.doc.as_ref().is_some_and(Result::is_ok) {

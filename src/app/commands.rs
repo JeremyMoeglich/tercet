@@ -104,9 +104,9 @@ const COMMANDS: &[Command] = &[
     ),
     ("Toggle file reviewed", Some(keys::REVIEWED), Mark(false)),
     ("Show or hide reviewed files", None, Unreviewed),
-    ("Next changed file", Some(keys::NEXT_FILE), StepFile(false)),
+    ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
     (
-        "Previous changed file",
+        "Previous file in list",
         Some(keys::PREVIOUS_FILE),
         StepFile(true),
     ),
@@ -193,10 +193,10 @@ const COMMANDS: &[Command] = &[
         Open(Scopes),
     ),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
-    ("Pin or unpin this scope", None, PinScope),
+    ("Pin or unpin current scope", None, PinScope),
     ("Open this project as a folder scope", None, FolderScope),
     (
-        "Reopen removed scope",
+        "Reopen forgotten scope",
         Some(keys::REOPEN_SCOPE),
         ReopenScope,
     ),
@@ -240,9 +240,10 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
-            Mark(true) | StepFile(_) if r.filter.all => false,
+            Mark(true) if r.filter.all => false,
             Mark(_) => r.change().is_some() && !self.loading,
-            StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
+            StepFile(_) => !r.filtering && r.tree.total > 0,
+            Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
             SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
             ExploreJson => {
                 !self.loading
