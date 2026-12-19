@@ -355,6 +355,15 @@ impl Loader {
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
         let [read_old, read_new] = mode.sides(kind);
+        if ch.is_some_and(|c| c.unmerged)
+            && let Some(s) = s
+        {
+            ensure!(
+                !((read_old && s.left == crate::git::INDEX)
+                    || (read_new && s.right.as_deref() == Some(crate::git::INDEX))),
+                "Unresolved conflict · This path has no single staged version. Choose All working changes to compare it with HEAD."
+            );
+        }
         let modes = ch.map_or([0; 2], |c| c.modes);
         let source = |side: usize, rev, name| {
             if s.is_none() {

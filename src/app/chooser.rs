@@ -24,8 +24,9 @@ impl Search {
         if self.disk {
             return;
         }
-        let left_changed = old.left != next.left;
-        let right_changed = next.right.is_none() || old.right != next.right;
+        let left_changed = old.left != next.left || next.left == crate::git::INDEX;
+        let right_changed = matches!(next.right.as_deref(), None | Some(crate::git::INDEX))
+            || old.right != next.right;
         let side_changed = if self.base {
             left_changed
         } else {

@@ -2,7 +2,10 @@
 //! that was actually opened, including the original path of a renamed line.
 use crate::git::{self, Compare, Snapshot};
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Read, process::Command};
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+};
 
 pub const LIMIT: usize = 500;
 
@@ -72,7 +75,9 @@ fn path_on_side<'a>(s: &'a Snapshot, path: &'a str, base: bool) -> &'a str {
         return path;
     };
     if let Some(old) = &change.old
-        && (base || (s.right.is_none() && git::size(&s.root, Some("HEAD"), path).is_err()))
+        && (base
+            || (matches!(s.right.as_deref(), None | Some(git::INDEX))
+                && git::size(&s.root, Some("HEAD"), path).is_err()))
     {
         old
     } else {
@@ -89,24 +94,35 @@ fn blame(
 ) -> Result<(String, String, usize)> {
     let mut c = git::git(&s.root);
     let num = line + 1;
-    let rev = if base {
-        Some(&s.left)
-    } else {
-        s.right.as_ref()
-    };
+    let source = s.revision(base);
+    let rev = source.filter(|r| *r != git::INDEX);
     let current = path;
     let path = path_on_side(s, path, base);
     if rev.is_none() && git::size(&s.root, Some("HEAD"), path).is_err() {
         bail!("This file has no committed version yet");
     }
     c.args(["-c", "core.quotePath=false", "blame"]);
-    if rev.is_none() && path != current {
+    let mut blob = None;
+    if source == Some(git::INDEX) {
+        let name = if base { path } else { current };
+        let mut reader = git::git(&s.root)
+            .args(["cat-file", "blob", &format!("{}:{name}", git::INDEX)])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        c.arg("--contents=-").stdin(reader.stdout.take().unwrap());
+        blob = Some(reader);
+    } else if rev.is_none() && path != current {
         c.arg(format!("--contents=./{current}"));
     }
     c.args(["--line-porcelain", "-L", &format!("{num},{num}")])
         .args(rev)
         .args(["--", path]);
-    let data = capture(&mut c, cancel)?;
+    let result = capture(&mut c, cancel);
+    drop(c);
+    if let Some(mut blob) = blob {
+        let _ = blob.wait();
+    }
+    let data = result?;
     let mut fields = data.split_ascii_whitespace();
     let id = fields.next().context("No commit for this line")?;
     ensure!(
@@ -155,8 +171,13 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             command.args(["-1", &id, "--"]);
         }
         Request::Range => {
-            let target = s.right.as_deref().unwrap_or("HEAD");
-            if s.right.is_none() && git::resolve(&s.root, "HEAD").is_err() {
+            let target = s
+                .right
+                .as_deref()
+                .filter(|r| *r != git::INDEX)
+                .unwrap_or("HEAD");
+            if s.left == git::INDEX || (target == "HEAD" && git::resolve(&s.root, "HEAD").is_err())
+            {
                 return Ok(vec![]);
             }
             command.arg(format!("-{LIMIT}")).arg(target);
@@ -166,11 +187,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             command.arg("--");
         }
         Request::File(path, base) => {
-            let rev = if base {
-                &s.left
-            } else {
-                s.right.as_deref().unwrap_or("HEAD")
-            };
+            let rev = s
+                .revision(base)
+                .filter(|r| *r != git::INDEX)
+                .unwrap_or("HEAD");
             if rev == "HEAD" && git::resolve(&s.root, rev).is_err() {
                 return Ok(vec![]);
             }

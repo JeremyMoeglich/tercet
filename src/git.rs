@@ -120,6 +120,31 @@ fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
         .filter_map(|s| std::str::from_utf8(s).ok())
 }
 
+// Git's stage-zero blob syntax is :0:path. A colon cannot occur in a
+// ref name, so it fits the two existing endpoint slots without ambiguity.
+pub const INDEX: &str = ":0";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Local {
+    All,
+    Staged,
+    Unstaged,
+}
+
+impl Local {
+    pub fn comparison(self) -> Compare {
+        let (base, target) = match self {
+            Self::All => ("HEAD", ""),
+            Self::Staged => ("HEAD", INDEX),
+            Self::Unstaged => (INDEX, ""),
+        };
+        Compare {
+            base: base.into(),
+            target: target.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
     pub base: String,
@@ -141,6 +166,15 @@ impl Compare {
             target: String::new(),
         }
     }
+    pub fn label(&self) -> String {
+        match (self.base.as_str(), self.target.as_str()) {
+            ("HEAD", INDEX) => "Staged changes".into(),
+            (INDEX, "") => "Unstaged changes".into(),
+            ("HEAD", "") => "All working changes".into(),
+            (base, target) => format!("{} → {}", ref_label(base), ref_label(target)),
+        }
+    }
+
     pub fn live(&self) -> bool {
         self.target.is_empty()
     }
@@ -149,8 +183,7 @@ impl Compare {
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
-            if rev.is_empty()
-                || rev == "HEAD"
+            if matches!(rev.as_str(), "" | "HEAD" | INDEX)
                 || rev.starts_with("refs/")
                 || (matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
             {
@@ -183,13 +216,19 @@ impl Compare {
     }
 
     fn endpoints(&self, root: &Path, check: bool) -> Result<(String, Option<String>)> {
-        let right = (!self.live())
-            .then(|| resolve(root, &self.target))
-            .transpose()?;
+        if self.base == INDEX {
+            ensure!(self.live(), "Compare staged files with the working tree");
+            return Ok((INDEX.into(), None));
+        }
+        let right = match self.target.as_str() {
+            "" => None,
+            INDEX => Some(INDEX.to_owned()),
+            rev => Some(resolve(root, rev)?),
+        };
         let left = resolve(root, &self.base);
         if left.is_err() {
-            if self.live() && self.base == "HEAD" {
-                return Ok((empty_tree(root)?, None));
+            if (self.live() || self.target == INDEX) && self.base == "HEAD" {
+                return Ok((empty_tree(root)?, right));
             }
             // A root commit has no parent. Its diff starts at Git's empty tree.
             if matches!(self.base.len(), 40 | 64) && self.base == empty_tree(root)? {
@@ -197,7 +236,7 @@ impl Compare {
             }
         }
         let mut left = left?;
-        let target = right.as_deref().unwrap_or("HEAD");
+        let target = right.as_deref().filter(|r| *r != INDEX).unwrap_or("HEAD");
         if branch_ref(&self.base) {
             left = line(root, &["merge-base", &left, target])
                 .context("No shared history with this branch")?;
@@ -228,6 +267,11 @@ pub fn branch_ref(name: &str) -> bool {
 }
 
 pub fn ref_label(name: &str) -> &str {
+    match name {
+        INDEX => return "Staged",
+        "" => return "Working tree",
+        _ => {}
+    }
     for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
         if let Some(short) = name.strip_prefix(prefix) {
             return short;
@@ -316,6 +360,8 @@ pub struct Change {
     pub old: Option<String>,
     pub modes: [u16; 2],
     pub similarity: Option<u8>,
+    // Detect restaging a path whose status and mode are unchanged.
+    pub index_blob: Option<Box<str>>,
     pub unmerged: bool,
     pub deferred: bool,
 }
@@ -351,6 +397,20 @@ pub struct Snapshot {
     pub conflicts: usize,
 }
 
+impl Snapshot {
+    pub fn revision(&self, base: bool) -> Option<&str> {
+        if base {
+            Some(&self.left)
+        } else {
+            self.right.as_deref()
+        }
+    }
+
+    pub fn indexed(&self) -> bool {
+        self.left == INDEX || self.right.as_deref() == Some(INDEX)
+    }
+}
+
 pub struct Index {
     pub snapshot: Arc<Snapshot>,
     temp: Option<tempfile::TempDir>,
@@ -362,7 +422,7 @@ impl std::ops::Deref for Index {
     }
 }
 
-fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
+fn raw(data: &[u8], index_side: Option<usize>) -> Result<BTreeMap<String, Change>> {
     let mut out = BTreeMap::new();
     let mut parts = std::str::from_utf8(data)
         .context("Non-UTF-8 Git path")?
@@ -388,6 +448,7 @@ fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
                 kind,
                 old,
                 modes,
+                index_blob: index_side.and_then(|i| fields.nth(i)).map(Into::into),
                 similarity: matches!(kind, 'R' | 'C')
                     .then(|| status[1..].parse().ok())
                     .flatten(),
@@ -397,6 +458,19 @@ fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
         );
     }
     Ok(out)
+}
+
+// All diff consumers, including patch export, must use the same pair.
+fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
+    if left == INDEX || right == Some(INDEX) {
+        c.arg("--ita-invisible-in-index");
+    }
+    if right == Some(INDEX) {
+        c.args(["--cached", left]);
+    } else if left != INDEX {
+        c.arg(left).args(right);
+    }
+    c.arg("--");
 }
 
 fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
@@ -409,10 +483,11 @@ fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
         "-M",
         "-l250",
         format,
-        left,
-    ])
-    .args(right)
-    .arg("--");
+    ]);
+    if left == INDEX || right == Some(INDEX) {
+        c.arg("--no-abbrev");
+    }
+    diff_sides(&mut c, left, right);
     c
 }
 
@@ -445,7 +520,9 @@ fn generated(
     }
     let mut c = git(root);
     c.arg("check-attr");
-    if let Some(hash) = right {
+    if right == Some(INDEX) {
+        c.arg("--cached");
+    } else if let Some(hash) = right {
         c.arg(format!("--source={hash}"));
     }
     let data = run(
@@ -563,7 +640,16 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
             .unwrap_or_else(|_| "detached".into());
         let (left, right) = compare.endpoints(root, false)?;
-        let mut files = if let Some(r) = &right {
+        let index_side = if left == INDEX {
+            Some(0)
+        } else if right.as_deref() == Some(INDEX) {
+            Some(1)
+        } else {
+            None
+        };
+        let mut files = if index_side == Some(1) {
+            paths(run(git(root).args(["ls-files", "--cached", "-z"]), None)?)?
+        } else if let Some(r) = &right {
             paths(run(
                 git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
                 None,
@@ -577,7 +663,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         } else {
             None
         };
-        let mut changes = raw(&run(&mut cmd, None)?)?;
+        let mut changes = raw(&run(&mut cmd, None)?, index_side)?;
 
         let bulk = right.is_none() && !files.is_empty() && temp.is_none();
         if bulk {
@@ -591,18 +677,19 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                     });
             }
         }
-        let mut conflicts = 0;
+        let mut conflicts = changes.values().filter(|c| c.unmerged).count();
         if let Some(tracked) = tracked {
             let (tracked, unmerged) = tracked.join().unwrap()?;
             conflicts = unmerged.len();
             for path in unmerged {
-                changes
-                    .entry(path)
-                    .or_insert_with(|| Change {
-                        kind: 'U',
-                        ..Default::default()
-                    })
-                    .unmerged = true;
+                let ch = changes.entry(path).or_insert_with(|| Change {
+                    kind: 'U',
+                    ..Default::default()
+                });
+                ch.unmerged = true;
+                if left == INDEX {
+                    ch.kind = 'U';
+                }
             }
             files.extend(tracked);
             files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
@@ -701,7 +788,7 @@ impl Drop for Blobs {
 // the parent for the recorded pointer even if the submodule is absent.
 pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
     let format = "--format=%(objectmode) %(objectname)";
-    let record = if let Some(rev) = rev {
+    let record = if let Some(rev) = rev.filter(|r| *r != INDEX) {
         line(root, &["ls-tree", format, rev, "--", path])?
     } else {
         line(root, &["ls-files", format, "--", path])?
@@ -762,11 +849,7 @@ pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
 // Do not ask Git to decompress giant blobs just to fill in the sidebar.
 fn bounded(s: &Snapshot, paths: &[&str], left: bool) -> Result<HashSet<String>> {
     let mut keep = HashSet::new();
-    let rev = if left {
-        Some(&s.left)
-    } else {
-        s.right.as_ref()
-    };
+    let rev = s.revision(left);
     let mut names = vec![];
     let mut queries = vec![];
     for &p in paths {
@@ -805,7 +888,7 @@ pub fn stats(s: &Index) -> Result<Stats> {
     let mut paths: Vec<_> = s
         .changes
         .iter()
-        .filter(|(_, ch)| !ch.deferred)
+        .filter(|(_, ch)| !ch.deferred && ch.kind != 'U')
         .map(|(p, _)| p.as_str())
         .collect();
     if paths.len() > 5000 {

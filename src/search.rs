@@ -422,11 +422,7 @@ pub fn grep(
     ensure!(query.len() <= 4096, "Search pattern is too long");
     let fuzzy = options.kind == Kind::Fuzzy;
     let limit = if fuzzy { LIMIT * 10 } else { LIMIT };
-    let rev = if base {
-        Some(&s.left)
-    } else {
-        s.right.as_ref()
-    };
+    let rev = s.revision(base);
     let mut c = git::git(&s.root);
     c.args([
         "grep",
@@ -440,7 +436,10 @@ pub fn grep(
     ]);
     if rev.is_none() {
         c.args(["--untracked", "--exclude-standard"]);
+    } else if rev == Some(git::INDEX) {
+        c.arg("--cached");
     }
+    let commit = rev.filter(|rev| *rev != git::INDEX);
     if !options.case {
         c.arg("-i");
     }
@@ -455,13 +454,13 @@ pub fn grep(
     })
     .arg("-e")
     .arg(&expr)
-    .args(rev)
+    .args(commit)
     .arg("--");
 
     let mut paths = HashMap::new();
     if options.area != Area::All {
         for (path, ch) in &s.changes {
-            if ch.kind == if base { 'A' } else { 'D' } {
+            if (ch.unmerged && s.indexed()) || ch.kind == if base { 'A' } else { 'D' } {
                 continue;
             }
             let name = if base {
@@ -520,7 +519,7 @@ pub fn grep(
             let edits = ChangedLines::new(old, new, usize::from(!base))?;
             current.insert((path, edits)).1.contains(line, &cancel)
         };
-        let hits = read_hits(out, rev.is_some(), base, accept, limit)?;
+        let hits = read_hits(out, commit.is_some(), base, accept, limit)?;
         let stop = hits.len() == limit;
         Ok((hits, stop))
     })?;

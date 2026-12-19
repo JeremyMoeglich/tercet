@@ -40,11 +40,8 @@ pub fn write(
     if hunk.is_none() {
         cmd.arg("--binary");
     }
-    cmd.arg(&s.left)
-        .args(&s.right)
-        .arg("--")
-        .arg(path)
-        .args(&change.old);
+    super::diff_sides(&mut cmd, &s.left, s.right.as_deref());
+    cmd.arg(path).args(&change.old);
     let _index = if s.right.is_none() && (s.bulk || matches!(change.kind, 'A' | 'R')) {
         with_untracked(&s.root, &[path.to_string()], &mut cmd)?
     } else {
@@ -64,7 +61,7 @@ pub fn write(
             }
             ensure!(prefix.len() <= 256 * 1024, "Path matched too many files");
         }
-        let files = raw(&prefix)?;
+        let files = raw(&prefix, None)?;
         ensure!(
             files.len() == 1
                 && files

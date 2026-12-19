@@ -46,12 +46,7 @@ impl Scope {
         let Some(cmp) = &self.comparison else {
             return "Folder".into();
         };
-        let target = if cmp.live() {
-            "Working tree"
-        } else {
-            crate::git::ref_label(&cmp.target)
-        };
-        format!("{} → {target}", crate::git::ref_label(&cmp.base))
+        cmp.label()
     }
 
     fn contains(&self, query: &str) -> bool {

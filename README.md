@@ -23,7 +23,9 @@ tercet /path/to/project
 tercet --folder /path/to/project/assets
 tercet . --base main
 tercet . --base HEAD~5 --target HEAD
-tercet . --base HEAD --direct
+tercet . --working
+tercet . --staged
+tercet . --unstaged
 ```
 
 With no path, Tercet opens the current repository or shows the scope picker. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory without consulting Git.
@@ -50,6 +52,8 @@ The source and target pickers share a graph of up to 1,000 recent commits. Click
 - A **branch source** starts at its last shared commit with the target. For example, comparing `master` to a commit on `feature` excludes changes made only on `master` after the split. The graph marks the actual **Start** separately from the branch tip. Hover a choice to preview its split point when it falls within the graph.
 - An **exact source** (commit, tag or HEAD) must precede the target in its ancestry. The picker dims invalid choices and explains them on hover.
 - A **branch target** follows its tip. Tercet watches both selected branches for new commits even when the working tree is outside the comparison. Choose a commit ID to freeze an endpoint. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
+
+Use `--working` for all changes since HEAD, `--staged` for HEAD to the Git index, or `--unstaged` for the index to the working tree including untracked files. Combine `--base REF` and `--staged` to compare another base with the index.
 
 On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
 

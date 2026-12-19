@@ -139,6 +139,82 @@ fn rename_index_preserves_gits_racy_timestamp_check() -> Result<()> {
 }
 
 #[test]
+fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()> {
+    use crate::{
+        git::Local,
+        history::{self, Request},
+        search::{Area, Options},
+    };
+    let dir = init();
+    let root = dir.path();
+    let staged = Local::Staged.comparison();
+    let unstaged = Local::Unstaged.comparison();
+    fs::write(root.join("both"), "keep\nold\n")?;
+    run(root, &["add", "both"]);
+    assert_eq!(git::index(root, &staged)?.changes["both"].kind, 'A');
+    commit(root);
+    fs::write(root.join("both"), "keep\nindexed\n")?;
+    fs::write(root.join("gone"), "added\n")?;
+    run(root, &["add", "."]);
+    fs::remove_file(root.join("gone"))?;
+    fs::write(root.join("both"), "keep\nworking\n")?;
+    fs::write(root.join("untracked"), "new\n")?;
+    let index = || fs::read(root.join(".git/index"));
+    let before = index()?;
+    for (cmp, base, expected, other) in [
+        (&staged, false, "old", "working"),
+        (&unstaged, true, "working", "old"),
+    ] {
+        cmp.check(root)?;
+        let s = git::index(root, cmp)?;
+        assert_eq!(s.changes["gone"].kind, if base { 'D' } else { 'A' });
+        assert_eq!(s.files.iter().any(|p| p == "gone"), !base);
+        assert_eq!(s.changes.contains_key("untracked"), base);
+        assert_eq!(
+            git::contents(root, s.revision(base), "both")?,
+            b"keep\nindexed\n"
+        );
+        assert_eq!(git::stats(&s)?["both"], git::Counts { plus: 1, minus: 1 });
+        let options = Options {
+            area: Area::ChangedLines,
+            ..Default::default()
+        };
+        let hits = search::grep(&s, "indexed", base, &options, || false)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "both");
+        assert_eq!(hits[0].line, Some(1));
+        assert!(search::grep(&s, other, base, &options, || false)?.is_empty());
+        let mut bytes = vec![];
+        git::patch::write(&s, "both", None, &mut bytes, || false)?;
+        let patch = String::from_utf8(bytes)?;
+        assert!(patch.contains(expected) && !patch.contains(other));
+        assert!(patch.contains(if base { "-indexed" } else { "+indexed" }));
+        let blame = |line| {
+            history::load(
+                &s,
+                Request::Line {
+                    path: "both".into(),
+                    base,
+                    line,
+                },
+                || false,
+            )
+        };
+        assert_eq!(blame(0)?[0].id, git::resolve(root, "HEAD")?);
+        assert!(blame(1).is_err());
+    }
+    assert_eq!(index()?, before);
+    assert_eq!(fs::read(root.join("both"))?, b"keep\nworking\n");
+    let old = git::index(root, &staged)?;
+    run(root, &["add", "both"]);
+    assert_ne!(
+        old.changes["both"],
+        git::index(root, &staged)?.changes["both"]
+    );
+    Ok(())
+}
+
+#[test]
 fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let t = sample();
     let root = t.path();

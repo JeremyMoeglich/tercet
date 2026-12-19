@@ -159,7 +159,7 @@ impl Watch {
         let refs = [&cmp.base, &cmp.target].map(|rev| {
             let name = rev.split(['~', '^']).next().unwrap();
             match name {
-                "" | "HEAD" | "@" => Some("HEAD"),
+                "" | "HEAD" | "@" | git::INDEX => Some("HEAD"),
                 name if name.starts_with("refs/") => Some(name),
                 _ => None,
             }
@@ -214,8 +214,10 @@ impl Watch {
             self.metadata.insert(path);
         }
         let mut dirs = HashSet::new();
-        if s.right.is_none() {
+        if s.right.is_none() || s.indexed() {
             self.metadata.insert(self.git_dir.join("index"));
+        }
+        if s.right.is_none() {
             dirs.insert(s.root.clone());
             // Subscribe only to directories containing project files. A recursive
             // root watch also receives every build artifact and Git object write.
@@ -298,6 +300,11 @@ impl Watch {
                     self.ignored.insert(path);
                 }
             }
+        }
+        // Index replacement can change an unchanged file too. Git doesn't
+        // supply a list of the paths whose stage-zero blobs just changed.
+        if git_changed && s.indexed() {
+            return Some(Changes::All);
         }
         (git_changed || !paths.is_empty()).then_some(Changes::Paths(paths))
     }
