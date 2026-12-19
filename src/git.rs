@@ -119,14 +119,15 @@ impl Compare {
         let right = (!self.live())
             .then(|| resolve(root, &self.target))
             .transpose()?;
-        if self.live() && self.base == "HEAD" && resolve(root, "HEAD").is_err() {
+        let left = resolve(root, &self.base);
+        if self.live() && self.base == "HEAD" && left.is_err() {
             let empty = run(
                 git(root).args(["hash-object", "-t", "tree", "--stdin"]),
                 Some(vec![]),
             )?;
             return Ok((String::from_utf8(empty)?.trim().to_owned(), None));
         }
-        let mut left = resolve(root, &self.base)?;
+        let mut left = left?;
         let target = right.as_deref().unwrap_or("HEAD");
         if branch_ref(&self.base) {
             left = line(root, &["merge-base", &left, target])
@@ -337,6 +338,13 @@ fn generated(
     right: Option<&str>,
     changes: &mut BTreeMap<String, Change>,
 ) -> Result<()> {
+    let paths = nul(changes
+        .iter()
+        .filter(|(_, c)| !c.deferred)
+        .map(|(p, _)| p.as_str()));
+    if paths.is_empty() {
+        return Ok(());
+    }
     let mut c = git(root);
     c.arg("check-attr");
     if let Some(hash) = right {
@@ -344,7 +352,7 @@ fn generated(
     }
     let data = run(
         c.args(["--stdin", "-z", "linguist-generated", "generated"]),
-        Some(nul(changes.keys().map(String::as_str))),
+        Some(paths),
     )?;
     let mut it = fields(&data);
     while let (Some(name), Some(_), Some(value)) = (it.next(), it.next(), it.next()) {
@@ -357,127 +365,163 @@ fn generated(
     Ok(())
 }
 
-pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
-    let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .unwrap_or_else(|_| "detached".into());
-    let (left, right) = compare.endpoints(root, false)?;
-    let listing = if let Some(r) = &right {
-        run(
-            git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
-            None,
-        )?
-    } else {
-        run(
-            git(root).args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ]),
-            None,
-        )?
-    };
-    let mut files: Vec<_> = std::str::from_utf8(&listing)
+// Git emits a tagged cached entry for each index stage and an R record
+// for a missing working file. In particular a staged addition can disappear
+// without producing *any* diff against the base.
+fn tracked_files(root: &Path) -> Result<Vec<String>> {
+    let listing = run(
+        git(root).args(["ls-files", "-zt", "--cached", "--deleted"]),
+        None,
+    )?;
+    let records = std::str::from_utf8(&listing)
+        .context("Non-UTF-8 Git path")?
+        .split_terminator('\0');
+    let missing: HashSet<_> = records
+        .clone()
+        .filter_map(|r| r.strip_prefix("R "))
+        .collect();
+    let mut files = Vec::new();
+    for record in records {
+        let path = record.get(2..).context("Missing ls-files tag")?;
+        if !missing.contains(path) {
+            files.push(path.to_owned());
+        }
+    }
+    Ok(files)
+}
+
+fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
+    Ok(std::str::from_utf8(&listing)
         .context("Non-UTF-8 Git path")?
         .split_terminator('\0')
         .map(str::to_owned)
-        .collect();
-    drop(listing);
-    let mut cmd = diff(root, &left, right.as_deref(), "--raw");
-    let mut temp = None;
-    // Include new paths in rename detection without staging content. Avoid
-    // building a huge second index for mass imports.
-    let mut new = vec![];
-    if right.is_none() {
-        let tracked = run(git(root).args(["ls-files", "-z", "--cached"]), None)?;
-        let known: HashSet<_> = fields(&tracked).collect();
-        new = files
-            .iter()
-            .filter(|s| !known.contains(s.as_str()))
-            .cloned()
-            .collect();
-        if !new.is_empty() && new.len() <= 4096 {
-            let mut builder = tempfile::Builder::new();
-            builder.prefix("tercet-");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(fs::Permissions::from_mode(0o700));
-            }
-            let dir = builder.tempdir()?;
-            let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
-            let dst = dir.path().join("index");
-            if src.is_file() {
-                fs::copy(src, &dst)?;
-            }
-            let mut add = git(root);
-            add.env("GIT_INDEX_FILE", &dst).args([
-                "-c",
-                "core.splitIndex=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "add",
-                "-N",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ]);
-            if run(&mut add, Some(nul(new.iter().map(String::as_str)))).is_ok() {
-                cmd.env("GIT_INDEX_FILE", dst);
-                new.clear();
-            }
-            if new.is_empty() {
-                temp = Some(dir);
-            }
-        }
-    }
-    let mut changes = raw(&run(&mut cmd, None)?)?;
+        .collect())
+}
 
-    let bulk = !new.is_empty();
-    for file in new {
-        changes
-            .entry(file)
-            .and_modify(|ch| ch.kind = 'M')
-            .or_insert(Change {
-                kind: 'A',
-                old: None,
-                deferred: false,
-            });
+// Intent-to-add lets Git include new paths in rename detection without
+// staging content. Avoid building a second index for mass imports.
+fn with_untracked(
+    root: &Path,
+    new: &[String],
+    cmd: &mut Command,
+) -> Result<Option<tempfile::TempDir>> {
+    if new.is_empty() || new.len() > 4096 {
+        return Ok(None);
     }
-    if right.is_none() {
-        files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
-        let deleted = run(git(root).args(["ls-files", "-z", "--deleted"]), None)?;
-        if !deleted.is_empty() {
-            let del: HashSet<_> = fields(&deleted).collect();
-            files.retain(|p| !del.contains(p.as_str()));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("tercet-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
+    let dst = dir.path().join("index");
+    if src.is_file() {
+        fs::copy(src, &dst)?;
+    }
+    let mut add = git(root);
+    add.env("GIT_INDEX_FILE", &dst).args([
+        "-c",
+        "core.splitIndex=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "add",
+        "-N",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ]);
+    if run(&mut add, Some(nul(new.iter().map(String::as_str)))).is_err() {
+        return Ok(None);
+    }
+    cmd.env("GIT_INDEX_FILE", dst);
+    Ok(Some(dir))
+}
+
+pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
+    // Walking the worktree for untracked files and checking index entries
+    // for deletions are independent. Never build a second set of every
+    // tracked path just to identify a handful of new files.
+    std::thread::scope(|scope| {
+        let tracked = compare.live().then(|| scope.spawn(|| tracked_files(root)));
+        let others = compare.live().then(|| {
+            scope.spawn(|| {
+                paths(run(
+                    git(root).args(["ls-files", "-z", "--others", "--exclude-standard"]),
+                    None,
+                )?)
+            })
+        });
+        let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+            .unwrap_or_else(|_| "detached".into());
+        let (left, right) = compare.endpoints(root, false)?;
+        let mut files = if let Some(r) = &right {
+            paths(run(
+                git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
+                None,
+            )?)?
+        } else {
+            others.unwrap().join().unwrap()?
+        };
+        let mut cmd = diff(root, &left, right.as_deref(), "--raw");
+        let temp = if right.is_none() {
+            with_untracked(root, &files, &mut cmd)?
+        } else {
+            None
+        };
+        let mut changes = raw(&run(&mut cmd, None)?)?;
+
+        let bulk = right.is_none() && !files.is_empty() && temp.is_none();
+        if bulk {
+            for file in &files {
+                changes
+                    .entry(file.clone())
+                    .and_modify(|ch| ch.kind = 'M')
+                    .or_insert(Change {
+                        kind: 'A',
+                        old: None,
+                        deferred: false,
+                    });
+            }
         }
-    }
-    files.sort_unstable();
-    files.dedup();
-    if !changes.is_empty() {
+        if let Some(tracked) = tracked {
+            files.extend(tracked.join().unwrap()?);
+            files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
+        }
+        files.sort_unstable();
+        files.dedup();
+        // A whole generated extension can account for almost the entire
+        // comparison. Don't pipe those paths through check-attr at all.
+        if changes.len() > 5000 {
+            let mut freq = HashMap::new();
+            for p in changes.keys() {
+                *freq
+                    .entry(Path::new(p).extension().unwrap_or_default())
+                    .or_insert(0usize) += 1;
+            }
+            let common: HashSet<_> = freq
+                .into_iter()
+                .filter(|(_, n)| *n > 1000)
+                .map(|(ext, _)| ext.to_owned())
+                .collect();
+            for (p, c) in &mut changes {
+                c.deferred = common.contains(Path::new(p).extension().unwrap_or_default());
+            }
+        }
         generated(root, right.as_deref(), &mut changes)?;
-    }
-    if changes.len() > 5000 {
-        let mut freq = HashMap::<_, usize>::new();
-        let ext = |p: &String| Path::new(p).extension().unwrap_or_default().to_owned();
-        for p in changes.keys() {
-            *freq.entry(ext(p)).or_default() += 1;
-        }
-        for (p, c) in &mut changes {
-            c.deferred |= freq[&ext(p)] > 1000;
-        }
-    }
-    Ok(Index {
-        snapshot: Arc::new(Snapshot {
-            root: root.into(),
-            left,
-            right,
-            branch,
-            changes,
-            files,
-            bulk,
-        }),
-        temp,
+        Ok(Index {
+            snapshot: Arc::new(Snapshot {
+                root: root.into(),
+                left,
+                right,
+                branch,
+                changes,
+                files,
+                bulk,
+            }),
+            temp,
+        })
     })
 }
 

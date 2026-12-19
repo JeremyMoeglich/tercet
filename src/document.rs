@@ -205,6 +205,17 @@ impl Textures {
     }
 }
 
+pub struct Request {
+    pub snapshot: Arc<Snapshot>,
+    pub path: String,
+    pub line: Option<usize>,
+    pub block: usize,
+    pub mode: Mode,
+    pub options: crate::pages::Options,
+    pub page: Option<(Arc<crate::pages::Book>, usize)>,
+    pub reading: Option<crate::track::Reading>,
+}
+
 pub struct Loader {
     textures: Textures,
     svgs: svg::Cache,
@@ -305,13 +316,14 @@ impl Loader {
 
     pub fn load(
         &mut self,
-        s: &Snapshot,
-        path: &str,
-        mode: Mode,
+        request: &Request,
         options: Options,
-        block: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Document> {
+        let s = &request.snapshot;
+        let path = request.path.as_str();
+        let mode = request.mode;
+        let block = request.block;
         if let Some(pair) = &self.pdf
             && options.resolve(pair.file_type) == Format::Pdf
             && pair.mode == mode
@@ -358,14 +370,11 @@ impl Loader {
                     // The decoder consumed the inputs. Reopen for the fallback.
                     Err(_) => {
                         return self.load(
-                            s,
-                            path,
-                            mode,
+                            request,
                             Options {
                                 format: Format::Hex,
                                 ..options
                             },
-                            0,
                             cancelled,
                         );
                     }
@@ -432,6 +441,16 @@ impl Loader {
             )?
             .page(0, cancelled)?
         } else {
+            // Re-read both sources on a refresh. If their decoded contents
+            // match exactly, keep the diff, syntax spans and view layout.
+            if let Some(old) = request.reading.as_ref().map(|r| &r.text)
+                && old.cacheable()
+                && old.file_type == file_type
+                && old.encoding == encoding
+                && old.matches(&data, mode, kind == '=')
+            {
+                return Ok(Document::Text(old.clone()));
+            }
             let mut text = Text::from_sides(&data, mode, kind == '=', file_type);
             text.encoding = encoding;
             text
@@ -508,6 +527,16 @@ impl Text {
             Mode::Compare => Text::new(if same { b } else { a }, b, file_type),
         }
     }
+    fn matches(&self, [a, b]: &[String; 2], mode: Mode, same: bool) -> bool {
+        let a = if same && mode == Mode::Compare { b } else { a };
+        self.lines.iter().zip([a, b]).all(|(lines, data)| {
+            lines
+                .iter()
+                .map(|l| (l.raw.as_str(), l.ending))
+                .eq(data.split_inclusive('\n').map(split_ending))
+        })
+    }
+
     pub fn cacheable(&self) -> bool {
         self.book.is_none() && self.can_color && self.unified.len() < 8000
     }
@@ -711,4 +740,15 @@ impl Text {
             encoding: "",
         }
     }
+}
+
+#[test]
+fn reuse_requires_both_decoded_sides_including_line_endings() {
+    let text = Text::new("a\r\n", "b\n", "rs");
+    assert!(text.matches(&["a\r\n".into(), "b\n".into()], Mode::Compare, false));
+    assert!(!text.matches(&["a\n".into(), "b\n".into()], Mode::Compare, false));
+    assert!(!text.matches(&["a\r\n".into(), "b".into()], Mode::Compare, false));
+    let same = Text::new("b", "b", "rs");
+    assert!(same.matches(&[String::new(), "b".into()], Mode::Compare, true));
+    assert!(!same.matches(&[String::new(), "b".into()], Mode::Compare, false));
 }

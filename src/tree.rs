@@ -1,9 +1,9 @@
-use crate::git::Snapshot;
-use std::collections::{BTreeMap, HashSet};
+use crate::git::{Change, Snapshot};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub struct Tree {
-    folders: BTreeMap<String, Tree>,
+    folders: Vec<(String, Tree)>,
     leaves: Vec<String>,
     pub total: usize,
     filtered: bool,
@@ -28,37 +28,56 @@ impl Tree {
             filtered: !q.is_empty(),
             ..Tree::default()
         };
-        for p in s.changes.keys().chain(
-            s.files
-                .iter()
-                .filter(|p| all && !s.changes.contains_key(*p)),
-        ) {
-            if t.filtered && !p.to_lowercase().contains(&q) {
-                continue;
+        // Both inputs are sorted. Merge them once, including deletions
+        // absent from the target and counting changed paths only once.
+        let mut files = if all { s.files.iter() } else { [].iter() }.peekable();
+        for (path, change) in &s.changes {
+            while let Some(file) = files.next_if(|p| *p < path) {
+                t.insert(file, None, &q);
             }
-            let ch = s.changes.get(p);
-            let mut node = &mut t;
-            let mut parts = p.split('/').peekable();
-            while let Some(part) = parts.next() {
-                node.total += 1;
-                node.changed += usize::from(ch.is_some());
-                node.deferred += usize::from(ch.is_some_and(|c| c.deferred));
-                if parts.peek().is_none() {
-                    node.leaves.push(p.clone());
-                    break;
-                }
-                let filtered = node.filtered;
-                node = node.folders.entry(part.to_owned()).or_default();
-                node.filtered = filtered;
-            }
+            files.next_if(|p| *p == path);
+            t.insert(path, Some(change), &q);
         }
-        t.sort();
+        for file in files {
+            t.insert(file, None, &q);
+        }
+        t.sort_folders();
         t
     }
-    fn sort(&mut self) {
-        self.leaves.sort_unstable();
-        for node in self.folders.values_mut() {
-            node.sort();
+    fn insert(&mut self, path: &str, ch: Option<&Change>, query: &str) {
+        if self.filtered && !path.to_lowercase().contains(query) {
+            return;
+        }
+        let mut node = self;
+        let mut name = path;
+        loop {
+            node.total += 1;
+            node.changed += usize::from(ch.is_some());
+            node.deferred += usize::from(ch.is_some_and(|c| c.deferred));
+            let Some((dir, rest)) = name.split_once('/') else {
+                node.leaves.push(name.into());
+                break;
+            };
+            // All paths under a directory are contiguous. Only the last
+            // child can match, with one allocation per directory name.
+            if node.folders.last().is_none_or(|(last, _)| last != dir) {
+                node.folders.push((
+                    dir.into(),
+                    Tree {
+                        filtered: node.filtered,
+                        ..Default::default()
+                    },
+                ));
+            }
+            node = &mut node.folders.last_mut().unwrap().1;
+            name = rest;
+        }
+    }
+    fn sort_folders(&mut self) {
+        // "a-b/" precedes "a/" in Git paths. Display "a" first.
+        self.folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (_, child) in &mut self.folders {
+            child.sort_folders();
         }
     }
     pub fn rows(&self, toggled: &HashSet<String>, all: bool) -> Vec<Row> {
@@ -78,7 +97,7 @@ impl Tree {
             let mut name = dir.clone();
             let mut child = child;
             while child.leaves.is_empty() && child.folders.len() == 1 {
-                let (sub, next) = child.folders.first_key_value().unwrap();
+                let (sub, next) = child.folders.first().unwrap();
                 name.push('/');
                 name.push_str(sub);
                 child = next;
@@ -100,10 +119,10 @@ impl Tree {
                 child.flatten(&format!("{path}/"), indent + 1, toggled, all, rows);
             }
         }
-        for p in &self.leaves {
+        for name in &self.leaves {
             rows.push(Row {
-                path: p.clone(),
-                name: p.rsplit('/').next().unwrap().into(),
+                path: format!("{parent}{name}"),
+                name: name.clone(),
                 indent,
                 folder: false,
                 open: false,

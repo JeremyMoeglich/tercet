@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Reading {
-    text: Arc<Text>,
+    pub(crate) text: Arc<Text>,
     point: crate::wrap::Anchor,
     line: usize,
 }

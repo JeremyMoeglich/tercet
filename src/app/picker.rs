@@ -435,8 +435,7 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
             self.close();
-        } else if let Some(name) = pick {
-            let mut cmp = self.cmp.clone();
+        } else if let (Some(name), Some(mut cmp)) = (pick, self.review.cmp.clone()) {
             if source {
                 cmp.base = name;
             } else {
@@ -444,7 +443,7 @@ impl App {
             }
             self.revisions.checking = true;
             self.revisions.error.clear();
-            self.jobs.check_range(self.root.clone(), cmp);
+            self.jobs.check_range(self.review.root.clone(), cmp);
         }
     }
 
@@ -517,8 +516,8 @@ impl App {
             history: &picker.history,
             foil: &self.foil,
             icons: &self.icons,
-            snapshot: self.s.as_deref(),
-            cmp: &self.cmp,
+            snapshot: self.review.s.as_deref(),
+            cmp: self.review.cmp.as_ref()?,
             source,
             graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
             navigating: picker.selected.is_some(),

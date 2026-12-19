@@ -27,6 +27,8 @@ tercet . --base HEAD --direct
 
 With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory.
 
+Switching back to a recent project or worktree restores its last review while Git checks for updates. The sidebar spinner shows when that check is running. Tercet keeps up to five inactive reviews in memory, with a combined limit of 500,000 file and change entries. Each keeps its comparison, file, navigation history, filter and expanded folders. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates.
+
 The default review compares the current working tree with the point where its branch split from `main`, `master` or `origin/HEAD`, in that order. If none exists, the review starts at HEAD. The diff includes committed, staged, unstaged and untracked changes.
 
 ## Choosing a range
@@ -78,7 +80,7 @@ Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ct
 
 ## File views
 
-Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Tercet remembers overrides by path until you switch projects or close the app.
+Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with each open review for the session, including while it is in the recent review cache.
 
 JSON opens as highlighted source. The list button in the header toggles **Formatted JSON**. Tercet runs Oxc locally on each revision before comparing them. This preserves literal spelling and leaves files untouched. Both formatted JSON and the explorer accept line comments, block comments and trailing commas. The formatted view shows comments and omits trailing commas. Formatted line numbers refer to the displayed text. Move links use original line numbers, so they appear only in the source view.
 

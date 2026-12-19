@@ -1,5 +1,6 @@
+mod scan;
 use crate::{
-    document::{Document, Loader, Mode, Text},
+    document::{Document, Loader, Mode, Request, Text},
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
     language::Language as Syntax,
@@ -21,6 +22,7 @@ use std::{
 };
 
 pub enum Event {
+    Comparison(u64, Compare),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
     Folder(u64, Result<Option<PathBuf>, String>),
@@ -41,8 +43,8 @@ pub enum Event {
     Results(u64, Result<Vec<Hit>, String>, bool),
     Hover(u64, String),
     Progress(String, Option<String>),
-    Worktrees(PathBuf, Vec<Worktree>),
-    Summary(PathBuf, String),
+    Worktrees(u64, Vec<Worktree>),
+    Summary(u64, PathBuf, String),
 }
 enum Language {
     Shutdown,
@@ -55,16 +57,6 @@ enum Language {
 pub enum Query {
     Paths(String, bool),
     Content(String, bool, bool),
-}
-pub struct Request {
-    pub snapshot: Arc<Snapshot>,
-    pub path: String,
-    pub line: Option<usize>,
-    pub block: usize,
-    pub mode: Mode,
-    pub options: crate::pages::Options,
-    pub page: Option<(Arc<crate::pages::Book>, usize)>,
-    pub reading: Option<crate::track::Reading>,
 }
 struct Filter {
     id: u64,
@@ -80,7 +72,7 @@ pub struct Jobs {
     pub filter_id: u64,
     find: Sender<(u64, Arc<Text>, bool, Pattern)>,
     pub find_id: Arc<AtomicU64>,
-    scan: Sender<(u64, PathBuf, Compare)>,
+    scan: scan::Scanner,
     load: Option<Sender<(u64, Request)>>,
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
@@ -89,6 +81,7 @@ pub struct Jobs {
     language_worker: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
+    pub worktrees_id: Arc<AtomicU64>,
     pub file: u64,
     active_file: Arc<AtomicU64>,
     pub query: Arc<AtomicU64>,
@@ -103,96 +96,8 @@ impl Jobs {
                 wake.request_repaint();
             }
         });
-        let (analyze, work) = mpsc::channel::<(u64, Arc<Snapshot>)>();
-        let version = Arc::new(AtomicU64::new(0));
-        let current = version.clone();
-        let emit = send.clone();
-        thread::spawn(move || {
-            while let Ok(job) = work.recv() {
-                let (id, snapshot) = work.try_iter().last().unwrap_or(job);
-                let stale = || current.load(Ordering::Relaxed) != id;
-                let links = crate::moves::detect(&snapshot, stale);
-                if !stale() {
-                    emit(Event::Moves(Arc::downgrade(&snapshot), links));
-                }
-            }
-        });
         let (language, language_rx) = mpsc::channel();
-        let updates = language.clone();
-        let (scan, rx) = mpsc::channel::<(u64, PathBuf, Compare)>();
-        let emit = send.clone();
-        thread::spawn(move || {
-            let mut watch: Option<Watch> = None;
-            let mut previous: Option<Arc<Snapshot>> = None;
-            let mut missed_edits = false;
-            let mut last = None;
-            loop {
-                let changes = match rx.recv_timeout(Duration::from_millis(120)) {
-                    Ok(job) => {
-                        last = Some(rx.try_iter().last().unwrap_or(job));
-                        watch = None;
-                        previous = None;
-                        Changes::All
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(_) => {
-                        let (Some(watch), Some(s)) = (&mut watch, &previous) else {
-                            continue;
-                        };
-                        let Some(changes) = watch.due(s) else {
-                            continue;
-                        };
-                        changes
-                    }
-                };
-                let Some((id, root, cmp)) = &last else {
-                    continue;
-                };
-                let _ = updates.send(Language::Changed(root.clone(), changes.clone()));
-                let start = std::time::Instant::now();
-                match git::index(root, cmp) {
-                    Ok(s) => {
-                        let watching = Watch::sync(&mut watch, &s, &cmp.base);
-                        let tree_changed = previous
-                            .as_ref()
-                            .is_none_or(|old| old.files != s.files || old.changes != s.changes);
-                        eprintln!(
-                            "{} changes · {} files · Git scan in {:.2?}",
-                            s.changes.len(),
-                            s.files.len(),
-                            start.elapsed()
-                        );
-                        previous = Some(s.snapshot.clone());
-                        emit(Event::Snapshot {
-                            id: *id,
-                            snapshot: s.snapshot.clone(),
-                            changes: if missed_edits { Changes::All } else { changes },
-                            tree_changed,
-                        });
-                        missed_edits = false;
-                        if let Err(e) = watching {
-                            emit(Event::Error(
-                                *id,
-                                format!("Live updates limited ({e}). Refresh with Ctrl+R."),
-                            ));
-                        }
-                        let revision = version.fetch_add(1, Ordering::Relaxed) + 1;
-                        let _ = analyze.send((revision, s.snapshot.clone()));
-                        match git::stats(&s) {
-                            Ok(stats) => emit(Event::Stats(*id, stats)),
-                            Err(e) => emit(Event::Error(*id, format!("Counts: {e:#}"))),
-                        }
-                    }
-                    Err(e) => {
-                        // The next successful scan must include edits from
-                        // this batch, even when it touches different paths.
-                        missed_edits = true;
-                        emit(Event::Error(*id, format!("{e:#}")));
-                    }
-                }
-                emit(Event::Done(*id));
-            }
-        });
+        let scan = scan::Scanner::new(send.clone(), language.clone());
         let (filter, rx) = mpsc::channel::<Filter>();
         let emit = send.clone();
         thread::spawn(move || {
@@ -267,11 +172,13 @@ impl Jobs {
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
                     loader
-                        .load(&r.snapshot, &r.path, r.mode, r.options, r.block, cancel)
+                        .load(&r, r.options, cancel)
                         .map_err(|e| format!("{e:#}"))
                 };
                 let mut remap = None;
-                let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result) {
+                let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result)
+                    && !Arc::ptr_eq(&reading.text, t)
+                {
                     reading
                         .reload(t, cancel)
                         .map(|(text, mapping)| {
@@ -443,6 +350,7 @@ impl Jobs {
             language_worker: Some(language_worker),
             hover_id,
             generation: 0,
+            worktrees_id: Default::default(),
             file: 0,
             active_file,
             query,
@@ -474,9 +382,14 @@ impl Jobs {
             toggled,
         });
     }
-    pub fn scan(&mut self, root: PathBuf, cmp: Compare) {
+    pub fn scan(&mut self, root: PathBuf, cmp: Option<Compare>, previous: Option<Arc<Snapshot>>) {
         self.generation += 1;
-        let _ = self.scan.send((self.generation, root, cmp));
+        self.scan.submit(scan::Scan {
+            id: self.generation,
+            root,
+            cmp,
+            previous,
+        });
     }
     pub fn load(&mut self, r: Request) {
         self.file += 1;
@@ -503,8 +416,9 @@ impl Jobs {
     pub fn cancel_hover(&self) {
         self.hover_id.fetch_add(1, Ordering::Relaxed);
     }
-    pub fn reset_language(&self) {
-        self.active_file.store(u64::MAX, Ordering::Relaxed);
+    pub fn reset_language(&mut self) {
+        self.file += 1;
+        self.active_file.store(self.file, Ordering::Relaxed);
         let _ = self.language.send(Language::Reset);
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
@@ -571,15 +485,20 @@ impl Jobs {
             emit(Event::Folder(id, result));
         });
     }
-    pub fn worktrees(&self, root: PathBuf) {
+    pub fn worktrees(&self, root: PathBuf, summaries: bool) {
+        let current = self.worktrees_id.clone();
+        let id = current.fetch_add(1, Ordering::Relaxed) + 1;
         let emit = self.send.clone();
         thread::spawn(move || {
             if let Ok(trees) = git::worktrees(&root) {
                 let paths: Vec<_> = trees.iter().map(|w| w.root.clone()).collect();
-                emit(Event::Worktrees(root, trees));
+                emit(Event::Worktrees(id, trees));
                 for path in paths {
+                    if !summaries || current.load(Ordering::Relaxed) != id {
+                        break;
+                    }
                     if let Ok(status) = git::summary(&path) {
-                        emit(Event::Summary(path, status));
+                        emit(Event::Summary(id, path, status));
                     }
                 }
             }

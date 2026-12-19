@@ -1089,3 +1089,49 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
         "example"
     );
 }
+
+#[test]
+fn listing_distinguishes_tag_like_names_and_missing_staged_files() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    for path in ["R present", "removed", "renamed"] {
+        fs::write(root.join(path), path)?;
+    }
+    commit(root);
+    fs::remove_file(root.join("removed"))?;
+    fs::rename(root.join("renamed"), root.join("H moved"))?;
+    fs::write(root.join("gone"), "added then removed")?;
+    run(root, &["add", "gone"]);
+    fs::remove_file(root.join("gone"))?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert_eq!(s.files, ["H moved", "R present"]);
+    assert_eq!(s.changes["removed"].kind, 'D');
+    assert_eq!(s.changes["H moved"].old.as_deref(), Some("renamed"));
+    assert!(!s.changes.contains_key("gone"));
+    Ok(())
+}
+
+#[test]
+fn sorted_tree_merges_unchanged_changed_and_deleted_paths() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    for folder in ["a", "a-b"] {
+        fs::create_dir(root.join(folder))?;
+    }
+    for path in ["a/same", "a/edit", "a/lost", "a-b/test", "z"] {
+        fs::write(root.join(path), path)?;
+    }
+    commit(root);
+    fs::remove_file(root.join("a/lost"))?;
+    fs::write(root.join("a/edit"), "new")?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    let tree = Tree::build(&s, true, "");
+    let rows = tree.rows(&["a".into(), "a-b".into()].into(), true);
+    assert_eq!(tree.total, 5);
+    assert_eq!(
+        rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["a", "a/edit", "a/lost", "a/same", "a-b", "a-b/test", "z"]
+    );
+    assert_eq!((rows[0].changed, rows[0].count), (2, 3));
+    Ok(())
+}

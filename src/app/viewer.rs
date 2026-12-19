@@ -208,15 +208,20 @@ fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
 
 impl App {
     pub(super) fn text_services(&self, t: &Arc<Text>) {
-        let lang = self.view.options.language.unwrap_or(t.file_type.language);
+        let lang = self
+            .review
+            .view
+            .options
+            .language
+            .unwrap_or(t.file_type.language);
         if t.book.as_ref().is_some_and(|b| b.hex) {
             return;
         }
         self.jobs.highlight(t, lang);
         if t.book.is_none()
-            && self.view.mode != Mode::Previous
+            && self.review.view.mode != Mode::Previous
             && crate::lsp::primary(lang)
-            && let (Some(s), Some(hit)) = (&self.s, &self.current)
+            && let (Some(s), Some(hit)) = (&self.review.s, &self.review.current)
             && s.right.is_none()
         {
             self.jobs.prepare(s.clone(), hit.path.clone(), lang);
@@ -224,28 +229,32 @@ impl App {
     }
 
     pub(super) fn interpret(&mut self, options: Options) {
-        let Some(hit) = &self.current else { return };
+        let Some(hit) = &self.review.current else {
+            return;
+        };
         if options == Options::default() {
-            self.interpretations.remove(&hit.path);
+            self.review.interpretations.remove(&hit.path);
         } else {
-            self.interpretations.insert(hit.path.clone(), options);
+            self.review
+                .interpretations
+                .insert(hit.path.clone(), options);
         }
-        let previous = std::mem::replace(&mut self.view.options, options);
-        if options == previous && self.doc.as_ref().is_some_and(Result::is_ok) {
+        let previous = std::mem::replace(&mut self.review.view.options, options);
+        if options == previous && self.review.doc.as_ref().is_some_and(Result::is_ok) {
             return;
         }
-        self.view.hover = None;
+        self.review.view.hover = None;
         self.jobs.cancel_hover();
         if previous.encoding == options.encoding
             && !self.loading
-            && let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(Ok(Document::Text(t))) = &self.review.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && previous.format != Format::JsonFormatted
             && options.resolve(t.file_type) == Format::Text
         {
-            self.view.overview = Default::default();
+            self.review.view.overview = Default::default();
             self.text_services(t);
-            for neighbor in self.view.paging.neighbors.iter().flatten() {
+            for neighbor in self.review.view.paging.neighbors.iter().flatten() {
                 self.jobs.highlight(
                     neighbor,
                     options.language.unwrap_or(neighbor.file_type.language),
@@ -253,27 +262,28 @@ impl App {
             }
             return;
         }
-        self.view.find.close();
-        self.view.zoom = Default::default();
-        self.view.preferred_column = None;
-        self.block = 0;
-        self.doc = None;
-        self.pending = true;
+        self.review.view.find.close();
+        self.review.view.zoom = Default::default();
+        self.review.view.preferred_column = None;
+        self.review.block = 0;
+        self.review.doc = None;
+        self.review.pending = true;
         self.load(None);
     }
 
     pub(super) fn viewer_picker(&mut self, ctx: &Context) {
-        let Some(hit) = &self.current else {
+        let Some(hit) = &self.review.current else {
             self.close();
             return;
         };
         let file = self
+            .review
             .doc
             .as_ref()
             .and_then(|d| d.as_ref().ok())
-            .map(|doc| doc.info(self.view.options).0)
+            .map(|doc| doc.info(self.review.view.options).0)
             .unwrap_or_else(|| FileType::for_path(&hit.path));
-        let mut options = self.view.options;
+        let mut options = self.review.view.options;
         if options.format == Format::Text && options.language.is_none() {
             options.language = Some(file.language);
         }

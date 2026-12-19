@@ -1,10 +1,11 @@
 mod picker;
+mod review;
 mod viewer;
 use crate::icons::Icons;
 use crate::{
-    document::{Document, Mode, extension},
+    document::{Document, Mode, Request, extension},
     git::{Compare, Snapshot, Stats, Worktree},
-    jobs::{Event, Jobs, Query, Request},
+    jobs::{Event, Jobs, Query},
     pages::{Book, ENCODINGS, FileType, Format, Options},
     paint::{Foil, Surface},
     search::Hit,
@@ -14,6 +15,7 @@ use crate::{
 };
 use eframe::egui::{Frame, *};
 use lucide_static_svg::Icon;
+use review::{Recent, Review};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -154,48 +156,26 @@ struct Lookup {
 }
 
 pub struct App {
-    root: PathBuf,
-    cmp: Compare,
+    review: Review,
+    recent: Recent,
     revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
     vectors: crate::document::svg::Vectors,
     foil: Foil,
     jobs: Jobs,
-    s: Option<Arc<Snapshot>>,
-    tree: Tree,
-    filter: String,
-    filtering: bool,
     focus_filter: bool,
-    reset_scroll: bool,
-    collapsed: HashSet<String>,
-    rows: Vec<tree::Row>,
-    all: bool,
-    toggled: HashSet<String>,
-    stats: Stats,
-    moves: crate::moves::Links,
-    trees_list: Vec<Worktree>,
     busy: bool,
     problem: String,
-    current: Option<Hit>,
-    doc: Option<Result<Document, String>>,
-    view: View,
     transfer: crate::transfer::Transfer,
     // Toolbar choices persist. Tree shortcuts and history affect this file
     // only, and added/deleted files can further restrict the visible mode.
     preferred_mode: Mode,
-    file_mode: Mode,
-    block: usize,
     from_bottom: bool,
-    history: Vec<Visit>,
     viewer_button: Rect,
-    interpretations: BTreeMap<String, Options>,
-    json_paths: BTreeMap<String, Vec<String>>,
-    forward: Vec<Visit>,
     lookup: Option<Lookup>,
     progress: BTreeMap<String, (Instant, String)>,
     wheel: Vec2,
-    pending: bool,
     loading: bool,
     dialog: Option<Dialog>,
     focus: bool,
@@ -227,52 +207,24 @@ impl App {
         let icons = Icons::new(&mut vectors)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
-            root,
-            cmp,
+            review: Review::new(root, Some(cmp)),
+            recent: Default::default(),
             revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
             icons,
             vectors,
             foil,
-            s: None,
-            tree: Default::default(),
-            filter: String::new(),
-            filtering: false,
             focus_filter: false,
-            reset_scroll: false,
-            collapsed: HashSet::new(),
-            rows: vec![],
-            all: false,
-            toggled: HashSet::new(),
-            stats: Default::default(),
-            moves: Default::default(),
-            trees_list: vec![],
             busy: false,
             problem: String::new(),
-            current: None,
-            doc: None,
             preferred_mode: Mode::Compare,
-            file_mode: Mode::Compare,
-            block: 0,
             from_bottom: false,
             transfer: Default::default(),
-            view: View {
-                fraction: 0.5,
-                split_fraction: 0.5,
-                wrap: true,
-                minimap: true,
-                ..Default::default()
-            },
-            history: vec![],
             viewer_button: Rect::NOTHING,
-            interpretations: BTreeMap::new(),
-            json_paths: BTreeMap::new(),
-            forward: vec![],
             lookup: None,
             progress: BTreeMap::new(),
             wheel: Vec2::ZERO,
-            pending: false,
             loading: false,
             dialog: None,
             focus: false,
@@ -288,9 +240,10 @@ impl App {
             hover_projects: false,
             recent_pending: true,
         };
-        if crate::root(&a.root).is_err() {
+        if crate::root(&a.review.root).is_err() {
             a.dialog(Dialog::Projects)
         } else {
+            a.jobs.worktrees(a.review.root.clone(), false);
             a.refresh()
         }
         Ok(a)
@@ -298,90 +251,93 @@ impl App {
     fn refresh(&mut self) {
         self.busy = true;
         self.problem.clear();
-        self.jobs.scan(self.root.clone(), self.cmp.clone());
+        self.jobs.scan(
+            self.review.root.clone(),
+            self.review.cmp.clone(),
+            self.review.s.clone(),
+        );
     }
-    fn switch(&mut self, ctx: &Context, root: PathBuf, cmp: Compare) {
+    fn switch(&mut self, ctx: &Context, root: PathBuf, cmp: Option<Compare>) {
         self.close();
-        self.jobs.file += 1;
+        let project = self.review.root != root;
+        if !project && cmp.is_none() && self.review.s.is_some() {
+            return;
+        }
         self.jobs.reset_language();
+        self.jobs.cancel_find();
+        self.jobs.filter_id += 1;
         self.progress.clear();
-        self.recent_pending = self.root != root || self.s.is_none();
-        if self.root != root {
-            self.interpretations.clear();
-            self.json_paths.clear();
+        self.save = cmp.is_some();
+        self.recent_pending = project || self.review.s.is_none();
+        if project {
+            self.jobs.worktrees(root.clone(), false);
             ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
         }
-        self.root = root;
-        self.cmp = cmp;
-        self.s = None;
-        self.history.clear();
-        self.forward.clear();
-        self.toggled.clear();
-        self.tree = Default::default();
-        self.jobs.filter_id += 1;
-        self.filter.clear();
-        self.collapsed.clear();
-        self.filtering = false;
-        self.reset_scroll = true;
-        self.rows.clear();
-        self.doc = None;
-        self.view.paging = Default::default();
-        self.view.gutter = None;
-        self.current = None;
-        self.stats.clear();
-        self.moves.clear();
-        self.view.find.close();
-        self.jobs.cancel_find();
+        self.recent.switch(&mut self.review, root, cmp);
+        self.focus_filter = false;
+        self.from_bottom = false;
         self.loading = false;
+        if self.review.filtering {
+            self.filter();
+        }
         self.refresh();
+        ctx.request_repaint();
     }
     fn filter(&mut self) {
-        if let Some(s) = &self.s {
-            let toggled = if self.filter.trim().is_empty() {
-                &self.toggled
+        if let Some(s) = &self.review.s {
+            let toggled = if self.review.filter.trim().is_empty() {
+                &self.review.toggled
             } else {
-                &self.collapsed
+                &self.review.collapsed
             };
-            self.filtering = true;
-            self.jobs
-                .filter(s.clone(), self.all, self.filter.clone(), toggled.clone());
+            self.review.filtering = true;
+            self.jobs.filter(
+                s.clone(),
+                self.review.all,
+                self.review.filter.clone(),
+                toggled.clone(),
+            );
         }
     }
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
-        if let (Some(s), Some(hit)) = (&self.s, &self.current) {
+        if let (Some(s), Some(hit)) = (&self.review.s, &self.review.current) {
             let only = s.changes.get(&hit.path).and_then(|c| Mode::only(c.kind));
-            let mode = only.unwrap_or(self.file_mode);
-            if self.view.mode != mode {
-                self.doc = None;
-                self.view.mode = mode;
-                self.view.preferred_column = None;
+            let mode = only.unwrap_or(self.review.file_mode);
+            if self.review.view.mode != mode {
+                self.review.doc = None;
+                self.review.view.mode = mode;
+                self.review.view.preferred_column = None;
             }
             if page.is_none() {
-                if self.doc.is_none() {
-                    self.view.gutter = None;
-                    self.view.paging = Default::default();
+                if self.review.doc.is_none() {
+                    self.review.view.gutter = None;
+                    self.review.view.paging = Default::default();
                 }
                 self.from_bottom = false;
-                self.view.landing = None;
+                self.review.view.landing = None;
                 self.jobs.cancel_find();
             }
-            self.view.hover = None;
+            self.review.view.hover = None;
             self.jobs.cancel_hover();
             self.loading = true;
             self.jobs.load(Request {
                 snapshot: s.clone(),
                 path: hit.path.clone(),
-                line: self.pending.then_some(hit.line).flatten(),
-                block: if self.pending { 0 } else { self.block },
-                mode: self.view.mode,
-                reading: match &self.doc {
-                    Some(Ok(Document::Text(t))) if !self.pending && page.is_none() => {
-                        self.view.capture_reading(t)
+                line: self.review.pending.then_some(hit.line).flatten(),
+                block: if self.review.pending {
+                    0
+                } else {
+                    self.review.block
+                },
+                mode: self.review.view.mode,
+                reading: match &self.review.doc {
+                    Some(Ok(Document::Text(t))) if !self.review.pending && page.is_none() => {
+                        self.review.view.capture_reading(t)
                     }
                     _ => None,
                 },
                 page,
-                options: self.view.options,
+                options: self.review.view.options,
             });
         }
     }
@@ -389,11 +345,11 @@ impl App {
         self.close();
         // Anchor the new view to a nearby source line instead of jumping
         // back to the first change every time the mode changes.
-        if let Some(Ok(Document::Text(t))) = &self.doc
-            && let Some(file) = &mut self.current
+        if let Some(Ok(Document::Text(t))) = &self.review.doc
+            && let Some(file) = &mut self.review.current
         {
-            let rows = self.view.rows(t);
-            let top = self.view.top();
+            let rows = self.review.view.rows(t);
+            let top = self.review.view.top();
             file.line = rows
                 .get((top + 6).min(rows.len().saturating_sub(1)))
                 .and_then(|row| {
@@ -408,27 +364,29 @@ impl App {
                     }
                 });
         }
-        self.file_mode = mode;
-        self.view.preferred_column = None;
+        self.review.file_mode = mode;
+        self.review.view.preferred_column = None;
         // PDF block numbers are already shared by the two revisions.
-        self.pending = !matches!(&self.doc,Some(Ok(Document::Images(pics))) if pics.pdf.is_some());
-        self.doc = None;
+        self.review.pending =
+            !matches!(&self.review.doc,Some(Ok(Document::Images(pics))) if pics.pdf.is_some());
+        self.review.doc = None;
         self.load(None);
     }
     fn visit(&self) -> Option<Visit> {
         Some(Visit {
-            hit: self.current.clone()?,
-            viewport: (!self.pending).then_some((self.view.anchor, self.view.focus)),
-            mode: self.file_mode,
-            split: self.view.split,
-            options: self.view.options,
-            block: self.block,
+            hit: self.review.current.clone()?,
+            viewport: (!self.review.pending)
+                .then_some((self.review.view.anchor, self.review.view.focus)),
+            mode: self.review.file_mode,
+            split: self.review.view.split,
+            options: self.review.view.options,
+            block: self.review.block,
         })
     }
     fn open(&mut self, mut hit: Hit, mode: Mode) {
         let mode = if hit.base {
             // Search hits from the left revision use the pre-rename path.
-            if let Some(s) = &self.s
+            if let Some(s) = &self.review.s
                 && let Some((path, _)) = s
                     .changes
                     .iter()
@@ -444,8 +402,9 @@ impl App {
         if let Some(previous) = self.visit() {
             let same = hit.line.is_none() && previous.hit.path == hit.path;
             if same
-                && (self.view.mode == mode
+                && (self.review.view.mode == mode
                     || self
+                        .review
                         .s
                         .as_ref()
                         .and_then(|s| s.changes.get(&hit.path))
@@ -455,14 +414,15 @@ impl App {
                 self.close();
                 return;
             }
-            self.history.push(previous);
-            self.forward.clear();
+            self.review.history.push(previous);
+            self.review.forward.clear();
             if same {
                 self.change_mode(mode);
                 return;
             }
         }
         let mut options = self
+            .review
             .interpretations
             .get(&hit.path)
             .copied()
@@ -477,7 +437,7 @@ impl App {
             hit,
             viewport: None,
             mode,
-            split: self.view.split,
+            split: self.review.view.split,
             options,
             block: 0,
         });
@@ -498,27 +458,27 @@ impl App {
     }
     fn restore(&mut self, visit: Visit) {
         self.close();
-        self.current = Some(visit.hit);
-        self.view.zoom = Default::default();
-        self.doc = None;
-        self.pending = visit.viewport.is_none();
-        self.file_mode = visit.mode;
-        self.view.split = visit.split;
-        self.view.options = visit.options;
-        self.block = visit.block;
-        self.view.preferred_column = None;
-        self.view.offset = None;
-        self.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
-        self.view.focus = visit.viewport.and_then(|(_, focus)| focus);
-        self.view.find.close();
+        self.review.current = Some(visit.hit);
+        self.review.view.zoom = Default::default();
+        self.review.doc = None;
+        self.review.pending = visit.viewport.is_none();
+        self.review.file_mode = visit.mode;
+        self.review.view.split = visit.split;
+        self.review.view.options = visit.options;
+        self.review.block = visit.block;
+        self.review.view.preferred_column = None;
+        self.review.view.offset = None;
+        self.review.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
+        self.review.view.focus = visit.viewport.and_then(|(_, focus)| focus);
+        self.review.view.find.close();
         self.load(None);
     }
     fn navigate(&mut self, forward: bool) {
         let Some(current) = self.visit() else { return };
         let (from, to) = if forward {
-            (&mut self.forward, &mut self.history)
+            (&mut self.review.forward, &mut self.review.history)
         } else {
-            (&mut self.history, &mut self.forward)
+            (&mut self.review.history, &mut self.review.forward)
         };
         if let Some(visit) = from.pop() {
             to.push(current);
@@ -529,10 +489,13 @@ impl App {
         if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
             self.revisions = Default::default();
         }
+        if self.dialog == Some(Dialog::Trees) {
+            self.jobs.worktrees_id.fetch_add(1, Ordering::Relaxed);
+        }
         self.dialog = None;
         self.hover_projects = false;
         self.lookup = None;
-        self.view.hover = None;
+        self.review.view.hover = None;
         self.jobs.cancel();
         self.searching = false;
     }
@@ -546,28 +509,29 @@ impl App {
         self.search_error.clear();
         match d {
             Dialog::Base | Dialog::Target => {
-                self.jobs
-                    .revisions(self.root.clone(), self.cmp.clone(), d == Dialog::Base);
+                if let Some(cmp) = &self.review.cmp {
+                    self.jobs
+                        .revisions(self.review.root.clone(), cmp.clone(), d == Dialog::Base);
+                }
             }
             Dialog::Projects => {
                 self.projects = recent_projects();
-                self.projects.retain(|p| p != &self.root);
+                self.projects.retain(|p| p != &self.review.root);
             }
             Dialog::Trees => {
-                self.trees_list.clear();
-                self.jobs.worktrees(self.root.clone());
+                self.jobs.worktrees(self.review.root.clone(), true);
             }
             Dialog::Paths => self.search(),
             _ => {}
         }
     }
     fn search(&mut self) {
-        if let Some(s) = &self.s {
+        if let Some(s) = &self.review.s {
             self.chosen = 0;
             self.searching = true;
             self.hits.clear();
             self.search_error.clear();
-            let base = self.view.mode == Mode::Previous;
+            let base = self.review.view.mode == Mode::Previous;
             let q = if self.dialog == Some(Dialog::Paths) {
                 Query::Paths(self.query.clone(), base)
             } else {
@@ -580,7 +544,10 @@ impl App {
         while let Ok(event) = self.jobs.events.try_recv() {
             match event {
                 Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
-                    self.view.find.receive(result, self.view.top());
+                    self.review
+                        .view
+                        .find
+                        .receive(result, self.review.view.top());
                 }
                 Event::Folder(id, result)
                     if self.dialog == Some(Dialog::Projects)
@@ -588,7 +555,7 @@ impl App {
                 {
                     self.searching = false;
                     match result {
-                        Ok(Some(path)) => self.switch(ctx, path.clone(), remembered(&path)),
+                        Ok(Some(path)) => self.switch(ctx, path, None),
                         Ok(None) => self.focus = true,
                         Err(e) => self.search_error = e,
                     }
@@ -598,10 +565,9 @@ impl App {
                 }
                 Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     match result {
-                        Ok(cmp) if self.cmp == cmp => self.close(),
+                        Ok(cmp) if self.review.cmp.as_ref() == Some(&cmp) => self.close(),
                         Ok(cmp) => {
-                            self.save = true;
-                            self.switch(ctx, self.root.clone(), cmp);
+                            self.switch(ctx, self.review.root.clone(), Some(cmp));
                         }
                         Err(error) => {
                             self.revisions.reject(error);
@@ -609,10 +575,20 @@ impl App {
                         }
                     }
                 }
+                Event::Comparison(id, cmp) if id == self.jobs.generation => {
+                    if let Some(d @ (Dialog::Base | Dialog::Target)) = self.dialog {
+                        self.jobs.revisions(
+                            self.review.root.clone(),
+                            cmp.clone(),
+                            d == Dialog::Base,
+                        );
+                    }
+                    self.review.cmp = Some(cmp);
+                }
                 Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
-                    self.tree = tree;
-                    self.rows = rows;
-                    self.filtering = false;
+                    self.review.tree = tree;
+                    self.review.rows = rows;
+                    self.review.filtering = false;
                 }
                 Event::Snapshot {
                     id,
@@ -621,12 +597,13 @@ impl App {
                     tree_changed,
                 } if id == self.jobs.generation => {
                     self.problem.clear();
-                    let reload = self.current.as_ref().is_some_and(|hit| {
-                        self.s
+                    let reload = self.review.current.as_ref().is_some_and(|hit| {
+                        self.review
+                            .s
                             .as_ref()
                             .is_none_or(|old| changes.affects(old, &s, &hit.path))
                     });
-                    self.s = Some(s.clone());
+                    self.review.s = Some(s.clone());
                     if tree_changed {
                         self.filter();
                     }
@@ -635,17 +612,19 @@ impl App {
                     }
                     if self.recent_pending {
                         self.recent_pending = false;
-                        if let Err(e) = remember_project(&self.root) {
+                        if let Err(e) = remember_project(&self.review.root) {
                             self.problem = e.to_string();
                         }
                     }
-                    if self.save {
-                        if let Err(e) = remember(&self.root, &self.cmp) {
+                    if self.save
+                        && let Some(cmp) = &self.review.cmp
+                    {
+                        if let Err(e) = remember(&self.review.root, cmp) {
                             self.problem = e.to_string();
                         }
                         self.save = false;
                     }
-                    if self.current.is_none() {
+                    if self.review.current.is_none() {
                         let first = s
                             .changes
                             .iter()
@@ -669,29 +648,31 @@ impl App {
                 }
                 Event::Moves(snapshot, links)
                     if self
+                        .review
                         .s
                         .as_ref()
                         .is_some_and(|s| snapshot.ptr_eq(&Arc::downgrade(s))) =>
                 {
-                    self.moves = links;
+                    self.review.moves = links;
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation => {
-                    self.stats = stats;
+                    self.review.stats = stats;
                 }
                 Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
                 Event::Done(id) if id == self.jobs.generation => self.busy = false,
                 Event::Neighbor(id, text) if id == self.jobs.file => {
-                    if let Some(Ok(Document::Text(t))) = &self.doc
+                    if let Some(Ok(Document::Text(t))) = &self.review.doc
                         && t.page.abs_diff(text.page) == 1
                     {
                         self.jobs.highlight(
                             &text,
-                            self.view
+                            self.review
+                                .view
                                 .options
                                 .language
                                 .unwrap_or(text.file_type.language),
                         );
-                        self.view.paging.neighbors[usize::from(text.page > t.page)]
+                        self.review.view.paging.neighbors[usize::from(text.page > t.page)]
                             .get_or_insert(text);
                     }
                 }
@@ -705,39 +686,40 @@ impl App {
                     self.progress.remove(&name);
                 }
                 Event::Hover(id, text) if id == self.jobs.hover_id.load(Ordering::Relaxed) => {
-                    if let Some(hover) = &mut self.view.hover
+                    if let Some(hover) = &mut self.review.view.hover
                         && hover.requested
                     {
                         hover.text = Some(text);
                     }
                 }
                 Event::File(id, mut doc, remap) if id == self.jobs.file => {
-                    if let (Ok(Document::Json(explorer)), Some(hit)) = (&mut doc, &self.current)
-                        && let Some(path) = self.json_paths.get(&hit.path)
+                    if let (Ok(Document::Json(explorer)), Some(hit)) =
+                        (&mut doc, &self.review.current)
+                        && let Some(path) = self.review.json_paths.get(&hit.path)
                     {
                         explorer.restore(path);
                     }
-                    self.block = match &doc {
+                    self.review.block = match &doc {
                         Ok(Document::Text(t)) => {
                             self.text_services(t);
-                            if let Some(hit) = &self.current
-                                && self.pending
+                            if let Some(hit) = &self.review.current
+                                && self.review.pending
                             {
-                                self.view.jump(t, hit.line);
+                                self.review.view.jump(t, hit.line);
                             }
                             t.page
                         }
                         Ok(Document::Images(pics)) => pics.pdf.as_ref().map_or(0, |p| p.page),
                         _ => 0,
                     };
-                    self.pending = false;
+                    self.review.pending = false;
                     self.loading = false;
-                    if let Some(Ok(Document::Text(old))) = &self.doc
+                    if let Some(Ok(Document::Text(old))) = &self.review.doc
                         && let Ok(Document::Text(new)) = &doc
                         && let (Some(a), Some(b)) = (&old.book, &new.book)
                         && Arc::ptr_eq(a, b)
                     {
-                        let paging = &mut self.view.paging;
+                        let paging = &mut self.review.view.paging;
                         paging.neighbors = [None, None];
                         if old.page.abs_diff(new.page) == 1 {
                             paging.neighbors[usize::from(old.page > new.page)] = Some(old.clone());
@@ -750,51 +732,64 @@ impl App {
                                 .take_if(|target| target.page == new.page)
                                 .map(|target| target.position)
                         };
-                        self.view.offset = Some(vec2(self.view.scroll.x, 0.));
-                        self.view.focus = None;
-                        self.view.preferred_column = None;
-                        self.view.anchor = Default::default();
+                        self.review.view.offset = Some(vec2(self.review.view.scroll.x, 0.));
+                        self.review.view.focus = None;
+                        self.review.view.preferred_column = None;
+                        self.review.view.anchor = Default::default();
                         if self.from_bottom {
-                            self.view.focus = self.view.rows(new).len().checked_sub(1);
+                            self.review.view.focus =
+                                self.review.view.rows(new).len().checked_sub(1);
                         }
-                        if self.view.landing.is_some() {
+                        if self.review.view.landing.is_some() {
                             // Wait for the new pane widths to position the caret
                             // on the first or last visual row of this page.
-                            self.view
+                            self.review
+                                .view
                                 .paging
                                 .landing
                                 .get_or_insert(crate::scroll::Position::Pixels(0.));
                         } else if self
+                            .review
                             .view
                             .selection
                             .as_ref()
                             .is_some_and(|s| s.empty() && !s.dragging && s.head_page != new.page)
                         {
-                            self.view.selection = None;
+                            self.review.view.selection = None;
                         }
-                        self.view.find.turn_page(new.page);
+                        self.review.view.find.turn_page(new.page);
                     } else {
                         // Keep the gutter with its document until the replacement
                         // arrives. Page turns above reuse the same whole-file map.
-                        self.view.gutter = if self.view.mode == Mode::Current
+                        self.review.view.gutter = if self.review.view.mode == Mode::Current
                             && let (Some(s), Some(hit), Ok(Document::Text(t))) =
-                                (&self.s, &self.current, &doc)
+                                (&self.review.s, &self.review.current, &doc)
                         {
-                            crate::gutter::Gutter::start(ctx, s, &hit.path, t, self.view.options)
+                            crate::gutter::Gutter::start(
+                                ctx,
+                                s,
+                                &hit.path,
+                                t,
+                                self.review.view.options,
+                            )
                         } else {
                             None
                         };
-                        self.view.paging = Default::default();
+                        self.review.view.paging = Default::default();
                         if let (Some(map), Ok(Document::Text(new))) = (remap, &doc) {
-                            self.view.track(new, &map);
-                            self.view.find.refresh();
+                            self.review.view.track(new, &map);
+                            self.review.view.find.refresh();
+                        } else if !matches!((&self.review.doc, &doc),
+                            (Some(Ok(Document::Text(old))), Ok(Document::Text(new))) if Arc::ptr_eq(old, new))
+                        {
+                            self.review.view.find.invalidate();
+                            self.review.view.selection = None;
                         } else {
-                            self.view.find.invalidate();
-                            self.view.selection = None;
+                            self.review.view.find.refresh();
                         }
                     }
                     self.from_bottom = false;
-                    self.doc = Some(doc);
+                    self.review.doc = Some(doc);
                 }
                 Event::Results(id, hits, definition)
                     if id == self.jobs.query.load(Ordering::Relaxed) =>
@@ -802,7 +797,7 @@ impl App {
                     self.searching = false;
                     match hits {
                         Ok(mut h) if definition && h.len() == 1 => {
-                            self.open(h.pop().unwrap(), self.file_mode)
+                            self.open(h.pop().unwrap(), self.review.file_mode)
                         }
                         Ok(h) if definition && !h.is_empty() => {
                             let word = self.lookup.take().map(|n| n.word).unwrap_or_default();
@@ -822,9 +817,28 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Worktrees(root, list) if root == self.root => self.trees_list = list,
-                Event::Summary(root, status) => {
-                    if let Some(w) = self.trees_list.iter_mut().find(|w| w.root == root) {
+                Event::Worktrees(id, mut list)
+                    if id == self.jobs.worktrees_id.load(Ordering::Relaxed) =>
+                {
+                    let mut old: BTreeMap<_, _> = self
+                        .review
+                        .trees_list
+                        .drain(..)
+                        .map(|w| (w.root, (w.branch, w.summary)))
+                        .collect();
+                    for w in &mut list {
+                        if let Some((branch, summary)) = old.remove(&w.root)
+                            && w.branch == branch
+                        {
+                            w.summary = summary;
+                        }
+                    }
+                    self.review.trees_list = list;
+                }
+                Event::Summary(id, root, status)
+                    if id == self.jobs.worktrees_id.load(Ordering::Relaxed) =>
+                {
+                    if let Some(w) = self.review.trees_list.iter_mut().find(|w| w.root == root) {
                         w.summary = status
                     }
                 }
@@ -849,10 +863,10 @@ impl App {
         if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
         } else if pressed(keys::WRAP)
-            && matches!(&self.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
+            && matches!(&self.review.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
         {
-            self.view.wrap = !self.view.wrap;
-        } else if pressed(keys::VIEWER) && self.current.is_some() {
+            self.review.view.wrap = !self.review.view.wrap;
+        } else if pressed(keys::VIEWER) && self.review.current.is_some() {
             self.dialog(Dialog::Viewer);
         } else if pressed(keys::TREE_FILTER) {
             self.focus_filter = true;
@@ -864,11 +878,11 @@ impl App {
             self.dialog(Dialog::Content);
         } else if pressed(keys::FIND) {
             Popup::close_all(ctx);
-            if let Some(Ok(Document::Json(explorer))) = &mut self.doc {
+            if let Some(Ok(Document::Json(explorer))) = &mut self.review.doc {
                 explorer.focus_search = true;
                 return;
             }
-            self.view.open_find(match &self.doc {
+            self.review.view.open_find(match &self.review.doc {
                 Some(Ok(Document::Text(t))) => Some(t),
                 _ => None,
             });
@@ -890,31 +904,37 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(true);
-        } else if matches!(&self.doc,Some(Ok(Document::Json(e))) if e.searching())
+        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.searching())
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
             // Let the JSON search field handle Escape before the file filter.
-        } else if !self.view.find.open && !self.filter.is_empty() && pressed(keys::ESCAPE) {
-            self.filter.clear();
-            self.collapsed.clear();
-            self.reset_scroll = true;
+        } else if !self.review.view.find.open
+            && !self.review.filter.is_empty()
+            && pressed(keys::ESCAPE)
+        {
+            self.review.filter.clear();
+            self.review.collapsed.clear();
+            self.review.reset_scroll = true;
             self.filter();
         } else if pressed(keys::ESCAPE) {
-            self.view.find.close();
+            self.review.view.find.close();
             self.jobs.cancel_find();
-        } else if let Some(Ok(Document::Text(t))) = &self.doc {
+        } else if let Some(Ok(Document::Text(t))) = &self.review.doc {
             if pressed(keys::NEXT_CHANGE) {
-                self.view.step(t, false);
+                self.review.view.step(t, false);
             }
             if pressed(keys::PREVIOUS_CHANGE) {
-                self.view.step(t, true);
+                self.review.view.step(t, true);
             }
         }
     }
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let compact = ui.available_width() < 1100.;
-            let repo = short(&project_name(&self.root), if compact { 12 } else { 20 });
+            let repo = short(
+                &project_name(&self.review.root),
+                if compact { 12 } else { 20 },
+            );
             let project = self.icons.button(
                 ui,
                 Icon::FolderOpen,
@@ -937,7 +957,7 @@ impl App {
                 self.focus = false;
                 self.hover_projects = true;
             }
-            let branch = self.s.as_ref().map_or("Worktrees", |s| &s.branch);
+            let branch = self.review.s.as_ref().map_or("Worktrees", |s| &s.branch);
             if self
                 .icons
                 .button(
@@ -952,12 +972,16 @@ impl App {
                 self.dialog(Dialog::Trees)
             }
             ui.separator();
-            let target = if self.cmp.live() {
+            let Some(cmp) = &self.review.cmp else {
+                ui.spinner();
+                return;
+            };
+            let target = if cmp.live() {
                 "Working tree"
             } else {
-                crate::git::ref_label(&self.cmp.target)
+                crate::git::ref_label(&cmp.target)
             };
-            let from = crate::git::ref_label(&self.cmp.base);
+            let from = crate::git::ref_label(&cmp.base);
             let limit = if compact { 12 } else { 22 };
             let base = self
                 .icons
@@ -969,9 +993,9 @@ impl App {
                 )
                 .on_hover_ui(|ui| {
                     ui.label(hint(ui, "Change source", keys::BASE));
-                    ui.label(&self.cmp.base);
-                    if let Some(s) = &self.s {
-                        let name = if crate::git::branch_ref(&self.cmp.base) {
+                    ui.label(&cmp.base);
+                    if let Some(s) = &self.review.s {
+                        let name = if crate::git::branch_ref(&cmp.base) {
                             "Split point"
                         } else {
                             "Start"
@@ -991,7 +1015,7 @@ impl App {
                 .on_hover_ui(|ui| {
                     ui.label(hint(ui, "Change target", keys::TARGET));
                     ui.label(target);
-                    if let Some(rev) = self.s.as_ref().and_then(|s| s.right.as_ref()) {
+                    if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_ref()) {
                         ui.label(label(format!("{rev:.8}"), DIM));
                     }
                 });
@@ -1034,13 +1058,13 @@ impl App {
                         true,
                         Icon::ArrowRight,
                         hint(ui, "Forward", keys::FORWARD),
-                        !self.forward.is_empty(),
+                        !self.review.forward.is_empty(),
                     ),
                     (
                         false,
                         Icon::ArrowLeft,
                         hint(ui, "Back", keys::BACK),
-                        !self.history.is_empty(),
+                        !self.review.history.is_empty(),
                     ),
                 ] {
                     if ui
@@ -1062,30 +1086,34 @@ impl App {
             |ui| {
                 ui.add_space(6.);
                 for (all, name) in [(false, "Changes"), (true, "All files")] {
-                    let tab =
-                        self.foil
-                            .tab(ui, Surface::TreeTab, name, self.all == all, Sense::click());
+                    let tab = self.foil.tab(
+                        ui,
+                        Surface::TreeTab,
+                        name,
+                        self.review.all == all,
+                        Sense::click(),
+                    );
                     if !all
                         && !self.busy
-                        && let Some(s) = &self.s
+                        && let Some(s) = &self.review.s
                     {
                         tab.clone().on_hover_ui(|ui| {
-                            ui.label(change_summary(s, &self.stats));
+                            ui.label(change_summary(s, &self.review.stats));
                         });
                     }
                     if tab.clicked() {
-                        self.all = all;
-                        self.toggled.clear();
-                        self.collapsed.clear();
-                        self.reset_scroll = true;
+                        self.review.all = all;
+                        self.review.toggled.clear();
+                        self.review.collapsed.clear();
+                        self.review.reset_scroll = true;
                         self.filter();
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.);
-                    if self.busy || self.filtering {
+                    if self.busy || self.review.filtering {
                         ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
-                            .on_hover_text(if self.filtering {
+                            .on_hover_text(if self.review.filtering {
                                 "Filtering files"
                             } else {
                                 "Reading changes"
@@ -1098,11 +1126,13 @@ impl App {
                     {
                         self.refresh();
                     }
-                    if self.s.is_some() && (self.tree.total > 0 || !self.filtering) {
-                        let count = self.tree.total.to_string();
+                    if self.review.s.is_some()
+                        && (self.review.tree.total > 0 || !self.review.filtering)
+                    {
+                        let count = self.review.tree.total.to_string();
                         if ui.available_width() >= 8. * count.len() as f32 + 4. {
                             ui.label(label(count, DIM)).on_hover_text(
-                                if self.filter.trim().is_empty() {
+                                if self.review.filter.trim().is_empty() {
                                     "Files in the tree"
                                 } else {
                                     "Files matching the filter"
@@ -1126,7 +1156,7 @@ impl App {
                         ui.add(self.icons.image(Icon::ListFilter, DIM))
                             .on_hover_text(hint(ui, "Filter tree", keys::TREE_FILTER));
                         let response = ui.add(
-                            TextEdit::singleline(&mut self.filter)
+                            TextEdit::singleline(&mut self.review.filter)
                                 .frame(Frame::NONE)
                                 .id(Id::unique("filter"))
                                 .hint_text("Filter files and folders")
@@ -1136,17 +1166,17 @@ impl App {
                             response.request_focus();
                             self.focus_filter = false;
                         }
-                        let clear = !self.filter.is_empty()
+                        let clear = !self.review.filter.is_empty()
                             && ui
                                 .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
                                 .on_hover_text("Clear filter")
                                 .clicked();
                         if clear {
-                            self.filter.clear();
+                            self.review.filter.clear();
                         }
                         if clear || response.changed() {
-                            self.collapsed.clear();
-                            self.reset_scroll = true;
+                            self.review.collapsed.clear();
+                            self.review.reset_scroll = true;
                             self.filter();
                         }
                     });
@@ -1160,12 +1190,14 @@ impl App {
         }
         let mut selected = None;
         ui.spacing_mut().item_spacing.y = 0.;
-        if self.rows.is_empty() && (self.busy || self.filtering) {
+        if self.review.rows.is_empty()
+            && ((self.busy && self.review.s.is_none()) || self.review.filtering)
+        {
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
-                    if self.filtering {
+                    if self.review.filtering {
                         "Filtering files…"
                     } else {
                         "Loading files…"
@@ -1175,13 +1207,13 @@ impl App {
             });
             return;
         }
-        let Some(s) = &self.s else { return };
-        if self.rows.is_empty() {
+        let Some(s) = &self.review.s else { return };
+        if self.review.rows.is_empty() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
-                    if self.filter.trim().is_empty() {
+                    if self.review.filter.trim().is_empty() {
                         "No changes in this comparison"
                     } else {
                         "No matching files"
@@ -1190,16 +1222,20 @@ impl App {
                 ));
             });
         }
-        let mut area =
-            ScrollArea::vertical().id_salt(("tree", self.all, !self.filter.trim().is_empty()));
-        if self.reset_scroll && !self.filtering {
+        let mut area = ScrollArea::vertical().id_salt((
+            "tree",
+            &self.review.root,
+            self.review.all,
+            !self.review.filter.trim().is_empty(),
+        ));
+        if self.review.reset_scroll && !self.review.filtering {
             area = area.vertical_scroll_offset(0.);
-            self.reset_scroll = false;
+            self.review.reset_scroll = false;
         }
         area.auto_shrink([false, false])
-            .show_rows(ui, 27., self.rows.len(), |ui, range| {
+            .show_rows(ui, 27., self.review.rows.len(), |ui, range| {
                 for i in range {
-                    let row = &self.rows[i];
+                    let row = &self.review.rows[i];
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
                     let hover = ui.rect_contains_pointer(r);
@@ -1213,8 +1249,12 @@ impl App {
                     let reveal = ui.interact(reveal, id.with("reveal"), Sense::click());
                     let open = (!row.folder)
                         .then(|| ui.interact(open, id.with("current"), Sense::click()));
-                    let active =
-                        !row.folder && self.current.as_ref().is_some_and(|h| h.path == row.path);
+                    let active = !row.folder
+                        && self
+                            .review
+                            .current
+                            .as_ref()
+                            .is_some_and(|h| h.path == row.path);
                     let paint = ui.painter();
                     let ink = self.foil.row(paint, Surface::File, r, active, hover);
                     let at = |x| pos2(r.left() + x, r.center().y);
@@ -1262,7 +1302,7 @@ impl App {
                         }
                         end = body.right() - 4.;
                     } else if row.folder {
-                        let count = if self.all && row.changed > 0 {
+                        let count = if self.review.all && row.changed > 0 {
                             format!("{}/{}", row.changed, row.count)
                         } else {
                             row.count.to_string()
@@ -1292,7 +1332,7 @@ impl App {
                         self.icons
                             .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
                         end -= 22.;
-                        if let Some(c) = self.stats.get(&row.path) {
+                        if let Some(c) = self.review.stats.get(&row.path) {
                             for (n, sign, col) in
                                 [(c.minus, "−", ink.minus), (c.plus, "+", ink.plus)]
                             {
@@ -1320,7 +1360,7 @@ impl App {
                             end -= 22.;
                         }
                     }
-                    if !hover && !row.folder && self.moves.contains_key(&row.path) {
+                    if !hover && !row.folder && self.review.moves.contains_key(&row.path) {
                         self.icons.paint(
                             paint,
                             Icon::Waypoints,
@@ -1367,7 +1407,7 @@ impl App {
                             _ => "Changed",
                         };
                         let mut tip = format!("{state}   {}", row.path);
-                        if let Some(links) = self.moves.get(&row.path) {
+                        if let Some(links) = self.review.moves.get(&row.path) {
                             for link in links.iter().take(6) {
                                 tip.push('\n');
                                 tip.push_str(&link.label());
@@ -1387,28 +1427,28 @@ impl App {
                 Action::Open(mode) => self.open(Hit::file(p), mode),
                 Action::Reveal => self.jobs.reveal(s.root.clone(), p),
                 Action::Toggle => {
-                    let toggled = if self.filter.trim().is_empty() {
-                        &mut self.toggled
+                    let toggled = if self.review.filter.trim().is_empty() {
+                        &mut self.review.toggled
                     } else {
-                        &mut self.collapsed
+                        &mut self.review.collapsed
                     };
                     if !toggled.insert(p.clone()) {
                         toggled.remove(&p);
                     }
-                    if self.filtering {
+                    if self.review.filtering {
                         self.filter();
                     } else {
-                        self.rows = self.tree.rows(toggled, self.all);
+                        self.review.rows = self.review.tree.rows(toggled, self.review.all);
                     }
                 }
             }
         }
     }
     fn viewer(&mut self, ui: &mut Ui) {
-        let Some(hit) = self.current.clone() else {
+        let Some(hit) = self.review.current.clone() else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.38);
-                if self.busy {
+                if self.busy && self.review.s.is_none() {
                     ui.spinner();
                     ui.label(label("Reading changes…", DIM));
                 } else if !self.problem.is_empty() {
@@ -1418,11 +1458,13 @@ impl App {
                     }
                 } else {
                     ui.label(
-                        RichText::new(if self.s.as_ref().is_some_and(|s| s.changes.is_empty()) {
-                            "No changes"
-                        } else {
-                            "Select a file"
-                        })
+                        RichText::new(
+                            if self.review.s.as_ref().is_some_and(|s| s.changes.is_empty()) {
+                                "No changes"
+                            } else {
+                                "Select a file"
+                            },
+                        )
                         .size(20.),
                     );
                     ui.add_space(8.);
@@ -1433,13 +1475,17 @@ impl App {
             });
             return;
         };
-        let change = self.s.as_ref().and_then(|s| s.changes.get(&hit.path));
+        let change = self
+            .review
+            .s
+            .as_ref()
+            .and_then(|s| s.changes.get(&hit.path));
         let only = change.and_then(|c| Mode::only(c.kind));
         let old = change
             .and_then(|c| c.old.clone())
             .unwrap_or_else(|| hit.path.clone());
-        let mut options = self.view.options;
-        let mut mode = self.view.mode;
+        let mut options = self.review.view.options;
+        let mut mode = self.review.view.mode;
         let path = if mode == Mode::Previous {
             &old
         } else {
@@ -1450,7 +1496,7 @@ impl App {
         } else {
             path.clone()
         };
-        let info = match &self.doc {
+        let info = match &self.review.doc {
             Some(Ok(doc)) => doc.info(options),
             Some(Err(_)) => {
                 let file = FileType::for_path(path);
@@ -1460,7 +1506,7 @@ impl App {
         };
         let detected = info.1;
         let mut toggle = None;
-        let links = viewer::links(&self.moves, &hit.path, detected);
+        let links = viewer::links(&self.review.moves, &hit.path, detected);
         let mut follow = None;
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
@@ -1508,14 +1554,14 @@ impl App {
                     }
                 }
                 ui.add_space(6.);
-                if self.view.mode == Mode::Compare {
+                if self.review.view.mode == Mode::Compare {
                     let (r, _) = ui.allocate_exact_size(vec2(1., 18.), Sense::hover());
                     ui.painter()
                         .vline(r.center().x, r.y_range(), Stroke::new(1., BORDER));
                     ui.add_space(6.);
                 }
-                if self.view.mode == Mode::Compare
-                    && let Some(Ok(Document::Text(t))) = &self.doc
+                if self.review.view.mode == Mode::Compare
+                    && let Some(Ok(Document::Text(t))) = &self.review.doc
                 {
                     if !compact {
                         if self
@@ -1524,7 +1570,7 @@ impl App {
                             .on_hover_text(hint(ui, "Next change", keys::NEXT_CHANGE))
                             .clicked()
                         {
-                            self.view.step(t, false);
+                            self.review.view.step(t, false);
                         }
                         if self
                             .icons
@@ -1532,7 +1578,7 @@ impl App {
                             .on_hover_text(hint(ui, "Previous change", keys::PREVIOUS_CHANGE))
                             .clicked()
                         {
-                            self.view.step(t, true);
+                            self.review.view.step(t, true);
                         }
                     }
                     for (split, title) in [(true, "Split"), (false, "Unified")] {
@@ -1542,13 +1588,13 @@ impl App {
                                 ui,
                                 if split { Icon::Columns2 } else { Icon::Rows2 },
                                 if compact { "" } else { title },
-                                self.view.split == split,
+                                self.review.view.split == split,
                             )
                             .on_hover_text(title)
                             .clicked()
-                            && self.view.split != split
+                            && self.review.view.split != split
                         {
-                            self.view.change_split(t, split);
+                            self.review.view.change_split(t, split);
                         }
                     }
                 }
@@ -1589,35 +1635,35 @@ impl App {
                     }
                 }
                 if detected.is_text() || detected == Format::Hex {
-                    if self.view.mode == Mode::Compare {
+                    if self.review.view.mode == Mode::Compare {
                         ui.add_space(6.);
                     }
                     if detected.is_text()
                         && self
                             .icons
-                            .button(ui, Icon::TextWrap, "", self.view.wrap)
+                            .button(ui, Icon::TextWrap, "", self.review.view.wrap)
                             .on_hover_text(hint(ui, "Wrap lines", keys::WRAP))
                             .clicked()
                     {
-                        self.view.wrap = !self.view.wrap;
+                        self.review.view.wrap = !self.review.view.wrap;
                     }
                     if self
                         .icons
-                        .button(ui, Icon::Map, "", self.view.minimap)
+                        .button(ui, Icon::Map, "", self.review.view.minimap)
                         .on_hover_text("Toggle minimap")
                         .clicked()
                     {
-                        self.view.minimap = !self.view.minimap;
+                        self.review.view.minimap = !self.review.view.minimap;
                     }
                 }
-                if let Some(Ok(Document::Images(pics))) = &self.doc
+                if let Some(Ok(Document::Images(pics))) = &self.review.doc
                     && pics.pics.iter().all(Option::is_some)
                 {
-                    if button(ui, "Wipe", self.view.wipe).clicked() {
-                        self.view.wipe = true;
+                    if button(ui, "Wipe", self.review.view.wipe).clicked() {
+                        self.review.view.wipe = true;
                     }
-                    if button(ui, "Side by side", !self.view.wipe).clicked() {
-                        self.view.wipe = false;
+                    if button(ui, "Side by side", !self.review.view.wipe).clicked() {
+                        self.review.view.wipe = false;
                     }
                 }
                 if !links.is_empty() {
@@ -1726,39 +1772,40 @@ impl App {
             self.follow(link, line);
             return;
         }
-        if mode != self.view.mode {
+        if mode != self.review.view.mode {
             self.preferred_mode = mode;
             self.change_mode(mode);
         }
-        if options != self.view.options {
+        if options != self.review.view.options {
             self.interpret(options);
         }
-        if self.view.find.open
-            && let Some(Ok(Document::Text(t))) = &self.doc
+        if self.review.view.find.open
+            && let Some(Ok(Document::Text(t))) = &self.review.doc
         {
-            let split = self.view.split && self.view.mode == Mode::Compare;
-            self.view
+            let split = self.review.view.split && self.review.view.mode == Mode::Compare;
+            self.review
+                .view
                 .find
                 .bar(ui, &self.icons, &mut self.jobs, t, split);
         }
-        if let Some(Ok(Document::Text(t))) = &self.doc
+        if let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book
-            && let Some(page) = self.view.find.destination()
+            && let Some(page) = self.review.view.find.destination()
             && !self.loading
         {
             self.load(Some((book.clone(), page)));
         }
-        match &mut self.doc {
+        match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
-                let was_hovering = self.view.hover.as_ref().is_some_and(|h| h.requested);
-                if let Some(pos) = self.view.show(
+                let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
+                if let Some(pos) = self.review.view.show(
                     ui,
                     t,
                     &hit,
                     &old,
-                    viewer::links(&self.moves, &hit.path, detected),
+                    viewer::links(&self.review.moves, &hit.path, detected),
                     self.dialog.is_none() && !self.transfer.modal(),
-                ) && let Some(s) = self.s.clone()
+                ) && let Some(s) = self.review.s.clone()
                 {
                     self.close();
                     self.lookup = Some(Lookup {
@@ -1769,14 +1816,15 @@ impl App {
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                     self.jobs.definition(s, pos);
                 } else {
-                    if was_hovering && !self.view.hover.as_ref().is_some_and(|h| h.requested) {
+                    if was_hovering && !self.review.view.hover.as_ref().is_some_and(|h| h.requested)
+                    {
                         self.jobs.cancel_hover();
                     }
-                    if let Some(hover) = &mut self.view.hover
+                    if let Some(hover) = &mut self.review.view.hover
                         && !hover.requested
                         && !self.loading
                         && self.lookup.is_none()
-                        && let Some(s) = &self.s
+                        && let Some(s) = &self.review.s
                         && s.right.is_none()
                     {
                         let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
@@ -1794,7 +1842,8 @@ impl App {
                 let selected = explorer.selected();
                 let source = explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
                 if explorer.selected() != selected || source.is_some() {
-                    self.json_paths
+                    self.review
+                        .json_paths
                         .insert(hit.path.clone(), explorer.remember());
                 }
                 if let Some((line, base)) = source {
@@ -1803,7 +1852,11 @@ impl App {
                             line: Some(line),
                             ..Hit::file(hit.path)
                         },
-                        if base { Mode::Previous } else { self.view.mode },
+                        if base {
+                            Mode::Previous
+                        } else {
+                            self.review.view.mode
+                        },
                     );
                 }
             }
@@ -1814,13 +1867,13 @@ impl App {
                 images(
                     ui,
                     &pics.pics,
-                    &mut self.view,
+                    &mut self.review.view,
                     &mut self.jobs.svg,
                     &mut self.vectors,
                     &self.icons,
                 );
                 if let Some(page) = page {
-                    self.block = page;
+                    self.review.block = page;
                     self.load(None);
                 }
             }
@@ -1839,36 +1892,36 @@ impl App {
                 });
             }
         }
-        if let Some((link, line)) = self.view.follow.take() {
+        if let Some((link, line)) = self.review.view.follow.take() {
             self.follow(link, line);
             return;
         }
-        if let Some(s) = self.view.copying.take()
-            && let Some(Ok(Document::Text(t))) = &self.doc
+        if let Some(s) = self.review.view.copying.take()
+            && let Some(Ok(Document::Text(t))) = &self.review.doc
         {
             self.transfer.start(
                 ui.ctx(),
                 t.clone(),
                 s,
-                self.view.split && self.view.mode == Mode::Compare,
+                self.review.view.split && self.review.view.mode == Mode::Compare,
             );
         }
-        let turn = std::mem::take(&mut self.view.turn);
+        let turn = std::mem::take(&mut self.review.view.turn);
         if !self.loading
-            && let Some(target) = self.view.paging.target
-            && let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(target) = self.review.view.paging.target
+            && let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book
         {
             if target.page == t.page {
-                self.view.paging.landing = Some(target.position);
-                self.view.paging.target = None;
+                self.review.view.paging.landing = Some(target.position);
+                self.review.view.paging.target = None;
                 ui.ctx().request_repaint();
             } else {
                 self.load(Some((book.clone(), target.page)));
             }
         } else if turn != 0
             && !self.loading
-            && let Some(Ok(Document::Text(t))) = &self.doc
+            && let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book
             && let Ok((count, _)) = book.count()
         {
@@ -1881,7 +1934,7 @@ impl App {
                 self.from_bottom = matches!(turn, -1 | 2);
                 self.load(Some((book.clone(), page)));
             } else {
-                self.view.landing = None;
+                self.review.view.landing = None;
             }
         }
     }
@@ -1891,7 +1944,7 @@ impl App {
             .lookup
             .as_ref()
             .filter(|n| n.message.is_some() || n.since.elapsed() >= Duration::from_millis(140));
-        let indexing = match &self.doc {
+        let indexing = match &self.review.doc {
             Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| b.count()),
             _ => None,
         }
@@ -1904,7 +1957,7 @@ impl App {
             wait.is_zero()
         });
         // The empty viewer already shows comparison errors.
-        let error = self.current.is_some() && !self.problem.is_empty();
+        let error = self.review.current.is_some() && !self.problem.is_empty();
         if !error
             && !self.transfer.busy()
             && lookup.is_none()
@@ -2049,7 +2102,9 @@ impl App {
             let projects: Vec<_> = self
                 .projects
                 .iter()
-                .filter(|p| p.to_string_lossy().to_lowercase().contains(&query))
+                .filter(|p| {
+                    d == Dialog::Projects && p.to_string_lossy().to_lowercase().contains(&query)
+                })
                 .collect();
             if d == Dialog::Projects
                 && !self.searching
@@ -2062,16 +2117,24 @@ impl App {
                 self.search_error.clear();
                 self.searching = true;
                 self.hover_projects = false;
-                self.jobs
-                    .folder(self.root.parent().unwrap_or(&self.root).to_owned());
+                self.jobs.folder(
+                    self.review
+                        .root
+                        .parent()
+                        .unwrap_or(&self.review.root)
+                        .to_owned(),
+                );
             }
             let matching: Vec<_> = self
+                .review
                 .trees_list
                 .iter()
                 .filter(|w| {
-                    format!("{} {}", w.branch, w.root.display())
-                        .to_lowercase()
-                        .contains(&self.query.to_lowercase())
+                    d == Dialog::Trees
+                        && (query.is_empty()
+                            || format!("{} {}", w.branch, w.root.display())
+                                .to_lowercase()
+                                .contains(&query))
                 })
                 .collect();
             let count = if d == Dialog::Projects {
@@ -2227,8 +2290,10 @@ impl App {
                 .should_close()
         };
         if let Some(path) = switch {
-            let cmp = remembered(&path);
-            self.switch(ctx, path, cmp);
+            self.switch(ctx, path, None);
+            // The picker runs after the viewer. Present the selected review
+            // in this frame instead of submitting another frame of the old one.
+            ctx.request_discard("Switched project");
         } else if let Some(hit) = pick {
             self.open(hit, self.preferred_mode)
         } else if close {
