@@ -56,7 +56,13 @@ pub(super) fn start(
                         }
                     }
                     let mut tree = match &f.files {
-                        Files::Comparison(s) => f.filter.build(s, &f.reviewed),
+                        Files::Comparison(s) => {
+                            let mut tree = f.filter.build(s, &f.reviewed);
+                            if f.filter.order == crate::tree::Order::Size {
+                                tree.largest_first(&f.stats);
+                            }
+                            tree
+                        }
                         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel),
                     };
                     if cancel() {

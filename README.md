@@ -98,7 +98,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 The browser reads directories as you expand them. A filter walks the whole folder. Expanded directories and the open file are watched independently of Git. Ctrl+R refreshes the current listing. There is no directory index on disk or in the inactive scope cache.
 
-In Changes the filter menu narrows the tree by change type and hides generated files. Both trees support expanding and collapsing folders and copying paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. Right-click a row for file actions, history and path copying.
+In Changes the filter menu lets you choose a folder tree, a flat list sorted by path or **Largest changes first**. Size is the sum of added and removed lines. Files without line counts come last. Hover over a folder for totals across its listed files, including collapsed descendants. The same menu filters by change type and hides generated files. Both trees support expanding and collapsing folders and copying paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. Right-click a row for file actions, history and path copying.
 
 Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 

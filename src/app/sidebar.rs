@@ -1,4 +1,5 @@
 use super::*;
+use tree::Order;
 
 const ROW: f32 = 27.;
 
@@ -44,22 +45,22 @@ impl Review {
         self.scroll_to = self
             .rows
             .iter()
-            .position(|row| !row.folder && row.path == hit.path);
+            .position(|row| !row.folder && *row.path == hit.path);
     }
 
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
     fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
-        let s = self.s.as_ref()?;
+        if self.filter.all {
+            return None;
+        }
         let current = self.current.as_ref().map(|h| h.path.as_str());
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
         self.tree.visit(&mut |path| {
             if Some(path) == current {
                 passed = true;
-            } else if s.changes.contains_key(path)
-                && !(unreviewed && self.reviewed.contains_key(path))
-            {
+            } else if !unreviewed || !self.reviewed.contains_key(path) {
                 first.get_or_insert(path);
                 last = Some(path);
                 if passed {
@@ -89,6 +90,7 @@ impl App {
             self.jobs.filter(
                 files,
                 r.filter.clone(),
+                r.stats.clone(),
                 r.expansions[r.folds()].clone(),
                 if r.filter.unreviewed {
                     r.reviewed.keys().cloned().collect()
@@ -207,15 +209,31 @@ impl App {
                 .checkbox(&mut f.hide_deferred, "Hide generated files")
                 .on_hover_text("Also hides file types whose counts were deferred in bulk imports")
                 .changed();
+            ui.separator();
+            for (order, label) in [
+                (Order::Folders, "Folder tree"),
+                (Order::Paths, "Flat list by path"),
+                (Order::Size, "Largest changes first"),
+            ] {
+                let item = ui.selectable_value(&mut f.order, order, label);
+                changed |= item.changed();
+                if order == Order::Size {
+                    item.on_hover_text(
+                        "Sort by added and removed lines. Files without counts come last.",
+                    );
+                }
+            }
             if changed {
                 self.refilter();
             }
             ui.separator();
         }
-        for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
-            if ui.button(name).clicked() {
-                self.fold(None, open);
-                ui.close();
+        if self.review.filter.all || self.review.filter.order == Order::Folders {
+            for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
+                if ui.button(name).clicked() {
+                    self.fold(None, open);
+                    ui.close();
+                }
             }
         }
         if ui.button("Reveal current file").clicked() {
@@ -256,7 +274,7 @@ impl App {
             .or_else(|| rows.first());
         if let Some(row) = row {
             if row.folder {
-                self.fold(Some(row.path.clone()), false);
+                self.fold(Some(row.path.to_string()), false);
                 self.focus_filter = true;
             } else {
                 self.open(self.review.tree_hit(&row.path), self.preferred_mode);
@@ -305,6 +323,8 @@ impl App {
                                 Some('R') => "Renamed files",
                                 Some('T') => "Type changed",
                                 Some('U') => "Unresolved conflicts",
+                                _ if !f.all && f.order == Order::Size => "Largest changes first",
+                                _ if !f.all && f.order == Order::Paths => "Flat list by path",
                                 _ => "Filter files and folders",
                             }
                         };
@@ -576,8 +596,9 @@ impl App {
                     );
                     let ch = s
                         .filter(|_| !row.folder)
-                        .and_then(|s| s.changes.get(&row.path));
-                    let reviewed = ch.is_some() && self.review.reviewed.contains_key(&row.path);
+                        .and_then(|s| s.changes.get(row.path.as_ref()));
+                    let reviewed =
+                        ch.is_some() && self.review.reviewed.contains_key(row.path.as_ref());
                     let (body, mark) = body
                         .split_left_right_at_x(body.right() - if ch.is_some() { 26. } else { 0. });
                     let mark = ch.map(|_| ui.interact(mark, id.with("review"), Sense::click()));
@@ -587,7 +608,7 @@ impl App {
                         .then(|| ui.interact(open, id.with("current"), Sense::click()));
                     let active = !row.folder
                         && self.review.current.as_ref().is_some_and(|h| {
-                            h.path == row.path
+                            h.path == *row.path
                                 && (h.disk == all
                                     || (all
                                         && self
@@ -637,7 +658,7 @@ impl App {
                             Icon::FolderOpen,
                             "Reveal in file explorer",
                         ) {
-                            selected = Some((row.path.clone(), Action::Reveal));
+                            selected = Some((row.path.to_string(), Action::Reveal));
                         }
                         if let Some(open) = open {
                             let (icon, title, mode) = if ch.is_some_and(|c| c.kind == 'D') {
@@ -646,7 +667,7 @@ impl App {
                                 (Icon::FileText, "Open in Current", Mode::Current)
                             };
                             if self.icons.row_action(ui, open, icon, title) {
-                                selected = Some((row.path.clone(), Action::Open(mode)));
+                                selected = Some((row.path.to_string(), Action::Open(mode)));
                             }
                         }
                         if let Some(mark) = mark {
@@ -656,7 +677,7 @@ impl App {
                                 (Icon::Check, "Mark reviewed")
                             };
                             if self.icons.row_action(ui, mark, icon, title) {
-                                selected = Some((row.path.clone(), Action::Review));
+                                selected = Some((row.path.to_string(), Action::Review));
                             }
                         }
                         end = body.right() - 4.;
@@ -684,7 +705,7 @@ impl App {
                         self.icons
                             .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
                         end -= 22.;
-                        if let Some(c) = self.review.stats.get(&row.path) {
+                        if let Some(c) = self.review.stats.get(row.path.as_ref()) {
                             for (n, sign, col) in
                                 [(c.minus, "−", ink.minus), (c.plus, "+", ink.plus)]
                             {
@@ -712,7 +733,11 @@ impl App {
                             end -= 22.;
                         }
                     }
-                    if !all && !hover && !row.folder && self.review.moves.contains_key(&row.path) {
+                    if !all
+                        && !hover
+                        && !row.folder
+                        && self.review.moves.contains_key(row.path.as_ref())
+                    {
                         self.icons.paint(
                             paint,
                             Icon::Waypoints,
@@ -729,16 +754,32 @@ impl App {
                     };
                     let mut clip = r;
                     clip.max.x = end;
-                    paint.with_clip_rect(clip).text(
+                    let text = paint.with_clip_rect(clip);
+                    let (dir, name) = if row.folder {
+                        None
+                    } else {
+                        row.name().rsplit_once('/')
+                    }
+                    .unwrap_or(("", row.name()));
+                    let label = text.text(
                         at(x + 18.),
                         Align2::LEFT_CENTER,
-                        &row.name,
+                        name,
                         FontId::proportional(13.5),
                         color,
                     );
+                    if !dir.is_empty() && label.right() + 12. < end {
+                        text.text(
+                            at(label.right() + 8.),
+                            Align2::LEFT_CENTER,
+                            dir,
+                            FontId::proportional(12.),
+                            ink.dim,
+                        );
+                    }
                     if res.clicked() {
                         selected = Some((
-                            row.path.clone(),
+                            row.path.to_string(),
                             if row.folder {
                                 Action::Toggle
                             } else {
@@ -751,7 +792,7 @@ impl App {
                             ui.set_min_width(180.);
                             let mut action = |ui: &mut Ui, title: &str, a: Action| {
                                 if ui.button(title).clicked() {
-                                    selected = Some((row.path.clone(), a));
+                                    selected = Some((row.path.to_string(), a));
                                     ui.close();
                                 }
                             };
@@ -785,10 +826,16 @@ impl App {
                             action(ui, "Reveal in file explorer", Action::Reveal);
                             ui.separator();
                             for (name, value) in [
-                                ("Copy relative path", Some(row.path.clone())),
+                                ("Copy relative path", Some(row.path.to_string())),
                                 (
                                     "Copy absolute path",
-                                    Some(self.review.root.join(&row.path).display().to_string()),
+                                    Some(
+                                        self.review
+                                            .root
+                                            .join(row.path.as_ref())
+                                            .display()
+                                            .to_string(),
+                                    ),
                                 ),
                                 ("Copy previous path", ch.and_then(|c| c.old.clone())),
                             ] {
@@ -802,6 +849,15 @@ impl App {
                         });
                     }
                     if !res.hovered() {
+                        continue;
+                    }
+                    if row.folder && !all {
+                        res.on_hover_ui(|ui| {
+                            ui.label(row.path.as_ref());
+                            let (known, counts) =
+                                self.review.tree.counts(&row.path, &self.review.stats);
+                            ui.label(line_summary(row.count, known, counts));
+                        });
                         continue;
                     }
                     res.on_hover_text(if let Some(c) = ch {
@@ -821,7 +877,7 @@ impl App {
                         if let Some(info) = viewer::git_info(c) {
                             tip.push_str(&format!("\n{info}"));
                         }
-                        if let Some(links) = self.review.moves.get(&row.path) {
+                        if let Some(links) = self.review.moves.get(row.path.as_ref()) {
                             for link in links.iter().take(6) {
                                 tip.push('\n');
                                 tip.push_str(&link.label());
@@ -832,7 +888,7 @@ impl App {
                         }
                         tip
                     } else {
-                        row.path.clone()
+                        row.path.to_string()
                     });
                 }
             });

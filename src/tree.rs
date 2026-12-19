@@ -1,9 +1,18 @@
-use crate::git::{Change, Snapshot};
-use std::collections::HashSet;
+use crate::git::{Change, Counts, Snapshot, Stats};
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    Folders,
+    Paths,
+    Size,
+}
 
 #[derive(Clone, Default)]
 pub struct Filter {
     pub all: bool,
+    pub order: Order,
     pub query: String,
     pub kind: Option<char>,
     pub hide_deferred: bool,
@@ -21,6 +30,7 @@ impl Filter {
     pub fn clear(&mut self) {
         *self = Self {
             all: self.all,
+            order: self.order,
             ..Self::default()
         };
     }
@@ -62,9 +72,16 @@ impl Filter {
             {
                 continue;
             }
-            tree.insert(path, Some(ch), false);
+            if self.order == Order::Folders {
+                tree.insert(path, Some(ch), false);
+            } else {
+                tree.leaves.push(path.as_str().into());
+                tree.total += 1;
+            }
         }
-        tree.sort_folders();
+        if self.order == Order::Folders {
+            tree.sort_folders();
+        }
         tree
     }
 
@@ -139,7 +156,7 @@ impl Expansion {
 #[derive(Default)]
 pub struct Tree {
     folders: Vec<(String, Tree)>,
-    leaves: Vec<String>,
+    leaves: Vec<Arc<str>>,
     pub total: usize,
     pub warning: Option<String>,
     filtered: bool,
@@ -148,15 +165,58 @@ pub struct Tree {
 
 #[derive(Debug)]
 pub struct Row {
-    pub path: String,
+    pub path: Arc<str>,
     pub indent: usize,
-    pub name: String,
+    prefix: usize,
     pub folder: bool,
     pub open: bool,
     pub count: usize,
 }
 
+impl Row {
+    pub fn name(&self) -> &str {
+        &self.path[self.prefix..]
+    }
+}
+
 impl Tree {
+    // A flat listing starts in lexicographic path order. Keep that order
+    // for ties, including files with no usable line counts.
+    pub fn largest_first(&mut self, stats: &Stats) {
+        if !stats.is_empty() {
+            self.leaves.sort_by_cached_key(|p| {
+                std::cmp::Reverse(stats.get(p.as_ref()).map(|c| c.plus + c.minus))
+            });
+        }
+    }
+
+    fn child(&self, name: &str) -> Option<&Self> {
+        let i = self
+            .folders
+            .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
+            .ok()?;
+        Some(&self.folders[i].1)
+    }
+
+    // Only the hovered folder needs a summary. Reuse the filtered tree,
+    // including the files in collapsed children.
+    pub fn counts(&self, folder: &str, stats: &Stats) -> (usize, Counts) {
+        let mut totals = Counts::default();
+        let mut files = 0;
+        if !stats.is_empty()
+            && let Some(node) = folder.split('/').try_fold(self, Self::child)
+        {
+            node.visit(&mut |path| {
+                if let Some(c) = stats.get(path) {
+                    files += 1;
+                    totals.plus += c.plus;
+                    totals.minus += c.minus;
+                }
+            });
+        }
+        (files, totals)
+    }
+
     fn insert(&mut self, path: &str, ch: Option<&Change>, directory: bool) {
         let mut node = self;
         let mut name = path;
@@ -219,13 +279,10 @@ impl Tree {
         for (end, _) in path.match_indices('/') {
             let full = &path[..end];
             let name = full.rsplit('/').next().unwrap();
-            let Ok(i) = node
-                .folders
-                .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
-            else {
+            let Some(child) = node.child(name) else {
                 return false;
             };
-            node = &node.folders[i].1;
+            node = child;
             if !node.is_open(full, expansion, all) {
                 ancestors.push(full);
             }
@@ -233,7 +290,7 @@ impl Tree {
         if ancestors.is_empty()
             || node
                 .leaves
-                .binary_search_by(|p| p.as_str().cmp(path))
+                .binary_search_by(|p| p.as_ref().cmp(path))
                 .is_err()
         {
             return false;
@@ -268,8 +325,8 @@ impl Tree {
             let path = format!("{parent}{name}");
             let open = child.is_open(&path, expansion, all);
             rows.push(Row {
-                path: path.clone(),
-                name,
+                path: path.as_str().into(),
+                prefix: parent.len(),
                 indent,
                 folder: true,
                 open,
@@ -282,7 +339,7 @@ impl Tree {
         for path in &self.leaves {
             rows.push(Row {
                 path: path.clone(),
-                name: path.rsplit('/').next().unwrap().into(),
+                prefix: parent.len(),
                 indent,
                 folder: false,
                 open: false,

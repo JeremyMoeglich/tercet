@@ -325,7 +325,7 @@ impl Change {
         if self.unmerged { 'U' } else { self.kind }
     }
 }
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     pub plus: usize,
     pub minus: usize,

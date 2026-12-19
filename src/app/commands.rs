@@ -17,6 +17,7 @@ pub(super) enum Action {
     Sidebar,
     Locate,
     Fold(bool),
+    Sort(tree::Order),
     List(bool),
     Unreviewed,
     Mark(bool),
@@ -104,6 +105,17 @@ const COMMANDS: &[Command] = &[
     ("Toggle sidebar", Some(keys::SIDEBAR), Sidebar),
     ("Show changed files", None, List(false)),
     ("Show all files", None, List(true)),
+    (
+        "Show changes in a folder tree",
+        None,
+        Sort(tree::Order::Folders),
+    ),
+    (
+        "Show changes as a flat list by path",
+        None,
+        Sort(tree::Order::Paths),
+    ),
+    ("Sort largest changes first", None, Sort(tree::Order::Size)),
     ("Collapse all folders", None, Fold(false)),
     ("Expand all folders", None, Fold(true)),
     (
@@ -158,6 +170,8 @@ impl App {
             Open(Viewer) | CopyPath(_) | Locate | Reveal => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
             List(false) if r.cmp.is_none() => false,
+            Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
+            Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
             Filter | Fold(_) | List(_) | Open(Paths | Content) => {
                 !r.root.as_os_str().is_empty()
                     && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
@@ -175,8 +189,8 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
+            Mark(true) | StepFile(_) if r.filter.all => false,
             Mark(_) => r.change().is_some() && !self.loading,
-            StepFile(_) if r.filter.all => false,
             StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
             SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
             StepMatch(_) => matches!(&r.doc, Some(Ok(Document::Text(_)))),
@@ -238,6 +252,11 @@ impl App {
             Sidebar => self.sidebar_hidden ^= true,
             Locate => self.reveal_current(),
             Fold(open) => self.fold(None, open),
+            Sort(order) => {
+                self.sidebar_hidden = false;
+                self.review.filter.order = order;
+                self.refilter();
+            }
             List(all) => {
                 self.sidebar_hidden = false;
                 self.show_all(all);

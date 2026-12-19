@@ -72,6 +72,7 @@ struct Filter {
     files: Files,
     filter: crate::tree::Filter,
     expansion: crate::tree::Expansion,
+    stats: Arc<Stats>,
     reviewed: std::collections::HashSet<String>,
 }
 pub struct Jobs {
@@ -406,6 +407,7 @@ impl Jobs {
         &mut self,
         files: Files,
         filter: crate::tree::Filter,
+        stats: Arc<Stats>,
         expansion: crate::tree::Expansion,
         reviewed: std::collections::HashSet<String>,
     ) {
@@ -414,6 +416,7 @@ impl Jobs {
             id,
             files,
             filter,
+            stats,
             expansion,
             reviewed,
         }));

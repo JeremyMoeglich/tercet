@@ -640,6 +640,10 @@ impl App {
                         }
                     }
                     let marks_changed = self.review.update_marks(&s, &changes);
+                    if tree_changed {
+                        self.review.stats = Default::default();
+                        self.review.moves.clear();
+                    }
                     self.review.s = Some(s.clone());
                     if !self.review.filter.all
                         && (tree_changed || (marks_changed && self.review.filter.unreviewed))
@@ -688,7 +692,13 @@ impl App {
                     self.review.moves = links;
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation => {
-                    self.review.stats = stats;
+                    let reorder = !self.review.filter.all
+                        && self.review.filter.order == tree::Order::Size
+                        && *self.review.stats != stats;
+                    self.review.stats = Arc::new(stats);
+                    if reorder {
+                        self.filter();
+                    }
                 }
                 Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
                 Event::Done(id) if id == self.jobs.generation => self.busy = false,
@@ -1718,24 +1728,31 @@ impl App {
             });
     }
 }
-pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
-    let files = s.changes.len();
+fn line_summary(files: usize, known: usize, counts: crate::git::Counts) -> String {
     let mut text = match files {
         0 => return "No changed files".into(),
         1 => "1 changed file".into(),
         _ => format!("{files} changed files"),
     };
-    if stats.is_empty() {
-        text.push_str("\nLine counts unavailable");
-    } else {
-        if stats.len() < files {
-            text = format!("{} of {text}", stats.len());
-        }
-        let (plus, minus) = stats
-            .values()
-            .fold((0, 0), |(p, m), c| (p + c.plus, m + c.minus));
-        text = format!("Line totals for {text}\nAdded   {plus}     Removed   {minus}");
+    if known == 0 {
+        return format!("{text}\nLine counts unavailable");
     }
+    if known < files {
+        text = format!("{known} of {text}");
+    }
+    format!(
+        "Line totals for {text}\nAdded   {}     Removed   {}",
+        counts.plus, counts.minus
+    )
+}
+
+pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
+    let mut counts = crate::git::Counts::default();
+    for c in stats.values() {
+        counts.plus += c.plus;
+        counts.minus += c.minus;
+    }
+    let mut text = line_summary(s.changes.len(), stats.len(), counts);
     if s.bulk {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }

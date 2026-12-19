@@ -1256,7 +1256,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
         assert!(tree.warning.is_none());
         tree.rows(folds, true)
             .into_iter()
-            .map(|r| r.path)
+            .map(|r| r.path.to_string())
             .collect::<Vec<_>>()
     };
     let top = visible(&folds);
@@ -1320,7 +1320,7 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
             files::relative(&hit.path, false).as_ref(),
             Path::new(&hit.path)
         );
-        assert_eq!(rows.iter().filter(|r| r.path == hit.path).count(), 1);
+        assert_eq!(rows.iter().filter(|r| *r.path == hit.path).count(), 1);
         assert_eq!(Source::disk(root, &hit.path)?.all()?, data.as_bytes());
     }
     Ok(())

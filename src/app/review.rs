@@ -45,7 +45,7 @@ pub(super) struct Review {
     pub expansions: [tree::Expansion; 3],
     pub rows: Vec<tree::Row>,
 
-    pub stats: Stats,
+    pub stats: Arc<Stats>,
     pub moves: crate::moves::Links,
     pub trees_list: Vec<Worktree>,
     pub current: Option<Hit>,
@@ -311,7 +311,7 @@ mod tests {
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Ok(Document::Text(t))) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
-        assert_eq!(active.rows[1].path, "src/main.rs");
+        assert_eq!(active.rows[1].path.as_ref(), "src/main.rs");
         assert_eq!(active.filter.query, "main");
         assert_eq!(active.view.top(), 1);
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
