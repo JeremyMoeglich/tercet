@@ -965,10 +965,9 @@ impl View {
                             &mut occurrences[side],
                         );
                         marks[side].clear();
-                        self.find
-                            .paint(t.page, i, side, &line.raw, |start, end, active| {
-                                marks[side].push((start, end, active));
-                            });
+                        self.find.paint(t, i, side, n, |start, end, active| {
+                            marks[side].push((start, end, active));
+                        });
                         marked[side] = Some((t.page, i));
                     }
                     let matches = &occurrences[side];

@@ -1013,6 +1013,50 @@ impl Book {
         let idx = side.index.lock().unwrap();
         idx.done && idx.blocks.get(page).map(Block::end) == idx.blocks.last().map(Block::end)
     }
+    // Find can start a match on the last row of one block and finish on
+    // the next. Read only the continuation of that line, with bounded overlap.
+    pub fn line_tail(
+        &self,
+        side: usize,
+        page: usize,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<String> {
+        const OVERLAP: u64 = 64 * 1024;
+        let Some(side) = self.input(side) else {
+            return Ok(String::new());
+        };
+        let Some(block) = side.block(page) else {
+            return Ok(String::new());
+        };
+        let len = loop {
+            let idx = side.index.lock().unwrap();
+            if let Some(error) = &idx.error {
+                anyhow::bail!("{error}")
+            }
+            let available = idx.blocks.last().unwrap().end() - block.end();
+            if idx.done || available >= OVERLAP {
+                break available.min(OVERLAP) as usize;
+            }
+            drop(idx);
+            ensure!(!cancel(), "Cancelled");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let mut bytes = vec![0; len];
+        side.file.read_exact_at(&mut bytes, block.end())?;
+        let first = bytes
+            .split_inclusive(|&b| b == b'\n')
+            .next()
+            .unwrap_or_default();
+        let first = match std::str::from_utf8(first) {
+            Err(e) if e.error_len().is_none() => &first[..e.valid_up_to()],
+            _ => first,
+        };
+        Ok(
+            crate::document::split_ending(&String::from_utf8_lossy(first))
+                .0
+                .to_owned(),
+        )
+    }
     // Estimate the final block's share of the track without running a diff
     // or loading its contents. Exact for ordinary single-side text and hex.
     pub fn tail_rows(&self, count: usize) -> usize {
@@ -1287,7 +1331,7 @@ impl Book {
                 (data[i], positions[i]) = side.read(page, self.hex, &mut endings[i])?;
             }
         }
-        if self.comparison == Comparison::Same {
+        if self.comparison == Comparison::Same && self.mode == Mode::Compare {
             positions[0] = positions[1].clone();
             endings[0] = endings[1].clone();
         }

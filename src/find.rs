@@ -8,7 +8,7 @@ use crate::{
 use eframe::egui::{self, *};
 use lucide_static_svg::Icon;
 use regex::RegexBuilder;
-use std::sync::Arc;
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default, Clone)]
 pub struct Pattern {
@@ -16,21 +16,131 @@ pub struct Pattern {
     case: bool,
     word: bool,
     regex: bool,
-    index: Option<Arc<Vec<usize>>>,
+    index: Option<Arc<Index>>,
 }
 
-// Keep an index per matching line, even for patterns matching every character.
-// The selected result can be located with a binary search on either axis.
+#[derive(Default)]
+struct Index {
+    starts: Vec<usize>,
+    // Only physical lines split between blocks need additional state.
+    continued: BTreeMap<usize, [Resume; 2]>,
+}
+
+#[derive(Default, Copy, Clone)]
+struct Resume {
+    previous: Option<char>,
+    skip: usize,
+    id: usize,
+}
+
+// Most lines store just the first result number. For long source lines
+// search once on the worker, then clip hits to their 4 KiB display rows.
+#[derive(Default)]
+struct Segment {
+    leading: u16,
+    id: usize,
+    hits: Vec<Range<u16>>,
+}
+
+fn segments(
+    t: &Text,
+    side: usize,
+    expression: &regex::Regex,
+    resume: &mut Resume,
+    cancel: &impl Fn() -> bool,
+) -> Result<BTreeMap<usize, Segment>, String> {
+    let mut parts = BTreeMap::new();
+    let positions = &t.positions[side];
+    if positions.is_empty() {
+        return Ok(parts);
+    }
+    let lines = &t.lines[side];
+    let mut end_row = 0;
+    for group in positions.chunk_by(|a, b| a.0 == b.0) {
+        let start = end_row;
+        end_row += group.len();
+        let rows = &lines[start..end_row];
+        let tail = if end_row == lines.len() && lines[end_row - 1].ending.is_empty() {
+            t.book
+                .as_ref()
+                .unwrap()
+                .line_tail(side, t.page, cancel)
+                .map_err(|e| e.to_string())?
+        } else {
+            String::new()
+        };
+        if rows.len() == 1 && tail.is_empty() && resume.previous.is_none() {
+            continue;
+        }
+        let mut text = String::new();
+        // Keep one preceding character for anchors and word boundaries.
+        text.extend(resume.previous.take());
+        let mut offset = text.len();
+        let mut at = offset + resume.skip;
+        let mut until = at;
+        for l in rows {
+            text.push_str(&l.raw);
+        }
+        let end = text.len();
+        if !tail.is_empty() {
+            resume.previous = text.chars().next_back();
+        }
+        text.push_str(&tail);
+        if !text.is_char_boundary(at) {
+            return Err("File changed during search".into());
+        }
+        let mut next = expression.find_at(&text, at);
+        let mut previous_end = (resume.skip != 0).then_some(at);
+        for (i, line) in rows.iter().enumerate() {
+            let limit = offset + line.raw.len();
+            let mut segment = Segment {
+                leading: until.min(limit).saturating_sub(offset) as u16,
+                ..Default::default()
+            };
+            // An empty match on a boundary belongs to the following row,
+            // except at the actual end of a physical line.
+            while let Some(hit) = next
+                && (hit.start() < limit || hit.start() == limit && limit == text.len())
+            {
+                if segment.hits.len().is_multiple_of(1024) && cancel() {
+                    return Err("Cancelled".into());
+                }
+                let empty = hit.is_empty();
+                if !empty || previous_end != Some(hit.end()) {
+                    segment.hits.push(
+                        (hit.start() - offset) as u16..(hit.end().min(limit) - offset) as u16,
+                    );
+                }
+                until = hit.end();
+                previous_end = Some(until);
+                at = until;
+                if empty {
+                    let Some(c) = text[at..].chars().next() else {
+                        break;
+                    };
+                    at += c.len_utf8();
+                }
+                next = expression.find_at(&text, at);
+            }
+            parts.insert(start + i, segment);
+            offset = limit;
+        }
+        resume.skip = until.saturating_sub(end);
+    }
+    Ok(parts)
+}
+
 struct LineHits {
     row: usize,
     side: Option<usize>,
     first: usize,
+    segment: Option<Box<Segment>>,
 }
 pub struct Matches {
     expression: regex::Regex,
     lines: Vec<LineHits>,
     count: usize,
-    index: Arc<Vec<usize>>,
+    index: Arc<Index>,
     page: usize,
 }
 impl Pattern {
@@ -54,13 +164,14 @@ impl Pattern {
             .case_insensitive(!self.case)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut index = vec![];
+        let mut index = Index::default();
+        let mut lines = vec![];
         let mut total = 0;
         if self.index.is_none()
             && let Some(book) = &t.book
         {
-            // Store only cumulative counts for off-screen blocks.
             let mut page = 0;
+            let mut resume = [Resume::default(); 2];
             loop {
                 if cancel() {
                     return Err("Cancelled".into());
@@ -73,7 +184,10 @@ impl Pattern {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     continue;
                 }
-                index.push(total);
+                index.starts.push(total);
+                if resume.iter().any(|r| r.previous.is_some()) {
+                    index.continued.insert(page, resume);
+                }
                 let other;
                 let text = if page == t.page {
                     t
@@ -81,23 +195,26 @@ impl Pattern {
                     other = book.page(page, &cancel).map_err(|e| e.to_string())?;
                     &other
                 };
-                total = Self::local(&expression, text, split, total, &cancel).1;
+                let (local, count) =
+                    Self::local(&expression, text, split, total, &mut resume, &cancel)?;
+                total = count;
+                if page == t.page {
+                    lines = local;
+                }
                 page += 1;
             }
-            index.push(total);
+            index.starts.push(total);
+        } else {
+            let cached = self.index.as_deref().unwrap_or(&index);
+            let mut resume = cached.continued.get(&t.page).copied().unwrap_or_default();
+            let first = cached.starts.get(t.page).copied().unwrap_or(0);
+            (lines, total) = Self::local(&expression, t, split, first, &mut resume, &cancel)?;
         }
         let index = self.index.clone().unwrap_or_else(|| Arc::new(index));
-        let (lines, count) = Self::local(
-            &expression,
-            t,
-            split,
-            index.get(t.page).copied().unwrap_or(0),
-            cancel,
-        );
         Ok(Matches {
             expression,
             lines,
-            count: index.last().copied().unwrap_or(count),
+            count: index.starts.last().copied().unwrap_or(total),
             index,
             page: t.page,
         })
@@ -107,8 +224,13 @@ impl Pattern {
         t: &Text,
         split: bool,
         start: usize,
-        cancel: impl Fn() -> bool,
-    ) -> (Vec<LineHits>, usize) {
+        resume: &mut [Resume; 2],
+        cancel: &impl Fn() -> bool,
+    ) -> Result<(Vec<LineHits>, usize), String> {
+        let mut pieces = [
+            segments(t, 0, expression, &mut resume[0], cancel)?,
+            segments(t, 1, expression, &mut resume[1], cancel)?,
+        ];
         let rows = if split { &t.split } else { &t.unified };
         let mut lines = vec![];
         let mut count = start;
@@ -129,30 +251,43 @@ impl Pattern {
                 if side == 0 && !separate && r.b.is_some() {
                     continue;
                 }
-                let raw = &t.lines[side][n].raw;
                 let first = count;
-                for _ in expression.find_iter(raw) {
-                    count += 1;
-                    if count.is_multiple_of(1024) && cancel() {
-                        break;
+                let mut segment = pieces[side].remove(&n);
+                if let Some(part) = &mut segment {
+                    part.id = resume[side].id;
+                    count += part.hits.len();
+                } else {
+                    for _ in expression.find_iter(&t.lines[side][n].raw) {
+                        count += 1;
+                        if count.is_multiple_of(1024) && cancel() {
+                            return Err("Cancelled".into());
+                        }
                     }
                 }
                 if count > first {
+                    resume[side].id = count - 1;
+                    if !separate {
+                        resume[0].id = count - 1;
+                    }
+                }
+                if count > first || segment.as_ref().is_some_and(|s| s.leading > 0) {
                     lines.push(LineHits {
                         row,
                         side: separate.then_some(side),
                         first,
+                        segment: segment.map(Box::new),
                     });
                 }
             }
         }
-        (lines, count)
+        Ok((lines, count))
     }
 }
 
 impl Matches {
     fn page_for(&self, index: usize) -> usize {
         self.index
+            .starts
             .partition_point(|&start| start <= index)
             .saturating_sub(1)
     }
@@ -160,13 +295,12 @@ impl Matches {
         let n = self.lines.partition_point(|l| l.first <= index);
         self.lines.get(n.checked_sub(1)?)
     }
-    fn on_line(&self, row: usize, side: usize) -> Option<usize> {
+    fn on_line(&self, row: usize, side: usize) -> Option<&LineHits> {
         let n = self.lines.partition_point(|l| l.row < row);
         self.lines[n..]
             .iter()
             .take_while(|l| l.row == row)
             .find(|l| l.side.is_none_or(|s| s == side))
-            .map(|l| l.first)
     }
 }
 
@@ -260,16 +394,20 @@ impl Find {
                     && (self.pattern.index.is_none() || self.requested.is_some());
                 self.refreshing = false;
                 self.current = self.requested.take().unwrap_or_else(|| {
-                    m.lines.iter().find(|l| l.row >= top).map_or_else(
-                        || {
-                            m.index
-                                .get(m.page + 1)
-                                .copied()
-                                .filter(|&n| n < m.count)
-                                .unwrap_or(0)
-                        },
-                        |l| l.first,
-                    )
+                    m.lines
+                        .iter()
+                        .find(|l| l.row >= top && l.first < m.count)
+                        .map_or_else(
+                            || {
+                                m.index
+                                    .starts
+                                    .get(m.page + 1)
+                                    .copied()
+                                    .filter(|&n| n < m.count)
+                                    .unwrap_or(0)
+                            },
+                            |l| l.first,
+                        )
                 });
                 self.results = Some(m);
             }
@@ -278,51 +416,89 @@ impl Find {
     }
     pub fn active(&self, t: &Text, rows: &[crate::document::Row]) -> Option<(usize, usize, usize)> {
         let m = self.results.as_ref()?;
-        if m.page != t.page {
+        if m.page != t.page || m.page_for(self.current) != t.page {
             return None;
         }
         let hit = m.active(self.current)?;
         let row = rows[hit.row];
         let side = hit.side.unwrap_or(usize::from(row.b.is_some()));
         let raw = &t.lines[side][[row.a, row.b][side]?].raw;
-        let pos = m
-            .expression
-            .find_iter(raw)
-            .nth(self.current - hit.first)?
-            .start();
+        let i = self.current - hit.first;
+        let pos = if let Some(part) = &hit.segment {
+            part.hits.get(i)?.start as usize
+        } else {
+            m.expression.find_iter(raw).nth(i)?.start()
+        };
         Some((hit.row, side, columns(&raw[..pos])))
     }
     pub fn paint(
         &self,
-        page: usize,
+        t: &Text,
         row: usize,
         side: usize,
-        raw: &str,
+        n: usize,
         mut mark: impl FnMut(usize, usize, bool),
     ) {
         if !self.open {
             return;
         }
         let Some(m) = &self.results else { return };
-        let first = if page == m.page {
-            let Some(first) = m.on_line(row, side) else {
+        let raw = &t.lines[side][n].raw;
+        let matched = if t.page == m.page {
+            let Some(line) = m.on_line(row, side) else {
                 return;
             };
-            Some(first)
+            Some(line)
         } else {
             // Adjacent rows can be visible across a block boundary.
             None
         };
         let (mut last, mut col) = (0, 0);
-        for (i, hit) in m.expression.find_iter(raw).enumerate() {
-            let start = col + columns(&raw[last..hit.start()]);
-            col = start + columns(hit.as_str());
-            last = hit.end();
-            mark(
-                start,
-                col,
-                first.is_some_and(|first| first + i == self.current),
-            );
+        let mut paint = |a, b, active| {
+            let start = col + columns(&raw[last..a]);
+            col = start + columns(&raw[a..b]);
+            last = b;
+            mark(start, col, active);
+        };
+        if let Some(line) = matched
+            && let Some(segment) = &line.segment
+        {
+            if segment.leading > 0 {
+                paint(0, segment.leading as usize, segment.id == self.current);
+            }
+            for (i, h) in segment.hits.iter().enumerate() {
+                paint(
+                    h.start as usize,
+                    h.end as usize,
+                    line.first + i == self.current,
+                );
+            }
+        } else {
+            let mut skip = 0;
+            if matched.is_none()
+                && let Some(sides) = m.index.continued.get(&t.page)
+                && sides[side].skip != 0
+                && t.positions[side]
+                    .first()
+                    .is_some_and(|p| p.0 == t.positions[side][n].0)
+            {
+                let before: usize = t.lines[side][..n].iter().map(|l| l.raw.len()).sum();
+                skip =
+                    raw.floor_char_boundary(sides[side].skip.saturating_sub(before).min(raw.len()));
+                if skip != 0 {
+                    paint(0, skip, sides[side].id == self.current);
+                }
+            }
+            for (i, hit) in m.expression.find_iter(raw).enumerate() {
+                if hit.start() < skip {
+                    continue;
+                }
+                paint(
+                    hit.start(),
+                    hit.end(),
+                    matched.is_some_and(|l| l.first + i == self.current),
+                );
+            }
         }
     }
     pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
@@ -382,7 +558,7 @@ impl Find {
             }
             let count = self.results.as_ref().map_or(0, |m| m.count);
             let status = if self.error.is_some() {
-                "Invalid regex".to_owned()
+                "Search failed".to_owned()
             } else if self.pending {
                 "Searching…".to_owned()
             } else if count > 0 {
@@ -438,9 +614,12 @@ fn occurrences_context_and_unicode_columns() {
     };
     let m = p.scan(&t, true, || false).unwrap();
     assert_eq!(m.count, 4);
-    assert_eq!(m.on_line(0, 0), m.on_line(0, 1));
-    assert_eq!(m.on_line(1, 0), Some(2));
-    assert_eq!(m.on_line(1, 1), Some(3));
+    assert_eq!(
+        m.on_line(0, 0).map(|l| l.first),
+        m.on_line(0, 1).map(|l| l.first)
+    );
+    assert_eq!(m.on_line(1, 0).map(|l| l.first), Some(2));
+    assert_eq!(m.on_line(1, 1).map(|l| l.first), Some(3));
     let mut f = Find {
         open: true,
         results: Some(m),
@@ -448,11 +627,11 @@ fn occurrences_context_and_unicode_columns() {
         ..Default::default()
     };
     let mut spans = vec![];
-    f.paint(0, 0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
+    f.paint(&t, 0, 1, 0, |a, b, on| spans.push((a, b, on)));
     assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
     assert_eq!(f.active(&t, &t.split), Some((0, 1, 10)));
     f.hide();
-    f.paint(0, 0, 1, "cat", |_, _, _| panic!("Hidden find painted"));
+    f.paint(&t, 0, 1, 0, |_, _, _| panic!("Hidden find painted"));
     f.step(false);
     assert_eq!(f.active(&t, &t.split), Some((1, 0, 0)));
     p.word = true;
@@ -499,7 +678,7 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
     pattern.index = Some(hits.index);
     let last = book.page(2, || false)?;
     let next = pattern.scan(&last, false, || false).unwrap();
-    assert_eq!(next.on_line(1, 1), Some(2));
+    assert_eq!(next.on_line(1, 1).map(|l| l.first), Some(2));
     Ok(())
 }
 
@@ -545,4 +724,61 @@ fn ignored_spaces_keep_side_specific_search_and_original_lines() {
     assert_eq!(hits.count, 1);
     assert_eq!(hits.lines[0].side, Some(0));
     assert_eq!(pattern.scan(&t, false, || false).unwrap().count, 0);
+}
+
+#[test]
+fn find_uses_source_boundaries_across_rows_and_blocks() -> anyhow::Result<()> {
+    use crate::{
+        document::Mode,
+        pages::{Book, Source},
+    };
+    let mut line = format!(
+        "{}marker {}",
+        "α".repeat(2047),
+        "a".repeat(512 * 1024 - 4106)
+    );
+    line.push_str(" marker 🚀other");
+    let tmp = tempfile::tempdir()?;
+    std::fs::write(tmp.path().join("input"), &line)?;
+    let book = Book::new(
+        [None, Some(Source::open(tmp.path(), None, "input")?)],
+        Mode::Current,
+        crate::document::Comparison::Same,
+        false,
+        0,
+        Default::default(),
+    )?;
+    let t = book.page(0, || false)?;
+    let next = book.page(1, || false)?;
+    let mut pattern = Pattern {
+        query: "marker".into(),
+        ..Default::default()
+    };
+    let hits = pattern.scan(&t, false, || false).unwrap();
+    assert_eq!(hits.count, 2);
+    assert_eq!(hits.page_for(1), 0);
+    let mut find = Find {
+        open: true,
+        results: Some(hits),
+        ..Default::default()
+    };
+    assert_eq!(find.active(&t, &t.unified), Some((0, 1, 2047)));
+    let mut spans = vec![];
+    find.paint(&t, 1, 1, 1, |a, b, on| spans.push((a, b, on)));
+    assert_eq!(spans, [(0, 4, true)]);
+    find.step(false);
+    spans.clear();
+    find.paint(&next, 0, 1, 0, |a, b, on| spans.push((a, b, on)));
+    assert_eq!(spans, [(0, 2, true)]);
+    pattern.word = true;
+    assert_eq!(pattern.scan(&t, false, || false).unwrap().count, 1);
+    pattern.regex = true;
+    pattern.word = false;
+    for re in ["^|$", r"\b", "marker.*?other", "aaa", "other$", "^er"] {
+        pattern.query = re.to_owned();
+        let count = regex::Regex::new(re)?.find_iter(&line).count();
+        let m = pattern.scan(&t, false, || false).unwrap();
+        assert_eq!(m.count, count, "{re}");
+    }
+    Ok(())
 }
