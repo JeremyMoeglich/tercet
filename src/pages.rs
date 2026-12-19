@@ -345,10 +345,42 @@ struct Marks {
     starts: bool,
 }
 
+// Blocks can start in the middle of a source line. Keep the line and
+// UTF-16 column together so seeking and language servers agree at seams.
+#[derive(Clone, Copy, Default)]
+struct Block {
+    offset: u64,
+    len: usize,
+    at: (usize, usize),
+}
+impl Block {
+    fn end(&self) -> u64 {
+        self.offset + self.len as u64
+    }
+}
+
+// Counting leading bytes also works for a UTF-8 character split across reads.
+pub fn utf16_units(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .map(|&b| usize::from(b & 0xc0 != 0x80) + usize::from(b >= 0xf0))
+        .sum()
+}
+
+fn tail_column(previous: usize, bytes: &[u8]) -> usize {
+    let tail = bytes.rsplit(|&b| b == b'\n').next().unwrap();
+    let start = if tail.len() == bytes.len() {
+        previous
+    } else {
+        0
+    };
+    start + utf16_units(tail)
+}
+
 #[derive(Default)]
 struct Index {
-    blocks: Vec<(u64, usize, usize)>, // byte offset, byte length, original line
-    changes: Vec<Marks>,              // Both sides use the aligned target index.
+    blocks: Vec<Block>,
+    changes: Vec<Marks>, // Both sides use the aligned target index.
     tail_rows: usize,
     done: bool,
     error: Option<String>,
@@ -413,14 +445,14 @@ impl Side {
         }
         Ok((index.blocks.len(), index.done))
     }
-    fn block(&self, page: usize) -> Option<(u64, usize, usize)> {
+    fn block(&self, page: usize) -> Option<Block> {
         if let Some(size) = self.direct {
             let offset = page as u64 * HEX_BYTES as u64;
-            Some((
+            Some(Block {
                 offset,
-                size.saturating_sub(offset).min(HEX_BYTES as u64) as usize,
-                0,
-            ))
+                len: size.saturating_sub(offset).min(HEX_BYTES as u64) as usize,
+                at: (page * ROWS, 0),
+            })
         } else {
             self.index.lock().unwrap().blocks.get(page).copied()
         }
@@ -430,8 +462,13 @@ impl Side {
         page: usize,
         hex: bool,
         endings: &mut Vec<&'static str>,
-    ) -> Result<(String, Vec<usize>)> {
-        let Some((offset, len, line)) = self.block(page) else {
+    ) -> Result<(String, Vec<(usize, usize)>)> {
+        let Some(Block {
+            offset,
+            len,
+            at: (line, mut column),
+        }) = self.block(page)
+        else {
             return Ok(Default::default());
         };
         let mut buf = vec![0; len];
@@ -448,7 +485,8 @@ impl Side {
                 let cut = s.floor_char_boundary(SEGMENT);
                 out.push_str(&s[..cut]);
                 out.push('\n');
-                lines.push(line + i);
+                lines.push((line + i, column));
+                column += s[..cut].encode_utf16().count();
                 endings.push("");
                 s = &s[cut..];
             }
@@ -456,7 +494,8 @@ impl Side {
             // separators above only split exceptionally long source lines.
             out.push_str(s);
             out.push_str(ending);
-            lines.push(line + i);
+            lines.push((line + i, column));
+            column = 0;
             endings.push(ending);
         }
         Ok((out, lines))
@@ -467,44 +506,47 @@ impl Side {
 // original descriptor without writing a second copy, even for sparse files.
 fn index_utf8(mut reader: impl Read, weak: &Weak<Mutex<Index>>, bom: bool) -> Result<()> {
     let mut buffer = vec![0; 65536];
-    let mut start = if bom { 3 } else { 0_u64 };
-    let (mut offset, mut first, mut line) = (0_u64, 0, 0);
-    let mut unterminated = false;
+    let mut block = Block::default();
+    if bom {
+        reader.read_exact(&mut [0; 3])?;
+        block.offset = 3;
+    }
+    let (mut line, mut column) = (0, 0);
     while weak.strong_count() > 0 {
         let n = reader.read(&mut buffer)?;
         let Some(index) = weak.upgrade() else { break };
-        let publish = |start: &mut u64, first: &mut usize, end: u64, next: usize| {
-            if end > *start {
-                index
-                    .lock()
-                    .unwrap()
-                    .blocks
-                    .push((*start, (end - *start) as usize, *first));
-                *first = next;
-                *start = end;
-            }
+        let publish = |block: &mut Block, at: (usize, usize)| {
+            let mut idx = index.lock().unwrap();
+            idx.tail_rows = at.0 - block.at.0 + usize::from(at.1 != 0);
+            idx.blocks.push(*block);
+            *block = Block {
+                offset: block.end(),
+                len: 0,
+                at,
+            };
         };
         if n == 0 {
-            publish(&mut start, &mut first, offset, line);
-            let mut idx = index.lock().unwrap();
-            if let Some(&(_, _, start)) = idx.blocks.last() {
-                idx.tail_rows = line - start + usize::from(unterminated);
+            if block.len > 0 {
+                publish(&mut block, (line, column));
             }
             break;
         }
-        unterminated = buffer[n - 1] != b'\n';
-        for &byte in &buffer[..n] {
-            if offset.saturating_sub(start) >= 512 * 1024 && byte & 0xC0 != 0x80 && byte != b'\n' {
-                publish(&mut start, &mut first, offset, line);
+        let mut start = 0;
+        for (i, &byte) in buffer[..n].iter().enumerate() {
+            if block.len >= 512 * 1024 && byte & 0xC0 != 0x80 && byte != b'\n' {
+                column = tail_column(column, &buffer[start..i]);
+                start = i;
+                publish(&mut block, (line, column));
             }
-            offset += 1;
+            block.len += 1;
             if byte == b'\n' {
                 line += 1;
-                if line - first == ROWS {
-                    publish(&mut start, &mut first, offset, line);
+                if line - block.at.0 == ROWS {
+                    publish(&mut block, (line, 0));
                 }
             }
         }
+        column = tail_column(column, &buffer[start..n]);
     }
     Ok(())
 }
@@ -520,23 +562,27 @@ fn stream(
     let mut decoder = encoding.new_decoder_with_bom_removal();
     let mut data = String::with_capacity(raw.len() * 4 + 16);
     let mut offset = 0;
-    let mut line = 0;
+    let mut at = (0, 0);
     let mut block = Vec::new();
     let mut rows = 0;
-    let mut flush = |block: &mut Vec<u8>, line: usize, rows: usize| -> Result<()> {
+    let mut flush = |block: &mut Vec<u8>, at: (usize, usize), rows: usize| -> Result<()> {
         if !block.is_empty()
             && let Some(index) = weak.upgrade()
         {
             file.write_all_at(block, offset)?;
             let mut index = index.lock().unwrap();
-            index.blocks.push((offset, block.len(), line));
+            index.blocks.push(Block {
+                offset,
+                len: block.len(),
+                at,
+            });
             index.tail_rows = rows + usize::from(!block.ends_with(b"\n"));
             offset += block.len() as u64;
             block.clear();
         }
         Ok(())
     };
-    let mut start = 0;
+    let mut start = at;
     while weak.strong_count() > 0 {
         let n = input.read(&mut raw)?;
         if hex {
@@ -546,7 +592,7 @@ fn stream(
                 block.extend_from_slice(&bytes[..len]);
                 bytes = &bytes[len..];
                 if block.len() == HEX_BYTES {
-                    flush(&mut block, 0, 0)?;
+                    flush(&mut block, (0, 0), 0)?;
                 }
             }
         } else {
@@ -560,11 +606,13 @@ fn stream(
                 block.extend_from_slice(s.as_bytes());
                 if s.ends_with('\n') {
                     rows += 1;
-                    line += 1;
+                    at = (at.0 + 1, 0);
+                } else {
+                    at.1 += s.encode_utf16().count();
                 }
                 if rows == ROWS || block.len() >= 512 * 1024 {
                     flush(&mut block, start, rows)?;
-                    start = line;
+                    start = at;
                     rows = 0;
                 }
             }
@@ -613,6 +661,7 @@ struct Window {
     next: usize,
     offset: u64,
     line: usize,
+    column: usize,
 }
 impl Window {
     fn fill(&mut self, side: &Side, cancelled: &impl Fn() -> bool) -> Result<()> {
@@ -629,7 +678,7 @@ impl Window {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
-            let (offset, len, _) = side.index.lock().unwrap().blocks[self.next];
+            let Block { offset, len, .. } = side.index.lock().unwrap().blocks[self.next];
             if self.next == 0 {
                 self.offset = offset;
             }
@@ -641,17 +690,22 @@ impl Window {
         }
         Ok(())
     }
-    fn take(&mut self, rows: usize) -> ((u64, usize, usize), usize) {
+    fn take(&mut self, rows: usize) -> (Block, usize) {
         let len = self
             .data
             .split_inclusive(|&b| b == b'\n')
             .take(rows)
             .map(<[u8]>::len)
             .sum();
-        let block = (self.offset, len, self.line);
-        self.offset += len as u64;
+        let block = Block {
+            offset: self.offset,
+            len,
+            at: (self.line, self.column),
+        };
+        self.offset = block.end();
+        self.column = tail_column(self.column, &self.data[..len]);
         self.line += self.data[..len].iter().filter(|&&b| b == b'\n').count();
-        let rows = self.line - block.2 + usize::from(len > 0 && self.data[len - 1] != b'\n');
+        let rows = self.line - block.at.0 + usize::from(len > 0 && self.data[len - 1] != b'\n');
         self.data.drain(..len);
         (block, rows)
     }
@@ -805,7 +859,7 @@ pub fn current_changes(
             },
         );
         a.take(left);
-        let ((_, _, start), rows) = b.take(right);
+        let (block, rows) = b.take(right);
         // An unterminated last line consumes one row but no newline.
         // Old-only pages beyond it still attach to the same EOF boundary.
         if b.data.is_empty()
@@ -813,7 +867,7 @@ pub fn current_changes(
                 .and_then(|book| book.sides[1].as_ref())
                 .is_none_or(|side| side.count().is_ok_and(|(n, done)| done && b.next == n))
         {
-            eof = eof.max(start + rows);
+            eof = eof.max(block.at.0 + rows);
         }
         publish(batch);
     }
@@ -944,18 +998,20 @@ impl Book {
         }
         Ok((total.min(ready), ready == usize::MAX))
     }
-    pub fn at_end(&self, side: usize, page: usize) -> bool {
-        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
-            1
+    fn input(&self, side: usize) -> Option<&Side> {
+        if self.comparison == Comparison::Same && self.mode == Mode::Compare {
+            self.sides[1].as_ref()
         } else {
-            side
-        };
-        let Some(side) = &self.sides[side] else {
+            self.sides[side].as_ref()
+        }
+    }
+
+    pub fn at_end(&self, side: usize, page: usize) -> bool {
+        let Some(side) = self.input(side) else {
             return true;
         };
         let idx = side.index.lock().unwrap();
-        let end = |b: &(u64, usize, usize)| b.0 + b.1 as u64;
-        idx.done && idx.blocks.get(page).map(end) == idx.blocks.last().map(end)
+        idx.done && idx.blocks.get(page).map(Block::end) == idx.blocks.last().map(Block::end)
     }
     // Estimate the final block's share of the track without running a diff
     // or loading its contents. Exact for ordinary single-side text and hex.
@@ -975,7 +1031,7 @@ impl Book {
                     return 0;
                 }
                 if self.hex {
-                    idx.blocks.last().map_or(0, |b| b.1.div_ceil(16))
+                    idx.blocks.last().map_or(0, |b| b.len.div_ceil(16))
                 } else {
                     idx.tail_rows
                 }
@@ -988,7 +1044,7 @@ impl Book {
     // Texts, diffing again or walking every block when the file is huge.
     pub fn sample(&self, page: usize, within: f64) -> Option<String> {
         let read = |s: &Side| {
-            let (offset, len, _) = s.block(page)?;
+            let Block { offset, len, .. } = s.block(page)?;
             if len == 0 {
                 return None;
             }
@@ -1082,7 +1138,7 @@ impl Book {
             let mut len = [0; 2];
             for (i, input) in self.sides.iter().enumerate() {
                 if let Some(side) = input
-                    && let Some((offset, n, _)) = side.block(page)
+                    && let Some(Block { offset, len: n, .. }) = side.block(page)
                 {
                     side.file.read_exact_at(&mut buffers[i][..n], offset)?;
                     len[i] = n;
@@ -1133,13 +1189,7 @@ impl Book {
         out: &mut impl Write,
         cancel: &impl Fn() -> bool,
     ) -> Result<()> {
-        let Some(input) =
-            &self.sides[if self.comparison == Comparison::Same && self.mode == Mode::Compare {
-                1
-            } else {
-                side
-            }]
-        else {
+        let Some(input) = self.input(side) else {
             return Ok(());
         };
         let mut i = 0;
@@ -1156,7 +1206,7 @@ impl Book {
             if self.hex {
                 out.write_all(input.read(i, true, &mut vec![])?.0.as_bytes())?;
             } else {
-                let (offset, len, _) = input.index.lock().unwrap().blocks[i];
+                let Block { offset, len, .. } = input.index.lock().unwrap().blocks[i];
                 let mut buf = vec![0; len];
                 input.file.read_exact_at(&mut buf, offset)?;
                 out.write_all(String::from_utf8_lossy(&buf).as_bytes())?;
@@ -1167,13 +1217,7 @@ impl Book {
     }
 
     pub fn output_size(&self, side: usize) -> Option<u64> {
-        let input = self.sides[if self.comparison == Comparison::Same && self.mode == Mode::Compare
-        {
-            1
-        } else {
-            side
-        }]
-        .as_ref()?;
+        let input = self.input(side)?;
         let index = input.index.lock().unwrap();
         let size = if let Some(size) = input.direct {
             size
@@ -1181,8 +1225,7 @@ impl Book {
             if !index.done || index.error.is_some() {
                 return None;
             }
-            let (at, len, _) = *index.blocks.last()?;
-            at + len as u64 - index.blocks[0].0
+            index.blocks.last()?.end() - index.blocks[0].offset
         };
         if !self.hex {
             return Some(size);
@@ -1195,107 +1238,33 @@ impl Book {
         }
         Some(len)
     }
-    pub fn page_for_line(
+    pub fn page_for(
         &self,
         side: usize,
-        line: usize,
+        at: (usize, usize),
         cancel: impl Fn() -> bool,
     ) -> Result<usize> {
-        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
-            1
-        } else {
-            side
-        };
-        let Some(side) = &self.sides[side] else {
+        let Some(side) = self.input(side) else {
             return Ok(0);
         };
         if self.hex {
-            return Ok(line / ROWS);
+            return Ok(at.0 / ROWS);
         }
         loop {
             let idx = side.index.lock().unwrap();
             if let Some(error) = &idx.error {
                 anyhow::bail!("{error}");
             }
-            let page = idx.blocks.partition_point(|b| b.2 < line);
-            if idx.blocks.get(page).is_some_and(|b| b.2 == line) {
-                if let Some(i) = idx.blocks[page..].iter().position(|b| b.1 != 0) {
-                    let page = page + i;
-                    let offset = idx.blocks[page].0;
-                    // A long row can start partway through the preceding
-                    // block, with this block beginning at its continuation.
-                    if page > 0
-                        && offset > 3
-                        && let Some(prev) = idx.blocks[..page].iter().rposition(|b| b.1 != 0)
-                    {
-                        drop(idx);
-                        let mut last = [0];
-                        side.file.read_exact_at(&mut last, offset - 1)?;
-                        if last[0] != b'\n' {
-                            return Ok(prev);
-                        }
-                    }
-                    return Ok(page);
-                }
-                if idx.done {
-                    return Ok(page.saturating_sub(1));
-                }
-            } else if idx.done || page < idx.blocks.len() {
-                return Ok(page.saturating_sub(1));
+            let end = idx.blocks.partition_point(|b| b.at <= at);
+            // Aligned insertions and deletions can have zero length on this side.
+            let page = idx.blocks[..end].iter().rposition(|b| b.len != 0);
+            if idx.done || end < idx.blocks.len() || page.is_some_and(|p| idx.blocks[p].at == at) {
+                return Ok(page.unwrap_or(0));
             }
             drop(idx);
             ensure!(!cancel(), "Cancelled");
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
-    }
-    // Only read extra data for a position inside a line which actually
-    // spans multiple blocks. Return the column within the target block.
-    pub fn seek(
-        &self,
-        side: usize,
-        line: usize,
-        mut column: usize,
-        cancel: impl Fn() -> bool,
-    ) -> Result<(usize, usize)> {
-        let mut page = self.page_for_line(side, line, &cancel)?;
-        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
-            1
-        } else {
-            side
-        };
-        let Some(side) = &self.sides[side] else {
-            return Ok((page, column));
-        };
-        while !self.hex && column > 0 {
-            ensure!(!cancel(), "Cancelled");
-            let idx = side.index.lock().unwrap();
-            let Some(&(offset, len, first)) = idx.blocks.get(page) else {
-                break;
-            };
-            let next = idx.blocks[page + 1..].iter().position(|b| b.1 != 0);
-            let Some(next) = next.map(|n| n + page + 1) else {
-                if idx.done {
-                    break;
-                }
-                drop(idx);
-                std::thread::sleep(std::time::Duration::from_millis(3));
-                continue;
-            };
-            if idx.blocks[next].2 != line || first > line {
-                break;
-            }
-            drop(idx);
-            let mut buf = vec![0; len];
-            side.file.read_exact_at(&mut buf, offset)?;
-            let tail = buf.rsplit(|&b| b == b'\n').next().unwrap();
-            let width = String::from_utf8_lossy(tail).encode_utf16().count();
-            if column < width {
-                break;
-            }
-            column -= width;
-            page = next;
-        }
-        Ok((page, column))
     }
     pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
         let page = loop {
@@ -1311,15 +1280,15 @@ impl Book {
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         let mut data = [String::new(), String::new()];
-        let mut numbers = [vec![], vec![]];
+        let mut positions = [vec![], vec![]];
         let mut endings = [vec![], vec![]];
         for (i, side) in self.sides.iter().enumerate() {
             if let Some(side) = side {
-                (data[i], numbers[i]) = side.read(page, self.hex, &mut endings[i])?;
+                (data[i], positions[i]) = side.read(page, self.hex, &mut endings[i])?;
             }
         }
         if self.comparison == Comparison::Same {
-            numbers[0] = numbers[1].clone();
+            positions[0] = positions[1].clone();
             endings[0] = endings[1].clone();
         }
         let mut t = Text::from_sides(&data, self.mode, self.comparison, self.file_info);
@@ -1329,7 +1298,7 @@ impl Book {
             }
         }
         t.update_endings();
-        t.numbers = numbers;
+        t.positions = positions;
         t.page = page;
         t.book = Some(self.clone());
         t.encoding = self.encoding;
@@ -1434,9 +1403,9 @@ mod tests {
             0,
             Default::default(),
         )?;
-        let target = b.page_for_line(1, 2, || false)?;
+        let target = b.page_for(1, (2, 0), || false)?;
         assert_eq!(target, 1);
-        assert_eq!(b.page_for_line(1, 1, || false)?, 0);
+        assert_eq!(b.page_for(1, (1, 0), || false)?, 0);
         let mut full = String::new();
         for n in 0..=target {
             let t = b.page(n, || false)?;
@@ -1457,8 +1426,9 @@ mod tests {
             .skip(1)
             .map(|l| l.raw.encode_utf16().count())
             .sum();
-        assert_eq!(b.seek(1, 1, units - 1, || false)?, (0, units - 1));
-        assert_eq!(b.seek(1, 1, units + 8, || false)?, (1, 8));
+        assert_eq!(b.page_for(1, (1, units - 1), || false)?, 0);
+        assert_eq!(b.page_for(1, (1, units + 8), || false)?, 1);
+        assert_eq!(b.page(1, || false)?.position(1, 0), (1, units));
         Ok(())
     }
 
@@ -1531,6 +1501,6 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     assert!(b.continued(1));
     assert_eq!(b.change_page(0, false, || false)?, 0);
     assert_eq!(b.change_page(6, true, || false)?, 0);
-    assert_eq!(b.page_for_line(0, 2040, || false)?, 2);
+    assert_eq!(b.page_for(0, (2040, 0), || false)?, 2);
     Ok(())
 }

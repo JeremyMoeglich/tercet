@@ -274,9 +274,9 @@ impl Reading {
             let page = if book.hex {
                 self.text.page.min(book.count()?.0.saturating_sub(1))
             } else {
-                book.page_for_line(
+                book.page_for(
                     self.point.side,
-                    self.text.number(self.point.side, self.line),
+                    self.text.position(self.point.side, self.line),
                     &cancel,
                 )?
             };

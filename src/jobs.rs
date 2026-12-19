@@ -179,14 +179,12 @@ impl Jobs {
                     }
                     book.page(page, cancel).map(Arc::new)
                 };
-                let mut jump = r.jump;
-                let mut seek = |book: &crate::pages::Book, page| match &mut jump {
+                let jump = r.jump;
+                let seek = |book: &crate::pages::Book, page| match jump {
                     Some(Jump::Line { side, line, column }) => {
-                        let (page, within) = book.seek(*side, *line, *column, cancel)?;
-                        *column = within;
-                        Ok(page)
+                        book.page_for(side, (line, column), cancel)
                     }
-                    Some(Jump::Change { back }) => book.change_page(page, *back, cancel),
+                    Some(Jump::Change { back }) => book.change_page(page, back, cancel),
                     _ => Ok(page),
                 };
                 let result = if let Some((book, page)) = &r.page {

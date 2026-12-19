@@ -139,29 +139,29 @@ impl View {
         self.focus = if let Some(line) = line {
             // Column inputs, including language-server locations, count UTF-16
             // units. Layout uses character indices after expanding tabs.
-            let mut remaining = column;
             let mut last = None;
             for (i, row) in rows.iter().enumerate() {
                 let Some(n) = [row.a, row.b][side] else {
                     continue;
                 };
                 last = Some(i);
-                if t.number(side, n) < line {
+                let (number, start) = t.position(side, n);
+                if number < line
+                    || t.positions[side]
+                        .get(n + 1)
+                        .is_some_and(|p| *p <= (line, column))
+                {
                     continue;
                 }
-                col = 0;
-                let mut ended = true;
+                let mut remaining = column.saturating_sub(start);
                 for ch in t.lines[side][n].raw.chars() {
                     let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
-                        ended = false;
                         break;
                     };
                     remaining = rest;
                     col += if ch == '\t' { 4 } else { 1 };
                 }
-                if !ended || t.numbers[side].get(n + 1) != Some(&line) {
-                    break;
-                }
+                break;
             }
             if let Some(i) = last {
                 self.selection = Some(Selection::caret(
@@ -247,10 +247,11 @@ impl View {
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
         let symbol_at = |t: &Text, side: usize, n: usize, col: usize| {
             let (column, word) = identifier(&t.lines[side][n].raw, col)?;
+            let (line, start) = t.position(side, n);
             Some(Position {
                 language,
-                line: t.number(side, n),
-                column,
+                line,
+                column: start + column,
                 word,
                 base: side == 0,
                 path: if side == 0 {
@@ -279,7 +280,11 @@ impl View {
         let max_width = texts.clone().map(|t| t.max_width).max().unwrap_or_default();
         let digits = texts
             .flat_map(|t| {
-                (0..2).map(move |s| t.numbers[s].last().map_or(t.lines[s].len(), |n| n + 1))
+                (0..2).map(move |s| {
+                    t.positions[s]
+                        .last()
+                        .map_or(t.lines[s].len(), |(n, _)| n + 1)
+                })
             })
             .max()
             .unwrap_or(1)

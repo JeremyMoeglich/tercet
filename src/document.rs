@@ -649,7 +649,7 @@ pub struct Text {
     pub max_width: usize,
     pub page: usize,
     pub book: Option<Arc<Book>>,
-    pub numbers: [Vec<usize>; 2],
+    pub positions: [Vec<(usize, usize)>; 2],
     pub endings: [&'static str; 2],
     pub encoding: &'static str,
     pub file_info: FileInfo,
@@ -699,12 +699,15 @@ impl Text {
                 .is_none_or(|b| !b.hex && b.at_end(side, self.page))
     }
 
-    pub fn number(&self, side: usize, n: usize) -> usize {
+    pub fn position(&self, side: usize, n: usize) -> (usize, usize) {
         if self.book.as_ref().is_some_and(|b| b.hex) {
-            self.page * crate::pages::ROWS + n
+            (self.page * crate::pages::ROWS + n, 0)
         } else {
-            self.numbers[side].get(n).copied().unwrap_or(n)
+            self.positions[side].get(n).copied().unwrap_or((n, 0))
         }
+    }
+    pub fn number(&self, side: usize, n: usize) -> usize {
+        self.position(side, n).0
     }
     pub fn from_sides(
         [a, b]: &[String; 2],
@@ -914,7 +917,7 @@ impl Text {
             max_width,
             page: 0,
             book: None,
-            numbers: Default::default(),
+            positions: Default::default(),
             encoding: "",
         };
         t.update_endings();

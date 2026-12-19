@@ -401,7 +401,7 @@ impl Occurrences {
         // side. Empty endings also join segments of very long source lines.
         let mut around = String::new();
         let (text, offset) = if self.query.contains('\n')
-            || (!t.numbers[side].is_empty()
+            || (!t.positions[side].is_empty()
                 && (n == 0 || lines[n].ending.is_empty() || lines[n - 1].ending.is_empty()))
         {
             let previous = t

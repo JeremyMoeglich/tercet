@@ -237,11 +237,7 @@ fn excerpt(reader: &mut impl BufRead, byte: usize, hit: &mut Hit) -> io::Result<
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let n = skip.min(bytes.len());
-        // Each leading byte starts one code point. Four-byte UTF-8 needs
-        // a surrogate pair, including when a sequence straddles buffers.
-        for &b in &bytes[..n] {
-            hit.column += usize::from(b & 0xc0 != 0x80) + usize::from(b >= 0xf0);
-        }
+        hit.column += crate::pages::utf16_units(&bytes[..n]);
         reader.consume(n);
         skip -= n;
     }
