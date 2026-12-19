@@ -411,33 +411,23 @@ impl App {
         let anchor = self.revision_button;
         let width = (ctx.content_rect().width() - 60.).clamp(310., 860.);
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 146.).max(60.);
-        let mut pick = None;
-        let menu = Area::new(Id::unique("range-picker").with(source))
-            .order(Order::Foreground)
-            .movable(false)
-            .fade_in(false)
-            .fixed_pos(anchor.left_bottom() + vec2(0., 3.))
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(POPUP)
-                    .inner_margin(12)
-                    .corner_radius(10)
-                    .stroke(Stroke::new(1., BORDER))
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        pick = self.revision_list(ui, source, height);
-                    });
-            })
-            .response;
+        let menu = anchored(
+            ctx,
+            Id::unique("range-picker").with(source),
+            anchor,
+            false,
+            width,
+            |ui| self.revision_list(ui, source, height),
+        );
         let outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer.hover_pos().is_some_and(|p| {
-                    !anchor.expand(4.).contains(p) && !menu.rect.expand(4.).contains(p)
+                    !anchor.expand(4.).contains(p) && !menu.response.rect.expand(4.).contains(p)
                 })
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
             self.close();
-        } else if let (Some(name), Some(mut cmp)) = (pick, self.review.cmp.clone()) {
+        } else if let (Some(name), Some(mut cmp)) = (menu.inner, self.review.cmp.clone()) {
             if source {
                 cmp.base = name;
             } else {
@@ -508,17 +498,11 @@ impl App {
         if reset {
             picker.filter(&self.query);
         }
-        let (down, up, enter) = ui.input(|i| {
-            (
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::Enter),
-            )
-        });
-        if down || up {
-            picker.step(down);
+        let step = list_step(ui, (height / HEIGHT) as usize);
+        for _ in 0..step.unsigned_abs() {
+            picker.step(step > 0);
         }
-        if enter && !picker.checking {
+        if ui.input(|i| i.key_pressed(Key::Enter)) && !picker.checking {
             picker.submit_when_loaded = true;
         }
         let mut pick = None;
@@ -539,12 +523,8 @@ impl App {
         let mut hover = None;
         let mut inspect = None;
         let count = picker.matches.len();
-        ui.spacing_mut().item_spacing.y = 0.;
-        let mut area = picker_list(height).id_salt("range-list");
-        if reset || up || down {
-            let center = picker.selected.map_or(0., |i| (i as f32 + 0.5) * HEIGHT);
-            area = area.vertical_scroll_offset((center - height / 2.).max(0.));
-        }
+        let center = (reset || step != 0).then_some(picker.selected.unwrap_or_default());
+        let area = picker_scroll(ui, height, HEIGHT, center).id_salt("range-list");
         area.show_rows(ui, HEIGHT, count, |ui, range| {
             for j in range {
                 let (hit, clicked, details) =

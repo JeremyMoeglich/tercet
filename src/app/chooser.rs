@@ -213,16 +213,11 @@ impl App {
         let mut pick = None;
         let mut switch = None;
         let mut command = None;
-        let key = |k| ctx.input(|i| i.key_pressed(k));
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let id = Id::unique("chooser").with(d as u8);
         let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
-        let frame = Frame::new()
-            .fill(POPUP)
-            .inner_margin(18)
-            .corner_radius(10)
-            .stroke(Stroke::new(1., BORDER));
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -309,17 +304,9 @@ impl App {
             } else {
                 self.hits.len()
             };
-            if search && self.searching && key(Key::Enter) {
+            if search && self.searching && enter {
                 self.open_on_result = true;
             }
-            let nav = key(Key::ArrowDown) || key(Key::ArrowUp);
-            if key(Key::ArrowDown) {
-                self.chosen += 1;
-            }
-            if key(Key::ArrowUp) {
-                self.chosen = self.chosen.saturating_sub(1);
-            }
-            self.chosen = self.chosen.min(count.saturating_sub(1));
             let height = if palette || d == Dialog::Paths {
                 30.
             } else {
@@ -340,14 +327,17 @@ impl App {
             {
                 ui.label(message.clone());
             }
-            ui.spacing_mut().item_spacing.y = 0.;
             // Keep the search field stationary while async results change.
-            let mut list = picker_list(list_height)
-                .auto_shrink([true, !search && !palette])
-                .id_salt(("hits", d as u8));
-            if nav || reset || key(Key::Enter) {
-                list = list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
-            }
+            let list = picker_list(
+                ui,
+                list_height,
+                height,
+                count,
+                &mut self.chosen,
+                reset || enter,
+            )
+            .auto_shrink([true, !search && !palette])
+            .id_salt(("hits", d as u8));
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
                     let (rect, response) =
@@ -361,7 +351,7 @@ impl App {
                         response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
-                    let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
+                    let chosen = response.clicked() || (enter && i == self.chosen);
                     if palette {
                         let (name, shortcut, action) = commands[i];
                         if chosen {
@@ -477,16 +467,13 @@ impl App {
                 ui.add(Label::new(status).truncate());
             }
         };
-        let close = Modal::new(id)
-            .area(Modal::default_area(id).fade_in(false))
-            .backdrop_color(Color32::from_black_alpha(if definitions {
-                24
-            } else {
-                100
-            }))
-            .frame(frame)
-            .show(ctx, contents)
-            .should_close();
+        let modal = picker_modal(id);
+        let modal = if definitions {
+            modal.backdrop_color(Color32::from_black_alpha(24))
+        } else {
+            modal
+        };
+        let close = modal.show(ctx, contents).should_close();
         if let Some(action) = command {
             self.close();
             self.run(ctx, action);

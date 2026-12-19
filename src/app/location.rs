@@ -65,75 +65,67 @@ impl App {
         }
         let hex = t.book.as_ref().filter(|b| b.hex);
         let mut jump = None;
-        let modal = Modal::new(Id::unique("location"))
-            .frame(
-                Frame::new()
-                    .fill(POPUP)
-                    .stroke(Stroke::new(1., BORDER))
-                    .corner_radius(10)
-                    .inner_margin(16),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(390.);
-                ui.horizontal(|ui| {
-                    let title = if hex.is_some() {
-                        "Go to byte"
+        let modal = picker_modal(Id::unique("location")).show(ctx, |ui| {
+            ui.set_width(390.);
+            ui.horizontal(|ui| {
+                let title = if hex.is_some() {
+                    "Go to byte"
+                } else {
+                    "Go to line"
+                };
+                ui.label(RichText::new(title).size(17.).strong());
+                if r.view.mode == Mode::Compare {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.selectable_value(&mut self.go_base, false, "Current");
+                        ui.selectable_value(&mut self.go_base, true, "Previous");
+                    });
+                }
+            });
+            ui.add_space(6.);
+            let field = ui.add(
+                TextEdit::singleline(&mut self.query)
+                    .desired_width(ui.available_width())
+                    .hint_text(if hex.is_some() {
+                        "Byte offset, e.g. 512 or 0x200"
                     } else {
-                        "Go to line"
-                    };
-                    ui.label(RichText::new(title).size(17.).strong());
-                    if r.view.mode == Mode::Compare {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.selectable_value(&mut self.go_base, false, "Current");
-                            ui.selectable_value(&mut self.go_base, true, "Previous");
-                        });
+                        "Line, line:column or relative distance (+10, -5)"
+                    })
+                    .margin(8),
+            );
+            if std::mem::take(&mut self.focus) || field.changed() {
+                field.request_focus();
+            }
+            let side = usize::from(!self.go_base);
+            let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
+            let bytes = hex.map(|b| b.sizes[side]);
+            let dest = target(&self.query, here, bytes);
+            let info = if let Some(n) = bytes {
+                format!("{n} bytes   ·   offsets start at 0")
+            } else if t.book.is_none() {
+                format!(
+                    "Line {} of {}",
+                    (here + 1).min(t.lines[side].len()),
+                    t.lines[side].len()
+                )
+            } else {
+                format!("Line {}", here + 1)
+            };
+            let valid = dest.filter(|(n, _)| t.book.is_some() || *n < t.lines[side].len());
+            ui.horizontal(|ui| {
+                let bad = !self.query.is_empty() && valid.is_none();
+                ui.label(label(info, if bad { MINUS } else { DIM }));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
+                        || ui.input(|i| i.key_pressed(Key::Enter))
+                    {
+                        jump = valid;
+                        if jump.is_none() {
+                            field.request_focus();
+                        }
                     }
                 });
-                ui.add_space(6.);
-                let field = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .desired_width(ui.available_width())
-                        .hint_text(if hex.is_some() {
-                            "Byte offset, e.g. 512 or 0x200"
-                        } else {
-                            "Line, line:column or relative distance (+10, -5)"
-                        })
-                        .margin(8),
-                );
-                if std::mem::take(&mut self.focus) || field.changed() {
-                    field.request_focus();
-                }
-                let side = usize::from(!self.go_base);
-                let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
-                let bytes = hex.map(|b| b.sizes[side]);
-                let dest = target(&self.query, here, bytes);
-                let info = if let Some(n) = bytes {
-                    format!("{n} bytes   ·   offsets start at 0")
-                } else if t.book.is_none() {
-                    format!(
-                        "Line {} of {}",
-                        (here + 1).min(t.lines[side].len()),
-                        t.lines[side].len()
-                    )
-                } else {
-                    format!("Line {}", here + 1)
-                };
-                let valid = dest.filter(|(n, _)| t.book.is_some() || *n < t.lines[side].len());
-                ui.horizontal(|ui| {
-                    let bad = !self.query.is_empty() && valid.is_none();
-                    ui.label(label(info, if bad { MINUS } else { DIM }));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Enter))
-                        {
-                            jump = valid;
-                            if jump.is_none() {
-                                field.request_focus();
-                            }
-                        }
-                    });
-                });
             });
+        });
         if let Some((line, column)) = jump {
             self.seek(self.go_base, line, column);
         } else if modal.should_close() {

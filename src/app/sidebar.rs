@@ -332,23 +332,20 @@ impl App {
                         if !ui.memory(|m| m.has_focus(id)) {
                             self.tree_cursor = None;
                         } else if let Some(last) = self.review.rows.len().checked_sub(1) {
-                            for (key, step) in [
-                                (Key::ArrowDown, 1),
-                                (Key::ArrowUp, -1),
-                                (Key::PageDown, 10),
-                                (Key::PageUp, -10),
-                            ] {
-                                for _ in 0..ui
-                                    .input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key))
-                                {
-                                    let row = self
-                                        .tree_cursor
-                                        .map_or(if step > 0 { 0 } else { last }, |n| {
-                                            n.saturating_add_signed(step).min(last)
-                                        });
-                                    self.tree_cursor = Some(row);
-                                    self.review.scroll_to = Some(row);
-                                }
+                            let step = list_step(ui, 10);
+                            if step != 0 {
+                                let row = self.tree_cursor.map_or_else(
+                                    || {
+                                        if step > 0 {
+                                            (step as usize - 1).min(last)
+                                        } else {
+                                            (last + 1).saturating_add_signed(step)
+                                        }
+                                    },
+                                    |n| n.saturating_add_signed(step).min(last),
+                                );
+                                self.tree_cursor = Some(row);
+                                self.review.scroll_to = Some(row);
                             }
                         }
                         let mut field = TextEdit::singleline(&mut f.query)

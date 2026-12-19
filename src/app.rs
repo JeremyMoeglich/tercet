@@ -110,13 +110,88 @@ enum Dialog {
     Scopes,
 }
 
+fn picker_frame(margin: i8) -> Frame {
+    Frame::new()
+        .fill(POPUP)
+        .inner_margin(margin)
+        .corner_radius(10)
+        .stroke(Stroke::new(1., BORDER))
+}
+
+fn picker_modal(id: Id) -> Modal {
+    Modal::new(id)
+        .area(Modal::default_area(id).fade_in(false))
+        .backdrop_color(Color32::from_black_alpha(100))
+        .frame(picker_frame(16))
+}
+
+fn anchored<T>(
+    ctx: &Context,
+    id: Id,
+    anchor: Rect,
+    right: bool,
+    width: f32,
+    draw: impl FnOnce(&mut Ui) -> T,
+) -> InnerResponse<T> {
+    let (pivot, corner) = if right {
+        (Align2::RIGHT_TOP, anchor.right_bottom())
+    } else {
+        (Align2::LEFT_TOP, anchor.left_bottom())
+    };
+    Area::new(id)
+        .order(Order::Foreground)
+        .movable(false)
+        .fade_in(false)
+        .pivot(pivot)
+        .fixed_pos(corner + vec2(0., 3.))
+        .show(ctx, |ui| {
+            picker_frame(12)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    draw(ui)
+                })
+                .inner
+        })
+}
+
+// Consume all repeats delivered in this frame, including a final arrow
+// immediately before Enter. Keep the action inside the open picker.
+fn list_step(ui: &Ui, page: usize) -> isize {
+    ui.input_mut(|input| {
+        let mut count = |key| input.count_and_consume_key(Modifiers::NONE, key) as isize;
+        count(Key::ArrowDown) - count(Key::ArrowUp)
+            + (count(Key::PageDown) - count(Key::PageUp)) * page.max(1) as isize
+    })
+}
+
 // Use the full available height in the first frame. Otherwise egui starts
 // from the previous popup size and grows the list a few rows per frame.
-fn picker_list(height: f32) -> ScrollArea {
-    ScrollArea::vertical()
+fn picker_scroll(ui: &mut Ui, height: f32, row: f32, center: Option<usize>) -> ScrollArea {
+    ui.spacing_mut().item_spacing.y = 0.;
+    let list = ScrollArea::vertical()
         .min_scrolled_height(height)
         .max_height(height)
-        .animated(false)
+        .animated(false);
+    if let Some(i) = center {
+        list.vertical_scroll_offset(((i as f32 + 0.5) * row - height / 2.).max(0.))
+    } else {
+        list
+    }
+}
+
+fn picker_list(
+    ui: &mut Ui,
+    height: f32,
+    row: f32,
+    count: usize,
+    chosen: &mut usize,
+    reset: bool,
+) -> ScrollArea {
+    let step = list_step(ui, (height / row) as usize);
+    *chosen = chosen
+        .saturating_add_signed(step)
+        .min(count.saturating_sub(1));
+    picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 
 struct Visit {

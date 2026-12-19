@@ -360,31 +360,17 @@ impl App {
 
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
         let anchor = self.scope_button;
-        let mut pick = None;
-        let menu = Area::new(Id::unique("scopes"))
-            .order(Order::Foreground)
-            .movable(false)
-            .fade_in(false)
-            .fixed_pos(anchor.left_bottom() + vec2(0., 3.))
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(POPUP)
-                    .inner_margin(12)
-                    .corner_radius(10)
-                    .stroke(Stroke::new(1., BORDER))
-                    .show(ui, |ui| {
-                        ui.set_width(500.);
-                        pick = self.scope_list(ui);
-                    });
-            })
-            .response;
+        let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
+            self.scope_list(ui)
+        });
         let (pointer, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
-        let inside = pointer
-            .is_some_and(|p| anchor.expand(4.).contains(p) || menu.rect.expand(4.).contains(p));
-        if menu.contains_pointer() && pressed {
+        let inside = pointer.is_some_and(|p| {
+            anchor.expand(4.).contains(p) || menu.response.rect.expand(4.).contains(p)
+        });
+        if menu.response.contains_pointer() && pressed {
             self.hover_scopes = false;
         }
-        match pick {
+        match menu.inner {
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
@@ -466,23 +452,19 @@ impl App {
             return pick;
         }
 
-        let (down, up) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
-        if down {
-            self.chosen += 1;
-        }
-        if up {
-            self.chosen = self.chosen.saturating_sub(1);
-        }
-        self.chosen = self.chosen.min(items.len() - 1);
+        const ROW: f32 = 52.;
+        let height = (ui.ctx().content_rect().height() - 205.).clamp(ROW, ROW * 9.);
+        let list = picker_list(
+            ui,
+            height,
+            ROW,
+            items.len(),
+            &mut self.chosen,
+            reset || field.changed(),
+        )
+        .id_salt("scope-list");
         if enter {
             return Some(Choice::Open(items[self.chosen].clone()));
-        }
-        const ROW: f32 = 52.;
-        ui.spacing_mut().item_spacing.y = 0.;
-        let height = (ui.ctx().content_rect().height() - 205.).clamp(ROW, ROW * 9.);
-        let mut list = picker_list(height).id_salt("scope-list");
-        if down || up || reset || field.changed() {
-            list = list.vertical_scroll_offset(self.chosen.saturating_sub(3) as f32 * ROW);
         }
         list.show_rows(ui, ROW, items.len(), |ui, range| {
             for i in range {

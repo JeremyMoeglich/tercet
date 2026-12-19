@@ -167,208 +167,182 @@ impl App {
     pub(super) fn log_picker(&mut self, ctx: &Context) {
         let mut open = None;
         let mut dismiss = false;
-        let modal = Modal::new(Id::unique("log"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                Frame::new()
-                    .fill(POPUP)
-                    .inner_margin(16)
-                    .corner_radius(10)
-                    .stroke(Stroke::new(1., BORDER)),
-            )
-            .show(ctx, |ui| {
-                let log = &mut self.log;
-                let width =
-                    (ctx.content_rect().width() - 92.).min(if log.list { 880. } else { 575. });
-                let height = (ctx.content_rect().height() - 220.).clamp(
-                    200.,
-                    if log.list && log.rows.len() <= 5 {
-                        260.
-                    } else {
-                        410.
-                    },
-                );
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&log.title).size(17.).strong());
-                    if self.searching {
-                        ui.spinner();
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        dismiss = self
-                            .icons
-                            .button(ui, Icon::X, "", false)
-                            .on_hover_text("Close   Esc")
-                            .clicked();
-                    });
+        let modal = picker_modal(Id::unique("log")).show(ctx, |ui| {
+            let log = &mut self.log;
+            let width = (ctx.content_rect().width() - 92.).min(if log.list { 880. } else { 575. });
+            let height = (ctx.content_rect().height() - 220.).clamp(
+                200.,
+                if log.list && log.rows.len() <= 5 {
+                    260.
+                } else {
+                    410.
+                },
+            );
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&log.title).size(17.).strong());
+                if self.searching {
+                    ui.spinner();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    dismiss = self
+                        .icons
+                        .button(ui, Icon::X, "", false)
+                        .on_hover_text("Close   Esc")
+                        .clicked();
                 });
-                ui.add_space(6.);
-                let mut reset = std::mem::take(&mut self.focus);
+            });
+            ui.add_space(6.);
+            let mut reset = std::mem::take(&mut self.focus);
+            if log.list {
+                let field = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .hint_text("Filter commits by message, author, date, path or ID")
+                        .desired_width(width)
+                        .margin(8),
+                );
+                if reset {
+                    field.request_focus();
+                }
+                if field.changed() {
+                    log.filter(&self.query);
+                    self.chosen = 0;
+                    reset = true;
+                }
+                ui.add_space(7.);
+            }
+            if !self.search_error.is_empty() {
+                ui.add(Label::new(label(&self.search_error, DIM)).wrap());
+                return;
+            }
+            let count = log.matches.len();
+            if count == 0 {
                 if log.list {
-                    let field = ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .hint_text("Filter commits by message, author, date, path or ID")
-                            .desired_width(width)
-                            .margin(8),
-                    );
-                    if reset {
-                        field.request_focus();
-                    }
-                    if field.changed() {
-                        log.filter(&self.query);
-                        self.chosen = 0;
-                        reset = true;
-                    }
-                    ui.add_space(7.);
+                    ui.set_min_height(height + 135.);
                 }
-                if !self.search_error.is_empty() {
-                    ui.add(Label::new(label(&self.search_error, DIM)).wrap());
-                    return;
+                if !self.searching {
+                    let message = if log.rows.is_empty() {
+                        "No commits found"
+                    } else {
+                        "No matching commits"
+                    };
+                    ui.label(label(message, DIM));
                 }
-                let count = log.matches.len();
-                if count == 0 {
-                    if log.list {
-                        ui.set_min_height(height + 135.);
-                    }
-                    if !self.searching {
-                        let message = if log.rows.is_empty() {
-                            "No commits found"
-                        } else {
-                            "No matching commits"
-                        };
-                        ui.label(label(message, DIM));
-                    }
-                    return;
-                }
-                let key = |k| ctx.input(|i| i.key_pressed(k));
-                let mut inspect = key(Key::Enter);
-                if log.list {
-                    if key(Key::ArrowDown) {
-                        self.chosen += 1;
-                        reset = true;
-                    }
-                    if key(Key::ArrowUp) {
-                        self.chosen = self.chosen.saturating_sub(1);
-                        reset = true;
-                    }
-                    self.chosen = self.chosen.min(count - 1);
+                return;
+            }
+            let mut inspect = ctx.input(|i| i.key_pressed(Key::Enter));
+            if log.list {
+                ui.horizontal_top(|ui| {
+                    ui.set_height(height);
                     ui.allocate_ui_with_layout(
-                        vec2(width, height),
-                        Layout::left_to_right(Align::Min),
+                        vec2(width * 0.48, height),
+                        Layout::top_down(Align::Min),
                         |ui| {
-                            ui.set_height(height);
-                            const HEIGHT: f32 = 52.;
-                            let list_width = width * 0.48;
-                            ui.allocate_ui_with_layout(
-                                vec2(list_width, height),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.;
-                                    let mut list = picker_list(height)
-                                        .id_salt("commits")
-                                        .auto_shrink([false, false]);
-                                    if reset {
-                                        list = list.vertical_scroll_offset(
-                                            (self.chosen as f32 * HEIGHT - height / 2.).max(0.),
-                                        );
-                                    }
-                                    list.show_rows(ui, HEIGHT, count, |ui, range| {
-                                        for i in range {
-                                            let row = &log.rows[log.matches[i]];
-                                            let (rect, hit) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), HEIGHT),
-                                                Sense::click(),
-                                            );
-                                            if hit.clicked() {
-                                                self.chosen = i;
-                                                inspect |= hit.double_clicked();
-                                            }
-                                            let ink = self.foil.row(
-                                                ui.painter(),
-                                                Surface::Picker,
-                                                rect,
-                                                self.chosen == i,
-                                                hit.hovered(),
-                                            );
-                                            let p = ui
-                                                .painter()
-                                                .with_clip_rect(rect.shrink2(vec2(9., 0.)));
-                                            p.text(
-                                                rect.left_top() + vec2(10., 16.),
-                                                Align2::LEFT_CENTER,
-                                                &row.subject,
-                                                FontId::proportional(14.),
-                                                ink.fg,
-                                            );
-                                            p.text(
-                                                rect.left_top() + vec2(10., 37.),
-                                                Align2::LEFT_CENTER,
-                                                format!(
-                                                    "{}     {}     {}",
-                                                    crate::git::ref_label(&row.id),
-                                                    row.date,
-                                                    row.author
-                                                ),
-                                                FontId::proportional(12.),
-                                                ink.dim,
-                                            );
-                                            hit.on_hover_cursor(CursorIcon::PointingHand)
-                                                .on_hover_text(&row.subject);
-                                        }
-                                    });
-                                },
-                            );
-                            ui.separator();
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), height),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    details(ui, &log.rows[log.matches[self.chosen]], height);
-                                },
-                            );
+                            inspect |=
+                                commits(ui, log, &self.foil, height, &mut self.chosen, reset);
                         },
                     );
-                } else {
-                    details(ui, &log.rows[log.matches[0]], height);
-                }
-                let entry = &log.rows[log.matches[self.chosen]];
-                ui.add_space(8.);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if log.list {
-                        let limit = if log.rows.len() == LIMIT {
-                            "  ·  latest 500"
-                        } else {
-                            ""
-                        };
-                        ui.label(label(format!("{} of {count}{limit}", self.chosen + 1), DIM));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        inspect |= button(ui, "Inspect commit   Enter", true).clicked();
-                        if self
-                            .icons
-                            .button(ui, Icon::Copy, "Copy ID", false)
-                            .on_hover_text(&entry.id)
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(entry.id.clone());
-                        }
-                        if button(ui, "Copy message", false).clicked() {
-                            let text = format!("{}\n\n{}", entry.subject, entry.body);
-                            ui.ctx().copy_text(text.trim_end().into());
-                        }
-                    });
+                    ui.separator();
+                    ui.vertical(|ui| details(ui, &log.rows[log.matches[self.chosen]], height));
                 });
-                if inspect {
-                    open = Some(entry.clone());
+            } else {
+                details(ui, &log.rows[log.matches[0]], height);
+            }
+            let entry = &log.rows[log.matches[self.chosen]];
+            ui.add_space(8.);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if log.list {
+                    let limit = if log.rows.len() == LIMIT {
+                        "  ·  latest 500"
+                    } else {
+                        ""
+                    };
+                    ui.label(label(format!("{} of {count}{limit}", self.chosen + 1), DIM));
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    inspect |= button(ui, "Inspect commit   Enter", true).clicked();
+                    if self
+                        .icons
+                        .button(ui, Icon::Copy, "Copy ID", false)
+                        .on_hover_text(&entry.id)
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(entry.id.clone());
+                    }
+                    if button(ui, "Copy message", false).clicked() {
+                        let text = format!("{}\n\n{}", entry.subject, entry.body);
+                        ui.ctx().copy_text(text.trim_end().into());
+                    }
+                });
             });
+            if inspect {
+                open = Some(entry.clone());
+            }
+        });
         if let Some(entry) = open {
             self.inspect(ctx, entry);
         } else if modal.should_close() || dismiss {
             self.close();
         }
     }
+}
+
+fn commits(
+    ui: &mut Ui,
+    log: &Log,
+    foil: &Foil,
+    height: f32,
+    chosen: &mut usize,
+    reset: bool,
+) -> bool {
+    const HEIGHT: f32 = 52.;
+    let mut inspect = false;
+    let count = log.matches.len();
+    let list = picker_list(ui, height, HEIGHT, count, chosen, reset)
+        .id_salt("commits")
+        .auto_shrink([false, false]);
+    list.show_rows(ui, HEIGHT, count, |ui, range| {
+        for i in range {
+            let row = &log.rows[log.matches[i]];
+            let (rect, hit) =
+                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+            if hit.clicked() {
+                *chosen = i;
+                inspect |= hit.double_clicked();
+            }
+            let ink = foil.row(
+                ui.painter(),
+                Surface::Picker,
+                rect,
+                *chosen == i,
+                hit.hovered(),
+            );
+            let p = ui.painter().with_clip_rect(rect.shrink2(vec2(9., 0.)));
+            p.text(
+                rect.left_top() + vec2(10., 16.),
+                Align2::LEFT_CENTER,
+                &row.subject,
+                FontId::proportional(14.),
+                ink.fg,
+            );
+            p.text(
+                rect.left_top() + vec2(10., 37.),
+                Align2::LEFT_CENTER,
+                format!(
+                    "{}     {}     {}",
+                    crate::git::ref_label(&row.id),
+                    row.date,
+                    row.author
+                ),
+                FontId::proportional(12.),
+                ink.dim,
+            );
+            hit.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(&row.subject);
+        }
+    });
+    inspect
 }
 
 fn details(ui: &mut Ui, entry: &Commit, height: f32) {

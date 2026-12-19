@@ -301,155 +301,137 @@ impl App {
         let key = |key| ctx.input(|i| i.key_pressed(key));
         let width = (ctx.content_rect().width() - 32.).clamp(170., 328.);
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
-        let menu = Area::new(Id::unique("viewer-picker"))
-            .movable(false)
-            .fade_in(false)
-            .order(Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(anchor.right_bottom() + vec2(0., 4.))
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(POPUP)
-                    .stroke(Stroke::new(1., BORDER))
-                    .corner_radius(8)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        let edit = ui.add(
-                            TextEdit::singleline(&mut self.query)
-                                .id_salt("filter-viewers")
-                                .desired_width(width)
-                                .margin(7)
-                                .hint_text("View, language or file extension"),
-                        );
-                        let first = std::mem::take(&mut self.focus);
-                        if first {
-                            edit.request_focus();
-                        }
-                        let choices = choices(file, options, &self.query);
-                        if choices.is_empty() {
-                            ui.label(label("No matching views", DIM));
-                            return;
-                        }
-                        if first {
-                            self.chosen = choices
-                                .iter()
-                                .position(|c| *c == options)
-                                .unwrap_or_default();
-                        }
-                        if edit.changed() {
-                            self.chosen = 0;
-                        }
-                        if key(Key::ArrowDown) {
-                            self.chosen += 1;
-                        }
-                        if key(Key::ArrowUp) {
-                            self.chosen = self.chosen.saturating_sub(1);
-                        }
-                        self.chosen = self.chosen.min(choices.len() - 1);
-                        if key(Key::Enter) {
-                            picked = Some(choices[self.chosen]);
-                        }
-                        ui.add_space(3.);
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        let mut scroll = picker_list(height).id_salt("views");
-                        if first || edit.changed() || key(Key::ArrowDown) || key(Key::ArrowUp) {
-                            scroll = scroll.vertical_scroll_offset(
-                                self.chosen.saturating_sub((height / 54.) as usize) as f32 * 27.,
-                            );
-                        }
-                        scroll.show_rows(ui, 27., choices.len(), |ui, range| {
-                            for i in range {
-                                let c = choices[i];
-                                let lang = c.language.unwrap_or_default();
-                                let (rect, r) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 27.),
-                                    Sense::click(),
-                                );
-                                let p = ui.painter().with_clip_rect(rect);
-                                let ink = self.foil.row(
-                                    &p,
-                                    Surface::Picker,
-                                    rect,
-                                    i == self.chosen,
-                                    r.hovered(),
-                                );
-                                let at = rect.left_center();
-                                let icon = at + vec2(16., 0.);
-                                let detail = match c.format {
-                                    Format::Auto => {
-                                        self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
-                                        name(file.format, file.language, svg)
-                                    }
-                                    Format::Image => {
-                                        self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
-                                        ""
-                                    }
-                                    Format::Hex => {
-                                        self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
-                                        "Binary"
-                                    }
-                                    Format::Pdf => {
-                                        self.icons.file(&p, "x.pdf", icon, ink.dim);
-                                        ""
-                                    }
-                                    Format::JsonFormatted => {
-                                        self.icons.paint(&p, Icon::ListTree, icon, 15., ink.dim);
-                                        "Oxc"
-                                    }
-                                    Format::JsonExplorer => {
-                                        self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
-                                        ""
-                                    }
-                                    Format::Text => {
-                                        let ext = lang.extensions().next().unwrap_or("");
-                                        self.icons.file(&p, &format!("x.{ext}"), icon, ink.dim);
-                                        if svg && lang == Language::XML {
-                                            "SVG source"
-                                        } else if lang == file.language && lang != Language::PLAIN {
-                                            "Source"
-                                        } else {
-                                            ext
-                                        }
-                                    }
-                                };
-                                let title = name(c.format, lang, svg);
-                                let end = p
-                                    .text(
-                                        at + vec2(32., 0.),
-                                        Align2::LEFT_CENTER,
-                                        title,
-                                        FontId::proportional(13.),
-                                        ink.fg,
-                                    )
-                                    .right();
-                                let right = rect.right_center() - vec2(36., 0.);
-                                if right.x - end > detail.chars().count() as f32 * 7. + 10. {
-                                    p.text(
-                                        right,
-                                        Align2::RIGHT_CENTER,
-                                        detail,
-                                        FontId::proportional(12.),
-                                        ink.dim,
-                                    );
-                                }
-                                if c == options {
-                                    self.icons.paint(
-                                        &p,
-                                        Icon::Check,
-                                        rect.right_center() - vec2(16., 0.),
-                                        15.,
-                                        ACCENT,
-                                    );
-                                }
-                                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    picked = Some(c);
+        let menu = anchored(
+            ctx,
+            Id::unique("viewer-picker"),
+            anchor,
+            true,
+            width,
+            |ui| {
+                let edit = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .id_salt("filter-viewers")
+                        .desired_width(width)
+                        .margin(7)
+                        .hint_text("View, language or file extension"),
+                );
+                let first = std::mem::take(&mut self.focus);
+                if first {
+                    edit.request_focus();
+                }
+                let choices = choices(file, options, &self.query);
+                if choices.is_empty() {
+                    ui.label(label("No matching views", DIM));
+                    return;
+                }
+                if first {
+                    self.chosen = choices
+                        .iter()
+                        .position(|c| *c == options)
+                        .unwrap_or_default();
+                }
+                if edit.changed() {
+                    self.chosen = 0;
+                }
+                ui.add_space(3.);
+                let scroll = picker_list(
+                    ui,
+                    height,
+                    27.,
+                    choices.len(),
+                    &mut self.chosen,
+                    first || edit.changed(),
+                )
+                .id_salt("views");
+                if key(Key::Enter) {
+                    picked = Some(choices[self.chosen]);
+                }
+                scroll.show_rows(ui, 27., choices.len(), |ui, range| {
+                    for i in range {
+                        let c = choices[i];
+                        let lang = c.language.unwrap_or_default();
+                        let (rect, r) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+                        let p = ui.painter().with_clip_rect(rect);
+                        let ink =
+                            self.foil
+                                .row(&p, Surface::Picker, rect, i == self.chosen, r.hovered());
+                        let at = rect.left_center();
+                        let icon = at + vec2(16., 0.);
+                        let detail = match c.format {
+                            Format::Auto => {
+                                self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
+                                name(file.format, file.language, svg)
+                            }
+                            Format::Image => {
+                                self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
+                                ""
+                            }
+                            Format::Hex => {
+                                self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
+                                "Binary"
+                            }
+                            Format::Pdf => {
+                                self.icons.file(&p, "x.pdf", icon, ink.dim);
+                                ""
+                            }
+                            Format::JsonFormatted => {
+                                self.icons.paint(&p, Icon::ListTree, icon, 15., ink.dim);
+                                "Oxc"
+                            }
+                            Format::JsonExplorer => {
+                                self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
+                                ""
+                            }
+                            Format::Text => {
+                                let ext = lang.extensions().next().unwrap_or("");
+                                self.icons.file(&p, &format!("x.{ext}"), icon, ink.dim);
+                                if svg && lang == Language::XML {
+                                    "SVG source"
+                                } else if lang == file.language && lang != Language::PLAIN {
+                                    "Source"
+                                } else {
+                                    ext
                                 }
                             }
-                        });
-                    });
-            })
-            .response;
+                        };
+                        let title = name(c.format, lang, svg);
+                        let end = p
+                            .text(
+                                at + vec2(32., 0.),
+                                Align2::LEFT_CENTER,
+                                title,
+                                FontId::proportional(13.),
+                                ink.fg,
+                            )
+                            .right();
+                        let right = rect.right_center() - vec2(36., 0.);
+                        if right.x - end > detail.chars().count() as f32 * 7. + 10. {
+                            p.text(
+                                right,
+                                Align2::RIGHT_CENTER,
+                                detail,
+                                FontId::proportional(12.),
+                                ink.dim,
+                            );
+                        }
+                        if c == options {
+                            self.icons.paint(
+                                &p,
+                                Icon::Check,
+                                rect.right_center() - vec2(16., 0.),
+                                15.,
+                                ACCENT,
+                            );
+                        }
+                        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            picked = Some(c);
+                        }
+                    }
+                });
+            },
+        )
+        .response;
         if let Some(c) = picked {
             self.close();
             self.interpret(c);
