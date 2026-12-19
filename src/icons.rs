@@ -3,74 +3,80 @@ use crate::{
     theme::{ACCENT, FG, label},
 };
 use eframe::egui::*;
-use lucide_static_svg::Icon;
 use std::collections::HashMap;
 use vello_svg::{kurbo::Affine, usvg};
 
 // One GPU atlas for the controls and virtualized tree. A tile is
 // rendered at 32 px, so controls stay sharp on high-density displays.
-const ICONS: &[Icon] = &[
-    Icon::Pin,
-    Icon::PinOff,
-    Icon::FolderPlus,
-    Icon::Undo2,
-    Icon::PanelLeft,
-    Icon::CircleCheck,
-    Icon::Keyboard,
-    Icon::GitBranch,
-    Icon::GitCompare,
-    Icon::Cloud,
-    Icon::GitPullRequest,
-    Icon::GitMergeConflict,
-    Icon::Tag,
-    Icon::GitCommitHorizontal,
-    Icon::ChevronDown,
-    Icon::ChevronUp,
-    Icon::ChevronRight,
-    Icon::ArrowLeft,
-    Icon::ArrowUp,
-    Icon::ArrowDown,
-    Icon::ArrowRight,
-    Icon::FileSearch,
-    Icon::FileText,
-    Icon::FileClock,
-    Icon::ListClock,
-    Icon::RotateCcwClock,
-    Icon::Search,
-    Icon::CaseSensitive,
-    Icon::WholeWord,
-    Icon::Regex,
-    Icon::FolderOpen,
-    Icon::RefreshCw,
-    Icon::Ellipsis,
-    Icon::File,
-    Icon::Plus,
-    Icon::Minus,
-    Icon::Pencil,
-    Icon::ArrowRightLeft,
-    Icon::Waypoints,
-    Icon::CornerDownLeft,
-    Icon::Columns2,
-    Icon::Rows2,
-    Icon::ChevronsDownUp,
-    Icon::TextWrap,
-    Icon::Pilcrow,
-    Icon::Map,
-    Icon::CodeXml,
-    Icon::X,
-    Icon::ListFilter,
-    Icon::ListTree,
-    Icon::Check,
-    Icon::Image,
-    Icon::Binary,
-    Icon::Braces,
-    Icon::Brackets,
-    Icon::Copy,
-    Icon::Hash,
-    Icon::Quote,
-    Icon::ToggleLeft,
-    Icon::CircleOff,
-];
+// The enum discriminant is the tile index. A missing tile is a compile error.
+macro_rules! controls {
+    ($($name:ident),* $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum Icon { $($name),* }
+        const ICONS: &[lucide_static_svg::Icon] = &[$(lucide_static_svg::Icon::$name),*];
+    };
+}
+controls! {
+    Pin,
+    PinOff,
+    FolderPlus,
+    Undo2,
+    PanelLeft,
+    CircleCheck,
+    Keyboard,
+    GitBranch,
+    GitCompare,
+    Cloud,
+    GitPullRequest,
+    GitMergeConflict,
+    Tag,
+    GitCommitHorizontal,
+    ChevronDown,
+    ChevronUp,
+    ChevronRight,
+    ArrowLeft,
+    ArrowUp,
+    ArrowDown,
+    ArrowRight,
+    FileSearch,
+    FileText,
+    File,
+    FileClock,
+    ListClock,
+    RotateCcwClock,
+    Search,
+    CaseSensitive,
+    WholeWord,
+    Regex,
+    FolderOpen,
+    RefreshCw,
+    Ellipsis,
+    Plus,
+    Minus,
+    Pencil,
+    ArrowRightLeft,
+    Waypoints,
+    Columns2,
+    Rows2,
+    ChevronsDownUp,
+    TextWrap,
+    Pilcrow,
+    Map,
+    CodeXml,
+    X,
+    ListFilter,
+    ListTree,
+    Check,
+    Image,
+    Binary,
+    Braces,
+    Brackets,
+    Copy,
+    Hash,
+    Quote,
+    ToggleLeft,
+    CircleOff,
+}
 
 const COLS: usize = 32;
 const TILE: u32 = 32;
@@ -157,14 +163,6 @@ impl Icons {
             vec2(w, h),
         )
     }
-    fn uv(&self, icon: Icon) -> Rect {
-        self.tile(
-            ICONS
-                .iter()
-                .position(|v| *v == icon)
-                .expect("Missing Lucide icon"),
-        )
-    }
     pub fn file(&self, p: &Painter, path: &str, center: Pos2, fallback: Color32) {
         if let Some(i) = self.types.lookup(path) {
             p.image(
@@ -181,13 +179,13 @@ impl Icons {
         p.image(
             self.atlas.id,
             icon_rect(center, size, p.pixels_per_point()),
-            self.uv(icon),
+            self.tile(icon as usize),
             color,
         );
     }
     pub fn image(&self, icon: Icon, color: Color32) -> Image<'static> {
         Image::new((self.atlas.id, Vec2::splat(16.)))
-            .uv(self.uv(icon))
+            .uv(self.tile(icon as usize))
             .tint(color)
     }
     pub fn row_action(&self, ui: &Ui, response: Response, icon: Icon, title: &str) -> bool {

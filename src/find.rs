@@ -1,3 +1,4 @@
+use crate::icons::Icon;
 use crate::{
     document::Text,
     icons::Icons,
@@ -6,7 +7,6 @@ use crate::{
     theme::{DIM, MINUS, label},
 };
 use eframe::egui::{self, *};
-use lucide_static_svg::Icon;
 use regex::RegexBuilder;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 

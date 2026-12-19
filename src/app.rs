@@ -10,6 +10,7 @@ mod server;
 mod sidebar;
 pub use scopes::remembered;
 mod viewer;
+use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
     document::{Document, Jump, Mode, Request, extension},
@@ -25,7 +26,6 @@ use crate::{
     view::*,
 };
 use eframe::egui::{Frame, *};
-use lucide_static_svg::Icon;
 use review::{Recent, Review};
 use std::{
     collections::BTreeMap,

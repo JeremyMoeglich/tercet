@@ -2,6 +2,7 @@ use super::{
     format::{Lexer, pretty},
     index::Index,
 };
+use crate::icons::Icon;
 use crate::{
     icons::Icons,
     text_menu::{self, Action},
@@ -9,7 +10,6 @@ use crate::{
     transfer::Transfer,
 };
 use eframe::egui::{text::LayoutJob, *};
-use lucide_static_svg::Icon;
 use std::{
     ops::Range,
     sync::{Arc, OnceLock, Weak, mpsc},

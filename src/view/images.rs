@@ -77,7 +77,7 @@ impl ImageZoom {
         fit: f32,
         background: Option<&mut Background>,
     ) {
-        use lucide_static_svg::Icon;
+        use crate::icons::Icon;
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(row)

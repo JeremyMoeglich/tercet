@@ -4,6 +4,7 @@ mod index;
 pub mod input;
 mod preview;
 use self::index::{Index, snippet};
+use crate::icons::Icon;
 use crate::{
     icons::Icons,
     pages::FileInfo,
@@ -12,7 +13,6 @@ use crate::{
     transfer::Transfer,
 };
 use eframe::egui::*;
-use lucide_static_svg::Icon;
 use std::sync::{Arc, OnceLock};
 
 enum Part {
