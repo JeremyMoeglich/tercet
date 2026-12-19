@@ -161,6 +161,7 @@ impl Watch {
         let refs = [&cmp.base, &cmp.target].map(|rev| {
             let name = rev.split(['~', '^']).next().unwrap();
             match name {
+                "" if cmp.snapshot_only() => None,
                 "" | "HEAD" | "@" | git::INDEX => Some("HEAD"),
                 name if name.starts_with("refs/") => Some(name),
                 _ => None,

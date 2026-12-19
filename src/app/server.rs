@@ -52,7 +52,7 @@ impl App {
     pub(super) fn begin_server(&mut self) {
         if let Some(remote) = self.review.location.remote() {
             self.server.project = Some(remote.project.clone());
-            self.server.page = if self.review.location.branch() {
+            self.server.page = if self.review.location.snapshot_only() {
                 Page::Branches
             } else {
                 Page::Reviews
@@ -176,7 +176,7 @@ impl App {
                 if let Some(s) = snapshot
                     && let Some(head) = head
                 {
-                    if !self.review.location.branch() {
+                    if !self.review.location.snapshot_only() {
                         ui.label(label(format!("Base   {}", s.left), DIM));
                     }
                     ui.label(label(format!("Head   {head}"), DIM));
@@ -209,12 +209,11 @@ impl App {
             self.dialog(Dialog::Server);
         } else if details && let Some(id) = head {
             self.open_log(crate::history::Request::Commit(id.into()));
-        } else if !self.review.location.branch()
-            && snapshot.is_some()
+        } else if snapshot.is_some()
             && self
                 .icons
                 .button(ui, Icon::ListClock, "", false)
-                .on_hover_text(hint(ui, "Commits in comparison", keys::COMMITS))
+                .on_hover_text(hint(ui, self.review.history_title(), keys::COMMITS))
                 .clicked()
         {
             self.open_log(crate::history::Request::Range);

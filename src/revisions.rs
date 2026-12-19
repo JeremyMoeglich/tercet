@@ -7,8 +7,15 @@ use std::{collections::HashMap, path::Path};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Pick {
     Commit,
+    Snapshot,
     After,
     Through,
+}
+
+impl Pick {
+    pub fn range(self) -> bool {
+        matches!(self, Self::After | Self::Through)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -103,7 +110,7 @@ impl History {
         let log = git::run(&mut command, None)?;
         let mut rows = vec![];
         let mut parents: Vec<Vec<&str>> = vec![];
-        if pick != Pick::Commit {
+        if pick.range() {
             let oid = head.as_deref().unwrap_or_default();
             rows.push(Row::new(Kind::Worktree, "", oid));
             rows.push(Row::new(Kind::Index, git::INDEX, oid));
@@ -165,7 +172,7 @@ impl History {
             };
             add(kind, name, oid);
         }
-        if pick != Pick::Commit {
+        if pick.range() {
             if let Some(fixed_id) = other.as_deref() {
                 restrict(&mut rows, &parents, &by_id, fixed_id, cmp, source);
             }

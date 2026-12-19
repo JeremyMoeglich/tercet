@@ -11,6 +11,7 @@ pub const LIMIT: usize = 500;
 
 pub enum Request {
     Range,
+    Snapshot,
     File(String, bool),
     Line {
         path: String,
@@ -166,6 +167,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         }
         Request::Commit(id) => {
             command.args(["-1", &id, "--"]);
+        }
+        Request::Snapshot => {
+            let target = s.right.as_deref().context("No snapshot selected")?;
+            command.arg(format!("-{LIMIT}")).args([target, "--"]);
         }
         Request::Range => {
             let target = s

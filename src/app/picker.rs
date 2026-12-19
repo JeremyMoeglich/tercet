@@ -130,6 +130,15 @@ impl Picker {
             );
         }
         let hint = match pick {
+            Pick::Snapshot if row.is_some_and(|r| r.name.starts_with("refs/remotes/")) => {
+                "Browse the version from the last local fetch. No server request."
+            }
+            Pick::Snapshot if row.is_some_and(|r| r.kind == Kind::Commit) => {
+                "Browse all files at this fixed commit."
+            }
+            Pick::Snapshot => {
+                "Browse the full tree. A branch label follows the local ref, a commit row stays fixed."
+            }
             Pick::Commit if row.is_some_and(|r| r.node.merge) => {
                 "Only this merge · compare with its first parent"
             }
@@ -351,9 +360,10 @@ impl List<'_> {
                     FontId::proportional(12.),
                     dim,
                 );
+                right -= 12.;
             }
         }
-        if (source || target) && self.pick != Pick::Commit {
+        if (source || target) && self.pick.range() {
             let (title, color) = if target {
                 ("Through", BLUE)
             } else {
@@ -433,10 +443,12 @@ impl List<'_> {
 impl App {
     fn range_input(&self) -> Option<Compare> {
         let mut cmp = self.review.location.comparison()?.clone();
-        if cmp.base == crate::git::PARENT
-            && let Some(s) = &self.review.s
-        {
-            cmp.base.clone_from(&s.left);
+        if cmp.base == crate::git::PARENT || cmp.snapshot_only() {
+            cmp.base = self
+                .review
+                .s
+                .as_ref()
+                .map_or_else(|| "HEAD".into(), |s| s.left.clone());
         }
         Some(cmp)
     }
@@ -483,7 +495,7 @@ impl App {
         let mut cmp = self.range_input()?;
         let mut toggle = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Compare").size(16.).strong());
+            ui.label(RichText::new("Choose revision").size(16.).strong());
             if !self.revisions.loaded || self.revisions.checking {
                 ui.add(Spinner::new().size(14.));
             }
@@ -551,21 +563,32 @@ impl App {
         let mut next = kind;
         let mut picker_tab = self.revisions.tab;
         ui.horizontal(|ui| {
-            let from = if crate::git::branch_ref(&cmp.base) {
+            let limit = if ui.available_width() < 820. { 10 } else { 14 };
+            let endpoint = |title: &str, rev: &str| {
+                if kind.range() {
+                    format!("{title}  {}", short(crate::git::ref_label(rev), limit))
+                } else {
+                    title.to_owned()
+                }
+            };
+            let from = if kind.range() && crate::git::branch_ref(&cmp.base) {
                 "Split with"
             } else {
                 "After"
             };
-            let short_label = |r: &str| short(crate::git::ref_label(r), 15);
             for (action, name) in [
                 (Pick::Commit, "One commit".to_owned()),
-                (Pick::After, format!("{from}  {}", short_label(&cmp.base))),
-                (
-                    Pick::Through,
-                    format!("Through  {}", short_label(&cmp.target)),
-                ),
+                (Pick::Snapshot, "Snapshot".to_owned()),
+                (Pick::After, endpoint(from, &cmp.base)),
+                (Pick::Through, endpoint("Through", &cmp.target)),
             ] {
-                if button(ui, name, kind == action).clicked() {
+                let help = match action {
+                    Pick::Commit => "See only what one commit changed",
+                    Pick::Snapshot => "Browse all files at a branch, tag or commit",
+                    Pick::After => "Choose where the comparison starts. Exclude this commit.",
+                    Pick::Through => "Choose where the comparison ends. Include this commit.",
+                };
+                if button(ui, name, kind == action).on_hover_text(help).clicked() {
                     next = action;
                 }
             }
@@ -677,6 +700,7 @@ impl App {
             let name = pick?;
             match kind {
                 Pick::Commit => return Some(Compare::commit(name)),
+                Pick::Snapshot => return Some(Compare::snapshot(name)),
                 Pick::After => cmp.base = name,
                 Pick::Through => cmp.target = name,
             }

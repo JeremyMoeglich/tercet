@@ -75,7 +75,7 @@ fn main() -> Result<()> {
     let mut base = None;
     let mut target = String::new();
     let mut local = None;
-    let mut commit = None;
+    let mut single = None;
     let mut direct = false;
     let mut inspect = false;
     let mut args = std::env::args().skip(1);
@@ -96,11 +96,12 @@ fn main() -> Result<()> {
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("Expected a target revision"))?
             }
-            "--commit" => {
-                commit = Some(
-                    args.next()
-                        .ok_or_else(|| anyhow::anyhow!("Expected a commit"))?,
-                )
+            "--commit" | "--snapshot" => {
+                anyhow::ensure!(single.is_none(), "Choose one commit or snapshot");
+                let rev = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Expected a revision"))?;
+                single = Some((arg, rev));
             }
             "--staged" | "--unstaged" | "--working" => {
                 anyhow::ensure!(local.is_none(), "Choose one working comparison");
@@ -120,7 +121,7 @@ fn main() -> Result<()> {
             "--inspect" => inspect = true,
             "-h" | "--help" => {
                 println!(
-                    "tercet URL [--instance-path /gitlab] [--inspect]\ntercet [path] [--folder | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
+                    "tercet URL [--instance-path /gitlab] [--inspect]\ntercet [path] [--folder | --snapshot REF | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --snapshot  Browse files at a branch, tag or commit\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
                 );
                 return Ok(());
             }
@@ -139,7 +140,7 @@ fn main() -> Result<()> {
                 && base.is_none()
                 && target.is_empty()
                 && local.is_none()
-                && commit.is_none()
+                && single.is_none()
                 && !direct,
             "Use a review, branch or commit URL on its own"
         );
@@ -170,16 +171,20 @@ fn main() -> Result<()> {
     if !explicit && comparison.is_none() && !inspect {
         repo.clear();
     }
-    if let Some(rev) = commit {
+    if let Some((flag, rev)) = single {
         anyhow::ensure!(
             comparison.is_some()
                 && local.is_none()
                 && base.is_none()
                 && target.is_empty()
                 && !direct,
-            "Use --commit REF on its own in a Git repository"
+            "Use {flag} REF on its own in a Git repository"
         );
-        comparison = Some(git::Compare::commit(git::resolve(&repo, &rev)?));
+        comparison = Some(if flag == "--snapshot" {
+            git::Compare::snapshot(rev)
+        } else {
+            git::Compare::commit(git::resolve(&repo, &rev)?)
+        });
     } else if local.is_some() || base.is_some() || !target.is_empty() || direct {
         let Some(cmp) = &mut comparison else {
             bail!("Git revisions require a repository")
@@ -191,7 +196,7 @@ fn main() -> Result<()> {
             );
             *cmp = local.comparison();
         } else {
-            if matches!(cmp.base.as_str(), git::INDEX | git::PARENT) {
+            if matches!(cmp.base.as_str(), "" | git::INDEX | git::PARENT) {
                 cmp.base = "HEAD".into();
             }
             cmp.target = target;

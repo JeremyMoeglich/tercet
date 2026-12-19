@@ -425,7 +425,7 @@ impl App {
                 let snapshot = self.review.snapshot();
                 let full = if snapshot { "Snapshot" } else { "All files" };
                 for (all, name) in [(false, "Changes"), (true, full)] {
-                    if !all && (self.review.location.folder() || self.review.location.branch()) { continue; }
+                    if !all && (self.review.location.folder() || self.review.location.snapshot_only()) { continue; }
                     let tab = self.foil.tab(
                         ui,
                         Surface::TreeTab,

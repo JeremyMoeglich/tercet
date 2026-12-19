@@ -182,6 +182,11 @@ const COMMANDS: &[Command] = &[
     ("All working changes", None, Working(Local::All)),
     ("Show one commit", None, Open(Revisions(Pick::Commit))),
     (
+        "Browse snapshot at branch, tag or commit",
+        None,
+        Open(Revisions(Pick::Snapshot)),
+    ),
+    (
         "Change comparison start",
         Some(keys::BASE),
         Open(Revisions(Pick::After)),
@@ -221,7 +226,7 @@ impl App {
             Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
             Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
-            List(false) if r.location.folder() || r.location.branch() => false,
+            List(all) if all == r.filter.all => false,
             Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
             Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
             Filter | Fold(_) | List(_) | StepResult(_) | Open(Paths | Content) => {
@@ -275,7 +280,7 @@ impl App {
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Working(_) | Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
             Refresh | PinScope => !r.location.empty(),
-            Commits => r.s.is_some() && !r.location.branch(),
+            Commits => r.s.is_some(),
             Open(Log | Definition) => false,
         }
     }
@@ -286,7 +291,8 @@ impl App {
             .copied()
             .map(|(name, key, action)| {
                 let name = match action {
-                    List(true) if self.review.snapshot() => "Browse files in snapshot",
+                    Commits => self.review.history_title(),
+                    List(true) if self.review.snapshot() => "Show all files in snapshot",
                     _ => name,
                 };
                 (name, key, action)

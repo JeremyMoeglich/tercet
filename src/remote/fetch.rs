@@ -290,10 +290,7 @@ impl Session {
                 base: review.as_ref().unwrap().base.clone(),
                 target: head,
             },
-            Target::Branch(_) => Compare {
-                base: head.clone(),
-                target: head,
-            },
+            Target::Branch(_) => Compare::snapshot(head),
         };
         let mut index = git::index(root, &cmp)?;
         let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();

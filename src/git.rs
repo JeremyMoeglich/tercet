@@ -158,6 +158,8 @@ impl Local {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
+    // A target alone browses its tree. A base alone compares against disk.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
@@ -177,6 +179,16 @@ impl Compare {
             target: String::new(),
         }
     }
+    pub fn snapshot(target: String) -> Self {
+        Self {
+            base: String::new(),
+            target,
+        }
+    }
+    pub fn snapshot_only(&self) -> bool {
+        self.base.is_empty() && !self.live()
+    }
+
     pub fn commit(target: String) -> Self {
         Self {
             base: PARENT.into(),
@@ -189,6 +201,13 @@ impl Compare {
             ("HEAD", INDEX) => "Staged changes".into(),
             (INDEX, "") => "Unstaged changes".into(),
             ("HEAD", "") => "All working changes".into(),
+            ("", target) if target.starts_with("refs/remotes/") => {
+                format!("Last fetched · {}", ref_label(target))
+            }
+            ("", target) if target.starts_with("refs/heads/") => {
+                format!("Local · {}", ref_label(target))
+            }
+            ("", target) => format!("Snapshot · {}", ref_label(target)),
             (PARENT, target) => format!("Commit {}", ref_label(target)),
             (base, target) if branch_ref(base) => {
                 format!("Split with {} → {}", ref_label(base), ref_label(target))
@@ -205,7 +224,7 @@ impl Compare {
     // checkout-specific refs with the worktree that can resolve them.
     pub fn shared(&self) -> bool {
         let shared = |r: &str| oid(r) || branch_ref(r) || r.starts_with("refs/tags/");
-        shared(&self.target) && (self.base == PARENT || shared(&self.base))
+        shared(&self.target) && (self.snapshot_only() || self.base == PARENT || shared(&self.base))
     }
 
     // Keep a branch distinct from a commit at its tip, including when a
@@ -237,14 +256,18 @@ impl Compare {
     // Validate a prospective picker change before replacing the current review.
     // CLI snapshot comparisons may intentionally be reversed or identical.
     pub fn check(&self, root: &Path) -> Result<()> {
-        ensure!(
-            !self.base.is_empty(),
-            "The working tree can only be a target"
-        );
         self.endpoints(root, true).map(|_| ())
     }
 
     fn endpoints(&self, root: &Path, check: bool) -> Result<(String, Option<String>)> {
+        if self.base.is_empty() {
+            ensure!(
+                !self.live() && self.target != INDEX,
+                "Choose a revision for this snapshot"
+            );
+            let id = resolve(root, &self.target)?;
+            return Ok((id.clone(), Some(id)));
+        }
         if self.base == INDEX {
             ensure!(self.live(), "Compare staged files with the working tree");
             return Ok((INDEX.into(), None));
@@ -716,8 +739,12 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                 )?)
             })
         });
-        let branch = line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
-            .unwrap_or_else(|_| "detached".into());
+        let branch = if compare.shared() {
+            String::new()
+        } else {
+            line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+                .unwrap_or_else(|_| "detached".into())
+        };
         let (left, right) = compare.endpoints(root, false)?;
         let index_side = if left == INDEX {
             Some(0)
@@ -757,7 +784,11 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         } else {
             None
         };
-        let mut changes = raw(&run(&mut cmd, None)?, index_side)?;
+        let mut changes = if right.as_ref() == Some(&left) {
+            BTreeMap::new()
+        } else {
+            raw(&run(&mut cmd, None)?, index_side)?
+        };
 
         let bulk = right.is_none() && !files.is_empty() && temp.is_none();
         if bulk {

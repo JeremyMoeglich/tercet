@@ -80,9 +80,11 @@ impl Location {
             }
         )
     }
-    pub fn branch(&self) -> bool {
-        self.remote()
-            .is_some_and(|remote| matches!(remote.target, Target::Branch(_)))
+    pub fn snapshot_only(&self) -> bool {
+        self.comparison().is_some_and(Compare::snapshot_only)
+            || self
+                .remote()
+                .is_some_and(|remote| matches!(remote.target, Target::Branch(_)))
     }
     pub fn name(&self) -> Cow<'_, str> {
         match self {

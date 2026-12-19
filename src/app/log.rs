@@ -49,9 +49,17 @@ impl App {
             self.close();
             return;
         };
-        self.log.list = matches!(request, Request::Range | Request::File(..));
+        let request = if matches!(request, Request::Range) && self.review.location.snapshot_only() {
+            Request::Snapshot
+        } else {
+            request
+        };
+        self.log.list = matches!(
+            request,
+            Request::Range | Request::Snapshot | Request::File(..)
+        );
         self.log.title = match &request {
-            Request::Range => "Commits in comparison".into(),
+            Request::Range | Request::Snapshot => self.review.history_title().into(),
             Request::File(path, base) => {
                 let name = if *base { self.display_path(path) } else { path };
                 format!("File history   ·   {}", short(name, 70))

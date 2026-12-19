@@ -61,7 +61,7 @@ pub(super) struct Review {
 
 impl Review {
     pub fn new(location: Location) -> Self {
-        let folder = (location.folder() && !location.empty()) || location.branch();
+        let folder = (location.folder() && !location.empty()) || location.snapshot_only();
         Self {
             location,
             checkout: None,
@@ -133,6 +133,14 @@ impl Review {
         self.current.as_ref()?.change(self.s.as_deref())
     }
 
+    pub fn history_title(&self) -> &'static str {
+        if self.location.snapshot_only() {
+            "Snapshot history"
+        } else {
+            "Commits in comparison"
+        }
+    }
+
     pub fn side_labels(&self) -> [&'static str; 2] {
         use crate::git::{INDEX, PARENT};
         if let Some(remote) = self.location.remote() {
@@ -154,6 +162,7 @@ impl Review {
         let after = match cmp.target.as_str() {
             INDEX => "Staged",
             "" if matches!(cmp.base.as_str(), INDEX | "HEAD") => "Working tree",
+            _ if cmp.snapshot_only() => "Snapshot",
             _ if cmp.base == PARENT => "Commit",
             _ => "Current",
         };
@@ -161,7 +170,7 @@ impl Review {
     }
 
     pub fn only(&self) -> Option<Mode> {
-        if self.disk() || self.location.branch() {
+        if self.disk() || self.location.snapshot_only() {
             Some(Mode::Current)
         } else {
             self.change().and_then(|c| Mode::only(c.kind))

@@ -27,6 +27,7 @@ tercet . --working
 tercet . --staged
 tercet . --unstaged
 tercet . --commit HEAD
+tercet . --snapshot origin/main
 tercet https://github.com/BurntSushi/ripgrep/pull/3672
 ```
 
@@ -34,7 +35,7 @@ With no path, Tercet opens the current repository or shows the scope picker. Use
 
 ## Scopes
 
-A scope can be a folder, a local comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
+A scope can be a folder, a local snapshot or comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - **Switch worktree** returns to the checkout’s most recent working or staged comparison. Choosing a scope restores its exact range. If a revision disappears, switch worktrees, browse files on disk or compare HEAD with the working tree.
@@ -70,6 +71,8 @@ Click the comparison beside the branch name. The three working views read the sa
 | Unstaged changes | Git index | Working tree, including untracked files | `--unstaged` |
 
 A partially staged file can appear in both layers. The staged view ignores subsequent edits on disk until you stage them. The file viewer, search results and exported patches use the selected snapshots. These actions leave the Git index untouched.
+
+**Snapshot** browses all files at a branch, tag or commit. Choose a branch to follow the local ref as it moves, or a commit row to stay at that exact revision. For example, `--snapshot origin/main` shows the last fetched version. Ctrl+Shift+G shows history leading to this snapshot.
 
 **One commit** shows only what that commit introduced. Click a commit in the graph or use `--commit REF`. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch in this mode resolves its current commit once.
 

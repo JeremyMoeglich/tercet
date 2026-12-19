@@ -800,7 +800,7 @@ impl App {
                     }
                     if let Some(hit) = self.focus_after_scan.take()
                         && (s.changes.contains_key(&hit.path)
-                            || self.inspection.is_some()
+                            || (self.inspection.is_some() || self.review.location.snapshot_only())
                                 && s.files.binary_search(&hit.path).is_ok())
                     {
                         self.open(hit, Mode::Compare);
@@ -1119,7 +1119,11 @@ impl App {
             .icons
             .button(
                 ui,
-                Icon::GitCompare,
+                if cmp.snapshot_only() {
+                    Icon::ListTree
+                } else {
+                    Icon::GitCompare
+                },
                 &short(&name, if compact { 29 } else { 54 }),
                 popup,
             )
@@ -1128,18 +1132,39 @@ impl App {
                 if let Some(s) = &self.review.s {
                     let before = crate::git::ref_label(&s.left);
                     let after = crate::git::ref_label(s.right.as_deref().unwrap_or_default());
-                    ui.label(label(format!("{before}  →  {after}"), DIM));
+                    if cmp.snapshot_only() {
+                        ui.label(label(after, DIM));
+                    } else {
+                        ui.label(label(format!("{before}  →  {after}"), DIM));
+                    }
                 }
                 ui.label(hint(ui, "Change start", keys::BASE));
                 ui.label(hint(ui, "Change end", keys::TARGET));
             });
         self.revision_button = chooser.rect;
+        if cmp.snapshot_only()
+            && !crate::git::oid(&cmp.target)
+            && ui.available_width() > if compact { 360. } else { 560. }
+            && let Some(id) = self.review.s.as_ref().and_then(|s| s.right.as_ref())
+            && self
+                .icons
+                .button(
+                    ui,
+                    Icon::GitCommitHorizontal,
+                    crate::git::ref_label(id),
+                    false,
+                )
+                .on_hover_text(format!("{id}\nCommit details"))
+                .clicked()
+        {
+            self.open_log(crate::history::Request::Commit(id.clone()));
+        }
         if self.review.s.is_some()
             && ui.available_width() > if compact { 248. } else { 450. }
             && self
                 .icons
                 .button(ui, Icon::ListClock, "", false)
-                .on_hover_text(hint(ui, "Commits in comparison", keys::COMMITS))
+                .on_hover_text(hint(ui, self.review.history_title(), keys::COMMITS))
                 .clicked()
         {
             self.open_log(crate::history::Request::Range);
@@ -1166,7 +1191,12 @@ impl App {
             if popup {
                 self.close();
             } else {
-                self.dialog(Dialog::Revisions(Pick::Commit));
+                let pick = if self.review.location.snapshot_only() {
+                    Pick::Snapshot
+                } else {
+                    Pick::Commit
+                };
+                self.dialog(Dialog::Revisions(pick));
             }
         }
     }
