@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$(readlink -f "$0")")/.."
+cargo build --locked --release --target-dir target
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 theme="$data/icons/hicolor"
 
@@ -11,4 +12,4 @@ for icon in assets/icon/*.png; do
 done
 touch "$theme"
 desktop-file-install --dir="$data/applications" \
-    --set-key=Exec --set-value="\"$PWD/tercet\" %f" assets/tercet.desktop
+    --set-key=Exec --set-value="\"$PWD/target/release/tercet\" %f" assets/tercet.desktop
