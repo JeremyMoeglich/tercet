@@ -242,9 +242,10 @@ impl Compare {
                 .as_deref()
                 .filter(|r| *r != INDEX)
                 .context("Choose a commit")?;
-            let parents = line(root, &["rev-list", "--parents", "-1", commit, "--"])?;
-            let base = match parents.split_ascii_whitespace().nth(1) {
-                Some(first) => first.into(),
+            let base = match parents(root, commit)?.split_ascii_whitespace().next() {
+                Some(first) => resolve(root, first).context(
+                    "First parent unavailable · Fetch more history to compare this commit",
+                )?,
                 None => empty_tree(root)?,
             };
             return Ok((base, right));
@@ -282,6 +283,23 @@ impl Compare {
         }
         Ok((left, right))
     }
+}
+
+// A shallow boundary looks like a root to rev-list and log. The object
+// header still records its actual parents, even if they aren't on disk.
+pub fn parents(root: &Path, commit: &str) -> Result<String> {
+    let bytes = run(git(root).args(["cat-file", "commit", commit]), None)?;
+    let mut ids = String::new();
+    for line in bytes.split(|&b| b == b'\n').skip(1) {
+        let Some(id) = line.strip_prefix(b"parent ") else {
+            break;
+        };
+        if !ids.is_empty() {
+            ids.push(' ');
+        }
+        ids.push_str(std::str::from_utf8(id)?);
+    }
+    Ok(ids)
 }
 
 pub fn branch_ref(name: &str) -> bool {

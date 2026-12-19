@@ -204,6 +204,18 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
     while let Some(id) = fields.next() {
         let mut field = || fields.next().context("Incomplete Git log record");
         let parents = field()?;
+        let raw;
+        let boundary = parents.is_empty();
+        let parents = if boundary {
+            raw = git::parents(&s.root, id)?;
+            raw.as_str()
+        } else {
+            parents
+        };
+        let shallow = boundary && !parents.is_empty();
+        if shallow && origin.is_some() {
+            bail!("Line origin may predate the available history");
+        }
         let mut entry = Commit {
             id: id.into(),
             base: match parents.split_ascii_whitespace().next() {
@@ -235,7 +247,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             entry.path = Some(to.into());
             file = Some(from.into());
         }
-        result.push(entry);
+        // Every file at the shallow boundary looks newly added to --follow.
+        if !shallow || file.is_none() {
+            result.push(entry);
+        }
     }
     Ok(result)
 }

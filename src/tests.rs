@@ -402,6 +402,37 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
 }
 
 #[test]
+fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
+    use crate::history::{Request, load};
+    let t = init();
+    let root = t.path();
+    fs::write(root.join("old"), "old\n")?;
+    commit(root);
+    fs::write(root.join("added"), "new\n")?;
+    commit(root);
+    let id = git::resolve(root, "HEAD")?;
+    // The parent can be present as a separate fetch even when log stops here.
+    fs::write(root.join(".git/shallow"), format!("{id}\n"))?;
+    let s = git::index(root, &Compare::commit(id.clone()))?;
+    assert!(!s.changes.contains_key("old"));
+    assert_eq!(load(&s, Request::Commit(id), || false)?[0].parent_count, 1);
+    assert!(load(&s, Request::File("old".into(), false), || false)?.is_empty());
+    assert!(
+        load(
+            &s,
+            Request::Line {
+                path: "old".into(),
+                base: false,
+                line: 0
+            },
+            || false
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<()> {
     use crate::history::{Request, load};
     let t = sample();

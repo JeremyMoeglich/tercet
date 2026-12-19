@@ -69,6 +69,9 @@ impl App {
             }
             Request::Commit(_) => "Commit details".into(),
         };
+        if s.remote.is_some() && self.log.list {
+            self.log.title.push_str("   ·   Fetched history");
+        }
         self.searching = true;
         self.jobs.log(s.clone(), request);
     }
