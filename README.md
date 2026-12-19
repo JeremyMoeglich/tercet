@@ -106,7 +106,9 @@ In All files, Ctrl+P and Ctrl+Shift+F search the folder on disk including ignore
 
 Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
-Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
+Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Right-click ¶ or open the command menu to ignore whitespace changes in this comparison. This affects the text diff, minimap, change navigation and Current gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
+
+Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 
 Scroll past the end of a file to bring the last line to the top of the pane. Click the minimap on the right to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions. The map button in the header switches to a narrow scrollbar. Both display preferences carry over between files for the session.
 

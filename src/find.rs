@@ -116,10 +116,17 @@ impl Pattern {
             if cancel() {
                 break;
             }
+            // With ignored whitespace a context row can have different raw
+            // text in its two panes. Unified always shows the target.
+            let separate = r.changed
+                || (split
+                    && t.comparison == crate::document::Comparison::IgnoreSpace
+                    && r.a
+                        .zip(r.b)
+                        .is_some_and(|(a, b)| t.lines[0][a].raw != t.lines[1][b].raw));
             for (side, n) in [r.a, r.b].into_iter().enumerate() {
                 let Some(n) = n else { continue };
-                // Context is the same text on both sides. Count it once.
-                if side == 0 && !r.changed && r.b.is_some() {
+                if side == 0 && !separate && r.b.is_some() {
                     continue;
                 }
                 let raw = &t.lines[side][n].raw;
@@ -133,7 +140,7 @@ impl Pattern {
                 if count > first {
                     lines.push(LineHits {
                         row,
-                        side: r.changed.then_some(side),
+                        side: separate.then_some(side),
                         first,
                     });
                 }
@@ -475,7 +482,7 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
     let book = Book::new(
         [None, Some(src)],
         Mode::Current,
-        false,
+        Default::default(),
         false,
         0,
         Default::default(),
@@ -512,4 +519,30 @@ fn refreshing_matches_does_not_scroll_to_a_distant_result() {
         assert_eq!(find.reveal, reveal);
         assert_eq!(find.active(&t, &t.unified), Some((0, 1, 0)));
     }
+}
+
+#[test]
+fn ignored_spaces_keep_side_specific_search_and_original_lines() {
+    use crate::document::{Comparison, Mode};
+    let sides = ["a  b\r\nold\n   ".to_owned(), "ab\nnew\n\t".to_owned()];
+    let t = Text::from_sides(
+        &sides,
+        Mode::Compare,
+        Comparison::IgnoreSpace,
+        Default::default(),
+    );
+    assert_eq!(
+        t.split.iter().map(|r| r.changed).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_eq!(t.lines[0][0].ending, "\r\n");
+    assert_eq!(t.lines[1][2].raw, "\t");
+    let pattern = Pattern {
+        query: "a  b".into(),
+        ..Pattern::default()
+    };
+    let hits = pattern.scan(&t, true, || false).unwrap();
+    assert_eq!(hits.count, 1);
+    assert_eq!(hits.lines[0].side, Some(0));
+    assert_eq!(pattern.scan(&t, false, || false).unwrap().count, 0);
 }

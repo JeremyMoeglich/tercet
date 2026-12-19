@@ -8,7 +8,6 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::*;
-use imara_diff::{Algorithm, Diff, InternedInput};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,9 +156,7 @@ fn compare(
         if old.size <= 2 << 20 {
             let bytes = old.all()?;
             let old = enc.decode_with_bom_removal(&bytes).0;
-            let input = InternedInput::new(old.as_ref(), new.as_str());
-            let mut diff = Diff::compute(Algorithm::Histogram, &input);
-            diff.postprocess_lines(&input);
+            let diff = text.comparison.diff(old.as_bytes(), new.as_bytes());
             publish(
                 diff.hunks()
                     .map(|h| Edit {
@@ -172,14 +169,7 @@ fn compare(
             return Ok(());
         }
     }
-    pages::current_changes(
-        old,
-        enc,
-        text.book.as_deref(),
-        new.into_bytes(),
-        cancel,
-        publish,
-    )
+    pages::current_changes(old, enc, text, new.into_bytes(), cancel, publish)
 }
 
 #[cfg(test)]
@@ -243,7 +233,7 @@ mod tests {
         let book = Book::new(
             [None, Some(source(&new))],
             Mode::Current,
-            false,
+            Default::default(),
             false,
             0,
             Default::default(),

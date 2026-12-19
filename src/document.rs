@@ -222,6 +222,7 @@ pub struct Request {
     pub files: Files,
     pub path: String,
     pub jump: Option<Jump>,
+    pub ignore_space: bool,
     pub block: usize,
     pub mode: Mode,
     pub options: crate::pages::Options,
@@ -466,11 +467,19 @@ impl Loader {
                 }
             }
         }
+        let comparison = if kind == '=' {
+            Comparison::Same
+        } else if request.ignore_space && format.is_text() && mode != Mode::Previous && kind != 'A'
+        {
+            Comparison::IgnoreSpace
+        } else {
+            Comparison::Exact
+        };
         let t = if paged {
             Book::new(
                 sources,
                 mode,
-                kind == '=',
+                comparison,
                 format == Format::Hex,
                 options.encoding,
                 file_type,
@@ -483,11 +492,12 @@ impl Loader {
                 && old.cacheable()
                 && old.file_type == file_type
                 && old.encoding == encoding
-                && old.matches(&data, mode, kind == '=')
+                && old.comparison == comparison
+                && old.matches(&data, mode, comparison == Comparison::Same)
             {
                 return Ok(Document::Text(old.clone()));
             }
-            let mut text = Text::from_sides(&data, mode, kind == '=', file_type);
+            let mut text = Text::from_sides(&data, mode, comparison, file_type);
             text.encoding = encoding;
             text
         };
@@ -599,7 +609,46 @@ pub struct Styles {
     language: Language,
     pub lines: [Vec<OnceLock<Spans>>; 2],
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Comparison {
+    #[default]
+    Exact,
+    Same,
+    IgnoreSpace,
+}
+
+impl Comparison {
+    // Normalize only diff tokens. Keep one token per source line, even
+    // when an unterminated last line consists entirely of whitespace.
+    pub fn diff(self, old: &[u8], new: &[u8]) -> Diff {
+        fn tokens(data: &[u8]) -> impl Iterator<Item = std::borrow::Cow<'_, [u8]>> {
+            data.split_inclusive(|&b| b == b'\n').map(|line| {
+                let space = |&b: &u8| b != b'\n' && b.is_ascii_whitespace();
+                let mut token = std::borrow::Cow::Borrowed(line);
+                if line.iter().any(space) {
+                    token.to_mut().retain(|b| !space(b));
+                }
+                token
+            })
+        }
+        fn compute<T: AsRef<[u8]>>(input: &InternedInput<T>) -> Diff {
+            let mut diff = Diff::compute(Algorithm::Histogram, input);
+            diff.postprocess_lines(input);
+            diff
+        }
+        if self == Self::IgnoreSpace {
+            let mut input = InternedInput::default();
+            input.update_before(tokens(old));
+            input.update_after(tokens(new));
+            compute(&input)
+        } else {
+            compute(&InternedInput::new(old, new))
+        }
+    }
+}
+
 pub struct Text {
+    pub comparison: Comparison,
     pub lines: [Vec<Line>; 2],
     pub unified: Vec<Row>,
     pub split: Vec<Row>,
@@ -663,12 +712,24 @@ impl Text {
             self.numbers[side].get(n).copied().unwrap_or(n)
         }
     }
-    pub fn from_sides([a, b]: &[String; 2], mode: Mode, same: bool, file_type: FileType) -> Self {
-        match mode {
+    pub fn from_sides(
+        [a, b]: &[String; 2],
+        mode: Mode,
+        comparison: Comparison,
+        file_type: FileType,
+    ) -> Self {
+        let mut text = match mode {
             Mode::Previous => Text::single(a, file_type, 0),
             Mode::Current => Text::single(b, file_type, 1),
-            Mode::Compare => Text::new(if same { b } else { a }, b, file_type),
-        }
+            Mode::Compare => Text::compare(
+                if comparison == Comparison::Same { b } else { a },
+                b,
+                file_type,
+                comparison,
+            ),
+        };
+        text.comparison = comparison;
+        text
     }
     fn matches(&self, [a, b]: &[String; 2], mode: Mode, same: bool) -> bool {
         let a = if same && mode == Mode::Compare { b } else { a };
@@ -763,10 +824,13 @@ impl Text {
             repaint();
         }
     }
+    #[cfg(test)]
     pub fn new(a: &str, b: &str, file_type: impl Into<FileType>) -> Self {
-        let input = InternedInput::new(a, b);
-        let mut diff = Diff::compute(Algorithm::Histogram, &input);
-        diff.postprocess_lines(&input);
+        Self::compare(a, b, file_type.into(), Comparison::Exact)
+    }
+    fn compare(a: &str, b: &str, file_type: FileType, comparison: Comparison) -> Self {
+        let diff = comparison.diff(a.as_bytes(), b.as_bytes());
+        let mut lines = [lines(a), lines(b)];
         let mut unified = vec![];
         let mut split = vec![];
         let (mut i, mut j) = (0, 0);
@@ -809,8 +873,7 @@ impl Text {
             i = l.end;
             j = r.end;
         }
-        equal(i, j, input.before.len() - i, &mut unified, &mut split);
-        let mut lines = [lines(a), lines(b)];
+        equal(i, j, lines[0].len() - i, &mut unified, &mut split);
         let mut budget = 128 * 1024;
         for row in &split {
             if row.changed
@@ -821,7 +884,7 @@ impl Text {
                 lines[1][j].highlights = right;
             }
         }
-        Self::finish(lines, unified, split, file_type.into(), a.len() + b.len())
+        Self::finish(lines, unified, split, file_type, a.len() + b.len())
     }
     pub fn single(data: &str, file_type: impl Into<FileType>, side: usize) -> Self {
         let mut source = [vec![], vec![]];
@@ -850,6 +913,7 @@ impl Text {
             .unwrap_or_default();
         let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
         let mut t = Self {
+            comparison: Comparison::Exact,
             file_type,
             endings: ["", ""],
             can_color,

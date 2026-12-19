@@ -150,7 +150,13 @@ impl Jobs {
                     loader.clear_pdf();
                     snapshot = next;
                 }
-                let key = (r.path.clone(), r.mode, r.options.format, r.options.encoding);
+                let key = (
+                    r.path.clone(),
+                    r.mode,
+                    r.options.format,
+                    r.options.encoding,
+                    r.ignore_space,
+                );
                 let cancel = || current.load(Ordering::Relaxed) != id;
                 let read = |book: &Arc<crate::pages::Book>, page| {
                     if let Some(text) =

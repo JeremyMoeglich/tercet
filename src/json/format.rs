@@ -368,7 +368,7 @@ mod tests {
         let book = Book::new(
             [None, Some(src)],
             Mode::Current,
-            false,
+            Default::default(),
             false,
             0,
             "json".into(),

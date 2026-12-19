@@ -24,6 +24,7 @@ pub struct View {
     pub hover: Option<Hover>,
     pub wrap: bool,
     pub whitespace: bool,
+    pub ignore_space: bool,
     pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
     pub reading: crate::wrap::Anchor,

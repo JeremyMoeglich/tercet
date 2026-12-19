@@ -466,7 +466,7 @@ mod tests {
             let book = Book::new(
                 [None, Some(source)],
                 Mode::Current,
-                false,
+                Default::default(),
                 false,
                 0,
                 "txt".into(),

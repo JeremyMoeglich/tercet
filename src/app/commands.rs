@@ -27,6 +27,7 @@ pub(super) enum Action {
     Find,
     Wrap,
     Whitespace,
+    IgnoreSpace,
     Minimap,
     Split,
     SetMode(Mode),
@@ -116,6 +117,7 @@ const COMMANDS: &[Command] = &[
     ("Toggle split or unified diff", None, Split),
     ("Toggle line wrapping", Some(keys::WRAP), Wrap),
     ("Show or hide whitespace and line endings", None, Whitespace),
+    ("Ignore whitespace in this comparison", None, IgnoreSpace),
     ("Toggle minimap", None, Minimap),
     (
         "Copy path and line",
@@ -179,6 +181,7 @@ impl App {
             SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
             StepMatch(_) => matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Find => matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_)))),
+            IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
                 matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
             }
@@ -256,6 +259,7 @@ impl App {
             },
             Wrap => self.review.view.wrap ^= true,
             Whitespace => self.review.view.whitespace ^= true,
+            IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.review.view.minimap ^= true,
             Split => {
                 if let Some(Ok(Document::Text(t))) = &self.review.doc {

@@ -365,7 +365,7 @@ mod tests {
         let book = Book::new(
             [None, Some(Source::open(dir.path(), None, "a")?)],
             Mode::Current,
-            false,
+            Default::default(),
             false,
             0,
             Default::default(),
@@ -408,7 +408,7 @@ mod tests {
         let book = Book::new(
             [open(0)?, open(1)?],
             Mode::Compare,
-            false,
+            Default::default(),
             false,
             0,
             Default::default(),

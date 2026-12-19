@@ -1,7 +1,7 @@
 // Stream large sources once. Decode a small window of blocks into lines and
 // diff rows. Live binary files can be read directly by offset.
 use crate::{
-    document::{Mode, Text},
+    document::{Comparison, Mode, Text},
     git,
     language::Language,
 };
@@ -620,14 +620,13 @@ impl Window {
 fn aligned_cut(
     old: &[u8],
     new: &[u8],
+    comparison: Comparison,
     mut edit: impl FnMut(usize, usize, usize),
 ) -> ([usize; 2], [u64; 2]) {
-    use imara_diff::{Algorithm, Diff, InternedInput};
     if old == new {
         return ([ROWS; 2], [0; 2]);
     }
-    let input = InternedInput::new(old, new);
-    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let diff = comparison.diff(old, new);
     let (mut a, mut b, mut left) = (0, 0, ROWS);
     let mut changes = [0u64; 2];
     for h in diff.hunks() {
@@ -660,11 +659,12 @@ fn aligned_cut(
 pub fn current_changes(
     old: Source,
     encoding: &'static Encoding,
-    book: Option<&Book>,
+    text: &Text,
     new: Vec<u8>,
     cancel: impl Fn() -> bool,
     mut publish: impl FnMut(Vec<crate::gutter::Edit>),
 ) -> Result<()> {
+    let book = text.book.as_deref();
     let previous = Side::new(old, false, encoding)?;
     let mut a = Window::default();
     let mut b = Window {
@@ -681,13 +681,18 @@ pub fn current_changes(
             break;
         }
         let mut batch = Vec::new();
-        let ([left, right], _) = aligned_cut(&a.data, &b.data, |offset, before, after| {
-            batch.push(crate::gutter::Edit {
-                start: b.line.max(eof) + offset,
-                before,
-                after,
-            });
-        });
+        let ([left, right], _) = aligned_cut(
+            &a.data,
+            &b.data,
+            text.comparison,
+            |offset, before, after| {
+                batch.push(crate::gutter::Edit {
+                    start: b.line.max(eof) + offset,
+                    before,
+                    after,
+                });
+            },
+        );
         a.take(left);
         let ((_, _, start), rows) = b.take(right);
         // An unterminated last line consumes one row but no newline.
@@ -704,7 +709,7 @@ pub fn current_changes(
     Ok(())
 }
 
-fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
+fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) -> Result<()> {
     let [Some(a), Some(b)] = sides else {
         return Ok(());
     };
@@ -733,15 +738,19 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
                 let mut last_end = None;
                 let mut continued = false;
                 let mut starts = false;
-                let (cut, masks) =
-                    aligned_cut(&windows[0].data, &windows[1].data, |at, _, added| {
+                let (cut, masks) = aligned_cut(
+                    &windows[0].data,
+                    &windows[1].data,
+                    comparison,
+                    |at, _, added| {
                         if last_end.is_none() && at_boundary && at == 0 {
                             continued = true;
                         } else {
                             starts = true;
                         }
                         last_end = Some(at + added);
-                    });
+                    },
+                );
                 at_boundary = last_end == Some(cut[1]);
                 for i in 0..2 {
                     let (block, rows) = windows[i].take(cut[i]);
@@ -777,7 +786,7 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
 pub struct Book {
     sides: [Option<Side>; 2],
     mode: Mode,
-    same: bool,
+    comparison: Comparison,
     pub hex: bool,
     pub sizes: [u64; 2],
     pub encoding: &'static str,
@@ -787,7 +796,7 @@ impl Book {
     pub fn new(
         sources: [Option<Source>; 2],
         mode: Mode,
-        same: bool,
+        comparison: Comparison,
         hex: bool,
         encoding: usize,
         file_type: FileType,
@@ -795,7 +804,7 @@ impl Book {
         let mut name = "";
         let mut sides = [None, None];
         let mut sizes = sources.each_ref().map(|s| s.as_ref().map_or(0, |s| s.size));
-        if same && mode == Mode::Compare {
+        if comparison == Comparison::Same && mode == Mode::Compare {
             sizes[0] = sizes[1];
         }
         for (i, src) in sources.into_iter().enumerate() {
@@ -805,14 +814,14 @@ impl Book {
                 sides[i] = Some(Side::new(src, hex, enc)?);
             }
         }
-        if !hex && mode == Mode::Compare && !same {
-            align(&mut sides)?;
+        if !hex && mode == Mode::Compare && comparison != Comparison::Same {
+            align(&mut sides, comparison)?;
         }
         Ok(Arc::new(Self {
             sides,
             sizes,
             mode,
-            same,
+            comparison,
             hex,
             encoding: name,
             file_type,
@@ -831,7 +840,7 @@ impl Book {
         Ok((total.min(ready), ready == usize::MAX))
     }
     pub fn at_end(&self, side: usize, page: usize) -> bool {
-        let side = if self.same && self.mode == Mode::Compare {
+        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
             1
         } else {
             side
@@ -904,7 +913,10 @@ impl Book {
         back: bool,
         cancel: impl Fn() -> bool,
     ) -> Result<usize> {
-        let Some(target) = self.sides[1].as_ref().filter(|_| !self.same) else {
+        let Some(target) = self.sides[1]
+            .as_ref()
+            .filter(|_| self.comparison != Comparison::Same)
+        else {
             return Ok(start);
         };
         if self.hex {
@@ -1016,11 +1028,13 @@ impl Book {
         out: &mut impl Write,
         cancel: &impl Fn() -> bool,
     ) -> Result<()> {
-        let Some(input) = &self.sides[if self.same && self.mode == Mode::Compare {
-            1
-        } else {
-            side
-        }] else {
+        let Some(input) =
+            &self.sides[if self.comparison == Comparison::Same && self.mode == Mode::Compare {
+                1
+            } else {
+                side
+            }]
+        else {
             return Ok(());
         };
         let mut i = 0;
@@ -1048,7 +1062,8 @@ impl Book {
     }
 
     pub fn output_size(&self, side: usize) -> Option<u64> {
-        let input = self.sides[if self.same && self.mode == Mode::Compare {
+        let input = self.sides[if self.comparison == Comparison::Same && self.mode == Mode::Compare
+        {
             1
         } else {
             side
@@ -1081,7 +1096,7 @@ impl Book {
         line: usize,
         cancel: impl Fn() -> bool,
     ) -> Result<usize> {
-        let side = if self.same && self.mode == Mode::Compare {
+        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
             1
         } else {
             side
@@ -1138,7 +1153,7 @@ impl Book {
         cancel: impl Fn() -> bool,
     ) -> Result<(usize, usize)> {
         let mut page = self.page_for_line(side, line, &cancel)?;
-        let side = if self.same && self.mode == Mode::Compare {
+        let side = if self.comparison == Comparison::Same && self.mode == Mode::Compare {
             1
         } else {
             side
@@ -1198,11 +1213,11 @@ impl Book {
                 (data[i], numbers[i]) = side.read(page, self.hex, &mut endings[i])?;
             }
         }
-        if self.same {
+        if self.comparison == Comparison::Same {
             numbers[0] = numbers[1].clone();
             endings[0] = endings[1].clone();
         }
-        let mut t = Text::from_sides(&data, self.mode, self.same, self.file_type);
+        let mut t = Text::from_sides(&data, self.mode, self.comparison, self.file_type);
         for (lines, endings) in t.lines.iter_mut().zip(endings) {
             for (line, ending) in lines.iter_mut().zip(endings) {
                 line.ending = ending;
@@ -1266,7 +1281,7 @@ mod tests {
         let b = Book::new(
             [None, Some(src)],
             Mode::Current,
-            false,
+            Default::default(),
             true,
             0,
             Default::default(),
@@ -1290,7 +1305,7 @@ mod tests {
             let book = Book::new(
                 [None, Some(src)],
                 Mode::Current,
-                false,
+                Default::default(),
                 false,
                 0,
                 Default::default(),
@@ -1309,7 +1324,7 @@ mod tests {
         let b = Book::new(
             [None, Some(src)],
             Mode::Current,
-            false,
+            Default::default(),
             false,
             0,
             Default::default(),
@@ -1357,7 +1372,7 @@ mod tests {
         let b = Book::new(
             [Some(src), None],
             Mode::Previous,
-            false,
+            Default::default(),
             false,
             2,
             Default::default(),
@@ -1381,7 +1396,7 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     let b = Book::new(
         [source("old")?, source("new")?],
         Mode::Compare,
-        false,
+        Default::default(),
         false,
         0,
         Default::default(),

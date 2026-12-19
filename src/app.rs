@@ -299,6 +299,7 @@ impl App {
             self.jobs.cancel_hover();
             self.loading = true;
             self.jobs.load(Request {
+                ignore_space: self.review.view.ignore_space,
                 files,
                 path: hit.path.clone(),
                 jump: jump.or_else(|| {
@@ -1176,6 +1177,8 @@ impl App {
         let mut history = false;
         let mut step = None;
         let can_step = self.can_step_change();
+        let comparing = self.review.can_ignore_space();
+        let mut toggle_ignore = false;
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
@@ -1310,15 +1313,9 @@ impl App {
                     if self.review.view.mode == Mode::Compare {
                         ui.add_space(6.);
                     }
-                    if detected.is_text()
-                        && !tight
-                        && self
-                            .icons
-                            .button(ui, Icon::Pilcrow, "", self.review.view.whitespace)
-                            .on_hover_text("Show whitespace and line endings")
-                            .clicked()
-                    {
-                        self.review.view.whitespace ^= true;
+                    if detected.is_text() && !tight {
+                        toggle_ignore =
+                            viewer::whitespace(ui, &self.icons, &mut self.review.view, comparing);
                     }
                     if detected.is_text()
                         && self
@@ -1477,7 +1474,9 @@ impl App {
         if options != self.review.view.options {
             self.interpret(options);
         }
-        viewer::file_info(ui, &self.review, detected);
+        if viewer::file_info(ui, &self.review, detected) || toggle_ignore {
+            self.toggle_ignore_space();
+        }
         if self.review.view.find.open
             && let Some(Ok(Document::Text(t))) = &self.review.doc
         {

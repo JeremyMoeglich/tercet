@@ -608,7 +608,48 @@ pub(super) fn git_info(change: &crate::git::Change) -> Option<String> {
     (!notes.is_empty()).then(|| notes.join("    ·    "))
 }
 
-pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) {
+impl Review {
+    pub(super) fn can_ignore_space(&self) -> bool {
+        self.view.mode != Mode::Previous && self.only().is_none() && self.change().is_some()
+    }
+}
+
+impl App {
+    pub(super) fn toggle_ignore_space(&mut self) {
+        self.review.view.ignore_space ^= true;
+        self.load(None);
+    }
+}
+
+pub(super) fn whitespace(ui: &mut Ui, icons: &Icons, view: &mut View, comparing: bool) -> bool {
+    let control = icons.button(ui, Icon::Pilcrow, "", view.whitespace);
+    if control.clicked() {
+        view.whitespace ^= true;
+    }
+    let mut toggle = false;
+    let hint = if comparing {
+        control.context_menu(|ui| {
+            ui.checkbox(&mut view.whitespace, "Show whitespace and line endings");
+            if ui
+                .selectable_label(view.ignore_space, "Ignore whitespace in this comparison")
+                .on_hover_text(
+                    "Ignore changes to spaces, tabs and CR within lines, including inside strings",
+                )
+                .clicked()
+            {
+                toggle = true;
+                ui.close();
+            }
+        });
+        "Show whitespace and line endings · Right-click for comparison options"
+    } else {
+        "Show whitespace and line endings"
+    };
+    control.on_hover_text(hint);
+    toggle
+}
+
+pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
     let change = r.change();
     let conflict = change.is_some_and(|c| c.unmerged);
     let mut notes = Vec::new();
@@ -644,17 +685,32 @@ pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) {
             notes.push(format!("No final newline{side}"));
         }
     }
-    if !notes.is_empty() {
-        let message = notes.join("    ·    ");
-        Frame::new()
-            .fill(PANEL)
-            .inner_margin(Margin::symmetric(14, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(Label::new(label(&message, if conflict { MINUS } else { DIM })).truncate())
-                    .on_hover_text(message);
-            });
+    let ignoring = matches!(&r.doc, Some(Ok(Document::Text(t))) if t.comparison == crate::document::Comparison::IgnoreSpace);
+    if notes.is_empty() && !ignoring {
+        return false;
     }
+    let message = notes.join("    ·    ");
+    let mut reset = false;
+    Frame::new()
+        .fill(PANEL)
+        .inner_margin(Margin::symmetric(14, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if ignoring {
+                    reset = button(ui, "Ignoring whitespace  ×", true)
+                        .on_hover_text("Include whitespace changes")
+                        .clicked();
+                }
+                if !message.is_empty() {
+                    ui.add(
+                        Label::new(label(&message, if conflict { MINUS } else { DIM })).truncate(),
+                    )
+                    .on_hover_text(message);
+                }
+            });
+        });
+    reset
 }
 
 #[cfg(test)]
