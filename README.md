@@ -36,26 +36,34 @@ A scope is a folder or a Git comparison. Hover over the project name to switch, 
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly. If a revision disappears, you can switch worktrees, browse files on disk or compare HEAD with the working tree.
-- Editing the source or target updates this scope. Choose **Keep this review** first to pin it. Changing a pinned range opens a separate scope.
+- Editing the source or target updates this scope. Choose **Pin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
 The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
 
 Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, navigation history, filter, expanded folders and reading marks. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
 
-## Choosing a range
+## Choosing a comparison
 
-The default review compares the current working tree with the point where its branch split from `main`, `master` or `origin/HEAD`, in that order. If none exists, the review starts at HEAD. The diff includes committed, staged, unstaged and untracked changes.
+Click the comparison beside the branch name. The three working views read the same checkout at different points. Switching keeps the selected file if it also changed in the new comparison.
 
-The source and target pickers share a graph of up to 1,000 recent commits. Click a branch label to follow that branch or the commit row to pin the exact revision. **Branches** includes local and remote branches. **Tags** lists tagged revisions. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select.
+| View | Before | After | CLI |
+| --- | --- | --- | --- |
+| All working changes | HEAD | Working tree, including untracked files | `--working` |
+| Staged changes | HEAD | Git index | `--staged` |
+| Unstaged changes | Git index | Working tree, including untracked files | `--unstaged` |
 
-- A **branch source** starts at its last shared commit with the target. For example, comparing `master` to a commit on `feature` excludes changes made only on `master` after the split. The graph marks the actual **Start** separately from the branch tip. Hover a choice to preview its split point when it falls within the graph.
-- An **exact source** (commit, tag or HEAD) must precede the target in its ancestry. The picker dims invalid choices and explains them on hover.
-- A **branch target** follows its tip. Tercet watches both selected branches for new commits even when the working tree is outside the comparison. Choose a commit ID to freeze an endpoint. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
+A partially staged file can appear in both layers. The staged view ignores subsequent edits on disk until you stage them. The file viewer, search results and exported patches use the selected snapshots. These actions leave the Git index untouched.
 
-Use `--working` for all changes since HEAD, `--staged` for HEAD to the Git index, or `--unstaged` for the index to the working tree including untracked files. Combine `--base REF` and `--staged` to compare another base with the index.
+**One commit** shows only what that commit introduced. Click a commit in the graph or use `--commit REF`. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch in this mode resolves its current commit once.
 
-On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
+For a custom comparison, choose **After** to exclude a starting commit and **Through** to include the final one. For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
+
+The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
+
+- **Split with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. If none exists it uses HEAD.
+- A branch selected as the end follows its latest commit. Live branch comparisons refresh when either reference moves. To freeze an endpoint, choose a commit ID.
+- On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
 
 ## Investigating a commit
 
@@ -73,7 +81,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
 | Ctrl+Shift+T | Reopen the last removed scope |
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
-| Ctrl+D / Ctrl+Shift+D | Choose the source / target |
+| Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
 | Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
 | Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |

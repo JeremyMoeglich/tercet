@@ -4,9 +4,17 @@ use crate::git::{self, Compare};
 use anyhow::Result;
 use std::{collections::HashMap, path::Path};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Pick {
+    Commit,
+    After,
+    Through,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
     Worktree,
+    Index,
     Head,
     Branch,
     Tag,
@@ -70,10 +78,11 @@ pub struct History {
 }
 
 impl History {
-    pub fn load(root: &Path, cmp: &Compare, source: bool) -> Result<Self> {
+    pub fn load(root: &Path, cmp: &Compare, pick: Pick) -> Result<Self> {
+        let source = pick == Pick::After;
         let head = git::resolve(root, "HEAD").ok();
         let fixed = if source { &cmp.target } else { &cmp.base };
-        let other = if fixed.is_empty() || fixed == "HEAD" {
+        let other = if matches!(fixed.as_str(), "" | "HEAD" | git::INDEX | git::PARENT) {
             head.clone()
         } else {
             git::resolve(root, fixed).ok()
@@ -92,12 +101,15 @@ impl History {
         ]);
         command.args(head.iter()).args(other.iter()).arg("--");
         let log = git::run(&mut command, None)?;
-        let mut rows = vec![Row::new(
-            Kind::Worktree,
-            "",
-            head.as_deref().unwrap_or_default(),
-        )];
-        let mut parents: Vec<Vec<&str>> = vec![head.as_deref().into_iter().collect()];
+        let mut rows = vec![];
+        let mut parents: Vec<Vec<&str>> = vec![];
+        if pick != Pick::Commit {
+            let oid = head.as_deref().unwrap_or_default();
+            rows.push(Row::new(Kind::Worktree, "", oid));
+            rows.push(Row::new(Kind::Index, git::INDEX, oid));
+            parents.push(vec![git::INDEX]);
+            parents.push(head.as_deref().into_iter().collect());
+        }
         let text = String::from_utf8_lossy(&log);
         let mut fields = text.split_terminator('\0');
         let mut by_id = HashMap::new();
@@ -153,11 +165,21 @@ impl History {
             };
             add(kind, name, oid);
         }
-        if let Some(fixed_id) = other.as_deref() {
-            restrict(&mut rows, &parents, &by_id, fixed_id, cmp, source);
-        }
-        if source {
-            rows[0].disabled = Some("The working tree can only be a target");
+        if pick != Pick::Commit {
+            if let Some(fixed_id) = other.as_deref() {
+                restrict(&mut rows, &parents, &by_id, fixed_id, cmp, source);
+            }
+            if source {
+                rows[0].disabled = Some("The working tree can only be the final snapshot");
+                rows[1].disabled = (!cmp.live())
+                    .then_some("Choose Working tree as the end to see unstaged changes");
+            } else if cmp.base == git::INDEX {
+                for row in &mut rows[1..] {
+                    row.disabled = Some(
+                        "Staged files can only be compared to the working tree. Change the start first.",
+                    );
+                }
+            }
         }
         Ok(Self {
             rows,
@@ -214,9 +236,9 @@ fn restrict(
             continue;
         };
         let live = if source {
-            cmp.live()
+            cmp.live() || cmp.target == git::INDEX
         } else {
-            row.kind == Kind::Worktree
+            matches!(row.kind, Kind::Worktree | Kind::Index)
         };
         let branch = if source {
             row.kind == Kind::Branch

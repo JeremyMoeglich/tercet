@@ -165,7 +165,9 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
-            let base = !self.review.filter.all && self.review.view.mode == Mode::Previous;
+            // A deleted file forces its viewer to Previous. It mustn't
+            // turn the next file lookup into a search of the old tree.
+            let base = !self.review.filter.all && self.review.file_mode == Mode::Previous;
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
@@ -263,6 +265,7 @@ impl App {
     }
 
     fn search_controls(&mut self, ui: &mut Ui) {
+        let [before_label, after_label] = self.review.side_labels();
         let state = &mut self.review.search;
         if state.origin == Origin::References {
             ui.label(label(
@@ -283,9 +286,9 @@ impl App {
             let source = if state.disk {
                 "On disk"
             } else if state.base {
-                "Previous"
+                before_label
             } else {
-                "Current"
+                after_label
             };
             ui.label(label(format!("{source} · Exact text, whole words"), DIM));
             if button(ui, "Search options", false).clicked() {
@@ -301,8 +304,8 @@ impl App {
             ui.label(label("On disk", ACCENT))
                 .on_hover_text("Search this folder, including hidden and ignored files");
         } else {
-            ui.selectable_value(&mut state.base, true, "Previous");
-            ui.selectable_value(&mut state.base, false, "Current");
+            ui.selectable_value(&mut state.base, true, before_label);
+            ui.selectable_value(&mut state.base, false, after_label);
         }
         ui.separator();
         for (flag, icon, name) in [
@@ -381,8 +384,8 @@ impl App {
             self.viewer_picker(ctx);
             return;
         }
-        if matches!(d, Dialog::Base | Dialog::Target) {
-            self.revision_picker(ctx, d == Dialog::Base);
+        if let Dialog::Revisions(pick) = d {
+            self.revision_picker(ctx, pick);
             return;
         }
         let mut pick = None;
@@ -390,7 +393,7 @@ impl App {
         let mut command = None;
         let enter = ctx.input(|i| i.key_pressed(Key::Enter))
             || (!self.searching && std::mem::take(&mut self.open_on_result));
-        let id = Id::unique("chooser").with(d as u8);
+        let id = Id::unique("chooser").with(d);
         let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
@@ -400,7 +403,7 @@ impl App {
                 .clamp(360., if definitions { 480. } else { 700. });
             ui.set_width(width);
             let title = match d {
-                Dialog::Base | Dialog::Target => unreachable!(),
+                Dialog::Revisions(_) => unreachable!(),
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Switch worktree",
                 Dialog::Scopes | Dialog::Log => unreachable!(),
@@ -424,8 +427,8 @@ impl App {
                 if symbols {
                     if self.review.view.mode == Mode::Compare {
                         let was = self.go_base;
-                        ui.selectable_value(&mut self.go_base, true, "Previous");
-                        ui.selectable_value(&mut self.go_base, false, "Current");
+                        ui.selectable_value(&mut self.go_base, true, self.review.side_labels()[0]);
+                        ui.selectable_value(&mut self.go_base, false, self.review.side_labels()[1]);
                         if was != self.go_base {
                             self.load_outline();
                             self.focus = true;
@@ -556,7 +559,7 @@ impl App {
                 reset || enter,
             )
             .auto_shrink([true, !search && !palette && !symbols])
-            .id_salt(("hits", d as u8));
+            .id_salt(("hits", d));
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
                     let (rect, response) =

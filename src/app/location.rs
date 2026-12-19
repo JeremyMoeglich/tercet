@@ -106,8 +106,8 @@ impl App {
                 ui.label(RichText::new(title).size(17.).strong());
                 if r.view.mode == Mode::Compare {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.selectable_value(&mut self.go_base, false, "Current");
-                        ui.selectable_value(&mut self.go_base, true, "Previous");
+                        ui.selectable_value(&mut self.go_base, false, r.side_labels()[1]);
+                        ui.selectable_value(&mut self.go_base, true, r.side_labels()[0]);
                     });
                 }
             });

@@ -107,43 +107,55 @@ impl Picker {
         )
     }
 
-    fn hint(&self, source: bool, hover: Option<usize>, query: &str) -> (String, Color32) {
+    fn hint(&self, pick: Pick, hover: Option<usize>, query: &str) -> (String, Color32) {
         if !self.error.is_empty() {
             return (self.error.clone(), MINUS);
         }
         let choice = hover.or_else(|| self.selected.map(|i| self.matches[i]));
-        if let Some(i) = choice {
-            let row = &self.history.rows[i];
-            if let Some(reason) = row.disabled {
-                return (reason.into(), DIM);
+        let row = choice.map(|i| &self.history.rows[i]);
+        if let Some(reason) = row.and_then(|r| r.disabled) {
+            return (reason.into(), DIM);
+        }
+        if self.matches.is_empty() && self.loaded {
+            return (
+                if query.trim().is_empty() {
+                    "No matching revisions"
+                } else {
+                    "Press Enter to resolve this revision with Git"
+                }
+                .into(),
+                DIM,
+            );
+        }
+        let hint = match pick {
+            Pick::Commit if row.is_some_and(|r| r.node.merge) => {
+                "Only this merge · compare with its first parent"
             }
-            if let Some(start) = row.split {
+            Pick::Commit => {
+                "Only the selected commit · compare it with its first parent, or an empty tree for the first commit"
+            }
+            Pick::After if row.is_some_and(|r| r.kind == Kind::Index) => {
+                "Only unstaged changes · compare the staged snapshot with the working tree"
+            }
+            Pick::After if let Some(start) = row.and_then(|r| r.split) => {
                 let at = &self.history.rows[start];
                 return (
-                    format!("Split point   {}   ·   {}", &at.oid[..8], at.title()),
+                    format!("After the split at {}   ·   {}", &at.oid[..8], at.title()),
                     BLUE,
                 );
             }
-            if source && row.kind != Kind::Branch {
-                return ("Start at this exact revision".into(), DIM);
+            Pick::After => {
+                "Exclude the selected commit. A branch label starts after the last shared commit."
             }
-        }
-        let hint = if self.matches.is_empty() && self.loaded {
-            if query.trim().is_empty() {
-                "No matching references"
-            } else {
-                "Press Enter to resolve this revision with Git"
+            Pick::Through if row.is_some_and(|r| r.kind == Kind::Index) => {
+                "Include staged changes. Leave unstaged edits and untracked files out."
             }
-        } else if source {
-            match self.tab {
-                Tab::Tags => "Start at the tagged commit",
-                Tab::Branches => "Start where the target split from the selected branch",
-                Tab::Graph => {
-                    "Choose a branch label for its split point or a commit for an exact start"
-                }
+            Pick::Through if row.is_some_and(|r| r.kind == Kind::Worktree) => {
+                "Include staged changes, unstaged edits and untracked files."
             }
-        } else {
-            "Compare up to the working tree, a branch tip or an exact revision"
+            Pick::Through => {
+                "Include the selected commit. A branch label follows its latest commit."
+            }
         };
         (hint.into(), DIM)
     }
@@ -195,7 +207,7 @@ fn graph(p: &Painter, rect: Rect, lanes: usize, row: &Row, selected: bool) {
     if selected {
         p.circle_stroke(center, 7.6, Stroke::new(1.2, FG));
     }
-    if row.kind == Kind::Worktree || *merge {
+    if matches!(row.kind, Kind::Worktree | Kind::Index) || *merge {
         p.circle(center, 4.3, POPUP, Stroke::new(1.8, ink));
     } else {
         p.circle(center, 4.5, ink, Stroke::new(1.4, POPUP));
@@ -231,7 +243,7 @@ struct List<'a> {
     icons: &'a Icons,
     cmp: &'a Compare,
     snapshot: Option<&'a Snapshot>,
-    source: bool,
+    pick: Pick,
     graph: bool,
     navigating: bool,
 }
@@ -243,22 +255,32 @@ impl List<'_> {
         let (r, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
         let p = ui.painter().with_clip_rect(r);
-        let source = self.snapshot.is_some_and(|s| s.left == row.oid) && row.kind == Kind::Commit;
-        let target = if self.cmp.live() {
-            row.kind == Kind::Worktree
+        let source = if self.cmp.base == crate::git::INDEX {
+            row.kind == Kind::Index
         } else {
-            row.kind == Kind::Commit
-                && self
-                    .snapshot
-                    .is_some_and(|s| s.right.as_ref() == Some(&row.oid))
+            row.kind == Kind::Commit && self.snapshot.is_some_and(|s| s.left == row.oid)
         };
-        let current = if self.source {
+        let target = match self.cmp.target.as_str() {
+            "" => row.kind == Kind::Worktree,
+            crate::git::INDEX => row.kind == Kind::Index,
+            _ => {
+                row.kind == Kind::Commit
+                    && self
+                        .snapshot
+                        .is_some_and(|s| s.right.as_ref() == Some(&row.oid))
+            }
+        };
+        let current = if self.pick == Pick::After {
             &self.cmp.base
         } else {
             &self.cmp.target
         };
         let active = if self.graph {
-            if self.source { source } else { target }
+            if self.pick == Pick::After {
+                source
+            } else {
+                target
+            }
         } else {
             row.name == *current
         };
@@ -298,7 +320,7 @@ impl List<'_> {
             self.icons.paint(&p, icon, left + vec2(17., 0.), 15., dim);
             left.x += 33.;
         }
-        if row.kind != Kind::Worktree {
+        if !matches!(row.kind, Kind::Worktree | Kind::Index) {
             if r.width() >= 570. {
                 p.text(
                     pos2(right, y),
@@ -329,11 +351,11 @@ impl List<'_> {
                 );
             }
         }
-        if source || target {
+        if (source || target) && self.pick != Pick::Commit {
             let (title, color) = if target {
-                ("Target", BLUE)
+                ("Through", BLUE)
             } else {
-                ("Start", GOLD)
+                ("After", GOLD)
             };
             left.x = badge(&p, left, title, color, false).right() + 6.;
         }
@@ -393,7 +415,7 @@ impl List<'_> {
                 if hit.kind != Kind::Commit && !hit.subject.is_empty() {
                     ui.label(label(&hit.subject, DIM));
                 }
-                if hit.kind != Kind::Worktree {
+                if !matches!(hit.kind, Kind::Worktree | Kind::Index) {
                     ui.label(RichText::new(&hit.oid).monospace().size(12.).color(DIM));
                     ui.label(label("Right-click for commit details", DIM));
                 }
@@ -407,17 +429,33 @@ impl List<'_> {
 }
 
 impl App {
-    pub(super) fn revision_picker(&mut self, ctx: &Context, source: bool) {
+    fn range_input(&self) -> Option<Compare> {
+        let mut cmp = self.review.cmp.clone()?;
+        if cmp.base == crate::git::PARENT
+            && let Some(s) = &self.review.s
+        {
+            cmp.base.clone_from(&s.left);
+        }
+        Some(cmp)
+    }
+
+    pub(super) fn load_revisions(&mut self, pick: Pick) {
+        if let Some(cmp) = self.range_input() {
+            self.jobs.revisions(self.review.root.clone(), cmp, pick);
+        }
+    }
+
+    pub(super) fn revision_picker(&mut self, ctx: &Context, pick: Pick) {
         let anchor = self.revision_button;
         let width = (ctx.content_rect().width() - 60.).clamp(310., 860.);
-        let height = (ctx.content_rect().bottom() - anchor.bottom() - 146.).max(60.);
+        let height = (ctx.content_rect().bottom() - anchor.bottom() - 242.).max(60.);
         let menu = anchored(
             ctx,
-            Id::unique("range-picker").with(source),
+            Id::unique("range-picker"),
             anchor,
             false,
             width,
-            |ui| self.revision_list(ui, source, height),
+            |ui| self.revision_list(ui, pick, height),
         );
         let outside = ctx.input(|i| {
             i.pointer.any_pressed()
@@ -427,47 +465,25 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
             self.close();
-        } else if let (Some(name), Some(mut cmp)) = (menu.inner, self.review.cmp.clone()) {
-            if source {
-                cmp.base = name;
-            } else {
-                cmp.target = name;
-            }
+        } else if let Some(cmp) = menu.inner {
             self.revisions.checking = true;
             self.revisions.error.clear();
             self.jobs.check_range(self.review.root.clone(), cmp);
         }
     }
 
-    fn revision_list(&mut self, ui: &mut Ui, source: bool, height: f32) -> Option<String> {
+    fn revision_list(&mut self, ui: &mut Ui, kind: Pick, height: f32) -> Option<Compare> {
         let pinned = self.scopes.pinned(&self.review);
+        let mut cmp = self.range_input()?;
         let mut toggle = false;
-        let picker = &mut self.revisions;
         ui.horizontal(|ui| {
-            let title = if source {
-                "Choose source"
-            } else {
-                "Choose target"
-            };
-            ui.label(RichText::new(title).size(16.).strong());
-            ui.add_space(8.);
-            for (tab, name) in [
-                (Tab::Graph, "Graph"),
-                (Tab::Branches, "Branches"),
-                (Tab::Tags, "Tags"),
-            ] {
-                if button(ui, name, picker.tab == tab).clicked() {
-                    picker.tab = tab;
-                    picker.reset = true;
-                    self.focus = true;
-                }
-            }
-            if !picker.loaded || picker.checking {
+            ui.label(RichText::new("Compare").size(16.).strong());
+            if !self.revisions.loaded || self.revisions.checking {
                 ui.add(Spinner::new().size(14.));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                toggle = self.icons.button(ui, Icon::Pin, if pinned { "Review pinned" } else { "Keep this review" }, pinned)
-                    .on_hover_text("Pin this comparison to keep it as a separate scope when you choose a new revision.")
+                toggle = self.icons.button(ui, Icon::Pin, if pinned { "Scope pinned" } else { "Pin current scope" }, pinned)
+                    .on_hover_text("Keep the current comparison in Pinned when you choose another. Live revisions still update.")
                     .clicked();
             });
         });
@@ -475,7 +491,91 @@ impl App {
             self.toggle_pin();
             self.focus = true;
         }
+        let mut choice = None;
+        ui.columns(3, |columns| {
+            for (ui, which) in columns
+                .iter_mut()
+                .zip([Local::All, Local::Staged, Local::Unstaged])
+            {
+                let local = which.comparison();
+                let selected = local == cmp;
+                let title = local.label();
+                let detail = format!(
+                    "{}  →  {}",
+                    crate::git::ref_label(&local.base),
+                    crate::git::ref_label(&local.target)
+                );
+                let (r, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::click());
+                let ink = self.foil.row(
+                    ui.painter(),
+                    Surface::Picker,
+                    r,
+                    selected,
+                    response.hovered(),
+                );
+                let p = ui.painter().with_clip_rect(r);
+                for (y, text, font, color) in
+                    [(15., title, 13.5, ink.fg), (34., detail, 12., ink.dim)]
+                {
+                    p.text(
+                        pos2(r.center().x, r.top() + y),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::proportional(font),
+                        color,
+                    );
+                }
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    choice = Some(local);
+                }
+            }
+        });
+        ui.separator();
+        let mut next = kind;
+        let mut picker_tab = self.revisions.tab;
+        ui.horizontal(|ui| {
+            let from = if crate::git::branch_ref(&cmp.base) {
+                "Split with"
+            } else {
+                "After"
+            };
+            let short_label = |r: &str| short(crate::git::ref_label(r), 15);
+            for (action, name) in [
+                (Pick::Commit, "One commit".to_owned()),
+                (Pick::After, format!("{from}  {}", short_label(&cmp.base))),
+                (
+                    Pick::Through,
+                    format!("Through  {}", short_label(&cmp.target)),
+                ),
+            ] {
+                if button(ui, name, kind == action).clicked() {
+                    next = action;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (tab, name) in [
+                    (Tab::Tags, "Tags"),
+                    (Tab::Branches, "Branches"),
+                    (Tab::Graph, "Graph"),
+                ] {
+                    if button(ui, name, picker_tab == tab).clicked() {
+                        picker_tab = tab;
+                    }
+                }
+            });
+        });
+        if kind != next {
+            self.dialog(Dialog::Revisions(next));
+            self.revisions.tab = picker_tab;
+            return None;
+        }
         let picker = &mut self.revisions;
+        if picker.tab != picker_tab {
+            picker.tab = picker_tab;
+            picker.reset = true;
+            self.focus = true;
+        }
         let field = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
@@ -516,7 +616,7 @@ impl App {
             icons: &self.icons,
             snapshot: self.review.s.as_deref(),
             cmp: self.review.cmp.as_ref()?,
-            source,
+            pick: kind,
             graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
             navigating: picker.selected.is_some(),
         };
@@ -532,7 +632,10 @@ impl App {
                 if let Some(i) = hit {
                     hover = Some(i);
                     let row = &picker.history.rows[i];
-                    if details && row.kind != Kind::Worktree && !row.oid.is_empty() {
+                    if details
+                        && !matches!(row.kind, Kind::Worktree | Kind::Index)
+                        && !row.oid.is_empty()
+                    {
                         inspect = Some(row.oid.clone());
                     }
                     if clicked && row.disabled.is_none() && !picker.checking {
@@ -544,13 +647,21 @@ impl App {
         ui.add_space(6.);
         ui.separator();
         ui.add_space(5.);
-        let (message, color) = picker.hint(source, hover, &self.query);
+        let (message, color) = picker.hint(kind, hover, &self.query);
         ui.add(Label::new(label(&message, color)).truncate())
             .on_hover_text(message);
         if let Some(id) = inspect {
             self.open_log(crate::history::Request::Commit(id));
             return None;
         }
-        pick
+        choice.or_else(|| {
+            let name = pick?;
+            match kind {
+                Pick::Commit => return Some(Compare::commit(name)),
+                Pick::After => cmp.base = name,
+                Pick::Through => cmp.target = name,
+            }
+            Some(cmp)
+        })
     }
 }

@@ -568,11 +568,11 @@ impl Jobs {
             }
         });
     }
-    pub fn revisions(&self, root: PathBuf, cmp: Compare, source: bool) {
+    pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: crate::revisions::Pick) {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
-            let history = crate::revisions::History::load(&root, &cmp, source);
+            let history = crate::revisions::History::load(&root, &cmp, pick);
             emit(Event::Revisions(id, history.map_err(|e| e.to_string())));
         });
     }
@@ -580,8 +580,13 @@ impl Jobs {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
-            cmp.qualify(&root);
-            let result = cmp.check(&root).map(|_| cmp).map_err(|e| e.to_string());
+            let result = if cmp.base == git::PARENT {
+                git::resolve(&root, &cmp.target).map(Compare::commit)
+            } else {
+                cmp.qualify(&root);
+                cmp.check(&root).map(|_| cmp)
+            }
+            .map_err(|e| e.to_string());
             emit(Event::Range(id, result));
         });
     }

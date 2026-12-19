@@ -231,10 +231,7 @@ impl App {
                 self.switch(
                     ui.ctx(),
                     self.review.root.clone(),
-                    Some(Compare {
-                        base: "HEAD".into(),
-                        target: String::new(),
-                    }),
+                    Some(Local::All.comparison()),
                     true,
                 );
             }

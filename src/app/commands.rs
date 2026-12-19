@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Open(Dialog),
+    Working(Local),
     Refresh,
     Commits,
     FileHistory,
@@ -171,8 +172,20 @@ const COMMANDS: &[Command] = &[
     ("Copy relative path", None, CopyPath(false)),
     ("Copy absolute path", None, CopyPath(true)),
     ("Reveal in file explorer", None, Reveal),
-    ("Change comparison source", Some(keys::BASE), Open(Base)),
-    ("Change comparison target", Some(keys::TARGET), Open(Target)),
+    ("Staged changes", None, Working(Local::Staged)),
+    ("Unstaged changes", None, Working(Local::Unstaged)),
+    ("All working changes", None, Working(Local::All)),
+    ("Show one commit", None, Open(Revisions(Pick::Commit))),
+    (
+        "Change comparison start",
+        Some(keys::BASE),
+        Open(Revisions(Pick::After)),
+    ),
+    (
+        "Change comparison end",
+        Some(keys::TARGET),
+        Open(Revisions(Pick::Through)),
+    ),
     ("Switch worktree", Some(keys::WORKTREES), Open(Trees)),
     (
         "Switch scope or open project",
@@ -252,7 +265,7 @@ impl App {
                     && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
-            Open(Base | Target | Trees) => r.cmp.is_some(),
+            Working(_) | Open(Revisions(_) | Trees) => r.cmp.is_some(),
             Refresh | PinScope => !r.root.as_os_str().is_empty(),
             Commits => r.s.is_some(),
             Open(Log | Definition) => false,
@@ -276,6 +289,12 @@ impl App {
         Popup::close_all(ctx);
         match action {
             Open(d) => self.dialog(d),
+            Working(which) => self.switch(
+                ctx,
+                self.review.root.clone(),
+                Some(which.comparison()),
+                true,
+            ),
             Refresh => self.refresh(),
             Commits => self.open_log(crate::history::Request::Range),
             EndInspection => self.end_inspection(ctx),

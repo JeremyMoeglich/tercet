@@ -112,10 +112,7 @@ pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -
             .iter()
             .filter(|(_, c)| c.kind == 'D')
             .map(|(p, _)| p);
-        let paths = s
-            .files
-            .iter()
-            .chain(base.then_some(deleted).into_iter().flatten());
+        let paths = s.files.iter().chain(deleted);
         for (i, p) in paths.enumerate() {
             if i % 1024 == 0 && cancel() {
                 break;

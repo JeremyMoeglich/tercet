@@ -26,7 +26,6 @@ impl Log {
 pub(super) struct Inspection {
     original: Compare,
     subject: String,
-    pub focus: Option<Hit>,
 }
 
 impl App {
@@ -101,8 +100,8 @@ impl App {
         self.inspection = Some(Inspection {
             original,
             subject: entry.subject,
-            focus,
         });
+        self.focus_after_scan = focus;
         ctx.request_discard("Inspecting commit");
     }
 
@@ -364,9 +363,21 @@ fn details(ui: &mut Ui, entry: &Commit, height: f32) {
                 ui.label(label(format!("{path}{at}"), FG));
             }
             if entry.parent_count == 0 {
-                ui.label(label("Initial commit", DIM));
-            } else if entry.parent_count > 1 {
-                ui.label(label("Merge commit   ·   Compare to first parent", DIM));
+                ui.label(label(
+                    "Initial commit   ·   Compared with the empty tree",
+                    DIM,
+                ));
+            } else {
+                let name = if entry.parent_count > 1 {
+                    "Merge   ·   First parent"
+                } else {
+                    "Parent"
+                };
+                ui.label(label(
+                    format!("{name}   {}", crate::git::ref_label(&entry.base)),
+                    DIM,
+                ))
+                .on_hover_text(&entry.base);
             }
             if !entry.body.is_empty() {
                 ui.add_space(5.);

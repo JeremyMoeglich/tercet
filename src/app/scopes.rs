@@ -198,6 +198,12 @@ impl App {
         if !project && self.review.cmp == cmp && (self.review.s.is_some() || cmp.is_none()) {
             return;
         }
+        self.focus_after_scan = self
+            .review
+            .current
+            .as_ref()
+            .filter(|h| edit && !project && !h.disk)
+            .map(|h| Hit::file(&h.path));
         let replace = edit && !self.scopes.pinned(&self.review);
         self.scope_pending = Some(if replace {
             Scope::new(self.review.root.clone(), self.review.cmp.clone())

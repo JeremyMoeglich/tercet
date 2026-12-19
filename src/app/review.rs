@@ -118,6 +118,26 @@ impl Review {
         self.current.as_ref()?.change(self.s.as_deref())
     }
 
+    pub fn side_labels(&self) -> [&'static str; 2] {
+        use crate::git::{INDEX, PARENT};
+        let Some(cmp) = &self.cmp else {
+            return ["Previous", "On disk"];
+        };
+        let before = match cmp.base.as_str() {
+            "HEAD" => "HEAD",
+            INDEX => "Staged",
+            PARENT => "Parent",
+            _ => "Previous",
+        };
+        let after = match cmp.target.as_str() {
+            INDEX => "Staged",
+            "" if matches!(cmp.base.as_str(), INDEX | "HEAD") => "Working tree",
+            _ if cmp.base == PARENT => "Commit",
+            _ => "Current",
+        };
+        [before, after]
+    }
+
     pub fn only(&self) -> Option<Mode> {
         if self.disk() {
             Some(Mode::Current)

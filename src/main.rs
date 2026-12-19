@@ -72,6 +72,7 @@ fn main() -> Result<()> {
     let mut base = None;
     let mut target = String::new();
     let mut local = None;
+    let mut commit = None;
     let mut direct = false;
     let mut inspect = false;
     let mut args = std::env::args().skip(1);
@@ -92,6 +93,12 @@ fn main() -> Result<()> {
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("Expected a target revision"))?
             }
+            "--commit" => {
+                commit = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("Expected a commit"))?,
+                )
+            }
             "--staged" | "--unstaged" | "--working" => {
                 anyhow::ensure!(local.is_none(), "Choose one working comparison");
                 local = Some(match arg.as_str() {
@@ -105,7 +112,7 @@ fn main() -> Result<()> {
             "--inspect" => inspect = true,
             "-h" | "--help" => {
                 println!(
-                    "tercet [path] [--folder | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
+                    "tercet [path] [--folder | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
                 );
                 return Ok(());
             }
@@ -120,7 +127,17 @@ fn main() -> Result<()> {
     if !explicit && comparison.is_none() && !inspect {
         repo.clear();
     }
-    if local.is_some() || base.is_some() || !target.is_empty() || direct {
+    if let Some(rev) = commit {
+        anyhow::ensure!(
+            comparison.is_some()
+                && local.is_none()
+                && base.is_none()
+                && target.is_empty()
+                && !direct,
+            "Use --commit REF on its own in a Git repository"
+        );
+        comparison = Some(git::Compare::commit(git::resolve(&repo, &rev)?));
+    } else if local.is_some() || base.is_some() || !target.is_empty() || direct {
         let Some(cmp) = &mut comparison else {
             bail!("Git revisions require a repository")
         };
@@ -131,7 +148,7 @@ fn main() -> Result<()> {
             );
             *cmp = local.comparison();
         } else {
-            if cmp.base == git::INDEX {
+            if matches!(cmp.base.as_str(), git::INDEX | git::PARENT) {
                 cmp.base = "HEAD".into();
             }
             cmp.target = target;

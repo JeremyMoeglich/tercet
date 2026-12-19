@@ -35,10 +35,7 @@ pub struct Commit {
 
 impl Commit {
     pub fn comparison(&self) -> Compare {
-        Compare {
-            base: self.base.clone(),
-            target: self.id.clone(),
-        }
+        Compare::commit(self.id.clone())
     }
 
     pub fn matches(&self, query: &str) -> bool {

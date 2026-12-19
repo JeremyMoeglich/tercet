@@ -123,6 +123,7 @@ fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
 // Git's stage-zero blob syntax is :0:path. A colon cannot occur in a
 // ref name, so it fits the two existing endpoint slots without ambiguity.
 pub const INDEX: &str = ":0";
+pub const PARENT: &str = ":parent";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Local {
@@ -166,12 +167,23 @@ impl Compare {
             target: String::new(),
         }
     }
+    pub fn commit(target: String) -> Self {
+        Self {
+            base: PARENT.into(),
+            target,
+        }
+    }
+
     pub fn label(&self) -> String {
         match (self.base.as_str(), self.target.as_str()) {
             ("HEAD", INDEX) => "Staged changes".into(),
             (INDEX, "") => "Unstaged changes".into(),
             ("HEAD", "") => "All working changes".into(),
-            (base, target) => format!("{} → {}", ref_label(base), ref_label(target)),
+            (PARENT, target) => format!("Commit {}", ref_label(target)),
+            (base, target) if branch_ref(base) => {
+                format!("Split with {} → {}", ref_label(base), ref_label(target))
+            }
+            (base, target) => format!("After {} → {}", ref_label(base), ref_label(target)),
         }
     }
 
@@ -183,7 +195,7 @@ impl Compare {
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
-            if matches!(rev.as_str(), "" | "HEAD" | INDEX)
+            if matches!(rev.as_str(), "" | "HEAD" | INDEX | PARENT)
                 || rev.starts_with("refs/")
                 || (matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
             {
@@ -225,6 +237,18 @@ impl Compare {
             INDEX => Some(INDEX.to_owned()),
             rev => Some(resolve(root, rev)?),
         };
+        if self.base == PARENT {
+            let commit = right
+                .as_deref()
+                .filter(|r| *r != INDEX)
+                .context("Choose a commit")?;
+            let parents = line(root, &["rev-list", "--parents", "-1", commit, "--"])?;
+            let base = match parents.split_ascii_whitespace().nth(1) {
+                Some(first) => first.into(),
+                None => empty_tree(root)?,
+            };
+            return Ok((base, right));
+        }
         let left = resolve(root, &self.base);
         if left.is_err() {
             if (self.live() || self.target == INDEX) && self.base == "HEAD" {
@@ -269,6 +293,7 @@ pub fn branch_ref(name: &str) -> bool {
 pub fn ref_label(name: &str) -> &str {
     match name {
         INDEX => return "Staged",
+        PARENT => return "First parent",
         "" => return "Working tree",
         _ => {}
     }

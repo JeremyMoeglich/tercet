@@ -11,10 +11,11 @@ mod viewer;
 use crate::icons::Icons;
 use crate::{
     document::{Document, Jump, Mode, Request, extension},
-    git::{Compare, Snapshot, Stats, Worktree},
+    git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
     pages::{Book, ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
+    revisions::Pick,
     search::{Hit, Origin},
     theme::*,
     tree::{self, Tree},
@@ -102,7 +103,7 @@ pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
         .to_string_lossy()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Dialog {
     Log,
     Line,
@@ -112,8 +113,7 @@ enum Dialog {
     Paths,
     Content,
     Definition,
-    Base,
-    Target,
+    Revisions(Pick),
     Trees,
     Scopes,
 }
@@ -225,6 +225,7 @@ pub struct App {
     recent: Recent,
     log: log::Log,
     inspection: Option<log::Inspection>,
+    focus_after_scan: Option<Hit>,
     revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
@@ -285,6 +286,7 @@ impl App {
             recent: Default::default(),
             log: Default::default(),
             inspection: None,
+            focus_after_scan: None,
             revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
@@ -609,7 +611,7 @@ impl App {
             search.chosen = self.chosen;
         }
         self.open_on_result = false;
-        if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
+        if matches!(self.dialog, Some(Dialog::Revisions(_))) {
             self.revisions = Default::default();
         }
         self.query.clear();
@@ -631,12 +633,7 @@ impl App {
         self.focus = true;
         self.chosen = 0;
         match d {
-            Dialog::Base | Dialog::Target => {
-                if let Some(cmp) = &self.review.cmp {
-                    self.jobs
-                        .revisions(self.review.root.clone(), cmp.clone(), d == Dialog::Base);
-                }
-            }
+            Dialog::Revisions(pick) => self.load_revisions(pick),
             Dialog::Scopes => {
                 self.scopes = scopes::Scopes::load();
             }
@@ -703,14 +700,10 @@ impl App {
                     }
                 }
                 Event::Comparison(id, cmp) if id == self.jobs.generation => {
-                    if let Some(d @ (Dialog::Base | Dialog::Target)) = self.dialog {
-                        self.jobs.revisions(
-                            self.review.root.clone(),
-                            cmp.clone(),
-                            d == Dialog::Base,
-                        );
-                    }
                     self.review.cmp = Some(cmp);
+                    if let Some(Dialog::Revisions(pick)) = self.dialog {
+                        self.load_revisions(pick);
+                    }
                 }
                 Event::Disk(changes) => {
                     let r = &mut self.review;
@@ -790,9 +783,10 @@ impl App {
                     {
                         self.search();
                     }
-                    if let Some(hit) = self.inspection.as_mut().and_then(|i| i.focus.take())
+                    if let Some(hit) = self.focus_after_scan.take()
                         && (s.changes.contains_key(&hit.path)
-                            || s.files.binary_search(&hit.path).is_ok())
+                            || self.inspection.is_some()
+                                && s.files.binary_search(&hit.path).is_ok())
                     {
                         self.open(hit, Mode::Compare);
                     } else if self.review.current.is_none() && !self.review.filter.all {
@@ -1067,49 +1061,27 @@ impl App {
             .on_hover_text(hint(ui, "Switch worktree", keys::WORKTREES))
             .clicked();
         ui.separator();
-        let target = if cmp.live() {
-            "Working tree"
-        } else {
-            crate::git::ref_label(&cmp.target)
-        };
-        let from = crate::git::ref_label(&cmp.base);
-        let limit = if compact { 12 } else { 22 };
-        let base = self
+        let name = cmp.label();
+        let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
+        let chooser = self
             .icons
             .button(
                 ui,
                 Icon::GitCompare,
-                &short(from, limit),
-                self.dialog == Some(Dialog::Base),
+                &short(&name, if compact { 29 } else { 54 }),
+                popup,
             )
             .on_hover_ui(|ui| {
-                ui.label(hint(ui, "Change source", keys::BASE));
-                ui.label(&cmp.base);
+                ui.label(&name);
                 if let Some(s) = &self.review.s {
-                    let name = if crate::git::branch_ref(&cmp.base) {
-                        "Split point"
-                    } else {
-                        "Start"
-                    };
-                    ui.label(label(format!("{name}   {:.8}", s.left), DIM));
+                    let before = crate::git::ref_label(&s.left);
+                    let after = crate::git::ref_label(s.right.as_deref().unwrap_or_default());
+                    ui.label(label(format!("{before}  →  {after}"), DIM));
                 }
+                ui.label(hint(ui, "Change start", keys::BASE));
+                ui.label(hint(ui, "Change end", keys::TARGET));
             });
-        ui.label(label("to", DIM));
-        let target = self
-            .icons
-            .button(
-                ui,
-                Icon::GitCommitHorizontal,
-                &short(target, limit),
-                self.dialog == Some(Dialog::Target),
-            )
-            .on_hover_ui(|ui| {
-                ui.label(hint(ui, "Change target", keys::TARGET));
-                ui.label(target);
-                if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_ref()) {
-                    ui.label(label(format!("{rev:.8}"), DIM));
-                }
-            });
+        self.revision_button = chooser.rect;
         if self.review.s.is_some()
             && ui.available_width() > if compact { 248. } else { 450. }
             && self
@@ -1122,17 +1094,12 @@ impl App {
         }
         if worktrees {
             self.dialog(Dialog::Trees);
-        } else if base.clicked() {
-            self.dialog(Dialog::Base);
-        }
-        if target.clicked() {
-            self.dialog(Dialog::Target);
-        }
-        if self.dialog == Some(Dialog::Base) {
-            self.revision_button = base.rect;
-        }
-        if self.dialog == Some(Dialog::Target) {
-            self.revision_button = target.rect;
+        } else if chooser.clicked() {
+            if popup {
+                self.close();
+            } else {
+                self.dialog(Dialog::Revisions(Pick::Commit));
+            }
         }
     }
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -1253,6 +1220,7 @@ impl App {
             .unwrap_or_else(|| hit.path.clone());
         let mut options = self.review.view.options;
         let mut mode = self.review.view.mode;
+        let [before, after] = self.review.side_labels();
         let path = if mode == Mode::Previous {
             &old
         } else {
@@ -1299,19 +1267,24 @@ impl App {
                 ui.add_space(8.);
                 ui.spacing_mut().item_spacing.x = 2.;
                 if tiny && only.is_none() {
+                    let title = |choice| match choice {
+                        Mode::Previous => before,
+                        Mode::Compare => "Compare",
+                        Mode::Current => after,
+                    };
                     ComboBox::from_id_salt("mode")
-                        .selected_text(format!("{mode:?}"))
+                        .selected_text(title(mode))
                         .width(100.)
                         .show_ui(ui, |ui| {
                             for choice in [Mode::Previous, Mode::Compare, Mode::Current] {
-                                ui.selectable_value(&mut mode, choice, format!("{choice:?}"));
+                                ui.selectable_value(&mut mode, choice, title(choice));
                             }
                         });
                 } else {
                     for (choice, title) in [
-                        (Mode::Current, if hit.disk { "On disk" } else { "Current" }),
+                        (Mode::Current, if hit.disk { "On disk" } else { after }),
                         (Mode::Compare, "Compare"),
-                        (Mode::Previous, "Previous"),
+                        (Mode::Previous, before),
                     ] {
                         if only.is_some_and(|visible| visible != choice) {
                             continue;

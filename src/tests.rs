@@ -528,7 +528,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
     assert_eq!(index.left, start);
     assert_eq!(index.right.as_ref(), Some(&first));
     assert_eq!(index.changes.keys().collect::<Vec<_>>(), ["feature"]);
-    let sources = History::load(root, &cmp, true)?;
+    let sources = History::load(root, &cmp, crate::revisions::Pick::After)?;
     let get = |name: &str| sources.rows.iter().find(|r| r.name == name).unwrap();
     assert!(get("refs/heads/main").disabled.is_none());
     assert_eq!(
@@ -549,7 +549,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
             .iter()
             .any(|&i| sources.rows[i].name == "refs/heads/main")
     );
-    let targets = History::load(root, &cmp, false)?;
+    let targets = History::load(root, &cmp, crate::revisions::Pick::Through)?;
     assert!(
         targets
             .rows
@@ -572,7 +572,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
     cmp.base = main;
     assert!(cmp.check(root).is_err());
     cmp.base = first;
-    let targets = History::load(root, &cmp, false)?;
+    let targets = History::load(root, &cmp, crate::revisions::Pick::Through)?;
     for row in &targets.rows {
         cmp.target.clone_from(&row.name);
         assert_eq!(
@@ -596,7 +596,10 @@ fn graph_follows_both_merge_parents_and_allows_head_to_worktree() -> Result<()> 
     let root = dir.path();
     let mut cmp = Compare::default_for(root);
     cmp.check(root)?;
-    assert_eq!(History::load(root, &cmp, true)?.graph_len, 1);
+    assert_eq!(
+        History::load(root, &cmp, crate::revisions::Pick::After)?.graph_len,
+        2
+    );
     fs::write(root.join("a"), "base")?;
     commit(root);
     run(root, &["switch", "-qc", "topic"]);
@@ -607,11 +610,11 @@ fn graph_follows_both_merge_parents_and_allows_head_to_worktree() -> Result<()> 
     commit(root);
     run(root, &["merge", "--no-ff", "-m", "Merge topic", "topic"]);
     cmp.check(root)?;
-    let graph = History::load(root, &cmp, true)?;
-    assert_eq!(graph.graph_len, 5);
+    let graph = History::load(root, &cmp, crate::revisions::Pick::After)?;
+    assert_eq!(graph.graph_len, 6);
     assert_eq!(graph.lanes, 2);
-    assert!(graph.rows[1].node.merge);
-    assert_eq!(graph.rows[1].node.lines.len(), 2);
+    assert!(graph.rows[2].node.merge);
+    assert_eq!(graph.rows[2].node.lines.len(), 2);
     assert!(graph.rows[1..].iter().all(|r| r.disabled.is_none()));
     cmp.base = "HEAD^2".into();
     cmp.target = "HEAD".into();
