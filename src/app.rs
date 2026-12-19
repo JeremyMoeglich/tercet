@@ -328,8 +328,20 @@ impl App {
         }
         Ok(a)
     }
+    fn sources_changed(&mut self, changes: crate::watch::Changes) {
+        // A type can come from an imported file. Requery even when the
+        // pointer hasn't moved and the visible source itself is unchanged.
+        self.review.view.hover = None;
+        self.jobs.changed(self.review.root.clone(), changes);
+    }
     fn refresh(&mut self) {
-        if self.review.filter.all {
+        let r = &self.review;
+        // The sidebar and the open document can have different sources.
+        let disk_only = r.filter.all && r.current.as_ref().is_none_or(|h| h.disk);
+        if r.disk() && (disk_only || r.cmp.as_ref().is_some_and(|c| !c.live())) {
+            self.sources_changed(crate::watch::Changes::All);
+        }
+        if disk_only {
             self.reload_folder();
         } else {
             self.scan();
@@ -719,6 +731,9 @@ impl App {
                             self.search();
                         }
                     }
+                    if self.review.disk() {
+                        self.sources_changed(changes);
+                    }
                     if update {
                         self.load(None);
                     }
@@ -757,6 +772,9 @@ impl App {
                         self.review.search.refresh(old, &s, tree_changed);
                     }
                     let marks_changed = self.review.update_marks(&s, &changes);
+                    if s.right.is_none() {
+                        self.sources_changed(changes);
+                    }
                     if tree_changed {
                         self.review.stats = Default::default();
                         self.review.moves.clear();

@@ -113,7 +113,7 @@ impl Jobs {
             }
         });
         let (language, language_rx) = mpsc::channel();
-        let scan = scan::Scanner::new(send.clone(), language.clone());
+        let scan = scan::Scanner::new(send.clone());
         let filter_id = Arc::new(AtomicU64::new(0));
         let filter = browser::start(filter_id.clone(), send.clone());
         let active_file = Arc::new(AtomicU64::new(0));
@@ -518,6 +518,10 @@ impl Jobs {
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
         let _ = self.highlight.send((self.file, t.clone(), language));
+    }
+    pub fn changed(&self, root: PathBuf, changes: Changes) {
+        self.cancel_hover();
+        let _ = self.language.send(Language::Changed(root, changes));
     }
     pub fn prepare(&self, s: PathBuf, path: PathBuf, syntax: Syntax) {
         let _ = self

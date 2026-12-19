@@ -17,13 +17,12 @@ pub(super) struct Scanner {
 #[derive(Clone)]
 struct Worker {
     emit: Arc<dyn Fn(Event) + Send + Sync>,
-    updates: Sender<Language>,
     analyze: Sender<(Arc<Snapshot>, Receiver<()>)>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
 }
 
 impl Scanner {
-    pub fn new(emit: Arc<dyn Fn(Event) + Send + Sync>, updates: Sender<Language>) -> Self {
+    pub fn new(emit: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
         let (queue, rx) = mpsc::channel::<(Scan, Receiver<()>)>();
         let rx = Arc::new(Mutex::new(rx));
         let (analyze, work) = mpsc::channel::<(Arc<Snapshot>, Receiver<()>)>();
@@ -41,7 +40,6 @@ impl Scanner {
 
         let worker = Worker {
             emit,
-            updates,
             analyze,
             analysis: Default::default(),
         };
@@ -111,9 +109,6 @@ impl Worker {
         let mut missed_edits = false;
         let mut changes = Changes::All;
         while !cancelled(&cancel) {
-            let _ = self
-                .updates
-                .send(Language::Changed(root.clone(), changes.clone()));
             let start = std::time::Instant::now();
             let result = git::index(&root, &cmp);
             if cancelled(&cancel) {
@@ -201,26 +196,22 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     let (events, rx) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let gate = Mutex::new(gate);
-    let (updates, _) = mpsc::channel();
-    let mut scanner = Scanner::new(
-        Arc::new(move |event| {
-            if let Event::Snapshot {
-                id,
-                snapshot,
-                changes,
-                tree_changed,
-                ..
-            } = event
-            {
-                let _ = events.send((id, snapshot, changes, tree_changed));
-                if id == 1 {
-                    // Hold the first worker until the second returns a usable snapshot.
-                    let _ = gate.lock().unwrap().recv();
-                }
+    let mut scanner = Scanner::new(Arc::new(move |event| {
+        if let Event::Snapshot {
+            id,
+            snapshot,
+            changes,
+            tree_changed,
+            ..
+        } = event
+        {
+            let _ = events.send((id, snapshot, changes, tree_changed));
+            if id == 1 {
+                // Hold the first worker until the second returns a usable snapshot.
+                let _ = gate.lock().unwrap().recv();
             }
-        }),
-        updates,
-    );
+        }
+    }));
     let request = |id| Scan {
         id,
         root: root.into(),
