@@ -1,6 +1,7 @@
 use crate::document::{Row, Text};
 use eframe::egui::{Id, Key, Modifiers, Pos2, Ui};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 // Columns use the galley's character indices, including four spaces per tab.
 // Keep the original text for the clipboard and for language server positions.
@@ -36,6 +37,42 @@ pub fn byte_at(s: &str, column: usize) -> usize {
         x += w;
     }
     s.len()
+}
+
+fn identifier(g: &str) -> bool {
+    g.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+}
+
+// Arrow movement and deletion must agree on what one character means.
+// Ctrl+Left crosses separators then an identifier, Ctrl+Right the reverse.
+pub fn step(text: &str, at: usize, back: bool, word: bool) -> usize {
+    let mut parts = if back {
+        text[..at].graphemes(true)
+    } else {
+        text[at..].graphemes(true)
+    };
+    let mut end = at;
+    let mut crossed = false;
+    while let Some(g) = if back {
+        parts.next_back()
+    } else {
+        parts.next()
+    } {
+        let newline = g.ends_with('\n');
+        if newline && end != at {
+            break;
+        }
+        if identifier(g) == back {
+            crossed = true;
+        } else if crossed {
+            break;
+        }
+        end = if back { end - g.len() } else { end + g.len() };
+        if !word || newline {
+            break;
+        }
+    }
+    end
 }
 
 type Point = (usize, usize);
@@ -182,25 +219,9 @@ impl Selection {
                 };
             }
             Key::ArrowLeft | Key::ArrowRight => {
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                if back && byte > 0 {
-                    let before = &raw[..byte];
-                    let prefix = if mods.command {
-                        before.trim_end_matches(|c| !word(c)).trim_end_matches(word)
-                    } else {
-                        &before[..before.char_indices().next_back().unwrap().0]
-                    };
-                    next.1 = columns(prefix);
-                } else if !back && byte < raw.len() {
-                    let after = &raw[byte..];
-                    let rest = if mods.command {
-                        after
-                            .trim_start_matches(word)
-                            .trim_start_matches(|c| !word(c))
-                    } else {
-                        &after[after.chars().next().unwrap().len_utf8()..]
-                    };
-                    next.1 = columns(&raw[..raw.len() - rest.len()]);
+                let dest = step(raw, byte, back, mods.command);
+                if byte != dest {
+                    next.1 = columns(&raw[..dest]);
                 } else {
                     next.0 = advance(row);
                     if next.0 != row {
@@ -311,20 +332,50 @@ impl Selection {
             self.anchor_page = t.page;
         }
     }
+    pub fn editable_range(self, t: &Text, rows: &[Row]) -> Option<Range<usize>> {
+        let line_start = |n| {
+            t.lines[1][..n]
+                .iter()
+                .map(|l| l.raw.len() + l.ending.len())
+                .sum::<usize>()
+        };
+        if let Some(side) = self.whole {
+            return (side == 1).then(|| 0..line_start(t.lines[1].len()));
+        }
+        let (a, b) = (self.anchor.min(self.head), self.anchor.max(self.head));
+        if self.pane == Some(0)
+            || (self.pane.is_none() && rows.get(a.0..=b.0)?.iter().any(|r| r.b.is_none()))
+        {
+            return None;
+        }
+        let byte = |(row, col): (usize, usize)| {
+            let n = rows.get(row)?.b?;
+            Some(line_start(n) + byte_at(&t.lines[1][n].raw, col))
+        };
+        Some(byte(a)?..byte(b)?)
+    }
+
     pub fn word(&mut self, raw: &str) {
         let byte = byte_at(raw, self.head.1);
-        let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-        let Some(ch) = raw[byte..].chars().next() else {
+        if byte == raw.len() {
+            return;
+        }
+        let Some((mut a, g)) = raw
+            .grapheme_indices(true)
+            .take_while(|(i, _)| *i <= byte)
+            .last()
+        else {
             return;
         };
-        let (a, b) = if ident(ch) {
-            (
-                raw[..byte].trim_end_matches(ident).len(),
-                raw.len() - raw[byte..].trim_start_matches(ident).len(),
-            )
-        } else {
-            (byte, byte + ch.len_utf8())
-        };
+        let mut b = a + g.len();
+        if identifier(g) {
+            for part in raw[..a].graphemes(true).rev().take_while(|s| identifier(s)) {
+                a -= part.len();
+            }
+            for part in raw[b..].graphemes(true).take_while(|s| identifier(s)) {
+                b += part.len();
+            }
+        }
         self.anchor.1 = columns(&raw[..a]);
         self.head.1 = columns(&raw[..b]);
     }

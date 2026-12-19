@@ -1,10 +1,7 @@
 //! Small edits operate on the displayed working copy. A successful input
 //! batch is already on disk when it becomes visible. No drafts or journal.
 use super::*;
-use crate::{
-    document::{Comparison, Text},
-    selection::{Selection, byte_at},
-};
+use crate::document::{Comparison, Text};
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Event as Input;
 use std::{
@@ -14,7 +11,6 @@ use std::{
     io::{Read, Write},
     ops::Range,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 // The app routes edits, shortcuts and selection movement in different
 // parts of a frame. Finish the preceding gesture before routing text, even
@@ -72,7 +68,8 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
 
 enum Action {
     Insert(String),
-    Delete(bool),
+    Delete { back: bool, word: bool },
+    Newline,
     Cut,
     Undo(bool),
 }
@@ -91,10 +88,11 @@ fn input(e: &Input) -> Option<Action> {
         } if !m.alt => match key {
             Key::Z if m.command => Some(Action::Undo(m.shift)),
             Key::Y if m.command => Some(Action::Undo(true)),
-            Key::Backspace | Key::Delete if !m.command => {
-                Some(Action::Delete(*key == Key::Backspace))
-            }
-            Key::Enter if !m.command => Some(Action::Insert("\n".into())),
+            Key::Backspace | Key::Delete => Some(Action::Delete {
+                back: *key == Key::Backspace,
+                word: m.command,
+            }),
+            Key::Enter if !m.command => Some(Action::Newline),
             _ => None,
         },
         _ => None,
@@ -106,29 +104,6 @@ fn contents(t: &Text, side: usize) -> String {
         .iter()
         .flat_map(|l| [l.raw.as_str(), l.ending])
         .collect()
-}
-
-fn selected(t: &Text, view: &View, s: Selection) -> Option<Range<usize>> {
-    let line_start = |n| {
-        t.lines[1][..n]
-            .iter()
-            .map(|l| l.raw.len() + l.ending.len())
-            .sum::<usize>()
-    };
-    if let Some(side) = s.whole {
-        return (side == 1).then(|| 0..line_start(t.lines[1].len()));
-    }
-    let rows = view.rows(t);
-    let (a, b) = (s.anchor.min(s.head), s.anchor.max(s.head));
-    if s.pane == Some(0) || (s.pane.is_none() && rows.get(a.0..=b.0)?.iter().any(|r| r.b.is_none()))
-    {
-        return None;
-    }
-    let byte = |(row, col): (usize, usize)| {
-        let n = rows.get(row)?.b?;
-        Some(line_start(n) + byte_at(&t.lines[1][n].raw, col))
-    };
-    Some(byte(a)?..byte(b)?)
 }
 
 // A replacement file inherits the directory's default ACL, which can
@@ -376,19 +351,16 @@ impl History {
                         }
                         String::new()
                     }
-                    Action::Delete(back) => {
+                    Action::Newline => {
+                        let line = value[..range.start].rsplit('\n').next().unwrap();
+                        let indent =
+                            &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+                        format!("{newline}{indent}")
+                    }
+                    Action::Delete { back, word } => {
                         if range.is_empty() {
-                            if back {
-                                range.start -= value[..range.start]
-                                    .graphemes(true)
-                                    .next_back()
-                                    .map_or(0, str::len);
-                            } else {
-                                range.end += value[range.end..]
-                                    .graphemes(true)
-                                    .next()
-                                    .map_or(0, str::len);
-                            }
+                            let to = crate::selection::step(&value, range.start, back, word);
+                            range = to.min(range.start)..to.max(range.end);
                         }
                         String::new()
                     }
@@ -471,7 +443,7 @@ impl App {
             return;
         }
         let range = (t.editable && !r.snapshot() && r.view.mode != Mode::Previous)
-            .then(|| selected(t, &r.view, sel))
+            .then(|| sel.editable_range(t, r.view.rows(t)))
             .flatten();
         let Some(range) = range else {
             self.lookup = Some(Lookup {

@@ -1,4 +1,4 @@
-//! Commands shared by the read-only text views.
+//! Text commands shared between source files and previews.
 use crate::lsp::Target;
 use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label};
 use eframe::egui::*;
@@ -6,6 +6,8 @@ use eframe::egui::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Copy,
+    Cut,
+    Paste,
     CopyLine,
     CopyHunk,
     CopyLocation,
@@ -21,6 +23,8 @@ impl Action {
     fn item(self, ui: &mut Ui) -> bool {
         let (title, key) = match self {
             Self::Copy => ("Copy", Some(Key::C)),
+            Self::Cut => ("Cut", Some(Key::X)),
+            Self::Paste => ("Paste", Some(Key::V)),
             Self::CopyHunk => ("Copy hunk as patch", None),
             Self::CopyLine => ("Copy line", None),
             Self::Explore => ("Inspect JSON field", Some(Key::F12)),

@@ -162,7 +162,7 @@ Double-click to select a word, or triple-click to select a line. Keep the button
 
 ## Small edits
 
-Click or move the caret in a working file and type. Select text to replace it, cut or paste. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. Undo stays in memory for the last edited file in this scope.
+Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Escape clears the caret or selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. Undo stays in memory for the last edited file in this scope.
 
 Editing works on writable, unpaged UTF-8 text up to 2 MiB. It preserves the byte-order mark and untouched line endings. On Linux, saves also preserve user attributes and file ACLs. Hard-linked files are read-only. Old revisions, staged files, links, Git metadata, formatted JSON and other previews are read-only. Tercet checks the displayed bytes before replacing the file. If it changed externally, edits stop and Ctrl+R reloads from disk. There are no draft files or recovery sessions.
 

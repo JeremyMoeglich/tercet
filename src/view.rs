@@ -863,6 +863,11 @@ impl View {
                         let source =
                             !hex && self.options.format != crate::pages::Format::JsonFormatted;
                         let git = source && !hit.disk;
+                        let writable = side == 1
+                            && t.editable
+                            && self
+                                .selection
+                                .is_some_and(|s| s.editable_range(t, rows).is_some());
                         let patch = git
                             && change.is_some_and(|c| c.has_patch(true))
                             && t.comparison != crate::document::Comparison::Same
@@ -871,6 +876,8 @@ impl View {
                             &response,
                             copy_action,
                             &[
+                                (writable && selection.is_some()).then_some(Action::Cut),
+                                writable.then_some(Action::Paste),
                                 source.then_some(Action::CopyLocation),
                                 self.json_source(t).then_some(Action::Explore),
                                 patch.then_some(Action::CopyHunk),
@@ -885,6 +892,12 @@ impl View {
                                     .then_some(Action::Navigate(Target::References)),
                             ],
                         ) {
+                            Some(Action::Cut) => {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut)
+                            }
+                            Some(Action::Paste) => {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
+                            }
                             Some(Action::Copy) => copy = true,
                             Some(Action::CopyLine) => {
                                 let mut line = Selection::caret(t.page, Some(side), (i, 0));
