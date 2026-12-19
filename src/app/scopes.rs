@@ -187,7 +187,7 @@ impl App {
             self.switch(ctx, root, Some(cmp), false);
         } else {
             self.searching = true;
-            self.jobs.folder(root, false);
+            self.jobs.folder(Folder::Open(root));
         }
     }
 
@@ -340,20 +340,24 @@ enum Choice {
     Open(Scope),
     Pin(Scope),
     Forget(Scope),
-    Folder,
+    Folder(Folder),
     Undo,
 }
 
-impl App {
-    fn open_folder(&mut self) {
-        self.search_error.clear();
-        self.searching = true;
-        self.hover_scopes = false;
-        let root = &self.review.root;
-        self.jobs
-            .folder(root.parent().unwrap_or(root).to_owned(), true);
+fn entered_path(input: &str, root: &Path) -> Option<PathBuf> {
+    let path = Path::new(input);
+    if path.is_absolute() {
+        Some(path.into())
+    } else if let Ok(tail) = path.strip_prefix("~") {
+        Some(dirs::home_dir()?.join(tail))
+    } else if path.starts_with(".") || path.starts_with("..") {
+        Some(root.join(path))
+    } else {
+        None
     }
+}
 
+impl App {
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
         let anchor = self.scope_button;
         let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
@@ -370,7 +374,12 @@ impl App {
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
-            Some(Choice::Folder) => self.open_folder(),
+            Some(Choice::Folder(request)) => {
+                self.search_error.clear();
+                self.searching = true;
+                self.hover_scopes = false;
+                self.jobs.folder(request);
+            }
             Some(Choice::Undo) => self.undo_forget(ctx),
             None if ctx.input(|i| i.key_pressed(Key::Escape))
                 || (!inside && (self.hover_scopes || pressed)) =>
@@ -383,6 +392,10 @@ impl App {
 
     fn scope_list(&mut self, ui: &mut Ui) -> Option<Choice> {
         let mut pick = None;
+        let choose = || {
+            let root = &self.review.root;
+            Choice::Folder(Folder::Choose(root.parent().unwrap_or(root).to_owned()))
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new("Scopes").size(17.).strong());
             if self.searching {
@@ -394,7 +407,7 @@ impl App {
                     .button(ui, Icon::FolderPlus, "Open folder…", false)
                     .clicked()
                 {
-                    pick = Some(Choice::Folder);
+                    pick = Some(choose());
                 }
                 if self.forgotten.is_some()
                     && self
@@ -410,7 +423,7 @@ impl App {
         let field = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
-                .hint_text("Filter by project, path or revision")
+                .hint_text("Filter by project or revision, or paste a folder path")
                 .margin(7),
         );
         let reset = std::mem::take(&mut self.focus);
@@ -421,6 +434,10 @@ impl App {
             self.hover_scopes = false;
         }
         if field.changed() {
+            if self.searching {
+                self.jobs.cancel();
+                self.searching = false;
+            }
             self.chosen = 0;
             self.search_error.clear();
         }
@@ -431,25 +448,54 @@ impl App {
             .iter()
             .filter(|s| s.contains(&query))
             .collect();
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let exact =
+            !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
+        let enter = !self.searching && ui.input(|i| i.key_pressed(Key::Enter));
         if !self.search_error.is_empty() {
             ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
         }
-        if items.is_empty() {
-            let text = if self.query.is_empty() {
-                "Open a folder or Git worktree to begin"
+        let path = entered_path(&self.query, &self.review.root);
+        let mut room = ui.ctx().content_rect().height() - 205.;
+        if let Some(path) = path {
+            room -= 34.;
+            ui.horizontal(|ui| {
+                let label = if items.is_empty() {
+                    "Open path   Enter"
+                } else {
+                    "Open path"
+                };
+                if button(ui, label, items.is_empty())
+                    .on_hover_text("Open the containing Git worktree when available")
+                    .clicked()
+                    || (enter && items.is_empty())
+                {
+                    pick = Some(Choice::Folder(Folder::Open(path.clone())));
+                }
+                if button(ui, "Browse as folder   Shift+Enter", false)
+                    .on_hover_text("Browse this exact directory without Git")
+                    .clicked()
+                    || exact
+                {
+                    pick = Some(Choice::Folder(Folder::Exact(path)));
+                }
+            });
+            if pick.is_some() || items.is_empty() {
+                return pick;
+            }
+        } else if items.is_empty() {
+            if self.query.is_empty() {
+                ui.label(label("Open a folder or Git worktree to begin", DIM));
+                if enter {
+                    pick = Some(choose());
+                }
             } else {
-                "No matching scopes"
-            };
-            ui.label(label(text, DIM));
-            if enter && !self.searching {
-                pick = Some(Choice::Folder);
+                ui.label(label("No matches · Try an absolute path, ~/ or ./", DIM));
             }
             return pick;
         }
 
         const ROW: f32 = 52.;
-        let height = (ui.ctx().content_rect().height() - 205.).clamp(ROW, ROW * 9.);
+        let height = room.clamp(ROW, ROW * 9.);
         let list = picker_list(
             ui,
             height,

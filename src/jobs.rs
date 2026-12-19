@@ -63,6 +63,11 @@ enum Language {
     Hover(u64, PathBuf, Position),
     Definition(u64, Files, Position),
 }
+pub enum Folder {
+    Choose(PathBuf),
+    Open(PathBuf),
+    Exact(PathBuf),
+}
 pub enum Query {
     Paths(String, bool),
     Content(String, search::Options, bool),
@@ -547,20 +552,20 @@ impl Jobs {
             }
         });
     }
-    pub fn folder(&self, start: PathBuf, pick: bool) {
+    pub fn folder(&self, request: Folder) {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
-            let dir = if pick {
-                rfd::FileDialog::new()
+            let exact = matches!(request, Folder::Exact(_));
+            let dir = match request {
+                Folder::Choose(start) => rfd::FileDialog::new()
                     .set_title("Open folder")
                     .set_directory(start)
-                    .pick_folder()
-            } else {
-                Some(start)
+                    .pick_folder(),
+                Folder::Open(path) | Folder::Exact(path) => Some(path),
             };
             let result = dir
-                .map(|dir| crate::project(&dir, false))
+                .map(|dir| crate::project(&dir, exact))
                 .transpose()
                 .map_err(|e| e.to_string());
             emit(Event::Folder(id, result));

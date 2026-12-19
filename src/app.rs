@@ -12,7 +12,7 @@ use crate::icons::Icons;
 use crate::{
     document::{Document, Jump, Mode, Request, extension},
     git::{Compare, Snapshot, Stats, Worktree},
-    jobs::{Event, Jobs, Query},
+    jobs::{Event, Folder, Jobs, Query},
     pages::{Book, ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     search::Hit,
@@ -623,7 +623,10 @@ impl App {
                     match result {
                         Ok(Some((path, cmp))) => self.switch(ctx, path, cmp, false),
                         Ok(None) => self.focus = true,
-                        Err(e) if self.dialog.is_some() => self.search_error = e,
+                        Err(e) if self.dialog.is_some() => {
+                            self.search_error = e;
+                            self.focus = true;
+                        }
                         Err(e) => self.problem = e,
                     }
                 }
@@ -1837,7 +1840,7 @@ impl eframe::App for App {
             })
         {
             self.close();
-            self.jobs.folder(path, false);
+            self.jobs.folder(Folder::Open(path));
         }
         self.transfer.receive(&ctx);
         if let Some(note) = &self.lookup
