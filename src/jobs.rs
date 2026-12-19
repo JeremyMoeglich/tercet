@@ -1,7 +1,7 @@
 mod browser;
 mod scan;
 use crate::{
-    document::{Document, Loader, Request, Text},
+    document::{Document, Jump, Loader, Request, Text},
     files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
@@ -46,7 +46,7 @@ pub enum Event {
         u64,
         Result<Document, String>,
         Option<crate::track::Remap>,
-        usize,
+        Option<Jump>,
     ),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
@@ -166,15 +166,15 @@ impl Jobs {
                     }
                     book.page(page, cancel).map(Arc::new)
                 };
-                let mut column = r.position.map_or(0, |p| p.2);
-                let mut seek = |book: &crate::pages::Book, page| {
-                    let Some((side, line, col)) = r.position else {
-                        return Ok(page);
-                    };
-                    book.seek(side, line, col, cancel).map(|(page, within)| {
-                        column = within;
-                        page
-                    })
+                let mut jump = r.jump;
+                let mut seek = |book: &crate::pages::Book, page| match &mut jump {
+                    Some(Jump::Line { side, line, column }) => {
+                        let (page, within) = book.seek(*side, *line, *column, cancel)?;
+                        *column = within;
+                        Ok(page)
+                    }
+                    Some(Jump::Change { back }) => book.change_page(page, *back, cancel),
+                    _ => Ok(page),
                 };
                 let result = if let Some((book, page)) = &r.page {
                     seek(book, *page)
@@ -201,7 +201,7 @@ impl Jobs {
                         })
                         .map_err(|e| e.to_string())
                 } else if let Ok(Document::Text(t)) = &result
-                    && (r.position.is_some() || r.block != 0)
+                    && (r.jump.is_some() || r.block != 0)
                     && r.page.is_none()
                     && let Some(book) = &t.book
                 {
@@ -233,7 +233,7 @@ impl Jobs {
                     }),
                     _ => None,
                 };
-                emit(Event::File(id, result, remap, column));
+                emit(Event::File(id, result, remap, jump));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {

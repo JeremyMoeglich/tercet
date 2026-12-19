@@ -57,7 +57,7 @@ impl Gutter {
         let path = change.old.as_deref().unwrap_or(path).to_owned();
         let text = text.clone();
         let ctx = ctx.clone();
-        let edits = Arc::new(Mutex::new(Vec::new()));
+        let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
         let weak = Arc::downgrade(&edits);
         std::thread::spawn(move || {
             let Ok(mut source) = Source::open(&root, Some(&base), &path) else {
@@ -80,13 +80,37 @@ impl Gutter {
                     if !batch.is_empty()
                         && let Some(edits) = weak.upgrade()
                     {
-                        edits.lock().unwrap().extend(batch);
+                        let mut edits = edits.lock().unwrap();
+                        for edit in batch {
+                            if let Some(last) = edits.last_mut()
+                                && last.start + last.after == edit.start
+                            {
+                                last.before += edit.before;
+                                last.after += edit.after;
+                            } else {
+                                edits.push(edit);
+                            }
+                        }
                         ctx.request_repaint();
                     }
                 },
             );
         });
         Some(Self(edits))
+    }
+
+    pub fn next(&self, line: usize, back: bool, last: usize) -> Option<usize> {
+        let edits = self.0.lock().unwrap();
+        // A deletion at EOF is drawn at the foot of the final visible line.
+        let at = |e: &Edit| e.start.min(last);
+        let target = if back {
+            let i = edits.partition_point(|e| at(e) < line);
+            edits[..i].last().or_else(|| edits.last())
+        } else {
+            let i = edits.partition_point(|e| at(e) <= line);
+            edits.get(i).or_else(|| edits.first())
+        };
+        target.map(at)
     }
 
     pub fn paint(&self, painter: &Painter, r: Rect, line: usize, first: bool, last: bool) {
@@ -191,6 +215,10 @@ mod tests {
         assert_eq!(mark(&edits, 3).bar, Some(PLUS));
         assert!(mark(&edits, 5).deleted);
         assert!(mark(&edits, 6).deleted);
+        let gutter = Gutter(Arc::new(Mutex::new(edits)));
+        assert_eq!(gutter.next(3, false, 5), Some(5));
+        assert_eq!(gutter.next(5, false, 5), Some(0));
+        assert_eq!(gutter.next(0, true, 5), Some(5));
         assert_eq!(current.unified.len(), 6);
         assert!(current.lines[0].is_empty());
         assert!(current.unified.iter().all(|row| !row.changed));

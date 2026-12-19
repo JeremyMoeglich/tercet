@@ -159,28 +159,43 @@ impl View {
         self.anchor.side = side;
         self.anchor.column = col;
     }
-    pub fn step(&mut self, t: &Text, back: bool) {
+    pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
         let rows = self.rows(t);
-        if rows.is_empty() {
-            return;
-        }
-        let pos = self.focus.unwrap_or(self.top()).min(rows.len() - 1);
-        for k in 1..=rows.len() {
-            let i = if back {
-                (pos + rows.len() - k) % rows.len()
-            } else {
-                (pos + k) % rows.len()
-            };
-            let r = rows[i];
-            if r.changed && (i == 0 || !rows[i - 1].changed) {
-                self.focus = Some(i);
-                self.selection = None;
-                self.anchor = crate::wrap::Anchor::near(i, self.scroll.x);
-                self.offset = None;
-                break;
+        let pos = self.focus.unwrap_or(self.top()).min(rows.len());
+        let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
+        let start =
+            |&i: &usize| rows[i].changed && if i == 0 { first } else { !rows[i - 1].changed };
+        let row = if back {
+            (0..if from_edge { rows.len() } else { pos })
+                .rev()
+                .find(start)
+        } else {
+            ((if from_edge { 0 } else { pos + 1 })..rows.len()).find(start)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        self.focus = Some(row);
+        self.selection = None;
+        self.preferred_column = None;
+        self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+        self.offset = None;
+        true
+    }
+
+    pub fn land(&mut self, t: &Text, jump: crate::document::Jump) {
+        use crate::document::Jump;
+        self.paging.landing = None;
+        self.paging.target = None;
+        match jump {
+            Jump::Start => self.jump(t, None, false, 0),
+            Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
+            Jump::Change { back } => {
+                self.step(t, back, true);
             }
         }
     }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,

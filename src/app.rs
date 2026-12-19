@@ -10,7 +10,7 @@ pub use scopes::remembered;
 mod viewer;
 use crate::icons::Icons;
 use crate::{
-    document::{Document, Mode, Request, extension},
+    document::{Document, Jump, Mode, Request, extension},
     git::{Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query},
     pages::{Book, ENCODINGS, FileType, Format, Options},
@@ -273,6 +273,9 @@ impl App {
         }
     }
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
+        self.load_at(page, None);
+    }
+    fn load_at(&mut self, page: Option<(Arc<Book>, usize)>, jump: Option<Jump>) {
         if let Some(hit) = &self.review.current
             && let Some(files) = self.review.files(hit.disk)
         {
@@ -298,18 +301,15 @@ impl App {
             self.jobs.load(Request {
                 files,
                 path: hit.path.clone(),
-                position: self
-                    .review
-                    .pending
-                    .then_some(hit.line)
-                    .flatten()
-                    .map(|line| {
-                        (
-                            usize::from(mode != Mode::Previous && !hit.base),
+                jump: jump.or_else(|| {
+                    self.review.pending.then(|| {
+                        hit.line.map_or(Jump::Start, |line| Jump::Line {
+                            side: usize::from(mode != Mode::Previous && !hit.base),
                             line,
-                            hit.column,
-                        )
-                    }),
+                            column: hit.column,
+                        })
+                    })
+                }),
                 block: if self.review.pending {
                     0
                 } else {
@@ -723,7 +723,16 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, mut doc, remap, column) if id == self.jobs.file => {
+                Event::File(id, mut doc, remap, jump) if id == self.jobs.file => {
+                    if let (Some(jump), Some(Ok(Document::Text(old))), Ok(Document::Text(t))) =
+                        (jump, &self.review.doc, &doc)
+                        && Arc::ptr_eq(old, t)
+                    {
+                        self.loading = false;
+                        self.review.pending = false;
+                        self.review.view.land(t, jump);
+                        continue;
+                    }
                     if let (Ok(Document::Json(explorer)), Some(hit)) =
                         (&mut doc, &self.review.current)
                         && let Some(path) = self.review.json_paths.get(&hit.path)
@@ -814,11 +823,9 @@ impl App {
                             self.review.view.find.refresh();
                         }
                     }
-                    if std::mem::take(&mut self.review.pending)
-                        && let (Some(hit), Ok(Document::Text(t))) = (&self.review.current, &doc)
-                    {
-                        self.review.view.paging.landing = None;
-                        self.review.view.jump(t, hit.line, hit.base, column);
+                    self.review.pending = false;
+                    if let (Some(jump), Ok(Document::Text(t))) = (jump, &doc) {
+                        self.review.view.land(t, jump);
                     }
                     self.from_bottom = false;
                     self.review.doc = Some(doc);
@@ -1167,6 +1174,8 @@ impl App {
         };
         let mut follow = None;
         let mut history = false;
+        let mut step = None;
+        let can_step = self.can_step_change();
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
@@ -1213,33 +1222,37 @@ impl App {
                     }
                 }
                 ui.add_space(6.);
-                if self.review.view.mode == Mode::Compare {
+                if self.review.view.mode == Mode::Compare
+                    || (!compact && self.review.view.gutter.is_some())
+                {
                     let (r, _) = ui.allocate_exact_size(vec2(1., 18.), Sense::hover());
                     ui.painter()
                         .vline(r.center().x, r.y_range(), Stroke::new(1., BORDER));
                     ui.add_space(6.);
                 }
+                if !compact && can_step {
+                    for (back, icon, name, key) in [
+                        (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
+                        (
+                            true,
+                            Icon::ArrowUp,
+                            "Previous change",
+                            keys::PREVIOUS_CHANGE,
+                        ),
+                    ] {
+                        if self
+                            .icons
+                            .button(ui, icon, "", false)
+                            .on_hover_text(hint(ui, name, key))
+                            .clicked()
+                        {
+                            step = Some(back);
+                        }
+                    }
+                }
                 if self.review.view.mode == Mode::Compare
                     && let Some(Ok(Document::Text(t))) = &self.review.doc
                 {
-                    if !compact {
-                        if self
-                            .icons
-                            .button(ui, Icon::ArrowDown, "", false)
-                            .on_hover_text(hint(ui, "Next change", keys::NEXT_CHANGE))
-                            .clicked()
-                        {
-                            self.review.view.step(t, false);
-                        }
-                        if self
-                            .icons
-                            .button(ui, Icon::ArrowUp, "", false)
-                            .on_hover_text(hint(ui, "Previous change", keys::PREVIOUS_CHANGE))
-                            .clicked()
-                        {
-                            self.review.view.step(t, true);
-                        }
-                    }
                     for (split, title) in [(true, "Split"), (false, "Unified")] {
                         if self
                             .icons
@@ -1442,6 +1455,9 @@ impl App {
             } else {
                 self.dialog(Dialog::Viewer);
             }
+        }
+        if let Some(back) = step {
+            self.step_change(back);
         }
         if history {
             self.file_history(hit.path.clone(), self.review.view.mode == Mode::Previous);

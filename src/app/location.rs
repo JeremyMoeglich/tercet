@@ -141,6 +141,51 @@ impl App {
         }
     }
 
+    pub(super) fn can_step_change(&self) -> bool {
+        let r = &self.review;
+        r.change().is_some()
+            && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
+            && matches!(&r.doc, Some(Ok(Document::Text(_))))
+    }
+
+    pub(super) fn step_change(&mut self, back: bool) {
+        if self.loading {
+            return;
+        }
+        let r = &mut self.review;
+        let Some(Ok(Document::Text(t))) = &r.doc else {
+            return;
+        };
+        let jump = if let Some(gutter) = &r.view.gutter {
+            let Some((_, here)) = r.view.location(t) else {
+                return;
+            };
+            let last = if t.book.as_ref().is_none_or(|b| b.at_end(1, t.page)) {
+                t.number(1, t.lines[1].len().saturating_sub(1))
+            } else {
+                usize::MAX
+            };
+            let Some(line) = gutter.next(here, back, last) else {
+                return;
+            };
+            Jump::Line {
+                side: 1,
+                line,
+                column: 0,
+            }
+        } else if r.view.step(t, back, false) {
+            return;
+        } else {
+            Jump::Change { back }
+        };
+        if let Some(book) = &t.book {
+            let target = (book.clone(), t.page);
+            self.load_at(Some(target), Some(jump));
+        } else {
+            r.view.land(t, jump);
+        }
+    }
+
     fn seek(&mut self, base: bool, line: usize, column: usize) {
         self.close();
         let Some(previous) = self.visit() else { return };

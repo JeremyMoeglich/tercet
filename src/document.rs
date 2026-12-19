@@ -205,10 +205,23 @@ impl Textures {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Jump {
+    Start,
+    Line {
+        side: usize,
+        line: usize,
+        column: usize,
+    },
+    Change {
+        back: bool,
+    },
+}
+
 pub struct Request {
     pub files: Files,
     pub path: String,
-    pub position: Option<(usize, usize, usize)>, // side, source line, UTF-16 column
+    pub jump: Option<Jump>,
     pub block: usize,
     pub mode: Mode,
     pub options: crate::pages::Options,

@@ -297,12 +297,19 @@ pub fn is_svg(b: &[u8]) -> bool {
         && head.contains("<svg")
 }
 
+// One sparse record per changed block, shared by both sides of the
+// minimap and change navigation. Each mask bit covers sixteen rows.
+struct Marks {
+    page: usize,
+    masks: [u64; 2],
+    continued: bool,
+    starts: bool,
+}
+
 #[derive(Default)]
 struct Index {
     blocks: Vec<(u64, usize, usize)>, // byte offset, byte length, original line
-    // Sparse minimap markers from the existing alignment pass. Each bit
-    // represents sixteen rows. Unchanged blocks have no entry.
-    changes: Vec<(usize, u64)>,
+    changes: Vec<Marks>,              // Both sides use the aligned target index.
     tail_rows: usize,
     done: bool,
     error: Option<String>,
@@ -715,6 +722,7 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
         let cancel = || outputs[0].strong_count() == 0;
         let result = (|| -> Result<()> {
             let mut windows = [Window::default(), Window::default()];
+            let mut at_boundary = false;
             while !cancel() {
                 for (window, side) in windows.iter_mut().zip(&input) {
                     window.fill(side, &cancel)?;
@@ -722,14 +730,31 @@ fn align(sides: &mut [Option<Side>; 2]) -> Result<()> {
                 if windows.iter().all(|w| w.data.is_empty()) || cancel() {
                     break;
                 }
-                let (cut, changes) = aligned_cut(&windows[0].data, &windows[1].data, |_, _, _| {});
+                let mut last_end = None;
+                let mut continued = false;
+                let mut starts = false;
+                let (cut, masks) =
+                    aligned_cut(&windows[0].data, &windows[1].data, |at, _, added| {
+                        if last_end.is_none() && at_boundary && at == 0 {
+                            continued = true;
+                        } else {
+                            starts = true;
+                        }
+                        last_end = Some(at + added);
+                    });
+                at_boundary = last_end == Some(cut[1]);
                 for i in 0..2 {
                     let (block, rows) = windows[i].take(cut[i]);
                     if let Some(idx) = outputs[i].upgrade() {
                         let mut idx = idx.lock().unwrap();
-                        if changes[i] != 0 {
+                        if i == 1 && last_end.is_some() {
                             let page = idx.blocks.len();
-                            idx.changes.push((page, changes[i]));
+                            idx.changes.push(Marks {
+                                page,
+                                masks,
+                                continued,
+                                starts,
+                            });
                         }
                         idx.blocks.push(block);
                         idx.tail_rows = rows;
@@ -871,13 +896,106 @@ impl Book {
         self.sides.iter().rev().flatten().find_map(read)
     }
 
-    pub fn change_at(&self, side: usize, first: usize, end: usize) -> bool {
-        let Some(s) = &self.sides[side] else {
+    // The target index is published after the corresponding base block.
+    // Wait on the loader, never the UI, when alignment is still in flight.
+    pub fn change_page(
+        &self,
+        start: usize,
+        back: bool,
+        cancel: impl Fn() -> bool,
+    ) -> Result<usize> {
+        let Some(target) = self.sides[1].as_ref().filter(|_| !self.same) else {
+            return Ok(start);
+        };
+        if self.hex {
+            return self.hex_change(start, back, cancel);
+        }
+        loop {
+            ensure!(!cancel(), "Cancelled");
+            let idx = target.index.lock().unwrap();
+            if let Some(error) = &idx.error {
+                anyhow::bail!("{error}");
+            }
+            let pages = &idx.changes;
+            let next = if back {
+                let i = pages.partition_point(|m| m.page < start);
+                pages[..i].iter().rfind(|m| m.starts)
+            } else {
+                let i = pages.partition_point(|m| m.page <= start);
+                pages[i..].iter().find(|m| m.starts)
+            };
+            if let Some(m) = next {
+                return Ok(m.page);
+            }
+            if idx.done {
+                let wrap = if back {
+                    pages.iter().rfind(|m| m.starts)
+                } else {
+                    pages.first()
+                };
+                return Ok(wrap.map_or(start, |m| m.page));
+            }
+            drop(idx);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+    }
+
+    // Hex has no alignment index. Reuse two raw buffers across the scan.
+    fn hex_change(&self, start: usize, back: bool, cancel: impl Fn() -> bool) -> Result<usize> {
+        let mut page = start;
+        let mut buffers = [[0; HEX_BYTES]; 2];
+        loop {
+            ensure!(!cancel(), "Cancelled");
+            let (count, done) = self.count()?;
+            page = if back && page > 0 {
+                page - 1
+            } else if !back && page + 1 < count {
+                page + 1
+            } else if !done {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                continue;
+            } else if back {
+                count.saturating_sub(1)
+            } else {
+                0
+            };
+            if page == start {
+                return Ok(start);
+            }
+            let mut len = [0; 2];
+            for (i, input) in self.sides.iter().enumerate() {
+                if let Some(side) = input
+                    && let Some((offset, n, _)) = side.block(page)
+                {
+                    side.file.read_exact_at(&mut buffers[i][..n], offset)?;
+                    len[i] = n;
+                }
+            }
+            if buffers[0][..len[0]] != buffers[1][..len[1]] {
+                return Ok(page);
+            }
+        }
+    }
+
+    pub fn continued(&self, page: usize) -> bool {
+        let Some(target) = &self.sides[1] else {
             return false;
         };
-        let idx = s.index.lock().unwrap();
-        let start = idx.changes.partition_point(|&(page, _)| page < first / 64);
-        for &(page, mask) in &idx.changes[start..] {
+        let idx = target.index.lock().unwrap();
+        idx.changes
+            .binary_search_by_key(&page, |m| m.page)
+            .is_ok_and(|i| idx.changes[i].continued)
+    }
+
+    pub fn change_at(&self, side: usize, first: usize, end: usize) -> bool {
+        let Some(target) = &self.sides[1] else {
+            return false;
+        };
+        let idx = target.index.lock().unwrap();
+        let start = idx.changes.partition_point(|m| m.page < first / 64);
+        for m in &idx.changes[start..] {
+            let page = m.page;
+            let mask = m.masks[side];
             if page * 64 >= end {
                 break;
             }
@@ -1290,6 +1408,9 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     assert!(b.change_at(1, 63, 64));
     assert!(b.change_at(1, 64, 65));
     assert!(!b.change_at(1, 65, 448));
+    assert!(b.continued(1));
+    assert_eq!(b.change_page(0, false, || false)?, 0);
+    assert_eq!(b.change_page(6, true, || false)?, 0);
     assert_eq!(b.page_for_line(0, 2040, || false)?, 2);
     Ok(())
 }

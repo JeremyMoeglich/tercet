@@ -183,9 +183,8 @@ impl App {
                 matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
             }
             Minimap => matches!(&r.doc, Some(Ok(Document::Text(_)))),
-            Split | StepChange(_) => {
-                r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_))))
-            }
+            StepChange(_) => self.can_step_change(),
+            Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Open(Base | Target | Trees) => r.cmp.is_some(),
             Refresh | PinScope => !r.root.as_os_str().is_empty(),
             _ => r.s.is_some(),
@@ -247,11 +246,7 @@ impl App {
             }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => self.step_file(back, false),
-            StepChange(back) => {
-                if let Some(Ok(Document::Text(t))) = &self.review.doc {
-                    self.review.view.step(t, back);
-                }
-            }
+            StepChange(back) => self.step_change(back),
             StepResult(back) => self.step_result(back),
             StepMatch(back) => self.review.view.find.step(back),
             Find => match &mut self.review.doc {
