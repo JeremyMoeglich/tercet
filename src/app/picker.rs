@@ -443,7 +443,7 @@ impl App {
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
         if let Some(cmp) = self.range_input()
-            && let Some(root) = self.review.location.root()
+            && let Some(root) = self.review.worktree()
         {
             self.jobs.revisions(root.into(), cmp, pick);
         }
@@ -470,7 +470,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
             self.close();
         } else if let Some(cmp) = menu.inner
-            && let Some(root) = self.review.location.root()
+            && let Some(root) = self.review.worktree()
         {
             self.revisions.checking = true;
             self.revisions.error.clear();
@@ -535,7 +535,14 @@ impl App {
                         color,
                     );
                 }
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                let clicked = response.clicked();
+                if let Some(root) = self.review.worktree() {
+                    response.on_hover_ui(|ui| {
+                        ui.label(root.display().to_string());
+                    });
+                }
+                if clicked {
                     choice = Some(local);
                 }
             }

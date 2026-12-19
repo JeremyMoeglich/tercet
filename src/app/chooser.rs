@@ -620,8 +620,12 @@ impl App {
                         if chosen {
                             switch = Some(w.root.clone());
                         }
-                        let current = if Some(w.root.as_path()) == self.review.location.root() {
-                            "  ·  Current"
+                        let current = if Some(w.root.as_path()) == self.review.worktree() {
+                            if self.review.location.repository() {
+                                "  ·  On disk"
+                            } else {
+                                "  ·  Current"
+                            }
                         } else {
                             ""
                         };
@@ -735,7 +739,7 @@ impl App {
             self.close();
             self.run(ctx, action);
         } else if let Some(path) = switch {
-            self.open_project(ctx, path);
+            self.open_worktree(ctx, path);
             // The picker runs after the viewer. Present the selected review
             // in this frame instead of submitting another frame of the old one.
             ctx.request_discard("Switched project");

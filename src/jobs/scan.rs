@@ -106,16 +106,11 @@ impl Worker {
             return;
         }
         let emit = &self.emit;
-        if previous.is_none()
-            && let Location::Local {
-                root,
-                comparison: Some(cmp),
-            } = &mut location
-        {
-            let input = cmp.clone();
-            cmp.qualify(root);
-            if *cmp != input {
-                emit(Event::Comparison(id, cmp.clone()));
+        if previous.is_none() && location.comparison().is_some() {
+            let input = location.clone();
+            location.qualify();
+            if input != location {
+                emit(Event::Qualified(id, location.clone()));
             }
         }
         let mut watch = None;

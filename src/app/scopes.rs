@@ -103,11 +103,11 @@ impl Scopes {
         Ok(())
     }
 
-    pub fn latest(&self, root: &Path) -> Option<Compare> {
+    fn comparisons<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Compare> {
         self.0
             .iter()
-            .filter(|s| s.location.root() == Some(root))
-            .find_map(|s| s.location.comparison().cloned())
+            .filter(move |s| s.location.root() == Some(root))
+            .filter_map(|s| s.location.comparison())
     }
 
     fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
@@ -147,7 +147,9 @@ impl Scopes {
 
 pub fn remembered(root: &Path) -> Compare {
     Scopes::load()
-        .latest(root)
+        .comparisons(root)
+        .next()
+        .cloned()
         .unwrap_or_else(|| Compare::default_for(root))
 }
 
@@ -167,7 +169,7 @@ impl App {
     }
 
     pub(super) fn on_disk(&mut self, ctx: &Context) {
-        let Some(root) = self.review.location.root().map(Path::to_owned) else {
+        let Some(root) = self.review.worktree().map(Path::to_owned) else {
             return;
         };
         let file = self.review.current.as_ref().and_then(|h| {
@@ -188,24 +190,25 @@ impl App {
         }
     }
 
-    pub(super) fn open_project(&mut self, ctx: &Context, root: PathBuf) {
-        if let Some(cmp) = self.scopes.latest(&root) {
-            self.switch(ctx, Location::local(root, Some(cmp)), false);
-        } else {
-            self.searching = true;
-            self.jobs.folder(Folder::Open(root));
-        }
+    pub(super) fn open_worktree(&mut self, ctx: &Context, root: PathBuf) {
+        let cmp = self
+            .scopes
+            .comparisons(&root)
+            .find(|c| c.live() || c.target == crate::git::INDEX)
+            .cloned()
+            .unwrap_or_else(|| Local::All.comparison());
+        self.switch(ctx, Location::local(root, Some(cmp)), false);
     }
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
-        if let Some(root) = self.review.location.root() {
+        if let Some(root) = self.review.worktree() {
             self.switch(ctx, Location::local(root.to_owned(), Some(cmp)), true);
         }
     }
 
     pub(super) fn switch(&mut self, ctx: &Context, location: Location, edit: bool) {
         self.close();
-        let project = self.review.location.root() != location.root();
+        let project = self.review.worktree() != location.root();
         if self.review.location == location && (self.review.s.is_some() || location.folder()) {
             return;
         }
@@ -215,7 +218,9 @@ impl App {
             .as_ref()
             .filter(|h| edit && !project && !h.disk)
             .map(|h| Hit::file(&h.path));
-        let replace = edit && !self.scopes.pinned(&self.review);
+        let replace = edit
+            && self.review.location.repository() == location.repository()
+            && !self.scopes.pinned(&self.review);
         self.scope_pending = Some(if replace {
             Scope::new(self.review.location.clone())
         } else {
@@ -737,7 +742,11 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     assert_eq!(list.len(), 4);
     assert!(list[1].pinned);
     assert_eq!(
-        Scopes(list).latest(Path::new("alpha")).unwrap().target,
+        Scopes(list)
+            .comparisons(Path::new("alpha"))
+            .next()
+            .unwrap()
+            .target,
         "HEAD"
     );
     fs::write(dir.join("scopes.json"), "[]")?;

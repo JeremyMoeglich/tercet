@@ -25,7 +25,7 @@ use std::{
 };
 
 pub enum Event {
-    Comparison(u64, Compare),
+    Qualified(u64, crate::scope::Location),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<Vec<crate::history::Commit>, String>),

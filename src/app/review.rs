@@ -32,6 +32,8 @@ fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
 // round trip. Only the active review has a watcher and language servers.
 pub(super) struct Review {
     pub location: Location,
+    // Optional return path only. This never supplies repository contents.
+    pub checkout: Option<PathBuf>,
     pub s: Option<Arc<Snapshot>>,
     pub tree: Tree,
     pub search: chooser::Search,
@@ -62,6 +64,7 @@ impl Review {
         let folder = (location.folder() && !location.empty()) || location.branch();
         Self {
             location,
+            checkout: None,
             s: None,
             tree: Default::default(),
             search: Default::default(),
@@ -95,6 +98,10 @@ impl Review {
             forward: Default::default(),
             pending: false,
         }
+    }
+
+    pub fn worktree(&self) -> Option<&Path> {
+        self.checkout.as_deref().or_else(|| self.location.root())
     }
 
     // The full listing follows the right endpoint. A revision never
@@ -250,6 +257,7 @@ impl Recent {
                 next.view.split = current.view.split;
                 next
             });
+        next.checkout.take_if(|root| !root.is_dir());
         next.view.wrap = current.view.wrap;
         next.view.whitespace = current.view.whitespace;
         next.view.minimap = current.view.minimap;

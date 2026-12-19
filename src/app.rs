@@ -707,10 +707,12 @@ impl App {
                         }
                     }
                 }
-                Event::Comparison(id, cmp) if id == self.jobs.generation => {
-                    if let Location::Local { comparison, .. } = &mut self.review.location {
-                        *comparison = Some(cmp);
+                Event::Qualified(id, location) if id == self.jobs.generation => {
+                    if self.review.location.root() != location.root() {
+                        self.review.checkout = self.review.location.root().map(Path::to_owned);
+                        ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
                     }
+                    self.review.location = location;
                     if let Some(Dialog::Revisions(pick)) = self.dialog {
                         self.load_revisions(pick);
                     }
@@ -1085,8 +1087,8 @@ impl App {
             }
             return;
         };
-        let branch = if self.review.snapshot() && cmp.target != crate::git::INDEX {
-            "Local history"
+        let branch = if cmp.shared() {
+            "Repository"
         } else {
             self.review
                 .s
@@ -1101,7 +1103,12 @@ impl App {
                 &short(branch, if compact { 14 } else { 28 }),
                 true,
             )
-            .on_hover_text(hint(ui, "Switch worktree", keys::WORKTREES))
+            .on_hover_ui(|ui| {
+                if cmp.shared() {
+                    ui.label(label(format!("Local history in {}", root.display()), DIM));
+                }
+                ui.label(hint(ui, "Switch worktree", keys::WORKTREES));
+            })
             .clicked();
         ui.separator();
         let name = cmp.label();

@@ -450,8 +450,8 @@ impl App {
                         self.show_all(all);
                     }
                 }
-                if snapshot && self.review.location.root().is_some() && self.icons.button(ui,Icon::FolderOpen,"",false)
-                    .on_hover_text("Open this worktree on disk as a separate scope").clicked() {
+                if snapshot && let Some(root)=self.review.worktree() && self.icons.button(ui,Icon::FolderOpen,"",false)
+                    .on_hover_text(format!("Open on disk in a separate scope · {}",root.display())).clicked() {
                     self.on_disk(ui.ctx());
                     return;
                 }

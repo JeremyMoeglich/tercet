@@ -5,6 +5,7 @@ mod fetch;
 pub use api::{Listing, Page, Row};
 pub use fetch::{Fetched, Session};
 
+use crate::git::oid;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -124,10 +125,6 @@ impl Remote {
         }
         Ok(())
     }
-}
-
-pub fn oid(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn valid_branch(name: &str) -> bool {

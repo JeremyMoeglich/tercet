@@ -1,7 +1,7 @@
 //! Only an explicit open or page change talks to a host. Typing filters
 //! the rows already in memory, even on a metered or private connection.
 use super::*;
-use crate::remote::{self, Link, Listing, Page, Project, Provider, Remote, Row, Target};
+use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Target};
 
 #[derive(Default)]
 pub(super) struct Server {
@@ -372,7 +372,7 @@ impl App {
         }
         ui.add_space(6.);
         let q = self.query.trim();
-        let direct = if remote::oid(q) {
+        let direct = if crate::git::oid(q) {
             Some(Target::Commit(q.to_ascii_lowercase()))
         } else if reviews {
             q.trim_start_matches(['!', '#'])

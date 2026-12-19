@@ -201,13 +201,20 @@ impl Compare {
         self.target.is_empty()
     }
 
+    // Conservatively keep HEAD, the index, revision expressions and
+    // checkout-specific refs with the worktree that can resolve them.
+    pub fn shared(&self) -> bool {
+        let shared = |r: &str| oid(r) || branch_ref(r) || r.starts_with("refs/tags/");
+        shared(&self.target) && (self.base == PARENT || shared(&self.base))
+    }
+
     // Keep a branch distinct from a commit at its tip, including when a
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
             if matches!(rev.as_str(), "" | "HEAD" | INDEX | PARENT)
                 || rev.starts_with("refs/")
-                || (matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
+                || oid(rev)
             {
                 continue;
             }
@@ -266,7 +273,7 @@ impl Compare {
                 return Ok((empty_tree(root)?, right));
             }
             // A root commit has no parent. Its diff starts at Git's empty tree.
-            if matches!(self.base.len(), 40 | 64) && self.base == empty_tree(root)? {
+            if oid(&self.base) && self.base == empty_tree(root)? {
                 return Ok((self.base.clone(), right));
             }
         }
@@ -312,6 +319,10 @@ pub fn parents(root: &Path, commit: &str) -> Result<String> {
     Ok(ids)
 }
 
+pub fn oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn branch_ref(name: &str) -> bool {
     (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
         && !name.contains(['^', '~', ':'])
@@ -330,7 +341,7 @@ pub fn ref_label(name: &str) -> &str {
             return short;
         }
     }
-    if matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if oid(name) {
         return &name[..9];
     }
     name
