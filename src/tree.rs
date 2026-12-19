@@ -36,6 +36,9 @@ impl Filter {
     }
 
     fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
+        // A rooted prefix is literal, even if a folder name contains
+        // commas or begins with an exclamation mark.
+        let prefix = self.query.strip_prefix("./");
         let terms: Vec<_> = self
             .query
             .split(',')
@@ -44,6 +47,9 @@ impl Filter {
             .map(str::to_lowercase)
             .collect();
         move |path, old| {
+            if let Some(prefix) = prefix {
+                return path.starts_with(prefix);
+            }
             if terms.is_empty() {
                 return true;
             }
@@ -90,6 +96,7 @@ impl Filter {
         root: &std::path::Path,
         folds: &Expansion,
         cancel: impl Fn() -> bool,
+        mut visit: impl FnMut(&std::path::Path),
     ) -> Tree {
         use crate::files::{self, Walk};
         let matches = self.matches();
@@ -99,17 +106,28 @@ impl Filter {
             ..Default::default()
         };
         let mut escaped = false;
-        tree.warning = files::walk(root, cancel, |path, ty, _| {
+        let prefix = self.query.strip_prefix("./");
+        visit(root);
+        tree.warning = files::walk(root, cancel, |path, ty, file| {
             let directory = ty.is_dir();
-            escaped |= path.contains('\\');
-            if matches(path, None) {
+            let matched = matches(path, None);
+            if matched || (directory && prefix.and_then(|p| p.strip_suffix('/')) == Some(path)) {
+                escaped |= path.contains('\\');
                 tree.insert(path, None, directory);
             }
-            if directory && !filtered && !folds.is_open(path, false) {
-                Walk::Skip
-            } else {
-                Walk::Descend
+            if !directory || (!filtered && !folds.is_open(path, false)) {
+                return Walk::Skip;
             }
+            if let Some(prefix) = prefix
+                && !matched
+                && !prefix
+                    .strip_prefix(path)
+                    .is_some_and(|s| s.starts_with('/'))
+            {
+                return Walk::Skip;
+            }
+            visit(file);
+            Walk::Descend
         });
         // Native byte order can differ from the escaped display order
         // used by the binary searches in reveal().

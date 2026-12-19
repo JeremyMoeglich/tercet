@@ -374,7 +374,7 @@ impl App {
                             .show(ui);
                         let response = field.response.response.on_hover_text(hint(
                             ui,
-                            "Filter paths · Separate terms with commas, ! excludes",
+                            "Filter paths · Commas combine terms, ! excludes, ./ matches from the root",
                             keys::TREE_FILTER,
                         ));
                         if self.focus_filter {
@@ -908,7 +908,7 @@ impl App {
                     self.select_scope(ui.ctx(), scopes::Scope::new(root, None));
                 }
                 Action::OnlyFolder => {
-                    self.review.filter.query = format!("{p}/");
+                    self.review.filter.query = format!("./{p}/");
                     self.refilter();
                 }
                 Action::Toggle => self.fold(Some(p), false),

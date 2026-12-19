@@ -2,10 +2,30 @@ use super::*;
 use crate::watch::Observer;
 use std::collections::HashSet;
 
+const MAX_DIRS: usize = 2048;
+
 pub(super) enum Task {
     List(Filter),
     Parent(Option<PathBuf>),
     Clear,
+}
+
+fn subscribe(
+    watcher: &mut Option<Observer>,
+    dirs: &HashSet<PathBuf>,
+    parent: &Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if dirs.is_empty() && parent.is_none() {
+        *watcher = None;
+        return Ok(());
+    }
+    let watch = match watcher {
+        Some(watch) => watch,
+        None => watcher.insert(Observer::new()?),
+    };
+    let mut paths = dirs.clone();
+    paths.extend(parent.iter().cloned());
+    watch.subscribe(paths)
 }
 
 // Watch the open file's parent even if the user collapsed its folder or
@@ -33,13 +53,16 @@ pub(super) fn start(
                 let Ok(task) = rx.recv() else { return };
                 task
             };
+            let mut listed = None;
             match task {
                 Task::Clear => {
                     parent = None;
                     dirs.clear();
                 }
                 Task::Parent(dir) => {
-                    if parent == dir {
+                    let extra = |dir: &PathBuf| !dirs.contains(dir);
+                    if parent == dir || (!parent.iter().any(extra) && !dir.iter().any(extra)) {
+                        parent = dir;
                         continue;
                     }
                     parent = dir;
@@ -55,6 +78,8 @@ pub(super) fn start(
                             continue;
                         }
                     }
+                    let mut visited = HashSet::new();
+                    let mut limited = false;
                     let mut tree = match &f.files {
                         Files::Comparison(s) => {
                             let mut tree = f.filter.build(s, &f.reviewed);
@@ -63,39 +88,41 @@ pub(super) fn start(
                             }
                             tree
                         }
-                        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel),
+                        Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
+                            // New matches can appear even in directories where
+                            // the current filter found nothing.
+                            if visited.len() < MAX_DIRS {
+                                visited.insert(dir.to_owned());
+                            } else {
+                                limited = true;
+                            }
+                        }),
                     };
                     if cancel() {
                         continue;
                     }
-                    let rows = tree.rows(&f.expansion, f.filter.all);
-                    dirs.clear();
-                    if let Files::Folder(root) = &f.files {
-                        dirs.insert(root.clone());
-                        for row in rows.iter().filter(|r| r.folder && r.open) {
-                            if dirs.len() >= 2048 {
-                                tree.warning.get_or_insert_with(|| "Live updates limited to 2,048 expanded folders. Refresh with Ctrl+R.".into());
-                                break;
-                            }
-                            dirs.insert(root.join(crate::files::relative(&row.path, true)));
-                        }
+                    if limited {
+                        tree.warning.get_or_insert_with(|| {
+                            format!(
+                                "Live updates limited to {MAX_DIRS} folders. Refresh with Ctrl+R."
+                            )
+                        });
                     }
-                    emit(Event::Filtered(f.id, tree, rows));
+                    let rows = tree.rows(&f.expansion, f.filter.all);
+                    dirs = visited;
+                    listed = Some((f.id, tree, rows));
                 }
             }
-            if dirs.is_empty() && parent.is_none() {
-                observer = None;
-                continue;
-            }
-            if observer.is_none() {
-                observer = Observer::new().ok();
-            }
-            if let Some(watch) = &mut observer {
-                let mut paths = dirs.clone();
-                paths.extend(parent.iter().cloned());
-                if let Err(e) = watch.subscribe(paths) {
-                    eprintln!("Folder updates limited ({e})");
+            let result = subscribe(&mut observer, &dirs, &parent);
+            if let Some((id, mut tree, rows)) = listed {
+                if let Err(e) = result {
+                    tree.warning.get_or_insert_with(|| {
+                        format!("Live updates limited ({e}). Refresh with Ctrl+R.")
+                    });
                 }
+                emit(Event::Filtered(id, tree, rows));
+            } else if let Err(e) = result {
+                eprintln!("Folder updates limited ({e})");
             }
         }
     });

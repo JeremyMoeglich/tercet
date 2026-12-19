@@ -126,7 +126,7 @@ fn main() -> Result<()> {
     }
     if inspect {
         let start = std::time::Instant::now();
-        let all = tree::Filter::default().folder(&repo, &Default::default(), || false);
+        let all = tree::Filter::default().folder(&repo, &Default::default(), || false, |_| {});
         let rows = all.rows(&Default::default(), true).len();
         let Some(mut cmp) = comparison else {
             println!("{rows} disk rows in {:.2?}", start.elapsed());

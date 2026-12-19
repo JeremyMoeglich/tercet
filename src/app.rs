@@ -688,8 +688,15 @@ impl App {
                     if r.search.disk {
                         r.search.invalidate();
                     }
-                    if r.filter.all && changes.structural() && !r.filtering {
-                        self.filter();
+                    if r.filter.all {
+                        if changes.structural() && !r.filtering {
+                            self.filter();
+                        }
+                        if self.dialog == Some(Dialog::Content)
+                            || (changes.structural() && self.dialog == Some(Dialog::Paths))
+                        {
+                            self.search();
+                        }
                     }
                     if update {
                         self.load(None);

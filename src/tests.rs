@@ -355,7 +355,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             ..Default::default()
         };
         let tree = if all {
-            filter.folder(root, &Default::default(), || false)
+            filter.folder(root, &Default::default(), || false, |_| {})
         } else {
             filter.build(&s, &Default::default())
         };
@@ -1360,7 +1360,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     };
     let mut folds = crate::tree::Expansion::default();
     let visible = |folds: &crate::tree::Expansion| {
-        let tree = all.folder(root, folds, || false);
+        let tree = all.folder(root, folds, || false, |_| {});
         assert!(tree.warning.is_none());
         tree.rows(folds, true)
             .into_iter()
@@ -1380,6 +1380,18 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     assert!(!has("former.txt"));
     #[cfg(unix)]
     assert!(has("loop") && !has("loop/src"));
+    fs::create_dir_all(root.join("p,a!"))?;
+    fs::create_dir_all(root.join("nested/p,a!"))?;
+    fs::write(root.join("p,a!/one"), "first")?;
+    fs::write(root.join("nested/p,a!/two"), "second")?;
+    let confined = Filter {
+        query: "./p,a!/".into(),
+        ..all.clone()
+    };
+    let mut visited = vec![];
+    let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
+    assert_eq!(tree.total, 1);
+    assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
     let paths = search::disk_files(root, "ignored/.sample:2", || false)?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
@@ -1415,7 +1427,7 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
     for &(name, data) in &names {
         fs::write(dir.join(name), data)?;
     }
-    let tree = Filter::default().folder(root, &folds, || false);
+    let tree = Filter::default().folder(root, &folds, || false, |_| {});
     assert!(tree.warning.is_none());
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
