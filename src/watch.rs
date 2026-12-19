@@ -1,4 +1,4 @@
-use crate::git::{self, Snapshot};
+use crate::git::{self, Compare, Snapshot};
 use anyhow::{Context, Result};
 use notify::{EventKind, PathOp, RecommendedWatcher, Watcher, event::ModifyKind};
 use std::{
@@ -148,43 +148,50 @@ pub struct Watch {
     observer: Observer,
     git_dir: PathBuf,
     common: PathBuf,
-    base: String,
     metadata: HashSet<PathBuf>,
     ignored: HashSet<PathBuf>,
 }
 
 impl Watch {
-    pub fn sync(watch: &mut Option<Self>, s: &Snapshot, base: &str) -> Result<()> {
-        if s.right.is_some() {
+    pub fn sync(watch: &mut Option<Self>, s: &Snapshot, cmp: &Compare) -> Result<()> {
+        // Fixed commit pairs never need a watcher. Revision expressions
+        // such as HEAD~2 still follow their underlying reference.
+        let refs = [&cmp.base, &cmp.target].map(|rev| {
+            let name = rev.split(['~', '^']).next().unwrap();
+            match name {
+                "" | "HEAD" | "@" => Some("HEAD"),
+                name if name.starts_with("refs/") => Some(name),
+                _ => None,
+            }
+        });
+        if refs == [None, None] {
             return Ok(());
         }
         let watch = match watch {
             Some(watch) => watch,
-            None => watch.insert(Self::new(&s.root, base)?),
+            None => watch.insert(Self::new(&s.root)?),
         };
-        watch.update(s)
+        watch.update(s, refs)
     }
 
-    fn new(root: &Path, base: &str) -> Result<Self> {
+    fn new(root: &Path) -> Result<Self> {
         let dirs = git::line(root, &["rev-parse", "--git-dir", "--git-common-dir"])?;
         let (git_dir, common) = dirs.split_once('\n').context("Missing Git directory")?;
         Ok(Self {
             observer: Observer::new()?,
             git_dir: root.join(git_dir),
             common: root.join(common),
-            base: base.to_owned(),
             metadata: HashSet::new(),
             ignored: HashSet::new(),
         })
     }
 
-    fn update(&mut self, s: &Snapshot) -> Result<()> {
+    fn update(&mut self, s: &Snapshot, refs: [Option<&str>; 2]) -> Result<()> {
         // The index and ignore rules may have changed since the last scan.
         self.ignored.clear();
         // Watch the parents so atomic replacements work. A linked worktree
         // has its own HEAD and index, but shares refs with the main checkout.
         self.metadata = HashSet::from([
-            self.git_dir.join("index"),
             self.git_dir.join("config.worktree"),
             self.common.join("config"),
             self.common.join("packed-refs"),
@@ -193,11 +200,12 @@ impl Watch {
             self.common.join("info/attributes"),
         ]);
         // Follow symbolic refs such as HEAD and refs/remotes/origin/HEAD.
-        let base = self
-            .base
-            .starts_with("refs/")
-            .then(|| self.common.join(&self.base));
-        for path in std::iter::once(self.git_dir.join("HEAD")).chain(base) {
+        for name in refs.into_iter().flatten() {
+            let path = if name == "HEAD" {
+                self.git_dir.join(name)
+            } else {
+                self.common.join(name)
+            };
             if let Ok(value) = std::fs::read_to_string(&path)
                 && let Some(name) = value.trim().strip_prefix("ref: refs/")
             {
@@ -205,13 +213,17 @@ impl Watch {
             }
             self.metadata.insert(path);
         }
-        let mut dirs = HashSet::from([s.root.clone()]);
-        // Subscribe only to directories containing project files. A recursive
-        // root watch also receives every build artifact and Git object write.
-        for p in &s.files {
-            for parent in Path::new(p).ancestors().skip(1) {
-                if !dirs.insert(s.root.join(parent)) {
-                    break;
+        let mut dirs = HashSet::new();
+        if s.right.is_none() {
+            self.metadata.insert(self.git_dir.join("index"));
+            dirs.insert(s.root.clone());
+            // Subscribe only to directories containing project files. A recursive
+            // root watch also receives every build artifact and Git object write.
+            for p in &s.files {
+                for parent in Path::new(p).ancestors().skip(1) {
+                    if !dirs.insert(s.root.join(parent)) {
+                        break;
+                    }
                 }
             }
         }
@@ -240,6 +252,9 @@ impl Watch {
                 || (*created && self.metadata.iter().any(|p| p.starts_with(path)))
             {
                 git_changed = true;
+                return false;
+            }
+            if s.right.is_some() {
                 return false;
             }
             let Ok(relative) = path.strip_prefix(&s.root) else {

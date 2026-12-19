@@ -727,7 +727,7 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     let cmp = Compare::default_for(root);
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp.base)?;
+    Watch::sync(&mut watch, &s, &cmp)?;
     let mut watch = watch.unwrap();
     for _ in 0..15 {
         fs::write(root.join("src/Cargo.lock"), "x")?;
@@ -741,6 +741,38 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     }
     assert!(start.elapsed() >= std::time::Duration::from_millis(200));
     assert!(watch.due(&s).is_none());
+    Ok(())
+}
+
+#[test]
+fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result<()> {
+    let dir = sample();
+    let root = dir.path();
+    let cmp = Compare {
+        base: "refs/heads/main".into(),
+        target: "refs/heads/feature".into(),
+    };
+    let s = git::index(root, &cmp)?;
+    let mut watch = None;
+    Watch::sync(&mut watch, &s, &cmp)?;
+    let mut watch = watch.unwrap();
+    let mut changed = |path: &str| {
+        watch
+            .relevant(&s, Changes::Paths([(root.join(path), true)].into()))
+            .is_some()
+    };
+    assert!(changed(".git/refs/heads/feature"));
+    assert!(changed(".git/refs/heads/main"));
+    assert!(!changed(".git/refs/heads/unrelated"));
+    assert!(!changed(".git/index"));
+    assert!(!changed("src/lib.rs"));
+    let fixed = Compare {
+        base: s.left.clone(),
+        target: s.right.clone().unwrap(),
+    };
+    let mut watch = None;
+    Watch::sync(&mut watch, &s, &fixed)?;
+    assert!(watch.is_none());
     Ok(())
 }
 
@@ -762,7 +794,7 @@ fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
     let cmp = Compare::default_for(root);
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp.base)?;
+    Watch::sync(&mut watch, &s, &cmp)?;
     let mut watch = watch.unwrap();
     let common = root.join(git::line(root, &["rev-parse", "--git-common-dir"])?);
     let private = root.join(git::line(root, &["rev-parse", "--git-dir"])?);

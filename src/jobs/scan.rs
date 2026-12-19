@@ -138,7 +138,7 @@ impl Worker {
                     });
                     previous = Some(s.snapshot.clone());
                     missed_edits = false;
-                    if let Err(e) = Watch::sync(&mut watch, &s, &cmp.base) {
+                    if let Err(e) = Watch::sync(&mut watch, &s, &cmp) {
                         emit(Event::Error(
                             id,
                             format!("Live updates limited ({e}). Refresh with Ctrl+R."),

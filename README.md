@@ -49,7 +49,7 @@ The source and target pickers share a graph of up to 1,000 recent commits. Click
 
 - A **branch source** starts at its last shared commit with the target. For example, comparing `master` to a commit on `feature` excludes changes made only on `master` after the split. The graph marks the actual **Start** separately from the branch tip. Hover a choice to preview its split point when it falls within the graph.
 - An **exact source** (commit, tag or HEAD) must precede the target in its ancestry. The picker dims invalid choices and explains them on hover.
-- A **branch target** uses its tip. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
+- A **branch target** follows its tip. Tercet watches both selected branches for new commits even when the working tree is outside the comparison. Choose a commit ID to freeze an endpoint. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
 
 On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
 
