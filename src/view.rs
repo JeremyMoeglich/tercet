@@ -54,6 +54,7 @@ pub struct View {
     pub fraction: f32,
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
+    pub occurrences: crate::selection::Occurrences,
 }
 impl View {
     pub fn top(&self) -> usize {
@@ -533,6 +534,7 @@ impl View {
                         )
                     })
                 });
+            let mut occurrences = [Vec::new(), Vec::new()];
             let mut marks = [Vec::new(), Vec::new()];
             let mut marked = [None, None];
             for (t, row, i, start, map, part) in visible {
@@ -690,6 +692,21 @@ impl View {
                                     .index,
                             )
                     };
+                    // Caret placement snaps to the nearest edge. Word selection
+                    // and symbol lookup need the glyph under the pointer.
+                    let glyph = |p: Pos2, col: usize| {
+                        if !padding
+                            && col > piece.start
+                            && galley
+                                .pos_from_cursor(text::CCursor::new(col - piece.start))
+                                .left()
+                                > p.x - origin.x
+                        {
+                            col - 1
+                        } else {
+                            col
+                        }
+                    };
                     if pressing
                         && !over_link
                         && (response.is_pointer_button_down_on() || response.clicked())
@@ -736,6 +753,7 @@ impl View {
                                 sel.anchor.1 = 0;
                                 sel.head.1 = usize::MAX;
                             } else if response.double_clicked() {
+                                sel.head.1 = glyph(ptr, sel.head.1);
                                 sel.word(&line.raw);
                             }
                         }
@@ -759,16 +777,8 @@ impl View {
                     };
                     let mut symbol = None;
                     if let Some(ptr) = pointer {
-                        // Cursor placement rounds the right half of a glyph
-                        // to the next cell. Hit testing should keep that glyph.
                         let col = column(ptr);
-                        let mut idx = col;
-                        let cursor = text::CCursor::new(idx - piece.start);
-                        if idx > piece.start
-                            && galley.pos_from_cursor(cursor).left() > ptr.x - origin.x
-                        {
-                            idx -= 1;
-                        }
+                        let idx = glyph(ptr, col);
                         if right_click
                             && !self.selection.as_ref().is_some_and(|s| {
                                 s.range(t.page, i, side)
@@ -877,12 +887,40 @@ impl View {
                         );
                     }
                     if marked[side] != Some((t.page, i)) {
+                        self.occurrences.ranges(
+                            t,
+                            side,
+                            n,
+                            |p| page_at(p).map(|v| v.0),
+                            &mut occurrences[side],
+                        );
                         marks[side].clear();
                         self.find
                             .paint(t.page, i, side, &line.raw, |start, end, active| {
                                 marks[side].push((start, end, active));
                             });
                         marked[side] = Some((t.page, i));
+                    }
+                    let matches = &occurrences[side];
+                    let first = matches.partition_point(|range| range.end <= piece.start);
+                    for range in &matches[first..] {
+                        if range.start >= piece.end {
+                            break;
+                        }
+                        if let Some(span) = piece.local(range.clone()) {
+                            let a = x(span.start);
+                            if a > clip.right() {
+                                break;
+                            }
+                            let b = x(span.end);
+                            if b > clip.left() {
+                                code.rect_filled(
+                                    Rect::from_x_y_ranges(a..=b, r.y_range()).shrink2(vec2(0., 1.)),
+                                    2,
+                                    OCCURRENCE,
+                                );
+                            }
+                        }
                     }
                     let first_mark = marks[side].partition_point(|&(_, end, _)| end < piece.start);
                     for &(start, end, active) in &marks[side][first_mark..] {
@@ -1047,6 +1085,11 @@ impl View {
         if select_all && let Some(s) = &mut self.selection {
             s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
             s.dragging = false;
+            ui.ctx().request_repaint();
+        }
+        if self.occurrences.update(self.selection, |p| {
+            page_at(p).map(|(t, rows, _, _)| (t, rows))
+        }) {
             ui.ctx().request_repaint();
         }
         if copy {

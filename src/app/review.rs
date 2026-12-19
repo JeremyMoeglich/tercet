@@ -187,6 +187,7 @@ impl Review {
             self.view.layouts = Default::default();
             self.view.overview = Default::default();
             self.view.selection = None;
+            self.view.occurrences = Default::default();
         }
     }
 

@@ -34,19 +34,37 @@ impl Code {
         })
     }
 
-    fn highlight(&self, first: usize, end: usize) -> LayoutJob {
-        let text = &self.text[self.offsets[first]..self.offsets[end]];
+    fn highlight(&self, first: usize, end: usize, selected: &str) -> LayoutJob {
+        let text = self.text[self.offsets[first]..self.offsets[end]].trim_end_matches('\n');
         let mut lexer = Lexer::default();
         let mut job = LayoutJob::default();
-        for line in text.trim_end_matches('\n').split_inclusive('\n') {
-            let mut start = 0;
+        let mut hits = text
+            .match_indices(selected)
+            .take_while(|_| !selected.is_empty())
+            .map(|(i, s)| i..i + s.len())
+            .peekable();
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            let offset = start;
             for (end, color) in lexer.spans(line) {
-                job.append(
-                    &line[start..end],
-                    0.,
-                    TextFormat::simple(FontId::monospace(13.), color),
-                );
-                start = end;
+                let end = offset + end;
+                while start < end {
+                    let mut style = TextFormat::simple(FontId::monospace(13.), color);
+                    let to = match hits.peek() {
+                        Some(r) if r.end <= start => {
+                            hits.next();
+                            continue;
+                        }
+                        Some(r) if r.start > start => end.min(r.start),
+                        Some(r) => {
+                            style.background = OCCURRENCE;
+                            end.min(r.end)
+                        }
+                        None => end,
+                    };
+                    job.append(&text[start..to], 0., style);
+                    start = to;
+                }
             }
         }
         job
@@ -65,7 +83,7 @@ impl Code {
                 .max_height(limit)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let label = Label::new(self.highlight(0, n)).wrap();
+                    let label = Label::new(self.highlight(0, n, &selection.query)).wrap();
                     selection.show(ui, label, self, 0, transfer);
                 });
         } else {
@@ -76,7 +94,9 @@ impl Code {
                 .max_height(limit)
                 .auto_shrink([false, true])
                 .show_rows(ui, h, n, |ui, range| {
-                    let label = Label::new(self.highlight(range.start, range.end)).extend();
+                    let label =
+                        Label::new(self.highlight(range.start, range.end, &selection.query))
+                            .extend();
                     selection.show(ui, label, self, self.offsets[range.start], transfer);
                 });
         }
@@ -92,6 +112,7 @@ struct FragmentSelection {
     start: usize,
     cursor: text_selection::TextCursorState,
     all: bool,
+    query: String,
 }
 
 impl FragmentSelection {
@@ -168,6 +189,16 @@ impl FragmentSelection {
             }
             if self.all {
                 selected = Some(text::CCursorRange::select_all(&galley));
+            }
+            let query = selected
+                .as_ref()
+                .filter(|_| !self.all)
+                .map(|r| r.slice_str(galley.text()))
+                .filter(|s| s.len() <= crate::selection::HIGHLIGHT_LIMIT)
+                .unwrap_or_default();
+            if query != self.query {
+                query.clone_into(&mut self.query);
+                ui.ctx().request_repaint();
             }
             if action == Some(Action::CopyFragment) {
                 transfer.raw(ui.ctx(), code.text.clone(), 0..code.text.len());
@@ -444,7 +475,7 @@ mod tests {
     fn preview_keeps_quotes_and_complete_long_arrays() -> anyhow::Result<()> {
         let raw = r#""🌳\nblue""#;
         let scalar = Code::new(raw, false, || false)?;
-        assert_eq!(scalar.highlight(0, 1).text, raw);
+        assert_eq!(scalar.highlight(0, 1, "blue").text, raw);
         let source = format!(
             "[{}]",
             (0..6000)
@@ -454,8 +485,8 @@ mod tests {
         );
         let array = Code::new(&source, false, || false)?;
         let end = array.offsets.len() - 1;
-        assert_eq!(array.highlight(end - 2, end).text, "  5999\n]");
-        assert!(array.highlight(0, 4).sections.len() >= 7);
+        assert_eq!(array.highlight(end - 2, end, "").text, "  5999\n]");
+        assert!(array.highlight(0, 4, "").sections.len() >= 7);
         Ok(())
     }
 }

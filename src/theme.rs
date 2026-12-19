@@ -48,6 +48,7 @@ pub const CODE: Color32 = rgb(0xdaddee);
 pub const GUTTER: Color32 = rgb(0x84869f);
 pub const LINE_FOCUS: Color32 = Color32::from_rgba_premultiplied(16, 16, 23, 23);
 pub const CARET: Color32 = rgb(0xf3edff);
+pub const OCCURRENCE: Color32 = rgb(0x263954);
 pub const SELECTION: Color32 = rgb(0x413b6a);
 pub const MATCH: Color32 = rgb(0x483921);
 pub const CURRENT_MATCH: Color32 = rgb(0x5c3f1b);
@@ -219,7 +220,14 @@ mod tests {
 
     #[test]
     fn syntax_survives_highlights() {
-        let mut backgrounds = vec![BG, BG.blend(LINE_FOCUS), MATCH, CURRENT_MATCH, SELECTION];
+        let mut backgrounds = vec![
+            BG,
+            BG.blend(LINE_FOCUS),
+            MATCH,
+            CURRENT_MATCH,
+            OCCURRENCE,
+            SELECTION,
+        ];
         readable(GUTTER, BG.blend(LINE_FOCUS));
         for diff in DIFF {
             let focus = diff.line.blend(LINE_FOCUS);

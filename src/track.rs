@@ -118,6 +118,7 @@ impl View {
             locate(row, side, 0).map(|p| p.0)
         });
         self.selection = selection;
+        self.occurrences = Default::default();
         self.preferred_column = None;
     }
 }

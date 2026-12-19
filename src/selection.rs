@@ -26,7 +26,7 @@ fn byte_at(s: &str, column: usize) -> usize {
 
 type Point = (usize, usize);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     pub anchor_page: usize,
     pub head_page: usize,
@@ -251,7 +251,7 @@ impl Selection {
     }
     pub fn word(&mut self, raw: &str) {
         let byte = byte_at(raw, self.head.1);
-        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         let Some(ch) = raw[byte..].chars().next() else {
             return;
         };
@@ -301,7 +301,16 @@ impl Selection {
             }
             return Ok(());
         }
-        for (i, row) in rows.iter().enumerate() {
+        let a = (self.anchor_page, self.anchor.0);
+        let b = (self.head_page, self.head.0);
+        let (first, last) = (a.min(b), a.max(b));
+        let from = if first.0 == t.page { first.1 } else { 0 };
+        let end = if last.0 == t.page {
+            last.1 + 1
+        } else {
+            rows.len()
+        };
+        for (i, row) in rows.iter().enumerate().take(end).skip(from) {
             let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
             let Some(n) = [row.a, row.b][side] else {
                 continue;
@@ -322,7 +331,7 @@ impl Selection {
                 byte_at(s, range.end)
             };
             out.write_all(&s.as_bytes()[a..b])?;
-            if (t.page, i) < (self.anchor_page, self.anchor.0).max((self.head_page, self.head.0)) {
+            if (t.page, i) < last {
                 out.write_all(line.ending.as_bytes())?;
             }
         }
@@ -332,6 +341,118 @@ impl Selection {
         let mut buf = vec![];
         self.write_page(t, rows, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+}
+
+pub const HIGHLIGHT_LIMIT: usize = 16 * 1024;
+
+// Keep only the selected literal when scrolling its page out of memory.
+// Copy and Select all remain independent of this bounded, visual aid.
+#[derive(Default)]
+pub struct Occurrences {
+    selection: Option<Selection>,
+    query: String,
+}
+
+impl Occurrences {
+    pub fn update<'a>(
+        &mut self,
+        selection: Option<Selection>,
+        page: impl Fn(usize) -> Option<(&'a Text, &'a [Row])>,
+    ) -> bool {
+        let selection = selection.filter(|s| !s.empty() && s.whole.is_none());
+        if self.selection == selection {
+            return false;
+        }
+        self.selection = selection;
+        self.query.clear();
+        let Some(s) = selection else { return true };
+        let mut buf = [0; HIGHLIGHT_LIMIT];
+        let mut out = buf.as_mut_slice();
+        for p in s.anchor_page.min(s.head_page)..=s.anchor_page.max(s.head_page) {
+            let Some((text, rows)) = page(p) else {
+                return true;
+            };
+            if s.write_page(text, rows, &mut out).is_err() {
+                return true;
+            }
+        }
+        let count = HIGHLIGHT_LIMIT - out.len();
+        self.query
+            .push_str(std::str::from_utf8(&buf[..count]).unwrap());
+        true
+    }
+
+    pub fn ranges<'a>(
+        &self,
+        t: &'a Text,
+        side: usize,
+        n: usize,
+        page: impl Fn(usize) -> Option<&'a Text>,
+        output: &mut Vec<Range<usize>>,
+    ) {
+        output.clear();
+        if self.query.is_empty() {
+            return;
+        }
+        let lines = &t.lines[side];
+        let raw = &lines[n].raw;
+        // A multiline match need only look one selection length to either
+        // side. Empty endings also join segments of very long source lines.
+        let mut around = String::new();
+        let (text, offset) = if self.query.contains('\n')
+            || (!t.numbers[side].is_empty()
+                && (n == 0 || lines[n].ending.is_empty() || lines[n - 1].ending.is_empty()))
+        {
+            let previous = t
+                .page
+                .checked_sub(1)
+                .and_then(&page)
+                .map_or(&[][..], |p| &p.lines[side]);
+            let next = page(t.page + 1).map_or(&[][..], |p| &p.lines[side]);
+            let mut preceding = previous.iter().chain(&lines[..n]);
+            let mut before = 0;
+            let mut count = 0;
+            while before < self.query.len() - 1
+                && let Some(line) = preceding.next_back()
+            {
+                before += line.raw.len() + line.ending.len();
+                count += 1;
+            }
+            for line in previous
+                .iter()
+                .chain(lines)
+                .chain(next)
+                .skip(previous.len() + n - count)
+            {
+                around.push_str(&line.raw);
+                around.push_str(line.ending);
+                if around.len() >= before + raw.len() + self.query.len() - 1 {
+                    break;
+                }
+            }
+            (around.as_str(), before)
+        } else {
+            (raw.as_str(), 0)
+        };
+        let (mut prev, mut column) = (0, 0);
+        for (at, hit) in text.match_indices(&self.query) {
+            let left = at.saturating_sub(offset);
+            let right = (at + hit.len()).saturating_sub(offset).min(raw.len());
+            if left >= right {
+                continue;
+            }
+            let start = column + columns(&raw[prev..left]);
+            column = start + columns(&raw[left..right]);
+            prev = right;
+            if let Some(last) = output.last_mut()
+                && last.end == start
+            {
+                last.end = column;
+            } else {
+                output.push(start..column);
+            }
+        }
     }
 }
 
@@ -352,6 +473,12 @@ mod tests {
         s.word("\tβeta");
         assert_eq!(s.text(&t, &t.unified), "βeta");
         assert_eq!(s.range(0, 1, 1), Some(4..8));
+        let mut matches = Occurrences::default();
+        matches.update(Some(s), |_| Some((&t, &t.unified)));
+        let mut spans = vec![];
+        matches.ranges(&t, 0, 1, |_| None, &mut spans);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0], 4..8);
     }
 }
 

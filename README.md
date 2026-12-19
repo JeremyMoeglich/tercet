@@ -109,7 +109,7 @@ Ctrl+Shift+F searches across files. Select text first to seed the query. Use cas
 
 Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
-Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
+Click a file path in the header to copy it. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
 Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Right-click ¶ or open the command menu to ignore whitespace changes in this comparison. This affects the text diff, minimap, change navigation and Current gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
 
