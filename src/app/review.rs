@@ -47,7 +47,6 @@ pub(super) struct Review {
 
     pub stats: Arc<Stats>,
     pub moves: crate::moves::Links,
-    pub trees_list: Vec<Worktree>,
     pub current: Option<Hit>,
     pub doc: Option<Result<Document, String>>,
     pub view: View,
@@ -83,7 +82,6 @@ impl Review {
 
             stats: Default::default(),
             moves: Default::default(),
-            trees_list: vec![],
             current: None,
             doc: None,
             file_mode: Mode::Compare,
@@ -235,9 +233,6 @@ impl Recent {
         if !project && !keep && next.s.is_none() {
             next.interpretations = std::mem::take(&mut current.interpretations);
             next.json_paths = std::mem::take(&mut current.json_paths);
-        }
-        if !project {
-            next.trees_list.clone_from(&current.trees_list);
         }
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;

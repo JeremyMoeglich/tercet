@@ -207,6 +207,89 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 }
 
 impl App {
+    pub(super) fn failed_comparison(&self) -> bool {
+        !self.review.filter.all
+            && self.review.cmp.is_some()
+            && self.review.s.is_none()
+            && !self.problem.is_empty()
+            && self.review.current.is_none()
+    }
+
+    pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
+        let r = &self.review;
+        ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
+        if r.root.as_os_str().is_empty() {
+            ui.label(RichText::new("Open a folder or Git worktree").size(20.));
+            if button(ui, hint(ui, "Browse scopes", keys::SCOPES), true).clicked() {
+                self.dialog(Dialog::Scopes);
+            }
+        } else if self.failed_comparison() {
+            ui.label(RichText::new("Comparison unavailable").size(20.));
+            ui.add(Label::new(label(&self.problem, MINUS)).wrap());
+            ui.add_space(6.);
+            if button(ui, "Compare HEAD to working tree", true).clicked() {
+                self.switch(
+                    ui.ctx(),
+                    self.review.root.clone(),
+                    Some(Compare {
+                        base: "HEAD".into(),
+                        target: String::new(),
+                    }),
+                    true,
+                );
+            }
+            if button(ui, hint(ui, "Switch worktree", keys::WORKTREES), false).clicked() {
+                self.dialog(Dialog::Trees);
+            }
+            if button(ui, "Browse files on disk", false).clicked() {
+                self.sidebar_hidden = false;
+                self.show_all(true);
+            }
+            if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
+                self.dialog(Dialog::Scopes);
+            }
+        } else if (self.busy && !r.filter.all && r.s.is_none())
+            || (r.rows.is_empty() && r.filtering)
+        {
+            ui.spinner();
+            ui.label(label(
+                if r.filter.all {
+                    "Reading folder…"
+                } else {
+                    "Reading changes…"
+                },
+                DIM,
+            ));
+        } else {
+            let empty = r.rows.is_empty();
+            let title = if empty {
+                r.empty_list()
+            } else {
+                "Select a file"
+            };
+            ui.label(RichText::new(title).size(20.));
+            ui.add_space(8.);
+            if empty && r.filter.active() {
+                if button(ui, "Clear filters", true).clicked() {
+                    self.review.filter.clear();
+                    self.refilter();
+                }
+            } else if empty && r.filter.all {
+                if button(ui, hint(ui, "Refresh folder", keys::REFRESH), true).clicked() {
+                    self.refresh();
+                }
+            } else {
+                if empty && button(ui, "Browse files on disk", true).clicked() {
+                    self.sidebar_hidden = false;
+                    self.show_all(true);
+                }
+                if button(ui, hint(ui, "Open file", keys::FILES), !empty).clicked() {
+                    self.dialog(Dialog::Paths)
+                }
+            }
+        }
+    }
+
     pub(super) fn text_services(&self, t: &Arc<Text>) {
         let lang = self
             .review

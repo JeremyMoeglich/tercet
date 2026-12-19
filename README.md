@@ -33,7 +33,7 @@ With no path, Tercet opens the current repository or shows the scope picker. Use
 A scope is a folder or a Git comparison. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
-- Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly.
+- Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly. If a revision disappears, you can switch worktrees, browse files on disk or compare HEAD with the working tree.
 - Editing the source or target updates this scope. Choose **Keep this review** first to pin it. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 

@@ -260,7 +260,8 @@ impl App {
         let mut pick = None;
         let mut switch = None;
         let mut command = None;
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter))
+            || (!self.searching && std::mem::take(&mut self.open_on_result));
         let id = Id::unique("chooser").with(d as u8);
         let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
@@ -328,15 +329,13 @@ impl App {
             }
             let query = self.query.to_lowercase();
             let matching: Vec<_> = self
-                .review
-                .trees_list
+                .worktrees
                 .iter()
                 .filter(|w| {
-                    d == Dialog::Trees
-                        && (query.is_empty()
-                            || format!("{} {}", w.branch, w.root.display())
-                                .to_lowercase()
-                                .contains(&query))
+                    query.is_empty()
+                        || format!("{} {}", w.branch, w.root.display())
+                            .to_lowercase()
+                            .contains(&query)
                 })
                 .collect();
             let commands = if palette {
@@ -351,7 +350,7 @@ impl App {
             } else {
                 self.hits.len()
             };
-            if search && self.searching && enter {
+            if self.searching && enter {
                 self.open_on_result = true;
             }
             let height = if palette || d == Dialog::Paths {
@@ -427,8 +426,13 @@ impl App {
                         if chosen {
                             switch = Some(w.root.clone());
                         }
+                        let current = if w.root == self.review.root {
+                            "  ·  Current"
+                        } else {
+                            ""
+                        };
                         (
-                            format!("{}     {}", w.branch, w.summary),
+                            format!("{}{current}     {}", w.branch, w.summary),
                             w.root.display().to_string(),
                         )
                     } else {

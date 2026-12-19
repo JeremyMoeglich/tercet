@@ -161,7 +161,12 @@ impl Worker {
                 Err(e) => {
                     // Include edits from the failed batch on the next successful scan.
                     missed_edits = true;
-                    emit(Event::Error(id, format!("{e:#}")));
+                    let message = if previous.is_some() {
+                        format!("Comparison out of date · {e:#} · Retry with Ctrl+R")
+                    } else {
+                        format!("{e:#}")
+                    };
+                    emit(Event::Error(id, message));
                 }
             }
             emit(Event::Done(id));

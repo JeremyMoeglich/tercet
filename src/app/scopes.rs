@@ -211,9 +211,6 @@ impl App {
         });
         self.jobs.reset_review();
         self.progress.clear();
-        if cmp.is_some() && (project || self.review.cmp.is_none()) {
-            self.jobs.worktrees(root.clone(), false);
-        }
         if project {
             ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
         }
@@ -327,7 +324,6 @@ impl App {
         self.close();
         self.jobs.stop_scan();
         self.jobs.reset_review();
-        self.jobs.worktrees_id.fetch_add(1, Ordering::Relaxed);
         self.progress.clear();
         self.review = Review::new(PathBuf::new(), None);
         self.busy = false;

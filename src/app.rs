@@ -245,6 +245,7 @@ pub struct App {
     focus: bool,
     query: String,
     hits: Vec<Hit>,
+    worktrees: Vec<Worktree>,
     chosen: usize,
     open_on_result: bool,
     searching: bool,
@@ -301,6 +302,7 @@ impl App {
             focus: false,
             query: String::new(),
             hits: vec![],
+            worktrees: vec![],
             chosen: 0,
             open_on_result: false,
             searching: false,
@@ -313,9 +315,6 @@ impl App {
         if a.review.root.as_os_str().is_empty() {
             a.clear_review(&cc.egui_ctx);
         } else {
-            if a.review.cmp.is_some() {
-                a.jobs.worktrees(a.review.root.clone(), false);
-            }
             a.scan()
         }
         Ok(a)
@@ -574,9 +573,7 @@ impl App {
         if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
             self.revisions = Default::default();
         }
-        if self.dialog == Some(Dialog::Trees) {
-            self.jobs.worktrees_id.fetch_add(1, Ordering::Relaxed);
-        }
+        self.worktrees.clear();
         self.dialog = None;
         self.open_filtered = false;
         self.hover_scopes = false;
@@ -604,7 +601,8 @@ impl App {
                 self.scopes = scopes::Scopes::load();
             }
             Dialog::Trees => {
-                self.jobs.worktrees(self.review.root.clone(), true);
+                self.searching = true;
+                self.jobs.worktrees(self.review.root.clone());
             }
             Dialog::Paths => self.search(),
             Dialog::Content => self.restore_search(),
@@ -934,37 +932,21 @@ impl App {
                                 }));
                             }
                         }
-                        Ok(h) => {
-                            self.hits = h;
-                            if self.open_on_result && !self.hits.is_empty() {
-                                self.open_result(0);
-                            }
-                        }
+                        Ok(h) => self.hits = h,
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Worktrees(id, mut list)
-                    if id == self.jobs.worktrees_id.load(Ordering::Relaxed) =>
-                {
-                    let mut old: BTreeMap<_, _> = self
-                        .review
-                        .trees_list
-                        .drain(..)
-                        .map(|w| (w.root, (w.branch, w.summary)))
-                        .collect();
-                    for w in &mut list {
-                        if let Some((branch, summary)) = old.remove(&w.root)
-                            && w.branch == branch
-                        {
-                            w.summary = summary;
-                        }
+                Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.searching = false;
+                    match result {
+                        Ok(list) => self.worktrees = list,
+                        Err(e) => self.search_error = e,
                     }
-                    self.review.trees_list = list;
                 }
                 Event::Summary(id, root, status)
-                    if id == self.jobs.worktrees_id.load(Ordering::Relaxed) =>
+                    if id == self.jobs.query.load(Ordering::Relaxed) =>
                 {
-                    if let Some(w) = self.review.trees_list.iter_mut().find(|w| w.root == root) {
+                    if let Some(w) = self.worktrees.iter_mut().find(|w| w.root == root) {
                         w.summary = status
                     }
                 }
@@ -1171,55 +1153,7 @@ impl App {
     }
     fn viewer(&mut self, ui: &mut Ui) {
         let Some(hit) = self.review.current.clone() else {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.38);
-                if self.review.root.as_os_str().is_empty() {
-                    ui.label(RichText::new("Open a review").size(20.));
-                    if button(ui, hint(ui, "Browse scopes", keys::SCOPES), true).clicked() {
-                        self.dialog(Dialog::Scopes);
-                    }
-                } else if self.busy && self.review.s.is_none() {
-                    ui.spinner();
-                    ui.label(label("Reading changes…", DIM));
-                } else if !self.problem.is_empty() {
-                    ui.label(label(&self.problem, MINUS));
-                    if self.review.cmp.is_some() && button(ui, "Edit comparison", true).clicked() {
-                        self.dialog(Dialog::Base)
-                    }
-                    if self.review.cmp.is_some() && button(ui, "Use working tree", false).clicked()
-                    {
-                        self.switch(
-                            ui.ctx(),
-                            self.review.root.clone(),
-                            Some(Compare {
-                                base: "HEAD".into(),
-                                target: String::new(),
-                            }),
-                            true,
-                        );
-                    }
-                    if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
-                        self.dialog(Dialog::Scopes);
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(
-                            if !self.review.filter.all
-                                && self.review.s.as_ref().is_some_and(|s| s.changes.is_empty())
-                            {
-                                "No changes"
-                            } else {
-                                "Select a file"
-                            },
-                        )
-                        .size(20.),
-                    );
-                    ui.add_space(8.);
-                    if button(ui, hint(ui, "Open file", keys::FILES), true).clicked() {
-                        self.dialog(Dialog::Paths)
-                    }
-                }
-            });
+            ui.vertical_centered(|ui| self.empty_viewer(ui));
             return;
         };
         let change = self.review.change();
@@ -1750,8 +1684,7 @@ impl App {
             }
             wait.is_zero()
         });
-        // The empty viewer already shows comparison errors.
-        let error = self.review.current.is_some() && !self.problem.is_empty();
+        let error = !self.problem.is_empty() && !self.failed_comparison();
         if !error
             && !self.transfer.busy()
             && lookup.is_none()

@@ -52,7 +52,7 @@ pub enum Event {
     Results(u64, Result<Vec<Hit>, String>, bool),
     Hover(u64, Arc<egui::text::LayoutJob>),
     Progress(String, Option<String>),
-    Worktrees(u64, Vec<Worktree>),
+    Worktrees(u64, Result<Vec<Worktree>, String>),
     Summary(u64, PathBuf, String),
 }
 enum Language {
@@ -91,7 +91,6 @@ pub struct Jobs {
     language_worker: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
-    pub worktrees_id: Arc<AtomicU64>,
     pub file: u64,
     active_file: Arc<AtomicU64>,
     pub query: Arc<AtomicU64>,
@@ -387,7 +386,6 @@ impl Jobs {
             language_worker: Some(language_worker),
             hover_id,
             generation: 0,
-            worktrees_id: Default::default(),
             file: 0,
             active_file,
             query,
@@ -568,21 +566,24 @@ impl Jobs {
             emit(Event::Folder(id, result));
         });
     }
-    pub fn worktrees(&self, root: PathBuf, summaries: bool) {
-        let current = self.worktrees_id.clone();
+    pub fn worktrees(&self, root: PathBuf) {
+        let current = self.query.clone();
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
         let emit = self.send.clone();
         thread::spawn(move || {
-            if let Ok(trees) = git::worktrees(&root) {
-                let paths: Vec<_> = trees.iter().map(|w| w.root.clone()).collect();
-                emit(Event::Worktrees(id, trees));
-                for path in paths {
-                    if !summaries || current.load(Ordering::Relaxed) != id {
-                        break;
-                    }
-                    if let Ok(status) = git::summary(&path) {
-                        emit(Event::Summary(id, path, status));
-                    }
+            let mut list = git::worktrees(&root).map_err(|e| e.to_string());
+            if let Ok(trees) = &mut list {
+                // Offer another checkout first. Enter should switch when it can.
+                trees.sort_by_key(|w| w.root == root);
+            }
+            let paths: Vec<_> = list.iter().flatten().map(|w| w.root.clone()).collect();
+            emit(Event::Worktrees(id, list));
+            for path in paths {
+                if current.load(Ordering::Relaxed) != id {
+                    break;
+                }
+                if let Ok(status) = git::summary(&path) {
+                    emit(Event::Summary(id, path, status));
                 }
             }
         });

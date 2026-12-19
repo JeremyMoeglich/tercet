@@ -4,6 +4,25 @@ use tree::Order;
 const ROW: f32 = 27.;
 
 impl Review {
+    pub(super) fn empty_list(&self) -> &'static str {
+        if self.filter.unreviewed
+            && self
+                .s
+                .as_ref()
+                .is_some_and(|s| self.reviewed.len() == s.changes.len() && !s.changes.is_empty())
+        {
+            "All changes reviewed"
+        } else if self.tree.warning.is_some() {
+            "Some files could not be listed"
+        } else if self.filter.active() {
+            "No matching files"
+        } else if self.filter.all {
+            "This folder is empty"
+        } else {
+            "No changes in this comparison"
+        }
+    }
+
     fn folds(&self) -> usize {
         if self.filter.active() {
             1
@@ -535,24 +554,7 @@ impl App {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
-                ui.label(label(
-                    if self.review.filter.unreviewed
-                        && s.is_some_and(|s| {
-                            self.review.reviewed.len() == s.changes.len() && !s.changes.is_empty()
-                        })
-                    {
-                        "All changes reviewed"
-                    } else if self.review.tree.warning.is_some() {
-                        "Some files could not be listed"
-                    } else if !self.review.filter.active() && self.review.filter.all {
-                        "This folder is empty"
-                    } else if !self.review.filter.active() {
-                        "No changes in this comparison"
-                    } else {
-                        "No matching files"
-                    },
-                    DIM,
-                ));
+                ui.label(label(self.review.empty_list(), DIM));
             });
         }
         let salt = (
