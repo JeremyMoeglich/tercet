@@ -1,5 +1,6 @@
 //! Local language servers for the working tree. A worker owns the processes.
 //! Their readers also handle server requests and progress while the UI is idle.
+mod hover;
 use crate::{language::Language, search::Hit};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -78,6 +79,10 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 const TS: &str = "typescript-language-server";
 const RA: &str = "rust-analyzer";
+
+pub fn supported(language: Language) -> bool {
+    server(language).is_some()
+}
 
 pub fn primary(language: Language) -> bool {
     matches!(server(language), Some((RA | TS, _)))
@@ -659,11 +664,19 @@ impl Session {
         root: &Path,
         pos: &Position,
         cancel: impl Fn() -> bool,
-    ) -> Result<String> {
+    ) -> Result<eframe::egui::text::LayoutJob> {
         ensure!(!pos.base, "Historical source");
+        // Auxiliary servers start only on an explicit navigation request.
+        if !primary(pos.language) {
+            let (name, _) = server(pos.language).context("No server")?;
+            ensure!(
+                self.root == root && self.servers.iter().any(|s| s.name == name),
+                "Language server is not running"
+            );
+        }
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
-        hover_text(&result["contents"]).context("No hover")
+        hover::render(&result["contents"], pos.language).context("No hover")
     }
 
     pub fn lookup(
@@ -733,61 +746,12 @@ impl Session {
     }
 }
 
-// MarkupContent and MarkedString can both carry fenced signatures. Treat
-// documentation as inert text and keep the tooltip small even for huge types.
-fn hover_text(contents: &Value) -> Option<String> {
-    let parts = contents
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_else(|| std::slice::from_ref(contents));
-    let mut out = String::new();
-    for part in parts {
-        let Some(text) = part.as_str().or(part["value"].as_str()) else {
-            continue;
-        };
-        for line in text.lines() {
-            let line = line.trim_end();
-            if line.trim_start().starts_with("```") || line.trim() == "---" || line.is_empty() {
-                continue;
-            }
-            if out.lines().count() >= 8 {
-                out.push('…');
-                return Some(out);
-            }
-            if out.len() + line.len() > 640 {
-                out.push_str(
-                    &line
-                        .chars()
-                        .take(640usize.saturating_sub(out.len()).min(120))
-                        .collect::<String>(),
-                );
-                out.push('…');
-                return Some(out);
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    (!out.is_empty()).then(|| out.trim().to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn signatures_and_utf16() {
-        let v = json!({"kind":"markdown","value":"\n```typescript\nconst count: number\n```\n\n---\n\nItems"});
-        assert_eq!(
-            hover_text(&v).as_deref(),
-            Some("const count: number\nItems")
-        );
-        assert_eq!(
-            hover_text(&json!([{"language":"rust","value":"let a: i32"},"Docs"])).as_deref(),
-            Some("let a: i32\nDocs")
-        );
-        assert_eq!(hover_text(&Value::Null), None);
-        assert!(hover_text(&json!("🪶".repeat(900))).unwrap().ends_with('…'));
+    fn language_servers_and_utf16() {
         assert_eq!(end_position("a\r\n🪶b"), json!({"line":1,"character":3}));
         assert_eq!(end_position("a\n"), json!({"line":1,"character":0}));
         for path in ["x.tsx", "x.mts", "x.cts", "x.jsx", "x.rs"] {

@@ -18,7 +18,7 @@ pub struct Hover {
     pub target: Position,
     pub since: std::time::Instant,
     pub requested: bool,
-    pub text: Option<String>,
+    pub text: Option<std::sync::Arc<LayoutJob>>,
 }
 
 #[derive(Default)]
@@ -849,7 +849,7 @@ impl View {
                         }
                         if cmd && response.clicked() {
                             jump = Some(p);
-                        } else if !p.base && !down && !cmd && crate::lsp::primary(language) {
+                        } else if !p.base && !down && !cmd && crate::lsp::supported(language) {
                             if let Some(hover) = &self.hover
                                 && hover.target == p
                                 && let Some(text) = &hover.text
@@ -860,7 +860,7 @@ impl View {
                                     .width(520.)
                                     .show(|ui| {
                                         ui.set_max_width(520.);
-                                        ui.label(RichText::new(text).monospace().color(FG));
+                                        ui.add(Label::new(text.clone()).wrap());
                                     });
                             }
                             pointed = Some(p);

@@ -2,7 +2,7 @@ pub mod svg;
 
 use crate::{
     files::Files,
-    language::{Language, SYNTAX},
+    language::{Highlighter, Language},
     pages::{Book, FileInfo, Format, Options, Source, is_svg},
 };
 use anyhow::{Context, Result, ensure};
@@ -15,9 +15,8 @@ use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
     io::Cursor,
     path::Path,
-    sync::{Arc, LazyLock, OnceLock, RwLock},
+    sync::{Arc, OnceLock, RwLock},
 };
-use two_face::re_exports::syntect::{self, easy::HighlightLines};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -752,7 +751,6 @@ impl Text {
     // Only the syntax worker writes spans. Readers can finish a frame with
     // the old set while a new language starts on the same diff and lines.
     pub fn colorize(&self, language: Language, cancel: impl Fn() -> bool, repaint: impl Fn()) {
-        static THEME: LazyLock<syntect::highlighting::Theme> = LazyLock::new(crate::theme::syntax);
         if (!self.can_color && language != Language::JSON)
             || language == Language::PLAIN
             || self.book.as_ref().is_some_and(|b| b.hex)
@@ -794,7 +792,7 @@ impl Text {
                 repaint();
                 continue;
             }
-            let mut hl = HighlightLines::new(language.syntax(), &THEME);
+            let mut hl = Highlighter::new(language);
             for (i, line) in lines.iter().enumerate() {
                 if cancel() {
                     return;
@@ -803,14 +801,11 @@ impl Text {
                 line_buf.push_str(&line.raw);
                 line_buf.push('\n');
                 let mut spans = vec![];
-                if let Ok(parts) = hl.highlight_line(&line_buf, &SYNTAX) {
-                    let mut len = 0;
-                    for (style, part) in parts {
-                        let c = style.foreground;
-                        len += part.len();
-                        spans.push((len, Color32::from_rgb(c.r, c.g, c.b)));
-                    }
-                }
+                let mut len = 0;
+                hl.line(&line_buf, |part, color| {
+                    len += part.len();
+                    spans.push((len, color));
+                });
                 let _ = styles.lines[side][i].set(spans);
                 if i % 256 == 63 {
                     repaint();

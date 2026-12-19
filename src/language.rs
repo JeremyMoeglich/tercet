@@ -1,8 +1,32 @@
 //! Text interpretation is independent of the file's byte encoding and viewer.
+use eframe::egui::Color32;
 use std::sync::LazyLock;
 use two_face::re_exports::syntect::parsing::{SyntaxReference, SyntaxSet};
+use two_face::re_exports::syntect::{easy::HighlightLines, highlighting::Theme};
 
 pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+// Use the same grammar, theme and multiline lexer state for file contents
+// and code blocks returned by a language server.
+pub struct Highlighter(HighlightLines<'static>);
+
+impl Highlighter {
+    pub fn new(language: Language) -> Self {
+        static THEME: LazyLock<Theme> = LazyLock::new(crate::theme::syntax);
+        Self(HighlightLines::new(language.syntax(), &THEME))
+    }
+
+    pub fn line(&mut self, text: &str, mut emit: impl FnMut(&str, Color32)) {
+        if let Ok(parts) = self.0.highlight_line(text, &SYNTAX) {
+            for (style, part) in parts {
+                let c = style.foreground;
+                emit(part, Color32::from_rgb(c.r, c.g, c.b));
+            }
+        } else {
+            emit(text, crate::theme::CODE);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Language(pub &'static str);

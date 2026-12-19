@@ -571,18 +571,18 @@ fn semantic_navigation() -> Result<()> {
         "#include \"sum.h\"\nint main(){return sum(3,4);}\n",
     )?;
     commit(root);
-    let jump = lsp::Session::new(std::sync::Arc::new(|_, _| {})).lookup(
-        root,
-        &lsp::Position {
-            language: crate::language::Language::detect("main.cpp", ""),
-            path: "main.cpp".into(),
-            line: 1,
-            column: 19,
-            word: "sum".into(),
-            base: false,
-        },
-        || false,
-    )?;
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    let pos = lsp::Position {
+        language: crate::language::Language::detect("main.cpp", ""),
+        path: "main.cpp".into(),
+        line: 1,
+        column: 19,
+        word: "sum".into(),
+        base: false,
+    };
+    let jump = client.lookup(root, &pos, || false)?;
+    let hover = client.hover(root, &pos, || false)?;
+    assert!(hover.text.contains("sum"), "{}", hover.text);
     assert_eq!(jump.path, "sum.h");
     assert_eq!(jump.line, Some(0));
     Ok(())
@@ -630,7 +630,7 @@ fn rust_definition_across_modules() -> Result<()> {
         column: 29,
         ..pos
     };
-    let hint = client.hover(root, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?.text;
     assert!(hint.contains("i32"), "{hint}");
     assert!(!root.join("Cargo.lock").exists());
     Ok(())
@@ -674,7 +674,7 @@ fn ts_definition_across_modules() -> Result<()> {
         column: 6,
         ..pos
     };
-    let hint = client.hover(root, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?.text;
     assert!(hint.contains("number"), "{hint}");
     let dependency = root.join("math.ts");
     fs::write(
@@ -685,14 +685,14 @@ fn ts_definition_across_modules() -> Result<()> {
         root,
         crate::watch::Changes::Paths([(dependency, false)].into()),
     )?;
-    let hint = client.hover(root, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?.text;
     assert!(hint.contains("string"), "{hint}");
     fs::write(
         root.join(&var.path),
         "import {sum} from './math';\nconst n = 'changed';\n",
     )?;
     client.prepare(root, &var.path, var.language, || false)?;
-    let hint = client.hover(root, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?.text;
     assert!(
         hint.contains("changed") || hint.contains("string"),
         "{hint}"

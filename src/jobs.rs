@@ -50,7 +50,7 @@ pub enum Event {
     ),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
-    Hover(u64, String),
+    Hover(u64, Arc<egui::text::LayoutJob>),
     Progress(String, Option<String>),
     Worktrees(u64, Vec<Worktree>),
     Summary(u64, PathBuf, String),
@@ -340,7 +340,7 @@ impl Jobs {
                             && let Ok(text) = session.hover(&s, &pos, cancel)
                             && !cancel()
                         {
-                            emit(Event::Hover(id, text));
+                            emit(Event::Hover(id, Arc::new(text)));
                         }
                     }
                     Language::Definition(id, s, pos) => {

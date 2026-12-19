@@ -151,11 +151,11 @@ Tercet matches distinctive lines and three-line sequences across changed text fi
 
 ## Navigation
 
-Hover over a Rust or JavaScript/TypeScript identifier on the working-tree side to see its type or signature. Ctrl+click or F12 follows definitions. Opening a live source file starts the local language server in the background. The bottom bar shows startup and indexing progress when available. Rust and TypeScript stay warm independently until you switch projects or comparisons or close Tercet.
+Hover over a live Rust or JavaScript/TypeScript identifier for a syntax-highlighted type or signature. Documentation appears below it. Ctrl+click or F12 follows definitions. Opening a live source file starts the local language server in the background. The bottom bar shows startup and indexing progress when available. Rust and TypeScript stay warm independently until you switch projects or comparisons or close Tercet.
 
 - Rust uses rust-analyzer. Tercet requests offline, locked Cargo metadata and disables build scripts, procedural macros and checks on save. Some generated types may be unavailable.
 - JavaScript and TypeScript prefer [Oxc tsrs](https://github.com/oxc-project/tsrs) on PATH or in Tercet’s local data directory under `tercet/languages/node_modules/.bin`. Set `TERCET_LSP_TSRS` to an absolute path to use a specific installation. Tercet also supports typescript-language-server and vtsls.
-- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition request. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
+- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
 
 Use trusted projects and servers. Tercet does not install servers or search the reviewed repository for executables. Paged files skip automatic startup. Sources larger than 16 MiB use declaration search without sending the full file to a server.
 
