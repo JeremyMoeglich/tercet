@@ -77,6 +77,60 @@ fn selected(t: &Text, view: &View, s: Selection) -> Option<Range<usize>> {
     Some(byte(a)?..byte(b)?)
 }
 
+// A replacement file inherits the directory's default ACL, which can
+// differ from the original's. Preserve user metadata, never transfer file
+// capabilities, and stop if a protected label would change.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn preserve_attributes(current: &fs::File, temp: &fs::File) -> Result<()> {
+    use rustix::fs::{
+        XattrFlags, fgetxattr, fgetxattr_query, flistxattr, flistxattr_query, fremovexattr,
+        fsetxattr,
+    };
+    fn attributes(file: &fs::File) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+        let mut attrs = BTreeMap::new();
+        let size = match flistxattr_query(file) {
+            Ok(0) | Err(rustix::io::Errno::NOTSUP) => return Ok(attrs),
+            n => n?,
+        };
+        let mut names = vec![0; size];
+        let n = flistxattr(file, &mut names)?;
+        let mut remaining = 1 << 20;
+        for key in names[..n].split(|b| *b == 0).filter(|k| !k.is_empty()) {
+            let size = fgetxattr_query(file, key)?;
+            ensure!(
+                size <= remaining,
+                "File has too much extended metadata for a small edit"
+            );
+            remaining -= size;
+            let mut value = vec![0; size];
+            ensure!(
+                fgetxattr(file, key, &mut value)? == size,
+                "File metadata changed"
+            );
+            attrs.insert(key.to_vec(), value);
+        }
+        Ok(attrs)
+    }
+    let mut inherited = attributes(temp)?;
+    let editable = |key: &[u8]| {
+        cfg!(target_os = "macos") || key.starts_with(b"user.") || key == b"system.posix_acl_access"
+    };
+    for (key, value) in attributes(current)? {
+        if inherited.remove(&key).as_ref() != Some(&value) {
+            ensure!(editable(&key), "Cannot preserve protected file metadata");
+            fsetxattr(temp, key.as_slice(), &value, XattrFlags::empty())?;
+        }
+    }
+    for key in inherited.keys() {
+        ensure!(
+            editable(key),
+            "Cannot replace a file with different protected metadata"
+        );
+        fremovexattr(temp, key.as_slice())?;
+    }
+    Ok(())
+}
+
 fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Result<()> {
     ensure!(
         crate::files::entry_type(root, relative).is_some_and(|ty| ty.is_file()),
@@ -113,8 +167,10 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     temp.write_all(prefix.as_bytes())?;
     temp.write_all(new.as_bytes())?;
     temp.as_file().set_permissions(meta.permissions())?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    preserve_attributes(&current, temp.as_file()).context("Cannot preserve file attributes")?;
     let mut bytes = Vec::new();
-    current
+    (&current)
         .take((old.len() + prefix.len() + 1) as u64)
         .read_to_end(&mut bytes)?;
     let fresh = fs::symlink_metadata(&path)?;
@@ -125,6 +181,10 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
             fresh.ino() == meta.ino() && fresh.dev() == meta.dev() && fresh.nlink() == 1,
             "File replaced on disk"
         );
+        ensure!(
+            (fresh.ctime(), fresh.ctime_nsec()) == (meta.ctime(), meta.ctime_nsec()),
+            "File changed on disk"
+        );
     }
     ensure!(
         fresh.is_file()
@@ -133,6 +193,9 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
             && bytes.strip_prefix(prefix.as_bytes()) == Some(old.as_bytes()),
         "File changed on disk. Your edit was stopped"
     );
+    #[cfg(windows)]
+    crate::windows_file::replace(&path, current, temp)?;
+    #[cfg(not(windows))]
     temp.persist(&path)?;
     Ok(())
 }
@@ -407,6 +470,8 @@ mod tests {
         fs::write(root.join(path), "\u{feff}new")?;
         assert!(replace(root, path, "two", "lost", true).is_err());
         assert_eq!(fs::read_to_string(root.join(path))?, "\u{feff}new");
+        fs::hard_link(root.join(path), root.join("other"))?;
+        assert!(replace(root, path, "new", "split", true).is_err());
         Ok(())
     }
 }

@@ -3738,6 +3738,7 @@ dependencies = [
  "vello",
  "vello_svg",
  "wgpu",
+ "windows-sys 0.61.2",
  "winresource",
  "x11rb",
 ]

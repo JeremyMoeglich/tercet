@@ -35,3 +35,68 @@ impl FileExt for File {
         Ok(())
     }
 }
+
+// MoveFileEx would give the new file the directory's default ACL. ReplaceFile
+// transfers the original permissions and alternate streams along with its name.
+pub fn replace(
+    path: &std::path::Path,
+    current: File,
+    temp: tempfile::NamedTempFile,
+) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    use std::{
+        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        path::Path,
+        ptr,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, ReplaceFileW,
+    };
+    fn identity(file: &File) -> anyhow::Result<(u32, u32, u32)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the File owns the live handle and info is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        ensure!(info.nNumberOfLinks == 1, "Hard-linked files are read-only");
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    }
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+    ensure!(
+        identity(&current)? == identity(&File::open(path)?)?,
+        "File replaced on disk"
+    );
+    drop(current);
+    // Supplying a backup name keeps the old contents recoverable even on
+    // partial ReplaceFile failures. On success both temporary names go away.
+    let dir = tempfile::tempdir_in(temp.path().parent().unwrap())?;
+    let new = dir.path().join("new");
+    let old = dir.path().join("original");
+    temp.into_temp_path().persist(&new)?;
+    // SAFETY: the three paths are NUL-terminated and live for this call.
+    if unsafe {
+        ReplaceFileW(
+            wide(path).as_ptr(),
+            wide(&new).as_ptr(),
+            wide(&old).as_ptr(),
+            0,
+            ptr::null(),
+            ptr::null(),
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        if old.try_exists().unwrap_or(true) {
+            let _ = dir.keep();
+            anyhow::bail!("{error} · Original preserved at {}", old.display());
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
