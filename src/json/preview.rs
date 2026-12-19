@@ -157,7 +157,7 @@ impl FragmentSelection {
                 } else {
                     Action::CopyFragment
                 };
-                text_menu::show(&response, copy, false, false)
+                text_menu::show(&response, copy, false, false, false)
             } else {
                 None
             };

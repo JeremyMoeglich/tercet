@@ -1,6 +1,32 @@
 use super::*;
 use std::collections::VecDeque;
 
+// A live file can change while its watcher is suspended. Keep only the
+// metadata needed to recheck marks on return. No review data is persisted.
+#[derive(PartialEq)]
+pub(super) struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
+    if s.right.is_some() || s.changes[path].kind == 'D' {
+        return Ok(None);
+    }
+    let meta = std::fs::symlink_metadata(s.root.join(path))?;
+    Ok(Some(Stamp {
+        len: meta.len(),
+        modified: meta.modified()?,
+        #[cfg(unix)]
+        changed: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec())
+        },
+    }))
+}
+
 // A review is moved out of the window as a unit. Keep the rendered text,
 // layout and navigation state together so a return doesn't need a worker
 // round trip. Only the active review has a watcher and language servers.
@@ -9,13 +35,16 @@ pub(super) struct Review {
     pub cmp: Option<Compare>,
     pub s: Option<Arc<Snapshot>>,
     pub tree: Tree,
-    pub filter: String,
+    pub search: chooser::Search,
+    pub filter: tree::Filter,
+    pub reviewed: BTreeMap<String, Option<Stamp>>,
+    pub reveal: bool,
+    pub scroll_to: Option<usize>,
     pub filtering: bool,
     pub reset_scroll: bool,
-    pub collapsed: HashSet<String>,
+    pub expansions: [tree::Expansion; 2],
     pub rows: Vec<tree::Row>,
-    pub all: bool,
-    pub toggled: HashSet<String>,
+
     pub stats: Stats,
     pub moves: crate::moves::Links,
     pub trees_list: Vec<Worktree>,
@@ -25,10 +54,10 @@ pub(super) struct Review {
     pub file_mode: Mode,
     pub block: usize,
     pub pending: bool,
-    pub history: Vec<Visit>,
+    pub history: VecDeque<Visit>,
     pub interpretations: BTreeMap<String, Options>,
     pub json_paths: BTreeMap<String, Vec<String>>,
-    pub forward: Vec<Visit>,
+    pub forward: VecDeque<Visit>,
 }
 
 impl Review {
@@ -38,13 +67,16 @@ impl Review {
             cmp,
             s: None,
             tree: Default::default(),
-            filter: String::new(),
+            search: Default::default(),
+            filter: Default::default(),
+            reviewed: Default::default(),
+            reveal: false,
+            scroll_to: None,
             filtering: false,
             reset_scroll: true,
-            collapsed: HashSet::new(),
+            expansions: Default::default(),
             rows: vec![],
-            all: false,
-            toggled: HashSet::new(),
+
             stats: Default::default(),
             moves: Default::default(),
             trees_list: vec![],
@@ -59,12 +91,45 @@ impl Review {
                 minimap: true,
                 ..Default::default()
             },
-            history: vec![],
+            history: Default::default(),
             interpretations: BTreeMap::new(),
             json_paths: BTreeMap::new(),
-            forward: vec![],
+            forward: Default::default(),
             pending: false,
         }
+    }
+
+    pub fn remember(&mut self, visit: Visit) {
+        if self.history.len() >= 256 {
+            self.history.pop_front();
+        }
+        self.history.push_back(visit);
+        self.forward.clear();
+    }
+
+    pub fn mark(&mut self, path: &str, advance: bool) -> std::io::Result<()> {
+        let Some(s) = &self.s else { return Ok(()) };
+        if s.changes.contains_key(path) && (advance || self.reviewed.remove(path).is_none()) {
+            self.reviewed.insert(path.to_owned(), stamp(s, path)?);
+        }
+        Ok(())
+    }
+
+    pub fn update_marks(&mut self, s: &Snapshot, changes: &crate::watch::Changes) -> bool {
+        let Some(old) = &self.s else { return false };
+        let count = self.reviewed.len();
+        self.reviewed.retain(|p, mark| {
+            if matches!(changes, crate::watch::Changes::All) {
+                old.left == s.left
+                    && old.right == s.right
+                    && (s.right.is_some() || old.branch == s.branch)
+                    && old.changes.get(p) == s.changes.get(p)
+                    && stamp(s, p).is_ok_and(|now| now == *mark)
+            } else {
+                !changes.affects(old, s, p)
+            }
+        });
+        self.reviewed.len() != count
     }
 
     fn suspend(&mut self) {
@@ -98,33 +163,46 @@ impl Review {
 pub(super) struct Recent(VecDeque<Review>);
 
 impl Recent {
-    pub fn switch(&mut self, current: &mut Review, root: PathBuf, cmp: Option<Compare>) {
+    pub fn forget(&mut self, scope: &scopes::Scope) {
+        self.0.retain(|r| !scope.matches(r));
+    }
+
+    pub fn switch(
+        &mut self,
+        current: &mut Review,
+        root: PathBuf,
+        cmp: Option<Compare>,
+        keep: bool,
+    ) {
         let project = root != current.root;
         let mut next = self
             .0
             .iter()
-            .position(|r| r.root == root)
+            .position(|r| r.root == root && r.cmp == cmp)
             .and_then(|i| self.0.remove(i))
             .unwrap_or_else(|| {
-                // A cold project's saved comparison is resolved on the Git worker.
+                // Cold scopes still share the window's reading preferences.
                 let mut next = Review::new(root, cmp);
-                next.all = current.all;
+                next.filter.all = current.filter.all;
                 next.view.split = current.view.split;
                 next
             });
         next.view.wrap = current.view.wrap;
+        next.view.whitespace = current.view.whitespace;
         next.view.minimap = current.view.minimap;
         next.view.fraction = current.view.fraction;
         next.view.split_fraction = current.view.split_fraction;
         next.view.wipe = current.view.wipe;
-        if !project {
+        if !project && !keep && next.s.is_none() {
             next.interpretations = std::mem::take(&mut current.interpretations);
             next.json_paths = std::mem::take(&mut current.json_paths);
-            next.trees_list = std::mem::take(&mut current.trees_list);
+        }
+        if !project {
+            next.trees_list.clone_from(&current.trees_list);
         }
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
-        if project && old.s.is_some() && old.paths() <= MAX_PATHS {
+        if keep && old.s.is_some() && old.paths() <= MAX_PATHS {
             old.suspend();
             self.0.push_front(old);
             // Bound both the number of open documents and the combined
@@ -157,11 +235,12 @@ mod tests {
             files: vec!["src/main.rs".into()],
             changes: Default::default(),
             bulk: false,
+            conflicts: 0,
         });
-        r.all = true;
-        r.filter = "main".into();
-        r.tree = Tree::build(&s, r.all, &r.filter);
-        r.rows = r.tree.rows(&r.collapsed, r.all);
+        r.filter.all = true;
+        r.filter.query = "main".into();
+        r.tree = r.filter.build(&s, &Default::default());
+        r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));
         r
@@ -177,20 +256,39 @@ mod tests {
         active.view.anchor.row = 1;
         active.view.split = true;
         let snapshot = active.s.clone().unwrap();
-        recent.switch(&mut active, "second".into(), None);
+        recent.switch(&mut active, "second".into(), None, true);
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
-        assert!(active.filter.is_empty());
+        assert!(!active.filter.active());
         active.view.wrap = false;
-        recent.switch(&mut active, "first".into(), None);
+        recent.switch(&mut active, "first".into(), review("first").cmp, true);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Ok(Document::Text(t))) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
         assert_eq!(active.rows[1].path, "src/main.rs");
-        assert_eq!(active.filter, "main");
+        assert_eq!(active.filter.query, "main");
         assert_eq!(active.view.top(), 1);
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
         assert!(active.view.split && !active.view.wrap);
         assert!(recent.0.is_empty());
+    }
+
+    #[test]
+    fn two_ranges_in_one_worktree_restore_independent_views() {
+        let mut active = review("repo");
+        let live = active.cmp.clone();
+        let commit = Some(Compare {
+            base: "HEAD~".into(),
+            target: "HEAD".into(),
+        });
+        let mut recent = Recent::default();
+        recent.switch(&mut active, "repo".into(), commit.clone(), true);
+        assert!(active.current.is_none());
+        active.s = review("repo").s;
+        active.filter.query = "tests".into();
+        recent.switch(&mut active, "repo".into(), live, true);
+        assert_eq!(active.filter.query, "main");
+        recent.switch(&mut active, "repo".into(), commit, true);
+        assert_eq!(active.filter.query, "tests");
     }
 
     #[test]
@@ -199,18 +297,18 @@ mod tests {
         let mut active = review("0");
         for i in 1..=6 {
             let name = i.to_string();
-            recent.switch(&mut active, name.clone().into(), None);
+            recent.switch(&mut active, name.clone().into(), None, true);
             active = review(&name);
         }
         assert_eq!(recent.0.len(), 5);
         assert_eq!(recent.0.back().unwrap().root, Path::new("1"));
-        recent.switch(&mut active, "1".into(), None);
+        recent.switch(&mut active, "1".into(), review("1").cmp, true);
         assert!(active.s.is_some());
         let next = Compare {
             base: "HEAD~3".into(),
             target: "HEAD".into(),
         };
-        recent.switch(&mut active, "1".into(), Some(next.clone()));
+        recent.switch(&mut active, "1".into(), Some(next.clone()), false);
         assert_eq!(active.cmp, Some(next));
         assert!(active.s.is_none() && active.current.is_none());
         assert!(recent.0.iter().all(|r| r.root != Path::new("1")));

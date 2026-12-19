@@ -1,0 +1,224 @@
+//! Short-lived, read-only views of Git history. Resolve paths on the side
+//! that was actually opened, including the original path of a renamed line.
+use crate::git::{self, Compare, Snapshot};
+use anyhow::{Context, Result, bail, ensure};
+use std::{io::Read, process::Command};
+
+pub const LIMIT: usize = 500;
+
+pub enum Request {
+    Range,
+    File(String, bool),
+    Line {
+        path: String,
+        base: bool,
+        line: usize,
+    },
+    Commit(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Commit {
+    pub id: String,
+    pub base: String,
+    pub parent_count: usize,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    pub body: String,
+    pub path: Option<String>,
+    pub line: Option<usize>,
+}
+
+impl Commit {
+    pub fn comparison(&self) -> Compare {
+        Compare {
+            base: self.base.clone(),
+            target: self.id.clone(),
+        }
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        query.split_whitespace().all(|word| {
+            [
+                &self.id,
+                &self.author,
+                &self.subject,
+                &self.date,
+                &self.body,
+            ]
+            .iter()
+            .any(|s| s.to_lowercase().contains(word))
+                || self
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.to_lowercase().contains(word))
+        })
+    }
+}
+
+fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> {
+    git::stream(command, cancel, |out| {
+        let mut bytes = vec![];
+        const MAX: u64 = 16 << 20;
+        out.take(MAX + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX, "Git history exceeds 16 MiB");
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), false))
+    })
+}
+
+fn path_on_side<'a>(s: &'a Snapshot, path: &'a str, base: bool) -> &'a str {
+    let Some(change) = s.changes.get(path) else {
+        return path;
+    };
+    if let Some(old) = &change.old
+        && (base || (s.right.is_none() && git::size(&s.root, Some("HEAD"), path).is_err()))
+    {
+        old
+    } else {
+        path
+    }
+}
+
+fn blame(
+    s: &Snapshot,
+    path: &str,
+    base: bool,
+    line: usize,
+    cancel: &impl Fn() -> bool,
+) -> Result<(String, String, usize)> {
+    let mut c = git::git(&s.root);
+    let num = line + 1;
+    let rev = if base {
+        Some(&s.left)
+    } else {
+        s.right.as_ref()
+    };
+    let current = path;
+    let path = path_on_side(s, path, base);
+    if rev.is_none() && git::size(&s.root, Some("HEAD"), path).is_err() {
+        bail!("This file has no committed version yet");
+    }
+    c.args(["-c", "core.quotePath=false", "blame"]);
+    if rev.is_none() && path != current {
+        c.arg(format!("--contents=./{current}"));
+    }
+    c.args(["--line-porcelain", "-L", &format!("{num},{num}")])
+        .args(rev)
+        .args(["--", path]);
+    let data = capture(&mut c, cancel)?;
+    let mut fields = data.split_ascii_whitespace();
+    let id = fields.next().context("No commit for this line")?;
+    ensure!(
+        !id.bytes().all(|b| b == b'0'),
+        "This line has uncommitted changes"
+    );
+    let original = fields
+        .next()
+        .context("Missing original line")?
+        .parse::<usize>()?
+        .saturating_sub(1);
+    let filename = data
+        .lines()
+        .find_map(|s| s.strip_prefix("filename "))
+        .unwrap_or(path);
+    let path = if filename.starts_with('"') {
+        serde_json::from_str(filename).context("Could not decode original path")?
+    } else {
+        filename.to_owned()
+    };
+    Ok((id.into(), path, original))
+}
+
+pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
+    let mut command = git::git(&s.root);
+    command.args([
+        "log",
+        "--no-show-signature",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-decorate",
+        "--no-notes",
+        "--no-color",
+        "-z",
+        "--format=%H%x00%P%x00%an%x00%as%x00%s%x00%b",
+    ]);
+    let mut origin = None;
+    let mut file = None;
+    match request {
+        Request::Line { path, base, line } => {
+            let (id, name, line) = blame(s, &path, base, line, &cancel)?;
+            command.args(["-1", &id, "--"]);
+            origin = Some((name, line));
+        }
+        Request::Commit(id) => {
+            command.args(["-1", &id, "--"]);
+        }
+        Request::Range => {
+            let target = s.right.as_deref().unwrap_or("HEAD");
+            if s.right.is_none() && git::resolve(&s.root, "HEAD").is_err() {
+                return Ok(vec![]);
+            }
+            command.arg(format!("-{LIMIT}")).arg(target);
+            if s.left != git::empty_tree(&s.root)? {
+                command.arg(format!("^{}", s.left));
+            }
+            command.arg("--");
+        }
+        Request::File(path, base) => {
+            let rev = if base {
+                &s.left
+            } else {
+                s.right.as_deref().unwrap_or("HEAD")
+            };
+            if rev == "HEAD" && git::resolve(&s.root, rev).is_err() {
+                return Ok(vec![]);
+            }
+            let name = path_on_side(s, &path, base);
+            command
+                .arg(format!("-{LIMIT}"))
+                .args(["--follow", "--name-status", rev, "--", name]);
+            file = Some(name.to_string());
+        }
+    }
+    let log = capture(&mut command, &cancel)?;
+    let mut fields = log.split_terminator('\0').peekable();
+    let mut result = vec![];
+    while let Some(id) = fields.next() {
+        let mut field = || fields.next().context("Incomplete Git log record");
+        let parents = field()?;
+        let mut entry = Commit {
+            id: id.into(),
+            base: match parents.split_ascii_whitespace().next() {
+                Some(first) => first.into(),
+                None => git::empty_tree(&s.root)?,
+            },
+            parent_count: parents.split_ascii_whitespace().count(),
+            author: field()?.into(),
+            date: field()?.into(),
+            subject: field()?.into(),
+            body: field()?.trim().into(),
+            path: file.clone(),
+            line: None,
+        };
+        if let Some((path, line)) = origin.take() {
+            entry.path = Some(path);
+            entry.line = Some(line);
+        }
+        // --follow lists the destination at the rename, then walks the
+        // earlier history under its source name. -z preserves tabs and spaces.
+        if file.is_some() && fields.peek().is_some_and(|s| s.starts_with('\n')) {
+            let status = fields.next().unwrap().trim_start();
+            let from = fields.next().context("Missing history path")?;
+            let to = if status.starts_with(['R', 'C']) {
+                fields.next().context("Missing rename destination")?
+            } else {
+                from
+            };
+            entry.path = Some(to.into());
+            file = Some(from.into());
+        }
+        result.push(entry);
+    }
+    Ok(result)
+}

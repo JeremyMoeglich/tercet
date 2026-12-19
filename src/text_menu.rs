@@ -6,6 +6,8 @@ use eframe::egui::*;
 pub enum Action {
     Copy,
     CopyLine,
+    CopyLocation,
+    Origin,
     CopyFragment,
     SelectAll,
     Find,
@@ -17,6 +19,8 @@ impl Action {
         let (title, key) = match self {
             Self::Copy => ("Copy", Some(Key::C)),
             Self::CopyLine => ("Copy line", None),
+            Self::Origin => ("Show line origin", None),
+            Self::CopyLocation => ("Copy path and line", None),
             Self::CopyFragment => ("Copy fragment", None),
             Self::SelectAll => ("Select all", Some(Key::A)),
             Self::Find => ("Find selection", Some(Key::F)),
@@ -42,7 +46,13 @@ pub fn select_all(input: &InputState) -> bool {
     })
 }
 
-pub fn show(response: &Response, copy: Action, find: bool, definition: bool) -> Option<Action> {
+pub fn show(
+    response: &Response,
+    copy: Action,
+    find: bool,
+    definition: bool,
+    location: bool,
+) -> Option<Action> {
     let frame = Frame::popup(&response.ctx.global_style())
         .fill(POPUP)
         .stroke(Stroke::new(1., BORDER))
@@ -58,6 +68,12 @@ pub fn show(response: &Response, copy: Action, find: bool, definition: bool) -> 
             if item.item(ui) {
                 action = Some(item);
             }
+        }
+        if location && Action::CopyLocation.item(ui) {
+            action = Some(Action::CopyLocation);
+        }
+        if location && Action::Origin.item(ui) {
+            action = Some(Action::Origin);
         }
         if find || definition {
             ui.add(Separator::default().spacing(7.));

@@ -6,7 +6,8 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, mpsc},
+    time::Duration,
 };
 
 pub fn git(root: &Path) -> Command {
@@ -46,6 +47,65 @@ pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// Keep draining stderr even on large repositories. A consumer can stop
+/// at a result budget, and cancellation works while Git is still silent.
+pub fn stream<T: Send>(
+    command: &mut Command,
+    cancel: impl Fn() -> bool,
+    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
+) -> Result<T> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    std::thread::scope(|scope| {
+        let error = scope.spawn(move || {
+            let mut buf = vec![];
+            let _ = err.by_ref().take(4096).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            String::from_utf8_lossy(&buf).trim().to_owned()
+        });
+        let (tx, rx) = mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(read(out));
+        });
+        let result = loop {
+            if cancel() {
+                break Err(anyhow::anyhow!("Cancelled"));
+            }
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(anyhow::anyhow!("Git reader stopped"));
+                }
+                Err(_) => {}
+            }
+        };
+        if !matches!(result, Ok((_, false))) {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let message = error.join().unwrap_or_default();
+        let (value, stopped) = result?;
+        // grep exits with 1 and no diagnostic when nothing matched.
+        if !(stopped || status.success() || (status.code() == Some(1) && message.is_empty())) {
+            ensure!(!message.is_empty(), "Git failed ({status})");
+            bail!("{message}");
+        }
+        Ok(value)
+    })
+}
+
+pub fn empty_tree(root: &Path) -> Result<String> {
+    let out = run(
+        git(root).args(["hash-object", "-t", "tree", "--stdin"]),
+        Some(vec![]),
+    )?;
+    Ok(String::from_utf8(out)?.trim().to_owned())
+}
+
 pub fn line(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(run(git(root).args(args), None)?)?
         .trim_end_matches('\n')
@@ -61,6 +121,7 @@ fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
     pub base: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
 }
 impl Compare {
@@ -86,7 +147,11 @@ impl Compare {
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
-            if rev.is_empty() || rev == "HEAD" {
+            if rev.is_empty()
+                || rev == "HEAD"
+                || rev.starts_with("refs/")
+                || (matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
                 continue;
             }
             if let Ok(name) = line(
@@ -120,12 +185,14 @@ impl Compare {
             .then(|| resolve(root, &self.target))
             .transpose()?;
         let left = resolve(root, &self.base);
-        if self.live() && self.base == "HEAD" && left.is_err() {
-            let empty = run(
-                git(root).args(["hash-object", "-t", "tree", "--stdin"]),
-                Some(vec![]),
-            )?;
-            return Ok((String::from_utf8(empty)?.trim().to_owned(), None));
+        if left.is_err() {
+            if self.live() && self.base == "HEAD" {
+                return Ok((empty_tree(root)?, None));
+            }
+            // A root commit has no parent. Its diff starts at Git's empty tree.
+            if matches!(self.base.len(), 40 | 64) && self.base == empty_tree(root)? {
+                return Ok((self.base.clone(), right));
+            }
         }
         let mut left = left?;
         let target = right.as_deref().unwrap_or("HEAD");
@@ -238,11 +305,25 @@ pub fn summary(root: &Path) -> Result<String> {
     ))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub const SYMLINK: u16 = 0o120000;
+pub const GITLINK: u16 = 0o160000;
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub kind: char,
     pub old: Option<String>,
+    pub modes: [u16; 2],
+    pub similarity: Option<u8>,
+    pub unmerged: bool,
     pub deferred: bool,
+}
+
+impl Change {
+    // Conflicts are index state. The diff against the chosen base may
+    // independently be an addition, modification, deletion or even empty.
+    pub fn status(&self) -> char {
+        if self.unmerged { 'U' } else { self.kind }
+    }
 }
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Counts {
@@ -259,6 +340,7 @@ pub struct Snapshot {
     pub changes: BTreeMap<String, Change>,
     pub files: Vec<String>,
     pub bulk: bool,
+    pub conflicts: usize,
 }
 
 pub struct Index {
@@ -278,11 +360,14 @@ fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
         .context("Non-UTF-8 Git path")?
         .split_terminator('\0');
     while let Some(header) = parts.next() {
-        let kind = header
-            .split_whitespace()
-            .last()
-            .and_then(|s| s.chars().next())
-            .context("Missing diff status")?;
+        let mut fields = header.trim_start_matches(':').split_ascii_whitespace();
+        let mut mode = || {
+            u16::from_str_radix(fields.next().context("Missing file mode")?, 8)
+                .context("Invalid file mode")
+        };
+        let modes = [mode()?, mode()?];
+        let status = fields.next_back().context("Missing diff status")?;
+        let kind = status.chars().next().context("Empty diff status")?;
         let mut path = parts.next().context("Missing diff path")?;
         let mut old = None;
         if matches!(kind, 'R' | 'C') {
@@ -294,6 +379,11 @@ fn raw(data: &[u8]) -> Result<BTreeMap<String, Change>> {
             Change {
                 kind,
                 old,
+                modes,
+                similarity: matches!(kind, 'R' | 'C')
+                    .then(|| status[1..].parse().ok())
+                    .flatten(),
+                unmerged: kind == 'U',
                 deferred: false,
             },
         );
@@ -368,7 +458,7 @@ fn generated(
 // Git emits a tagged cached entry for each index stage and an R record
 // for a missing working file. In particular a staged addition can disappear
 // without producing *any* diff against the base.
-fn tracked_files(root: &Path) -> Result<Vec<String>> {
+fn tracked_files(root: &Path) -> Result<(Vec<String>, HashSet<String>)> {
     let listing = run(
         git(root).args(["ls-files", "-zt", "--cached", "--deleted"]),
         None,
@@ -381,13 +471,17 @@ fn tracked_files(root: &Path) -> Result<Vec<String>> {
         .filter_map(|r| r.strip_prefix("R "))
         .collect();
     let mut files = Vec::new();
+    let mut unmerged = HashSet::new();
     for record in records {
         let path = record.get(2..).context("Missing ls-files tag")?;
+        if record.starts_with("M ") {
+            unmerged.insert(path.to_owned());
+        }
         if !missing.contains(path) {
             files.push(path.to_owned());
         }
     }
-    Ok(files)
+    Ok((files, unmerged))
 }
 
 fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
@@ -485,13 +579,24 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                     .and_modify(|ch| ch.kind = 'M')
                     .or_insert(Change {
                         kind: 'A',
-                        old: None,
-                        deferred: false,
+                        ..Default::default()
                     });
             }
         }
+        let mut conflicts = 0;
         if let Some(tracked) = tracked {
-            files.extend(tracked.join().unwrap()?);
+            let (tracked, unmerged) = tracked.join().unwrap()?;
+            conflicts = unmerged.len();
+            for path in unmerged {
+                changes
+                    .entry(path)
+                    .or_insert_with(|| Change {
+                        kind: 'U',
+                        ..Default::default()
+                    })
+                    .unmerged = true;
+            }
+            files.extend(tracked);
             files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
         }
         files.sort_unstable();
@@ -524,6 +629,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                 changes,
                 files,
                 bulk,
+                conflicts,
             }),
             temp,
         })
@@ -581,6 +687,42 @@ impl Drop for Blobs {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+// A gitlink is a commit ID, not a blob in the parent repository. Ask
+// the parent for the recorded pointer even if the submodule is absent.
+pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
+    let format = "--format=%(objectmode) %(objectname)";
+    let record = if let Some(rev) = rev {
+        line(root, &["ls-tree", format, rev, "--", path])?
+    } else {
+        line(root, &["ls-files", format, "--", path])?
+    };
+    let id = record
+        .strip_prefix("160000 ")
+        .context("Not a Git submodule")?;
+    if rev.is_none() {
+        let patch = line(
+            root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--submodule=short",
+                "--ignore-submodules=none",
+                "--",
+                path,
+            ],
+        )?;
+        if let Some(new) = patch
+            .lines()
+            .find_map(|l| l.strip_prefix("+Subproject commit "))
+        {
+            return Ok(new.into());
+        }
+    }
+    Ok(id.into())
 }
 
 pub fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
@@ -666,7 +808,22 @@ pub fn stats(s: &Index) -> Result<Stats> {
         paths.retain(|p| keep.contains(*p));
     }
     let mut stats = Stats::new();
-    for chunk in paths.chunks(512) {
+    // Bound the command by bytes as well as file count. Long rename pairs
+    // can otherwise overflow the command line, particularly on Windows.
+    let mut remaining = paths.as_slice();
+    while !remaining.is_empty() {
+        let mut bytes = 0;
+        let count = remaining
+            .iter()
+            .take(512)
+            .take_while(|&&p| {
+                bytes += p.len() + s.changes[p].old.as_ref().map_or(0, String::len) + 6;
+                bytes <= 24000
+            })
+            .count()
+            .max(1);
+        let (chunk, rest) = remaining.split_at(count);
+        remaining = rest;
         let mut c = diff(&s.root, &s.left, s.right.as_deref(), "--numstat");
         if let Some(dir) = &s.temp {
             c.env("GIT_INDEX_FILE", dir.path().join("index"));

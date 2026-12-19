@@ -2,7 +2,7 @@ use crate::{
     document::Text,
     git::{self, Compare},
     lsp, search,
-    tree::Tree,
+    tree::Filter,
     view::identifier,
     watch::{Changes, Watch},
 };
@@ -149,17 +149,85 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let s = git::index(root, &cmp)?;
     assert_eq!(s.changes.len(), 1);
     assert!(!s.files.iter().any(|p| p == "src/new.rs"));
-    let hits = search::grep(&s, "alpha", false, true, false, || false)?;
+    let hits = search::grep(&s, "alpha", false, search::Options::DEFINITION, || false)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/lib.rs");
     assert_eq!(hits[0].line, Some(0));
-    let old = search::grep(&s, "beta", true, true, false, || false)?;
+    let old = search::grep(&s, "beta", true, search::Options::DEFINITION, || false)?;
     assert!(old[0].base);
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
     assert_eq!(search::files(&s, "srs:2", false, || false)[0].line, Some(1));
     Ok(())
 }
+#[test]
+fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
+    use search::{Kind, Options, grep};
+    let t = sample();
+    let prefix = format!("{}\t", "Å😺".repeat(2200));
+    fs::write(
+        t.path().join("src/long.txt"),
+        format!("catfish CAT\n{prefix}cat 123\n"),
+    )?;
+    let s = git::index(t.path(), &Compare::default_for(t.path()))?;
+    let mut options = Options {
+        changed: true,
+        ..Default::default()
+    };
+    assert!(grep(&s, "unchanged", false, options, || false)?.is_empty());
+    assert_eq!(
+        grep(&s, "move me", false, options, || false)?[0].path,
+        RENAMED
+    );
+    assert_eq!(
+        grep(&s, "move me", true, options, || false)?[0].path,
+        "former.txt"
+    );
+    options.case = true;
+    options.word = true;
+    let hits = grep(&s, "cat", false, options, || false)?;
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.column, prefix.encode_utf16().count());
+    assert_eq!(&hit.preview[hit.mark.clone()], "cat");
+    options.kind = Kind::Regex;
+    assert_eq!(grep(&s, "cat [0-9]+", false, options, || false)?.len(), 1);
+    assert!(grep(&s, "[", false, options, || false).is_err());
+    Ok(())
+}
+
+#[test]
+fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<()> {
+    use crate::history::{Request, load};
+    let t = sample();
+    let root = t.path();
+    let cmp = Compare::default_for(root);
+    let s = git::index(root, &cmp)?;
+    let line = || Request::Line {
+        path: RENAMED.into(),
+        line: 0,
+        base: false,
+    };
+    let original = load(&s, line(), || false)?;
+    assert_eq!(original[0].path.as_deref(), Some("former.txt"));
+    assert_eq!(original[0].line, Some(0));
+    assert_eq!(original[0].parent_count, 0);
+    let root_diff = git::index(root, &original[0].comparison())?;
+    assert_eq!(root_diff.changes["former.txt"].kind, 'A');
+    commit(root);
+    let s = git::index(root, &cmp)?;
+    let history = load(&s, Request::File(RENAMED.into(), false), || false)?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].path.as_deref(), Some(RENAMED));
+    assert_eq!(history[1].id, original[0].id);
+    assert_eq!(load(&s, line(), || false)?[0].id, original[0].id);
+    let range = load(&s, Request::Range, || false)?;
+    assert_eq!(range.len(), 2);
+    assert_eq!(range[0].base, range[1].id);
+    assert_eq!(range[1].base, s.left);
+    Ok(())
+}
+
 #[test]
 fn filter_file_folder_and_path_across_modes() -> Result<()> {
     let t = sample();
@@ -173,7 +241,12 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         (false, "same", 0),
         (true, ".bulk", 1),
     ] {
-        let tree = Tree::build(&s, all, q);
+        let tree = Filter {
+            all,
+            query: q.into(),
+            ..Default::default()
+        }
+        .build(&s, &Default::default());
         let rows = tree.rows(&Default::default(), all);
         assert_eq!(tree.total, count);
         assert_eq!(rows.iter().filter(|r| !r.folder).count(), count);
@@ -181,7 +254,16 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             assert!(rows[0].open);
         }
     }
-    let fuzzy = search::grep(&s, "sagD", false, false, true, || false)?;
+    let fuzzy = search::grep(
+        &s,
+        "sagD",
+        false,
+        search::Options {
+            kind: search::Kind::Fuzzy,
+            ..Default::default()
+        },
+        || false,
+    )?;
     assert!(fuzzy.iter().any(|hit| hit.path == "src/new.rs"));
     Ok(())
 }
@@ -356,7 +438,9 @@ fn split_and_unified_keep_line_numbers() {
     );
     assert_eq!(t.unified.len(), 5);
     assert_eq!(t.split.len(), 4);
-    assert_eq!(t.lines[1][1].highlight, Some((6, 7)));
+    assert_eq!(&*t.lines[1][1].highlights, std::slice::from_ref(&(6..7)));
+    let pair = Text::new("\tlet a = foo(x) + 99;", "\tlet b = foo(y) + 10;", "rs");
+    assert_eq!(&*pair.lines[1][0].highlights, &[8..9, 16..17, 21..23]);
     assert_eq!(t.split[2].a, None);
     assert_eq!(t.split[2].b, Some(2));
     assert_eq!(t.split[3].a, Some(2));
@@ -657,9 +741,17 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let unavailable = crate::app::change_summary(&s, &Default::default());
     assert!(unavailable.contains("Line counts unavailable"));
     assert!(!unavailable.contains("Added"));
-    let tree = Tree::build(&s, false, "");
+    let tree = Filter::default().build(&s, &Default::default());
     assert!(!tree.rows(&Default::default(), false)[0].open);
-    assert_eq!(Tree::build(&s, false, "gen/4095").total, 1);
+    assert_eq!(
+        Filter {
+            query: "gen/4095".into(),
+            ..Default::default()
+        }
+        .build(&s, &Default::default())
+        .total,
+        1
+    );
     Ok(())
 }
 
@@ -764,8 +856,7 @@ fn split_and_merge_across_revisions() -> Result<()> {
             path.to_owned(),
             git::Change {
                 kind,
-                old: None,
-                deferred: false,
+                ..Default::default()
             },
         );
     }
@@ -1095,7 +1186,7 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
         )
         .drop_without_applying_deltas();
     };
-    view.jump(&text, Some(11));
+    view.jump(&text, Some(11), false, 0);
     frame(&mut view, vec![]);
     assert_eq!(view.top(), 0);
     view.offset = Some(vec2(0., 1e6));
@@ -1156,8 +1247,14 @@ fn sorted_tree_merges_unchanged_changed_and_deleted_paths() -> Result<()> {
     fs::remove_file(root.join("a/lost"))?;
     fs::write(root.join("a/edit"), "new")?;
     let s = git::index(root, &Compare::default_for(root))?;
-    let tree = Tree::build(&s, true, "");
-    let rows = tree.rows(&["a".into(), "a-b".into()].into(), true);
+    let tree = Filter {
+        all: true,
+        ..Default::default()
+    }
+    .build(&s, &Default::default());
+    let mut expansion = crate::tree::Expansion::default();
+    expansion.set_all(true);
+    let rows = tree.rows(&expansion, true);
     assert_eq!(tree.total, 5);
     assert_eq!(
         rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),

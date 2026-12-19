@@ -23,6 +23,7 @@ pub struct View {
     pub gutter: Option<crate::gutter::Gutter>,
     pub hover: Option<Hover>,
     pub wrap: bool,
+    pub whitespace: bool,
     pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
     pub reading: crate::wrap::Anchor,
@@ -39,6 +40,7 @@ pub struct View {
     pub landing: Option<(bool, usize)>,
     pub copying: Option<Selection>,
     pub follow: Option<(Link, usize)>,
+    pub origin: Option<(usize, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -83,21 +85,79 @@ impl View {
         });
         self.find.show(seed);
     }
-    pub fn jump(&mut self, t: &Text, line: Option<usize>) {
-        let rows = self.rows(t);
-        self.focus = if let Some(n) = line {
-            rows.iter().position(|r| {
-                if self.mode == Mode::Previous {
-                    r.a.is_some_and(|i| t.number(0, i) == n)
-                } else {
-                    r.b.is_some_and(|i| t.number(1, i) == n)
-                }
+    pub fn location(&self, t: &Text) -> Option<(usize, usize)> {
+        if self.find.open
+            && let Some((row, side, _)) = self.find.active(t, self.rows(t))
+        {
+            let r = self.rows(t).get(row)?;
+            return Some((side, t.number(side, [r.a, r.b][side]?)));
+        }
+        let cursor = self.selection.as_ref();
+        let text = cursor
+            .and_then(|sel| {
+                self.paging
+                    .neighbors
+                    .iter()
+                    .flatten()
+                    .find(|other| other.page == sel.head_page)
             })
+            .map_or(t, |other| other.as_ref());
+        let index = cursor.map_or_else(|| self.focus.unwrap_or(self.top()), |s| s.head.0);
+        let row = self.rows(text).get(index)?;
+        let side = cursor
+            .and_then(|s| s.pane)
+            .unwrap_or(usize::from(row.b.is_some()));
+        Some((side, text.number(side, [row.a, row.b][side]?)))
+    }
+
+    pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
+        self.selection = None;
+        self.preferred_column = None;
+        let side = usize::from(self.mode != Mode::Previous && !base);
+        let mut col = 0;
+        let rows = self.rows(t);
+        self.focus = if let Some(line) = line {
+            // Column inputs, including language-server locations, count UTF-16
+            // units. Layout uses character indices after expanding tabs.
+            let mut remaining = column;
+            let mut last = None;
+            for (i, row) in rows.iter().enumerate() {
+                let Some(n) = [row.a, row.b][side] else {
+                    continue;
+                };
+                last = Some(i);
+                if t.number(side, n) < line {
+                    continue;
+                }
+                col = 0;
+                let mut ended = true;
+                for ch in t.lines[side][n].raw.chars() {
+                    let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
+                        ended = false;
+                        break;
+                    };
+                    remaining = rest;
+                    col += if ch == '\t' { 4 } else { 1 };
+                }
+                if !ended || t.numbers[side].get(n + 1) != Some(&line) {
+                    break;
+                }
+            }
+            if let Some(i) = last {
+                self.selection = Some(Selection::caret(
+                    t.page,
+                    (self.split && self.mode == Mode::Compare).then_some(side),
+                    (i, col),
+                ));
+            }
+            last
         } else {
             rows.iter().position(|r| r.changed)
         };
         self.offset = None;
         self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
+        self.anchor.side = side;
+        self.anchor.column = col;
     }
     pub fn step(&mut self, t: &Text, back: bool) {
         let rows = self.rows(t);
@@ -719,12 +779,19 @@ impl View {
                             copy_action,
                             selection.is_some_and(|s| s.single_line()),
                             symbol.is_some(),
+                            !hex,
                         ) {
                             Some(Action::Copy) => copy = true,
                             Some(Action::CopyLine) => {
                                 let mut line = Selection::caret(t.page, Some(side), (i, 0));
                                 line.head.1 = usize::MAX;
                                 self.copying = Some(line);
+                            }
+                            Some(Action::Origin) => self.origin = Some((side, t.number(side, n))),
+                            Some(Action::CopyLocation) => {
+                                let path = if side == 0 { old } else { &hit.path };
+                                ui.ctx()
+                                    .copy_text(format!("{path}:{}", t.number(side, n) + 1));
                             }
                             Some(Action::SelectAll) => select_all = true,
                             Some(Action::Find) => self.open_find(Some(t)),
@@ -765,9 +832,10 @@ impl View {
                             origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
                         }
                     };
-                    if let Some((from, to)) = line.highlight
-                        && let Some(span) = piece.local(from..to)
-                    {
+                    for range in &line.highlights {
+                        let Some(span) = piece.local(range.clone()) else {
+                            continue;
+                        };
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
                             2,
@@ -838,7 +906,10 @@ impl View {
                             (r.top() + 2.)..=(r.bottom() - 2.),
                             Stroke::new(1.5, CARET),
                         );
-                        if !wrap && moved && (cx < clip.left() + 2. || cx > clip.right() - 8.) {
+                        if !wrap
+                            && (moved || self.anchor.jump)
+                            && (cx < clip.left() + 2. || cx > clip.right() - 8.)
+                        {
                             let margin = if cx < clip.left() + 2. {
                                 24.
                             } else {
@@ -850,6 +921,9 @@ impl View {
                             ));
                             ui.ctx().request_repaint();
                         }
+                    }
+                    if self.whitespace && !hex {
+                        whitespace(&code, line, &piece, r.center().y, x);
                     }
                     code.galley(origin, galley, CODE);
                 }
@@ -953,6 +1027,62 @@ impl View {
             });
         }
         jump
+    }
+}
+
+fn whitespace(
+    p: &Painter,
+    line: &Line,
+    piece: &crate::wrap::Piece,
+    y: f32,
+    x: impl Fn(usize) -> f32,
+) {
+    let raw = &line.raw[piece.bytes.clone()];
+    let last = piece.bytes.end == line.raw.len();
+    let trailing = if last {
+        raw.trim_end_matches([' ', '\t']).len()
+    } else {
+        raw.len()
+    };
+    let mut col = 0;
+    for (i, ch) in raw.char_indices() {
+        let start = col;
+        col += if ch == '\t' { 4 } else { 1 };
+        if !matches!(ch, ' ' | '\t') {
+            continue;
+        }
+        let a = x(start);
+        if a > p.clip_rect().right() {
+            break;
+        }
+        let b = x(col);
+        if b < p.clip_rect().left() {
+            continue;
+        }
+        let color = if i >= trailing {
+            MINUS
+        } else {
+            GUTTER.gamma_multiply(0.75)
+        };
+        if ch == '\t' {
+            let right = pos2(b - 4., y);
+            p.line_segment([pos2(a + 4., y), right], Stroke::new(1., color));
+            for dy in [-3., 3.] {
+                p.line_segment([right, right + vec2(-4., dy)], Stroke::new(1., color));
+            }
+        } else {
+            p.circle_filled(pos2((a + b) * 0.5, y), 1.15, color);
+        }
+    }
+    if last && !line.ending.is_empty() {
+        let ending = if line.ending == "\r\n" { "CRLF" } else { "LF" };
+        p.text(
+            pos2(x(usize::MAX), y),
+            Align2::LEFT_CENTER,
+            ending,
+            FontId::monospace(9.5),
+            GUTTER,
+        );
     }
 }
 

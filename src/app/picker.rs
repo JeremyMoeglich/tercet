@@ -238,7 +238,7 @@ struct List<'a> {
 
 impl List<'_> {
     // A branch label is its own hit target, even on a disabled commit.
-    fn show_row(&self, ui: &mut Ui, index: usize, selected: bool) -> (Option<usize>, bool) {
+    fn show_row(&self, ui: &mut Ui, index: usize, selected: bool) -> (Option<usize>, bool, bool) {
         let row = &self.history.rows[index];
         let (r, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
@@ -379,6 +379,7 @@ impl List<'_> {
             );
         }
         let click = response.clicked();
+        let details = response.secondary_clicked();
         if let Some(i) = hovered {
             let hit = &self.history.rows[i];
             let cursor = if hit.disabled.is_some() {
@@ -394,13 +395,14 @@ impl List<'_> {
                 }
                 if hit.kind != Kind::Worktree {
                     ui.label(RichText::new(&hit.oid).monospace().size(12.).color(DIM));
+                    ui.label(label("Right-click for commit details", DIM));
                 }
                 if let Some(reason) = hit.disabled {
                     ui.label(label(reason, MINUS));
                 }
             });
         }
-        (hovered, click)
+        (hovered, click, details)
     }
 }
 
@@ -448,6 +450,8 @@ impl App {
     }
 
     fn revision_list(&mut self, ui: &mut Ui, source: bool, height: f32) -> Option<String> {
+        let pinned = self.scopes.pinned(&self.review);
+        let mut toggle = false;
         let picker = &mut self.revisions;
         ui.horizontal(|ui| {
             let title = if source {
@@ -471,7 +475,17 @@ impl App {
             if !picker.loaded || picker.checking {
                 ui.add(Spinner::new().size(14.));
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                toggle = self.icons.button(ui, Icon::Pin, if pinned { "Review pinned" } else { "Keep this review" }, pinned)
+                    .on_hover_text("Pin this comparison to keep it as a separate scope when you choose a new revision.")
+                    .clicked();
+            });
         });
+        if toggle {
+            self.toggle_pin();
+            self.focus = true;
+        }
+        let picker = &mut self.revisions;
         let field = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
@@ -523,6 +537,7 @@ impl App {
             navigating: picker.selected.is_some(),
         };
         let mut hover = None;
+        let mut inspect = None;
         let count = picker.matches.len();
         ui.spacing_mut().item_spacing.y = 0.;
         let mut area = picker_list(height).id_salt("range-list");
@@ -532,11 +547,14 @@ impl App {
         }
         area.show_rows(ui, HEIGHT, count, |ui, range| {
             for j in range {
-                let (hit, clicked) =
+                let (hit, clicked, details) =
                     list.show_row(ui, picker.matches[j], picker.selected == Some(j));
                 if let Some(i) = hit {
                     hover = Some(i);
                     let row = &picker.history.rows[i];
+                    if details && row.kind != Kind::Worktree && !row.oid.is_empty() {
+                        inspect = Some(row.oid.clone());
+                    }
                     if clicked && row.disabled.is_none() && !picker.checking {
                         pick = Some(row.name.clone());
                     }
@@ -549,6 +567,10 @@ impl App {
         let (message, color) = picker.hint(source, hover, &self.query);
         ui.add(Label::new(label(&message, color)).truncate())
             .on_hover_text(message);
+        if let Some(id) = inspect {
+            self.open_log(crate::history::Request::Commit(id));
+            return None;
+        }
         pick
     }
 }

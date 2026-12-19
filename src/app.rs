@@ -1,5 +1,12 @@
+mod chooser;
+mod commands;
+mod location;
+mod log;
 mod picker;
 mod review;
+mod scopes;
+mod sidebar;
+pub use scopes::remembered;
 mod viewer;
 use crate::icons::Icons;
 use crate::{
@@ -17,8 +24,7 @@ use eframe::egui::{Frame, *};
 use lucide_static_svg::Icon;
 use review::{Recent, Review};
 use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -27,12 +33,38 @@ use std::{
 mod keys {
     use super::{Key, KeyboardShortcut, Modifiers};
 
+    pub const FILE_HISTORY: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H);
+    pub const COMMITS: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
+    pub const ORIGIN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::H);
+    pub const LINE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+    pub const COPY_LOCATION: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
+    pub const COMMANDS: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
+    pub const LOCATE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
+    pub const SIDEBAR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+    pub const ADVANCE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
+    pub const REVIEWED: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::M);
+    pub const NEXT_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageDown);
+    pub const PREVIOUS_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageUp);
     pub const VIEWER: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
     pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
     pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
-    pub const PROJECTS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+    pub const PREVIOUS_SCOPE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
+    pub const REOPEN_SCOPE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+    pub const SCOPES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
     pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
+    pub const NEXT_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
+    pub const PREVIOUS_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);
+    pub const NEXT_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F4);
+    pub const PREVIOUS_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F4);
     pub const SEARCH: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
     pub const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
@@ -63,63 +95,11 @@ pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
         .to_string_lossy()
 }
 
-fn config() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tercet/reviews.json")
-}
-fn settings() -> BTreeMap<PathBuf, Compare> {
-    fs::read(config())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-pub fn remembered(root: &Path) -> Compare {
-    if let Some(mut cmp) = settings().remove(root) {
-        // Older reviews stored short branch names and a separate merge flag.
-        cmp.qualify(root);
-        cmp
-    } else {
-        Compare::default_for(root)
-    }
-}
-fn remember(root: &Path, cmp: &Compare) -> anyhow::Result<()> {
-    let mut map = settings();
-    map.insert(root.into(), cmp.clone());
-    save_config(&config(), &map)
-}
-fn save_config(path: &Path, data: &impl serde::Serialize) -> anyhow::Result<()> {
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    let f = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(f.as_file(), data)?;
-    f.persist(path)?;
-    Ok(())
-}
-
-fn recent_projects() -> Vec<PathBuf> {
-    let mut list: Vec<PathBuf> = fs::read(config().with_file_name("recent.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    for path in settings().into_keys() {
-        if !list.contains(&path) {
-            list.push(path);
-        }
-    }
-    list.truncate(30);
-    list
-}
-fn remember_project(root: &Path) -> anyhow::Result<()> {
-    let mut list = recent_projects();
-    list.retain(|p| p != root);
-    list.insert(0, root.to_owned());
-    list.truncate(30);
-    save_config(&config().with_file_name("recent.json"), &list)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialog {
+    Log,
+    Line,
+    Commands,
     Viewer,
     Paths,
     Content,
@@ -127,7 +107,7 @@ enum Dialog {
     Base,
     Target,
     Trees,
-    Projects,
+    Scopes,
 }
 
 // Use the full available height in the first frame. Otherwise egui starts
@@ -158,13 +138,19 @@ struct Lookup {
 pub struct App {
     review: Review,
     recent: Recent,
+    log: log::Log,
+    inspection: Option<log::Inspection>,
     revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
     vectors: crate::document::svg::Vectors,
     foil: Foil,
     jobs: Jobs,
+    go_base: bool,
     focus_filter: bool,
+    tree_cursor: Option<usize>,
+    open_filtered: bool,
+    sidebar_hidden: bool,
     busy: bool,
     problem: String,
     transfer: crate::transfer::Transfer,
@@ -182,14 +168,14 @@ pub struct App {
     query: String,
     hits: Vec<Hit>,
     chosen: usize,
-    fuzzy: bool,
+    open_on_result: bool,
     searching: bool,
     search_error: String,
-    save: bool,
-    projects: Vec<PathBuf>,
-    project_button: Rect,
-    hover_projects: bool,
-    recent_pending: bool,
+    scopes: scopes::Scopes,
+    forgotten: Option<scopes::Scope>,
+    scope_button: Rect,
+    hover_scopes: bool,
+    scope_pending: Option<scopes::Scope>,
 }
 impl App {
     pub fn new(
@@ -207,15 +193,22 @@ impl App {
         let icons = Icons::new(&mut vectors)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
+            scope_pending: Some(scopes::Scope::new(root.clone(), Some(cmp.clone()))),
             review: Review::new(root, Some(cmp)),
             recent: Default::default(),
+            log: Default::default(),
+            inspection: None,
             revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
             icons,
             vectors,
             foil,
+            go_base: false,
             focus_filter: false,
+            tree_cursor: None,
+            open_filtered: false,
+            sidebar_hidden: false,
             busy: false,
             problem: String::new(),
             preferred_mode: Mode::Compare,
@@ -231,17 +224,16 @@ impl App {
             query: String::new(),
             hits: vec![],
             chosen: 0,
-            fuzzy: false,
+            open_on_result: false,
             searching: false,
             search_error: String::new(),
-            save: false,
-            projects: vec![],
-            project_button: Rect::NOTHING,
-            hover_projects: false,
-            recent_pending: true,
+            scopes: scopes::Scopes::load(),
+            forgotten: None,
+            scope_button: Rect::NOTHING,
+            hover_scopes: false,
         };
         if crate::root(&a.review.root).is_err() {
-            a.dialog(Dialog::Projects)
+            a.clear_review(&cc.egui_ctx);
         } else {
             a.jobs.worktrees(a.review.root.clone(), false);
             a.refresh()
@@ -256,48 +248,6 @@ impl App {
             self.review.cmp.clone(),
             self.review.s.clone(),
         );
-    }
-    fn switch(&mut self, ctx: &Context, root: PathBuf, cmp: Option<Compare>) {
-        self.close();
-        let project = self.review.root != root;
-        if !project && cmp.is_none() && self.review.s.is_some() {
-            return;
-        }
-        self.jobs.reset_language();
-        self.jobs.cancel_find();
-        self.jobs.filter_id += 1;
-        self.progress.clear();
-        self.save = cmp.is_some();
-        self.recent_pending = project || self.review.s.is_none();
-        if project {
-            self.jobs.worktrees(root.clone(), false);
-            ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
-        }
-        self.recent.switch(&mut self.review, root, cmp);
-        self.focus_filter = false;
-        self.from_bottom = false;
-        self.loading = false;
-        if self.review.filtering {
-            self.filter();
-        }
-        self.refresh();
-        ctx.request_repaint();
-    }
-    fn filter(&mut self) {
-        if let Some(s) = &self.review.s {
-            let toggled = if self.review.filter.trim().is_empty() {
-                &self.review.toggled
-            } else {
-                &self.review.collapsed
-            };
-            self.review.filtering = true;
-            self.jobs.filter(
-                s.clone(),
-                self.review.all,
-                self.review.filter.clone(),
-                toggled.clone(),
-            );
-        }
     }
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
         if let (Some(s), Some(hit)) = (&self.review.s, &self.review.current) {
@@ -323,7 +273,18 @@ impl App {
             self.jobs.load(Request {
                 snapshot: s.clone(),
                 path: hit.path.clone(),
-                line: self.review.pending.then_some(hit.line).flatten(),
+                position: self
+                    .review
+                    .pending
+                    .then_some(hit.line)
+                    .flatten()
+                    .map(|line| {
+                        (
+                            usize::from(mode != Mode::Previous && !hit.base),
+                            line,
+                            hit.column,
+                        )
+                    }),
                 block: if self.review.pending {
                     0
                 } else {
@@ -350,6 +311,8 @@ impl App {
         {
             let rows = self.review.view.rows(t);
             let top = self.review.view.top();
+            file.base = false;
+            file.column = 0;
             file.line = rows
                 .get((top + 6).min(rows.len().saturating_sub(1)))
                 .and_then(|row| {
@@ -399,6 +362,8 @@ impl App {
         } else {
             mode
         };
+        hit.preview = String::new();
+        hit.mark = 0..0;
         if let Some(previous) = self.visit() {
             let same = hit.line.is_none() && previous.hit.path == hit.path;
             if same
@@ -414,8 +379,7 @@ impl App {
                 self.close();
                 return;
             }
-            self.review.history.push(previous);
-            self.review.forward.clear();
+            self.review.remember(previous);
             if same {
                 self.change_mode(mode);
                 return;
@@ -459,6 +423,8 @@ impl App {
     fn restore(&mut self, visit: Visit) {
         self.close();
         self.review.current = Some(visit.hit);
+        self.review.reveal = true;
+        self.review.reveal_file();
         self.review.view.zoom = Default::default();
         self.review.doc = None;
         self.review.pending = visit.viewport.is_none();
@@ -473,19 +439,33 @@ impl App {
         self.review.view.find.close();
         self.load(None);
     }
-    fn navigate(&mut self, forward: bool) {
+    fn navigate(&mut self, ctx: &Context, forward: bool) {
+        if !forward && self.review.history.is_empty() && self.inspection.is_some() {
+            self.end_inspection(ctx);
+            return;
+        }
         let Some(current) = self.visit() else { return };
         let (from, to) = if forward {
             (&mut self.review.forward, &mut self.review.history)
         } else {
             (&mut self.review.history, &mut self.review.forward)
         };
-        if let Some(visit) = from.pop() {
-            to.push(current);
+        if let Some(visit) = from.pop_back() {
+            to.push_back(current);
             self.restore(visit);
         }
     }
     fn close(&mut self) {
+        if self.dialog == Some(Dialog::Log) {
+            self.log = Default::default();
+        }
+        if self.dialog == Some(Dialog::Content) {
+            let search = &mut self.review.search;
+            search.query = std::mem::take(&mut self.query);
+            search.hits = std::mem::take(&mut self.hits);
+            search.chosen = self.chosen;
+        }
+        self.open_on_result = false;
         if matches!(self.dialog, Some(Dialog::Base | Dialog::Target)) {
             self.revisions = Default::default();
         }
@@ -493,7 +473,8 @@ impl App {
             self.jobs.worktrees_id.fetch_add(1, Ordering::Relaxed);
         }
         self.dialog = None;
-        self.hover_projects = false;
+        self.open_filtered = false;
+        self.hover_scopes = false;
         self.lookup = None;
         self.review.view.hover = None;
         self.jobs.cancel();
@@ -514,30 +495,15 @@ impl App {
                         .revisions(self.review.root.clone(), cmp.clone(), d == Dialog::Base);
                 }
             }
-            Dialog::Projects => {
-                self.projects = recent_projects();
-                self.projects.retain(|p| p != &self.review.root);
+            Dialog::Scopes => {
+                self.scopes = scopes::Scopes::load();
             }
             Dialog::Trees => {
                 self.jobs.worktrees(self.review.root.clone(), true);
             }
             Dialog::Paths => self.search(),
+            Dialog::Content => self.restore_search(),
             _ => {}
-        }
-    }
-    fn search(&mut self) {
-        if let Some(s) = &self.review.s {
-            self.chosen = 0;
-            self.searching = true;
-            self.hits.clear();
-            self.search_error.clear();
-            let base = self.review.view.mode == Mode::Previous;
-            let q = if self.dialog == Some(Dialog::Paths) {
-                Query::Paths(self.query.clone(), base)
-            } else {
-                Query::Content(self.query.clone(), self.fuzzy, base)
-            };
-            self.jobs.search(s.clone(), q);
         }
     }
     fn receive(&mut self, ctx: &Context) {
@@ -550,14 +516,21 @@ impl App {
                         .receive(result, self.review.view.top());
                 }
                 Event::Folder(id, result)
-                    if self.dialog == Some(Dialog::Projects)
+                    if self.dialog == Some(Dialog::Scopes)
                         && id == self.jobs.query.load(Ordering::Relaxed) =>
                 {
                     self.searching = false;
                     match result {
-                        Ok(Some(path)) => self.switch(ctx, path, None),
+                        Ok(Some(path)) => self.open_project(ctx, path),
                         Ok(None) => self.focus = true,
                         Err(e) => self.search_error = e,
+                    }
+                }
+                Event::Log(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.searching = false;
+                    match result {
+                        Ok(commits) => self.log.loaded(commits, &self.query),
+                        Err(error) => self.search_error = error,
                     }
                 }
                 Event::Revisions(id, rows) if id == self.jobs.query.load(Ordering::Relaxed) => {
@@ -567,7 +540,7 @@ impl App {
                     match result {
                         Ok(cmp) if self.review.cmp.as_ref() == Some(&cmp) => self.close(),
                         Ok(cmp) => {
-                            self.switch(ctx, self.review.root.clone(), Some(cmp));
+                            self.switch(ctx, self.review.root.clone(), Some(cmp), true);
                         }
                         Err(error) => {
                             self.revisions.reject(error);
@@ -589,6 +562,10 @@ impl App {
                     self.review.tree = tree;
                     self.review.rows = rows;
                     self.review.filtering = false;
+                    self.review.reveal_file();
+                    if std::mem::take(&mut self.open_filtered) {
+                        self.choose_row();
+                    }
                 }
                 Event::Snapshot {
                     id,
@@ -597,34 +574,37 @@ impl App {
                     tree_changed,
                 } if id == self.jobs.generation => {
                     self.problem.clear();
+                    self.activate_scope(&s);
                     let reload = self.review.current.as_ref().is_some_and(|hit| {
                         self.review
                             .s
                             .as_ref()
                             .is_none_or(|old| changes.affects(old, &s, &hit.path))
                     });
+                    if let Some(old) = &self.review.s {
+                        let search = &mut self.review.search;
+                        if (search.options.changed && tree_changed)
+                            || (search.base && old.left != s.left)
+                            || (!search.base && (s.right.is_none() || old.right != s.right))
+                        {
+                            search.hits.clear();
+                            search.active = None;
+                        }
+                    }
+                    let marks_changed = self.review.update_marks(&s, &changes);
                     self.review.s = Some(s.clone());
-                    if tree_changed {
+                    if tree_changed || (marks_changed && self.review.filter.unreviewed) {
                         self.filter();
                     }
                     if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
                         self.search();
                     }
-                    if self.recent_pending {
-                        self.recent_pending = false;
-                        if let Err(e) = remember_project(&self.review.root) {
-                            self.problem = e.to_string();
-                        }
-                    }
-                    if self.save
-                        && let Some(cmp) = &self.review.cmp
+                    if let Some(hit) = self.inspection.as_mut().and_then(|i| i.focus.take())
+                        && (s.changes.contains_key(&hit.path)
+                            || s.files.binary_search(&hit.path).is_ok())
                     {
-                        if let Err(e) = remember(&self.review.root, cmp) {
-                            self.problem = e.to_string();
-                        }
-                        self.save = false;
-                    }
-                    if self.review.current.is_none() {
+                        self.open(hit, Mode::Compare);
+                    } else if self.review.current.is_none() {
                         let first = s
                             .changes
                             .iter()
@@ -692,7 +672,7 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, mut doc, remap) if id == self.jobs.file => {
+                Event::File(id, mut doc, remap, column) if id == self.jobs.file => {
                     if let (Ok(Document::Json(explorer)), Some(hit)) =
                         (&mut doc, &self.review.current)
                         && let Some(path) = self.review.json_paths.get(&hit.path)
@@ -702,17 +682,11 @@ impl App {
                     self.review.block = match &doc {
                         Ok(Document::Text(t)) => {
                             self.text_services(t);
-                            if let Some(hit) = &self.review.current
-                                && self.review.pending
-                            {
-                                self.review.view.jump(t, hit.line);
-                            }
                             t.page
                         }
                         Ok(Document::Images(pics)) => pics.pdf.as_ref().map_or(0, |p| p.page),
                         _ => 0,
                     };
-                    self.review.pending = false;
                     self.loading = false;
                     if let Some(Ok(Document::Text(old))) = &self.review.doc
                         && let Ok(Document::Text(new)) = &doc
@@ -788,6 +762,12 @@ impl App {
                             self.review.view.find.refresh();
                         }
                     }
+                    if std::mem::take(&mut self.review.pending)
+                        && let (Some(hit), Ok(Document::Text(t))) = (&self.review.current, &doc)
+                    {
+                        self.review.view.paging.landing = None;
+                        self.review.view.jump(t, hit.line, hit.base, column);
+                    }
                     self.from_bottom = false;
                     self.review.doc = Some(doc);
                 }
@@ -813,7 +793,12 @@ impl App {
                                 }));
                             }
                         }
-                        Ok(h) => self.hits = h,
+                        Ok(h) => {
+                            self.hits = h;
+                            if self.open_on_result && !self.hits.is_empty() {
+                                self.open_result(0);
+                            }
+                        }
                         Err(e) => self.search_error = e,
                     }
                 }
@@ -846,116 +831,49 @@ impl App {
             }
         }
     }
-    fn shortcuts(&mut self, ctx: &Context) {
-        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
-        if self.transfer.modal()
-            || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
-        {
-            return;
-        }
-        if self.transfer.busy() && pressed(keys::ESCAPE) {
-            self.transfer.cancel();
-            return;
-        }
-        if self.dialog.is_some() && !self.hover_projects {
-            return;
-        }
-        if self.lookup.is_some() && pressed(keys::ESCAPE) {
-            self.close();
-        } else if pressed(keys::WRAP)
-            && matches!(&self.review.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
-        {
-            self.review.view.wrap = !self.review.view.wrap;
-        } else if pressed(keys::VIEWER) && self.review.current.is_some() {
-            self.dialog(Dialog::Viewer);
-        } else if pressed(keys::TREE_FILTER) {
-            self.focus_filter = true;
-        } else if pressed(keys::PROJECTS) {
-            self.dialog(Dialog::Projects);
-        } else if pressed(keys::FILES) {
-            self.dialog(Dialog::Paths);
-        } else if pressed(keys::SEARCH) {
-            self.dialog(Dialog::Content);
-        } else if pressed(keys::FIND) {
-            Popup::close_all(ctx);
-            if let Some(Ok(Document::Json(explorer))) = &mut self.review.doc {
-                explorer.focus_search = true;
-                return;
-            }
-            self.review.view.open_find(match &self.review.doc {
-                Some(Ok(Document::Text(t))) => Some(t),
-                _ => None,
-            });
-        } else if pressed(keys::WORKTREES) {
-            self.dialog(Dialog::Trees);
-        } else if pressed(keys::REFRESH) {
-            self.refresh();
-        } else if pressed(keys::TARGET) {
-            self.dialog(Dialog::Target);
-        } else if pressed(keys::BASE) {
-            self.dialog(Dialog::Base);
-        } else if pressed(keys::BACK)
-            || pressed(keys::BROWSER_BACK)
-            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
-        {
-            self.navigate(false);
-        } else if pressed(keys::FORWARD)
-            || pressed(keys::BROWSER_FORWARD)
-            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
-        {
-            self.navigate(true);
-        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.searching())
-            && ctx.input(|i| i.key_pressed(Key::Escape))
-        {
-            // Let the JSON search field handle Escape before the file filter.
-        } else if !self.review.view.find.open
-            && !self.review.filter.is_empty()
-            && pressed(keys::ESCAPE)
-        {
-            self.review.filter.clear();
-            self.review.collapsed.clear();
-            self.review.reset_scroll = true;
-            self.filter();
-        } else if pressed(keys::ESCAPE) {
-            self.review.view.find.close();
-            self.jobs.cancel_find();
-        } else if let Some(Ok(Document::Text(t))) = &self.review.doc {
-            if pressed(keys::NEXT_CHANGE) {
-                self.review.view.step(t, false);
-            }
-            if pressed(keys::PREVIOUS_CHANGE) {
-                self.review.view.step(t, true);
-            }
-        }
-    }
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let compact = ui.available_width() < 1100.;
+            let compact = ui.available_width() < 1150.;
+            if self
+                .icons
+                .button(ui, Icon::PanelLeft, "", self.sidebar_hidden)
+                .on_hover_text(hint(ui, "Toggle sidebar", keys::SIDEBAR))
+                .clicked()
+            {
+                self.sidebar_hidden ^= true;
+            }
             let repo = short(
                 &project_name(&self.review.root),
                 if compact { 12 } else { 20 },
             );
             let project = self.icons.button(
                 ui,
-                Icon::FolderOpen,
-                &repo,
-                self.dialog == Some(Dialog::Projects),
+                if self.scopes.pinned(&self.review) {
+                    Icon::Pin
+                } else {
+                    Icon::FolderOpen
+                },
+                if repo.is_empty() { "Scopes" } else { &repo },
+                self.dialog == Some(Dialog::Scopes),
             );
-            self.project_button = project.rect;
+            self.scope_button = project.rect;
             if project.clicked() {
-                if self.dialog == Some(Dialog::Projects) && !self.hover_projects {
+                if self.dialog == Some(Dialog::Scopes) && !self.hover_scopes {
                     self.close();
                 } else {
-                    self.dialog(Dialog::Projects);
+                    self.dialog(Dialog::Scopes);
                 }
             } else if project.hovered()
                 && self.dialog.is_none()
                 && !self.transfer.modal()
                 && !ui.input(|i| i.pointer.any_down())
             {
-                self.dialog(Dialog::Projects);
+                self.dialog(Dialog::Scopes);
                 self.focus = false;
-                self.hover_projects = true;
+                self.hover_scopes = true;
+            }
+            if self.review.root.as_os_str().is_empty() {
+                return;
             }
             let branch = self.review.s.as_ref().map_or("Worktrees", |s| &s.branch);
             if self
@@ -1019,6 +937,16 @@ impl App {
                         ui.label(label(format!("{rev:.8}"), DIM));
                     }
                 });
+            if self.review.s.is_some()
+                && ui.available_width() > if compact { 248. } else { 450. }
+                && self
+                    .icons
+                    .button(ui, Icon::ListClock, "", false)
+                    .on_hover_text(hint(ui, "Commits in comparison", keys::COMMITS))
+                    .clicked()
+            {
+                self.open_log(crate::history::Request::Range);
+            }
             if base.clicked() {
                 self.dialog(Dialog::Base);
             }
@@ -1032,6 +960,19 @@ impl App {
                 self.revision_button = target.rect;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self
+                    .icons
+                    .button(
+                        ui,
+                        Icon::Keyboard,
+                        "",
+                        self.dialog == Some(Dialog::Commands),
+                    )
+                    .on_hover_text(hint(ui, "Commands and shortcuts", keys::COMMANDS))
+                    .clicked()
+                {
+                    self.dialog(Dialog::Commands);
+                }
                 if self
                     .icons
                     .button(ui, Icon::Search, if compact { "" } else { "Search" }, false)
@@ -1064,7 +1005,7 @@ impl App {
                         false,
                         Icon::ArrowLeft,
                         hint(ui, "Back", keys::BACK),
-                        !self.review.history.is_empty(),
+                        !self.review.history.is_empty() || self.inspection.is_some(),
                     ),
                 ] {
                     if ui
@@ -1073,388 +1014,34 @@ impl App {
                         .on_hover_text(hint)
                         .clicked()
                     {
-                        self.navigate(forward);
+                        self.navigate(ui.ctx(), forward);
                     }
                 }
             });
         });
-    }
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 43.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add_space(6.);
-                for (all, name) in [(false, "Changes"), (true, "All files")] {
-                    let tab = self.foil.tab(
-                        ui,
-                        Surface::TreeTab,
-                        name,
-                        self.review.all == all,
-                        Sense::click(),
-                    );
-                    if !all
-                        && !self.busy
-                        && let Some(s) = &self.review.s
-                    {
-                        tab.clone().on_hover_ui(|ui| {
-                            ui.label(change_summary(s, &self.review.stats));
-                        });
-                    }
-                    if tab.clicked() {
-                        self.review.all = all;
-                        self.review.toggled.clear();
-                        self.review.collapsed.clear();
-                        self.review.reset_scroll = true;
-                        self.filter();
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(6.);
-                    if self.busy || self.review.filtering {
-                        ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
-                            .on_hover_text(if self.review.filtering {
-                                "Filtering files"
-                            } else {
-                                "Reading changes"
-                            });
-                    } else if self
-                        .icons
-                        .button(ui, Icon::RefreshCw, "", false)
-                        .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
-                        .clicked()
-                    {
-                        self.refresh();
-                    }
-                    if self.review.s.is_some()
-                        && (self.review.tree.total > 0 || !self.review.filtering)
-                    {
-                        let count = self.review.tree.total.to_string();
-                        if ui.available_width() >= 8. * count.len() as f32 + 4. {
-                            ui.label(label(count, DIM)).on_hover_text(
-                                if self.review.filter.trim().is_empty() {
-                                    "Files in the tree"
-                                } else {
-                                    "Files matching the filter"
-                                },
-                            );
-                        }
-                    }
-                });
-            },
-        );
-        ui.horizontal(|ui| {
-            ui.add_space(7.);
-            Frame::new()
-                .fill(FIELD)
-                .stroke(Stroke::new(1., BORDER))
-                .corner_radius(5)
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width() - 12.);
-                    ui.horizontal(|ui| {
-                        ui.add(self.icons.image(Icon::ListFilter, DIM))
-                            .on_hover_text(hint(ui, "Filter tree", keys::TREE_FILTER));
-                        let response = ui.add(
-                            TextEdit::singleline(&mut self.review.filter)
-                                .frame(Frame::NONE)
-                                .id(Id::unique("filter"))
-                                .hint_text("Filter files and folders")
-                                .desired_width((ui.available_width() - 32.).max(40.)),
-                        );
-                        if self.focus_filter {
-                            response.request_focus();
-                            self.focus_filter = false;
-                        }
-                        let clear = !self.review.filter.is_empty()
-                            && ui
-                                .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
-                                .on_hover_text("Clear filter")
-                                .clicked();
-                        if clear {
-                            self.review.filter.clear();
-                        }
-                        if clear || response.changed() {
-                            self.review.collapsed.clear();
-                            self.review.reset_scroll = true;
-                            self.filter();
-                        }
-                    });
-                });
-        });
-        ui.add_space(5.);
-        enum Action {
-            Toggle,
-            Open(Mode),
-            Reveal,
-        }
-        let mut selected = None;
-        ui.spacing_mut().item_spacing.y = 0.;
-        if self.review.rows.is_empty()
-            && ((self.busy && self.review.s.is_none()) || self.review.filtering)
-        {
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                ui.add_space(12.);
-                ui.label(label(
-                    if self.review.filtering {
-                        "Filtering files…"
-                    } else {
-                        "Loading files…"
-                    },
-                    DIM,
-                ));
-            });
-            return;
-        }
-        let Some(s) = &self.review.s else { return };
-        if self.review.rows.is_empty() {
-            ui.add_space(16.);
-            ui.horizontal(|ui| {
-                ui.add_space(12.);
-                ui.label(label(
-                    if self.review.filter.trim().is_empty() {
-                        "No changes in this comparison"
-                    } else {
-                        "No matching files"
-                    },
-                    DIM,
-                ));
-            });
-        }
-        let mut area = ScrollArea::vertical().id_salt((
-            "tree",
-            &self.review.root,
-            self.review.all,
-            !self.review.filter.trim().is_empty(),
-        ));
-        if self.review.reset_scroll && !self.review.filtering {
-            area = area.vertical_scroll_offset(0.);
-            self.review.reset_scroll = false;
-        }
-        area.auto_shrink([false, false])
-            .show_rows(ui, 27., self.review.rows.len(), |ui, range| {
-                for i in range {
-                    let row = &self.review.rows[i];
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
-                    let hover = ui.rect_contains_pointer(r);
-                    // Register distinct hit regions even before hover so the
-                    // first press goes to the right action on a fast pointer.
-                    let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
-                    let (body, reveal) = r.split_left_right_at_x(r.right() - 30.);
-                    let (body, open) = body
-                        .split_left_right_at_x(body.right() - if row.folder { 0. } else { 26. });
-                    let res = ui.interact(body, id, Sense::click());
-                    let reveal = ui.interact(reveal, id.with("reveal"), Sense::click());
-                    let open = (!row.folder)
-                        .then(|| ui.interact(open, id.with("current"), Sense::click()));
-                    let active = !row.folder
-                        && self
-                            .review
-                            .current
-                            .as_ref()
-                            .is_some_and(|h| h.path == row.path);
-                    let paint = ui.painter();
-                    let ink = self.foil.row(paint, Surface::File, r, active, hover);
-                    let at = |x| pos2(r.left() + x, r.center().y);
-                    let x = 14. + 14. * row.indent.min(10) as f32;
-                    let ch = s.changes.get(&row.path);
-                    if active && self.loading {
-                        Spinner::new()
-                            .color(ink.accent)
-                            .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
-                    } else if !row.folder {
-                        self.icons.file(paint, &row.path, at(x + 4.), ink.dim);
-                    }
-                    let mut end = r.right() - 12.;
-                    if row.folder {
-                        self.icons.paint(
-                            paint,
-                            if row.open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            },
-                            at(x + 4.),
-                            15.,
-                            ink.dim,
-                        );
-                    }
-                    if hover {
-                        if self.icons.row_action(
-                            ui,
-                            reveal,
-                            Icon::FolderOpen,
-                            "Reveal in file explorer",
-                        ) {
-                            selected = Some((row.path.clone(), Action::Reveal));
-                        }
-                        if let Some(open) = open {
-                            let (icon, title, mode) = if ch.is_some_and(|c| c.kind == 'D') {
-                                (Icon::FileClock, "Open in Previous", Mode::Previous)
-                            } else {
-                                (Icon::FileText, "Open in Current", Mode::Current)
-                            };
-                            if self.icons.row_action(ui, open, icon, title) {
-                                selected = Some((row.path.clone(), Action::Open(mode)));
-                            }
-                        }
-                        end = body.right() - 4.;
-                    } else if row.folder {
-                        let count = if self.review.all && row.changed > 0 {
-                            format!("{}/{}", row.changed, row.count)
-                        } else {
-                            row.count.to_string()
-                        };
-                        end = paint
-                            .text(
-                                pos2(end, r.center().y),
-                                Align2::RIGHT_CENTER,
-                                count,
-                                FontId::monospace(11.5),
-                                if row.changed > 0 { ink.accent } else { ink.dim },
-                            )
-                            .left()
-                            - 8.;
-                    } else if let Some(ch) = ch {
-                        let color = match ch.kind {
-                            'D' => ink.minus,
-                            'A' => ink.plus,
-                            _ => ink.accent,
-                        };
-                        let icon = match ch.kind {
-                            'D' => Icon::Minus,
-                            'A' => Icon::Plus,
-                            'R' => Icon::ArrowRightLeft,
-                            _ => Icon::Pencil,
-                        };
-                        self.icons
-                            .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
-                        end -= 22.;
-                        if let Some(c) = self.review.stats.get(&row.path) {
-                            for (n, sign, col) in
-                                [(c.minus, "−", ink.minus), (c.plus, "+", ink.plus)]
-                            {
-                                if n > 0 {
-                                    end = paint
-                                        .text(
-                                            pos2(end, r.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            format!("{sign}{n}"),
-                                            FontId::monospace(11.5),
-                                            col,
-                                        )
-                                        .left()
-                                        - 6.;
-                                }
-                            }
-                        } else if ch.deferred {
-                            self.icons.paint(
-                                paint,
-                                Icon::Ellipsis,
-                                pos2(end - 8., r.center().y),
-                                14.,
-                                ink.dim,
-                            );
-                            end -= 22.;
-                        }
-                    }
-                    if !hover && !row.folder && self.review.moves.contains_key(&row.path) {
-                        self.icons.paint(
-                            paint,
-                            Icon::Waypoints,
-                            pos2(end - 7., r.center().y),
-                            15.,
-                            ink.accent,
-                        );
-                        end -= 20.;
-                    }
-                    let color = if active || ch.is_some() || row.changed > 0 {
-                        ink.fg
-                    } else {
-                        ink.dim
-                    };
-                    let mut clip = r;
-                    clip.max.x = end;
-                    paint.with_clip_rect(clip).text(
-                        at(x + 18.),
-                        Align2::LEFT_CENTER,
-                        &row.name,
-                        FontId::proportional(13.5),
-                        color,
-                    );
-                    if res.clicked() {
-                        selected = Some((
-                            row.path.clone(),
-                            if row.folder {
-                                Action::Toggle
-                            } else {
-                                Action::Open(self.preferred_mode)
-                            },
-                        ));
-                    }
-                    if !res.hovered() {
-                        continue;
-                    }
-                    res.on_hover_text(if let Some(c) = ch {
-                        let state = match c.kind {
-                            'A' => "Added",
-                            'D' => "Deleted",
-                            'R' => "Renamed",
-                            'M' => "Modified",
-                            'U' => "Unmerged",
-                            _ => "Changed",
-                        };
-                        let mut tip = format!("{state}   {}", row.path);
-                        if let Some(links) = self.review.moves.get(&row.path) {
-                            for link in links.iter().take(6) {
-                                tip.push('\n');
-                                tip.push_str(&link.label());
-                            }
-                            if links.len() > 6 {
-                                tip.push_str(&format!("\n+ {} more", links.len() - 6));
-                            }
-                        }
-                        tip
-                    } else {
-                        row.path.clone()
-                    });
-                }
-            });
-        if let Some((p, action)) = selected {
-            match action {
-                Action::Open(mode) => self.open(Hit::file(p), mode),
-                Action::Reveal => self.jobs.reveal(s.root.clone(), p),
-                Action::Toggle => {
-                    let toggled = if self.review.filter.trim().is_empty() {
-                        &mut self.review.toggled
-                    } else {
-                        &mut self.review.collapsed
-                    };
-                    if !toggled.insert(p.clone()) {
-                        toggled.remove(&p);
-                    }
-                    if self.review.filtering {
-                        self.filter();
-                    } else {
-                        self.review.rows = self.review.tree.rows(toggled, self.review.all);
-                    }
-                }
-            }
-        }
     }
     fn viewer(&mut self, ui: &mut Ui) {
         let Some(hit) = self.review.current.clone() else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.38);
-                if self.busy && self.review.s.is_none() {
+                if self.review.root.as_os_str().is_empty() {
+                    ui.label(RichText::new("Open a review").size(20.));
+                    if button(ui, hint(ui, "Browse scopes", keys::SCOPES), true).clicked() {
+                        self.dialog(Dialog::Scopes);
+                    }
+                } else if self.busy && self.review.s.is_none() {
                     ui.spinner();
                     ui.label(label("Reading changes…", DIM));
                 } else if !self.problem.is_empty() {
                     ui.label(label(&self.problem, MINUS));
                     if button(ui, "Edit comparison", true).clicked() {
                         self.dialog(Dialog::Base)
+                    }
+                    if button(ui, "Use working tree", false).clicked() {
+                        self.switch(ui.ctx(), self.review.root.clone(), None, true);
+                    }
+                    if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
+                        self.dialog(Dialog::Scopes);
                     }
                 } else {
                     ui.label(
@@ -1492,7 +1079,7 @@ impl App {
             &hit.path
         };
         let p = if mode == Mode::Compare && old != hit.path {
-            format!("{}   (from {old})", hit.path)
+            format!("{old}  →  {}", hit.path)
         } else {
             path.clone()
         };
@@ -1508,6 +1095,7 @@ impl App {
         let mut toggle = None;
         let links = viewer::links(&self.review.moves, &hit.path, detected);
         let mut follow = None;
+        let mut history = false;
         let compact = ui.available_width() < 885.;
         let tight = ui.available_width() < 720.;
         let tiny = ui.available_width() < 600.;
@@ -1639,6 +1227,16 @@ impl App {
                         ui.add_space(6.);
                     }
                     if detected.is_text()
+                        && !tight
+                        && self
+                            .icons
+                            .button(ui, Icon::Pilcrow, "", self.review.view.whitespace)
+                            .on_hover_text("Show whitespace and line endings")
+                            .clicked()
+                    {
+                        self.review.view.whitespace ^= true;
+                    }
+                    if detected.is_text()
                         && self
                             .icons
                             .button(ui, Icon::TextWrap, "", self.review.view.wrap)
@@ -1720,7 +1318,14 @@ impl App {
                 };
                 if ui.available_width() > 25. {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add_space(14.);
+                        ui.add_space(7.);
+                        if ui.available_width() > reserve + 122. {
+                            history = self
+                                .icons
+                                .button(ui, Icon::RotateCcwClock, "", false)
+                                .on_hover_text(hint(ui, "File history", keys::FILE_HISTORY))
+                                .clicked();
+                        }
                         let width = (ui.available_width() - reserve - 12.).max(0.);
                         if width > 28. {
                             let copied = ui
@@ -1767,10 +1372,16 @@ impl App {
                 self.dialog(Dialog::Viewer);
             }
         }
+        if history {
+            self.file_history(hit.path.clone(), self.review.view.mode == Mode::Previous);
+        }
         if let Some(link) = follow {
             let line = link.there.start;
             self.follow(link, line);
             return;
+        }
+        if let Some((side, line)) = self.review.view.origin.take() {
+            self.line_origin(side, line);
         }
         if mode != self.review.view.mode {
             self.preferred_mode = mode;
@@ -1779,6 +1390,7 @@ impl App {
         if options != self.review.view.options {
             self.interpret(options);
         }
+        viewer::file_info(ui, &self.review, detected);
         if self.review.view.find.open
             && let Some(Ok(Document::Text(t))) = &self.review.doc
         {
@@ -2014,292 +1626,6 @@ impl App {
                 });
             });
     }
-
-    fn modal(&mut self, ctx: &Context, d: Dialog) {
-        if d == Dialog::Viewer {
-            self.viewer_picker(ctx);
-            return;
-        }
-        if matches!(d, Dialog::Base | Dialog::Target) {
-            self.revision_picker(ctx, d == Dialog::Base);
-            return;
-        }
-        let mut pick = None;
-        let mut switch = None;
-        let key = |k| ctx.input(|i| i.key_pressed(k));
-        let id = Id::unique("chooser").with(d as u8);
-        let search = matches!(d, Dialog::Paths | Dialog::Content);
-        let definitions = d == Dialog::Definition;
-        let frame = Frame::new()
-            .fill(POPUP)
-            .inner_margin(if d == Dialog::Projects { 10 } else { 18 })
-            .corner_radius(10)
-            .stroke(Stroke::new(1., BORDER));
-        let projects = d == Dialog::Projects;
-        let anchor = self.project_button;
-        let contents = |ui: &mut Ui| {
-            let width = (ctx.content_rect().width() - 90.).clamp(
-                360.,
-                if projects {
-                    400.
-                } else if definitions {
-                    480.
-                } else {
-                    700.
-                },
-            );
-            ui.set_width(width);
-            let title = match d {
-                Dialog::Base | Dialog::Target => unreachable!(),
-                Dialog::Trees => "Switch worktree",
-                Dialog::Projects => "Recent projects",
-                Dialog::Paths => "Go to file",
-                Dialog::Content => "Search in files",
-                Dialog::Definition => "Go to definition",
-                Dialog::Viewer => unreachable!(),
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(17.).strong());
-                if d == Dialog::Content && ui.checkbox(&mut self.fuzzy, "Fuzzy").changed() {
-                    self.search();
-                }
-                if d == Dialog::Definition {
-                    ui.label(label(&self.query, ACCENT));
-                }
-                if self.searching {
-                    ui.spinner();
-                }
-            });
-            ui.add_space(6.);
-            if d != Dialog::Definition {
-                let hint = match d {
-                    Dialog::Paths => "File name or path, optionally :line",
-                    Dialog::Projects => "Filter projects",
-                    Dialog::Trees => "Branch or path",
-                    _ => "Search this revision",
-                };
-                let r = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .desired_width(width)
-                        .hint_text(hint)
-                        .margin(8),
-                );
-                if self.focus {
-                    r.request_focus();
-                    self.focus = false;
-                }
-                if projects && r.has_focus() {
-                    self.hover_projects = false;
-                }
-                if r.changed() {
-                    self.chosen = 0;
-                    if search {
-                        self.search();
-                    }
-                }
-            }
-            let query = self.query.to_lowercase();
-            let projects: Vec<_> = self
-                .projects
-                .iter()
-                .filter(|p| {
-                    d == Dialog::Projects && p.to_string_lossy().to_lowercase().contains(&query)
-                })
-                .collect();
-            if d == Dialog::Projects
-                && !self.searching
-                && (self
-                    .icons
-                    .button(ui, Icon::FolderOpen, "Open folder…", false)
-                    .clicked()
-                    || (projects.is_empty() && key(Key::Enter)))
-            {
-                self.search_error.clear();
-                self.searching = true;
-                self.hover_projects = false;
-                self.jobs.folder(
-                    self.review
-                        .root
-                        .parent()
-                        .unwrap_or(&self.review.root)
-                        .to_owned(),
-                );
-            }
-            let matching: Vec<_> = self
-                .review
-                .trees_list
-                .iter()
-                .filter(|w| {
-                    d == Dialog::Trees
-                        && (query.is_empty()
-                            || format!("{} {}", w.branch, w.root.display())
-                                .to_lowercase()
-                                .contains(&query))
-                })
-                .collect();
-            let count = if d == Dialog::Projects {
-                projects.len()
-            } else if d == Dialog::Trees {
-                matching.len()
-            } else {
-                self.hits.len()
-            };
-            let nav = key(Key::ArrowDown) || key(Key::ArrowUp);
-            if key(Key::ArrowDown) {
-                self.chosen += 1;
-            }
-            if key(Key::ArrowUp) {
-                self.chosen = self.chosen.saturating_sub(1);
-            }
-            self.chosen = self.chosen.min(count.saturating_sub(1));
-            let height = if d == Dialog::Paths { 30. } else { 48. };
-            let list_height = (ctx.content_rect().height() - 225.)
-                .clamp(0., if definitions { 240. } else { 480. });
-            let message = if !self.search_error.is_empty() {
-                Some(label(&self.search_error, MINUS))
-            } else if count == 0 && !self.searching && !self.query.is_empty() {
-                Some(label("No matches", DIM))
-            } else {
-                None
-            };
-            if !search && let Some(message) = &message {
-                ui.label(message.clone());
-            }
-            ui.spacing_mut().item_spacing.y = 0.;
-            // Keep the search field stationary while async results change.
-            let mut list = picker_list(list_height)
-                .auto_shrink([true, !search])
-                .id_salt(("hits", d as u8));
-            if nav {
-                list = list.vertical_scroll_offset(self.chosen.saturating_sub(4) as f32 * height);
-            }
-            list.show_rows(ui, height, count, |ui, range| {
-                for i in range {
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-                    let painter = ui.painter().with_clip_rect(rect);
-                    let ink = self.foil.row(
-                        &painter,
-                        Surface::Picker,
-                        rect,
-                        self.chosen == i,
-                        response.hovered(),
-                    );
-                    let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
-                    let chosen = response.clicked() || (key(Key::Enter) && i == self.chosen);
-                    let (top, bottom) = if d == Dialog::Projects {
-                        let path = projects[i];
-                        if chosen && !self.searching {
-                            if path.is_dir() {
-                                switch = Some(path.clone());
-                            } else {
-                                self.search_error = "Project folder is no longer available".into();
-                            }
-                        }
-                        (
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string(),
-                            path.display().to_string(),
-                        )
-                    } else if d == Dialog::Trees {
-                        let w = matching[i];
-                        if chosen {
-                            switch = Some(w.root.clone());
-                        }
-                        (
-                            format!("{}     {}", w.branch, w.summary),
-                            w.root.display().to_string(),
-                        )
-                    } else {
-                        let h = &self.hits[i];
-                        if chosen {
-                            pick = Some(h.clone());
-                        }
-                        let name = if let Some(n) = h.line {
-                            format!("{}:{}", h.path, n + 1)
-                        } else {
-                            h.path.clone()
-                        };
-                        if d == Dialog::Paths {
-                            (short(&name, (width / 8.) as usize), String::new())
-                        } else {
-                            (h.preview.clone(), name)
-                        }
-                    };
-                    painter.text(
-                        rect.left_top() + vec2(10., 14.),
-                        Align2::LEFT_CENTER,
-                        top,
-                        FontId::monospace(13.),
-                        ink.fg,
-                    );
-                    painter.text(
-                        rect.left_top() + vec2(10., 34.),
-                        Align2::LEFT_CENTER,
-                        short(&bottom, 88),
-                        FontId::proportional(12.),
-                        ink.dim,
-                    );
-                }
-            });
-            if search || (count > 0 && d != Dialog::Projects) {
-                ui.add_space(7.);
-                let status = if count > 0 {
-                    label(
-                        format!(
-                            "{} of {}      Up / Down   Navigate       Enter   Open       Esc   Close",
-                            self.chosen + 1,
-                            count
-                        ),
-                        DIM,
-                    )
-                } else {
-                    message.unwrap_or_else(|| label("Esc   Close", DIM))
-                };
-                ui.add(Label::new(status).truncate());
-            }
-        };
-        let close = if projects {
-            let menu = Area::new(Id::unique("anchored-picker").with(d as u8))
-                .order(Order::Foreground)
-                .movable(false)
-                .fade_in(false)
-                .fixed_pos(anchor.left_bottom() + vec2(0., 3.))
-                .show(ctx, |ui| frame.show(ui, contents))
-                .response;
-            let (pointer, pressed) =
-                ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
-            let inside = pointer
-                .is_some_and(|p| anchor.expand(4.).contains(p) || menu.rect.expand(4.).contains(p));
-            if menu.contains_pointer() && pressed {
-                self.hover_projects = false;
-            }
-            key(Key::Escape) || (!inside && (self.hover_projects || pressed))
-        } else {
-            Modal::new(id)
-                .area(Modal::default_area(id).fade_in(false))
-                .backdrop_color(Color32::from_black_alpha(if definitions {
-                    24
-                } else {
-                    100
-                }))
-                .frame(frame)
-                .show(ctx, contents)
-                .should_close()
-        };
-        if let Some(path) = switch {
-            self.switch(ctx, path, None);
-            // The picker runs after the viewer. Present the selected review
-            // in this frame instead of submitting another frame of the old one.
-            ctx.request_discard("Switched project");
-        } else if let Some(hit) = pick {
-            self.open(hit, self.preferred_mode)
-        } else if close {
-            self.close();
-        }
-    }
 }
 pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
     let files = s.changes.len();
@@ -2400,11 +1726,16 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(13, 0)),
             )
             .show(ui, |ui| self.toolbar(ui));
-        Panel::left("sidebar")
-            .default_size(314.)
-            .size_range(220.0..=560.)
-            .frame(Frame::new().fill(PANEL))
-            .show(ui, |ui| self.sidebar(ui));
+        if self.inspection.is_some() {
+            self.inspection_bar(ui);
+        }
+        if !self.sidebar_hidden && !self.review.root.as_os_str().is_empty() {
+            Panel::left("sidebar")
+                .default_size(314.)
+                .size_range(220.0..=560.)
+                .frame(Frame::new().fill(PANEL))
+                .show(ui, |ui| self.sidebar(ui));
+        }
         self.status(ui);
         CentralPanel::no_frame()
             .frame(Frame::new().fill(BG))

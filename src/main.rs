@@ -5,6 +5,7 @@ mod document;
 mod find;
 mod git;
 mod gutter;
+mod history;
 mod icons;
 mod jobs;
 mod json;
@@ -102,10 +103,15 @@ fn main() -> Result<()> {
         }
     }
     if inspect {
+        cmp.qualify(&repo);
         let start = std::time::Instant::now();
         let s = git::index(&repo, &cmp)?;
-        let t = tree::Tree::build(&s, false, "");
-        let all = tree::Tree::build(&s, true, "");
+        let t = tree::Filter::default().build(&s, &Default::default());
+        let all = tree::Filter {
+            all: true,
+            ..Default::default()
+        }
+        .build(&s, &Default::default());
         println!(
             "{} files, {} changes, {} changed rows / {} full rows in {:.2?}",
             s.files.len(),

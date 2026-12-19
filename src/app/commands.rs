@@ -1,0 +1,372 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Open(Dialog),
+    Refresh,
+    Commits,
+    FileHistory,
+    LineOrigin,
+    EndInspection,
+    PinScope,
+    PreviousScope,
+    ReopenScope,
+    Navigate(bool),
+    Filter,
+    Sidebar,
+    Locate,
+    Fold(bool),
+    List(bool),
+    Unreviewed,
+    Mark(bool),
+    StepFile(bool),
+    StepChange(bool),
+    StepResult(bool),
+    StepMatch(bool),
+    Find,
+    Wrap,
+    Whitespace,
+    Minimap,
+    Split,
+    SetMode(Mode),
+    CopyPath(bool),
+    CopyLocation,
+    Reveal,
+}
+
+use Action::*;
+use Dialog::*;
+
+pub(super) type Command = (&'static str, Option<KeyboardShortcut>, Action);
+
+const COMMANDS: &[Command] = &[
+    ("Go to file", Some(keys::FILES), Open(Paths)),
+    (
+        "Go to line, column or byte offset",
+        Some(keys::LINE),
+        Open(Line),
+    ),
+    ("Search in files", Some(keys::SEARCH), Open(Content)),
+    ("Find in file", Some(keys::FIND), Find),
+    (
+        "Next match in file",
+        Some(keys::NEXT_MATCH),
+        StepMatch(false),
+    ),
+    (
+        "Previous match in file",
+        Some(keys::PREVIOUS_MATCH),
+        StepMatch(true),
+    ),
+    (
+        "Next search result",
+        Some(keys::NEXT_RESULT),
+        StepResult(false),
+    ),
+    (
+        "Previous search result",
+        Some(keys::PREVIOUS_RESULT),
+        StepResult(true),
+    ),
+    (
+        "Mark reviewed and open next unreviewed file",
+        Some(keys::ADVANCE),
+        Mark(true),
+    ),
+    ("Toggle file reviewed", Some(keys::REVIEWED), Mark(false)),
+    ("Show or hide reviewed files", None, Unreviewed),
+    ("Next changed file", Some(keys::NEXT_FILE), StepFile(false)),
+    (
+        "Previous changed file",
+        Some(keys::PREVIOUS_FILE),
+        StepFile(true),
+    ),
+    ("Next change", Some(keys::NEXT_CHANGE), StepChange(false)),
+    (
+        "Previous change",
+        Some(keys::PREVIOUS_CHANGE),
+        StepChange(true),
+    ),
+    ("File history", Some(keys::FILE_HISTORY), FileHistory),
+    (
+        "Show commit that changed this line",
+        Some(keys::ORIGIN),
+        LineOrigin,
+    ),
+    ("Commits in comparison", Some(keys::COMMITS), Commits),
+    ("Return to original comparison", None, EndInspection),
+    ("Go back", Some(keys::BACK), Navigate(false)),
+    ("Go forward", Some(keys::FORWARD), Navigate(true)),
+    ("Filter file tree", Some(keys::TREE_FILTER), Filter),
+    ("Reveal current file in tree", Some(keys::LOCATE), Locate),
+    ("Toggle sidebar", Some(keys::SIDEBAR), Sidebar),
+    ("Show changed files", None, List(false)),
+    ("Show all files", None, List(true)),
+    ("Collapse all folders", None, Fold(false)),
+    ("Expand all folders", None, Fold(true)),
+    (
+        "Choose viewer or language",
+        Some(keys::VIEWER),
+        Open(Viewer),
+    ),
+    ("Compare revisions", None, SetMode(Mode::Compare)),
+    ("Show previous version", None, SetMode(Mode::Previous)),
+    ("Show current version", None, SetMode(Mode::Current)),
+    ("Toggle split or unified diff", None, Split),
+    ("Toggle line wrapping", Some(keys::WRAP), Wrap),
+    ("Show or hide whitespace and line endings", None, Whitespace),
+    ("Toggle minimap", None, Minimap),
+    (
+        "Copy path and line",
+        Some(keys::COPY_LOCATION),
+        CopyLocation,
+    ),
+    ("Copy relative path", None, CopyPath(false)),
+    ("Copy absolute path", None, CopyPath(true)),
+    ("Reveal in file explorer", None, Reveal),
+    ("Change comparison source", Some(keys::BASE), Open(Base)),
+    ("Change comparison target", Some(keys::TARGET), Open(Target)),
+    ("Switch worktree", Some(keys::WORKTREES), Open(Trees)),
+    (
+        "Switch scope or open project",
+        Some(keys::SCOPES),
+        Open(Scopes),
+    ),
+    ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
+    ("Pin or unpin this scope", None, PinScope),
+    (
+        "Reopen removed scope",
+        Some(keys::REOPEN_SCOPE),
+        ReopenScope,
+    ),
+    ("Refresh comparison", Some(keys::REFRESH), Refresh),
+];
+
+impl App {
+    fn available(&self, action: Action) -> bool {
+        let r = &self.review;
+        let change = || r.s.as_ref()?.changes.get(&r.current.as_ref()?.path);
+        match action {
+            Open(Scopes) | Sidebar => true,
+            PreviousScope => self.has_previous(),
+            ReopenScope => self.forgotten.is_some(),
+            Open(Viewer) | CopyPath(_) | Locate | Reveal | FileHistory => r.current.is_some(),
+            Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
+            EndInspection => self.inspection.is_some(),
+            LineOrigin | CopyLocation => {
+                matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
+            }
+            Navigate(forward) => {
+                if forward {
+                    !r.forward.is_empty()
+                } else {
+                    !r.history.is_empty() || self.inspection.is_some()
+                }
+            }
+            Mark(_) => change().is_some() && !self.loading,
+            StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
+            SetMode(mode) => {
+                r.current.is_some()
+                    && r.view.mode != mode
+                    && change().and_then(|c| Mode::only(c.kind)).is_none()
+            }
+            StepMatch(_) => matches!(&r.doc, Some(Ok(Document::Text(_)))),
+            Find => matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_)))),
+            Wrap | Whitespace => {
+                matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
+            }
+            Minimap => matches!(&r.doc, Some(Ok(Document::Text(_)))),
+            Split | StepChange(_) => {
+                r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_))))
+            }
+            Open(Base | Target | Trees) | Refresh => r.cmp.is_some(),
+            _ => r.s.is_some(),
+        }
+    }
+
+    pub(super) fn commands(&self, query: &str) -> Vec<Command> {
+        COMMANDS
+            .iter()
+            .copied()
+            .filter(|(name, _, action)| {
+                self.available(*action)
+                    && query
+                        .split_whitespace()
+                        .all(|q| name.to_lowercase().contains(q))
+            })
+            .collect()
+    }
+
+    pub(super) fn run(&mut self, ctx: &Context, action: Action) {
+        Popup::close_all(ctx);
+        match action {
+            Open(d) => self.dialog(d),
+            Refresh => self.refresh(),
+            Commits => self.open_log(crate::history::Request::Range),
+            EndInspection => self.end_inspection(ctx),
+            FileHistory => {
+                if let Some(hit) = &self.review.current {
+                    self.file_history(hit.path.clone(), self.review.view.mode == Mode::Previous);
+                }
+            }
+            LineOrigin => {
+                if let Some(Ok(Document::Text(t))) = &self.review.doc
+                    && let Some((side, line)) = self.review.view.location(t)
+                {
+                    self.line_origin(side, line);
+                }
+            }
+            PinScope => self.toggle_pin(),
+            PreviousScope => self.previous_scope(ctx),
+            ReopenScope => self.undo_forget(ctx),
+            Navigate(forward) => self.navigate(ctx, forward),
+            Filter => {
+                self.sidebar_hidden = false;
+                self.focus_filter = true;
+            }
+            Sidebar => self.sidebar_hidden ^= true,
+            Locate => self.reveal_current(),
+            Fold(open) => self.fold(None, open),
+            List(all) => {
+                self.sidebar_hidden = false;
+                self.show_all(all);
+            }
+            Unreviewed => {
+                self.review.filter.all = false;
+                self.review.filter.unreviewed ^= true;
+                self.refilter();
+            }
+            Mark(advance) => self.mark_current(advance),
+            StepFile(back) => self.step_file(back, false),
+            StepChange(back) => {
+                if let Some(Ok(Document::Text(t))) = &self.review.doc {
+                    self.review.view.step(t, back);
+                }
+            }
+            StepResult(back) => self.step_result(back),
+            StepMatch(back) => self.review.view.find.step(back),
+            Find => match &mut self.review.doc {
+                Some(Ok(Document::Json(explorer))) => explorer.focus_search = true,
+                Some(Ok(Document::Text(t))) => self.review.view.open_find(Some(t)),
+                _ => {}
+            },
+            Wrap => self.review.view.wrap ^= true,
+            Whitespace => self.review.view.whitespace ^= true,
+            Minimap => self.review.view.minimap ^= true,
+            Split => {
+                if let Some(Ok(Document::Text(t))) = &self.review.doc {
+                    self.review.view.change_split(t, !self.review.view.split);
+                }
+            }
+            SetMode(mode) => {
+                self.preferred_mode = mode;
+                self.change_mode(mode);
+            }
+            Reveal => {
+                if let Some(hit) = &self.review.current {
+                    self.jobs.reveal(self.review.root.clone(), hit.path.clone());
+                }
+            }
+            CopyLocation => self.copy_location(ctx),
+            CopyPath(absolute) => {
+                let Some(hit) = &self.review.current else {
+                    return;
+                };
+                let path = self.display_path(&hit.path);
+                ctx.copy_text(if absolute {
+                    self.review.root.join(path).display().to_string()
+                } else {
+                    path.to_owned()
+                });
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn display_path<'a>(&'a self, path: &'a str) -> &'a str {
+        if self.review.view.mode == Mode::Previous
+            && let Some(s) = &self.review.s
+            && let Some(old) = s.changes.get(path).and_then(|c| c.old.as_deref())
+        {
+            return old;
+        }
+        path
+    }
+
+    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
+        if self.transfer.modal()
+            || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
+        {
+            return;
+        }
+        if self.transfer.busy() && pressed(keys::ESCAPE) {
+            self.transfer.cancel();
+            return;
+        }
+        if self.dialog == Some(Scopes) {
+            if pressed(keys::REOPEN_SCOPE) {
+                self.undo_forget(ctx);
+                return;
+            }
+            if pressed(keys::PREVIOUS_SCOPE) {
+                self.previous_scope(ctx);
+                return;
+            }
+        }
+        if self.dialog.is_some() && !self.hover_scopes {
+            return;
+        }
+        if self.lookup.is_some() && pressed(keys::ESCAPE) {
+            self.close();
+        } else if pressed(keys::COMMANDS)
+            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1))
+        {
+            self.dialog(Dialog::Commands);
+        } else if pressed(keys::BROWSER_BACK)
+            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
+        {
+            self.navigate(ctx, false);
+        } else if pressed(keys::BROWSER_FORWARD)
+            || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
+        {
+            self.navigate(ctx, true);
+        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.searching())
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            // Let the JSON search field handle Escape before the file filter.
+        } else if pressed(keys::ESCAPE) {
+            if self.review.view.find.open {
+                self.review.view.find.hide();
+                self.jobs.cancel_find();
+            } else if self.review.filter.active() {
+                self.review.filter.clear();
+                self.refilter();
+            }
+        } else if let Some((shortcut, action)) = ctx.input(|i| {
+            i.events.iter().find_map(|event| {
+                let eframe::egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                COMMANDS.iter().find_map(|(_, shortcut, action)| {
+                    let shortcut = (*shortcut)?;
+                    (shortcut.logical_key == *key
+                        && modifiers.matches_exact(shortcut.modifiers)
+                        && !(*repeat && matches!(action, Mark(_))))
+                    .then_some((shortcut, *action))
+                })
+            })
+        }) && self.available(action)
+            && pressed(shortcut)
+        {
+            self.run(ctx, action);
+        }
+    }
+}

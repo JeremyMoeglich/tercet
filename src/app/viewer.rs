@@ -586,6 +586,77 @@ pub(super) fn pdf_controls(
     (page != pdf.page + 1).then_some(page - 1)
 }
 
+pub(super) fn git_info(change: &crate::git::Change) -> Option<String> {
+    use crate::git::{GITLINK, SYMLINK};
+    let [a, b] = change.modes;
+    let mode = |value| match value {
+        SYMLINK => "Symbolic link",
+        GITLINK => "Submodule",
+        0o100755 => "Executable",
+        _ => "Regular file",
+    };
+    let mut notes = Vec::new();
+    if let Some(score) = change.similarity {
+        notes.push(format!("Renamed   ·   {score}% similar"));
+    }
+    if a != 0 && b != 0 && a != b {
+        notes.push(format!("{} {a:06o}  →  {} {b:06o}", mode(a), mode(b)));
+    } else if matches!(a.max(b), SYMLINK | GITLINK | 0o100755) {
+        notes.push(format!("{}   {:06o}", mode(a.max(b)), a.max(b)));
+    }
+    (!notes.is_empty()).then(|| notes.join("    ·    "))
+}
+
+pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) {
+    let Some(hit) = &r.current else { return };
+    let change = r.s.as_ref().and_then(|s| s.changes.get(&hit.path));
+    let conflict = change.is_some_and(|c| c.unmerged);
+    let mut notes = Vec::new();
+    if conflict {
+        notes.push("Unresolved merge conflict".into());
+    }
+    if let Some(summary) = change.and_then(git_info) {
+        notes.push(summary);
+    }
+    if format == Format::Text
+        && !change.is_some_and(|c| c.modes.contains(&crate::git::SYMLINK))
+        && let Some(Ok(Document::Text(t))) = &r.doc
+    {
+        let [a, b] = t.endings;
+        let block = if t.book.is_some() {
+            " in this block"
+        } else {
+            ""
+        };
+        if !a.is_empty() && !b.is_empty() && a != b {
+            notes.push(format!("Line endings{block}   {a} → {b}"));
+        } else if a.starts_with("Mixed") || b.starts_with("Mixed") {
+            notes.push(format!("Mixed LF and CRLF{block}"));
+        }
+        let missing = [t.missing_newline(0), t.missing_newline(1)];
+        let compare = r.view.mode == Mode::Compare;
+        if missing != [false, false] {
+            let side = match missing {
+                [true, false] if compare => " in Previous",
+                [false, true] if compare => " in Current",
+                _ => "",
+            };
+            notes.push(format!("No final newline{side}"));
+        }
+    }
+    if !notes.is_empty() {
+        let message = notes.join("    ·    ");
+        Frame::new()
+            .fill(PANEL)
+            .inner_margin(Margin::symmetric(14, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(label(&message, if conflict { MINUS } else { DIM })).truncate())
+                    .on_hover_text(message);
+            });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -25,13 +25,24 @@ tercet . --base HEAD~5 --target HEAD
 tercet . --base HEAD --direct
 ```
 
-With no path, Tercet opens the current repository or the recent-project picker. Hover the project name to switch directly. Click it or press Ctrl+O to pin the list and filter by name or path. **Open folder…** uses the desktop folder chooser. Tercet remembers up to 30 projects in the local configuration directory.
+With no path, Tercet opens the current repository or shows the scope picker. **Open folder…** accepts a Git worktree.
 
-Switching back to a recent project or worktree restores its last review while Git checks for updates. The sidebar spinner shows when that check is running. Tercet keeps up to five inactive reviews in memory, with a combined limit of 500,000 file and change entries. Each keeps its comparison, file, navigation history, filter and expanded folders. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates.
+## Scopes
 
-The default review compares the current working tree with the point where its branch split from `main`, `master` or `origin/HEAD`, in that order. If none exists, the review starts at HEAD. The diff includes committed, staged, unstaged and untracked changes.
+A scope is a comparison in one worktree. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Ctrl+Tab returns to the previous scope.
+
+- Opening files, following definitions and using Back or Forward stays in the current scope.
+- Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly.
+- Editing the source or target updates this scope. Choose **Keep this review** first to pin it. Changing a pinned range opens a separate scope.
+- Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
+
+The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. It keeps 30 recent unpinned scopes plus any pins.
+
+Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, navigation history, filter, expanded folders and reading marks. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
 
 ## Choosing a range
+
+The default review compares the current working tree with the point where its branch split from `main`, `master` or `origin/HEAD`, in that order. If none exists, the review starts at HEAD. The diff includes committed, staged, unstaged and untracked changes.
 
 The source and target pickers share a graph of up to 1,000 recent commits. Click a branch label to follow that branch or the commit row to pin the exact revision. **Branches** includes local and remote branches. **Tags** lists tagged revisions. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select.
 
@@ -39,7 +50,13 @@ The source and target pickers share a graph of up to 1,000 recent commits. Click
 - An **exact source** (commit, tag or HEAD) must precede the target in its ancestry. The picker dims invalid choices and explains them on hover.
 - A **branch target** uses its tip. **Working tree** is available only as a target. It uses HEAD for ancestry, so selecting HEAD as the source shows just uncommitted changes.
 
-Tercet remembers the two choices per worktree in `tercet/reviews.json`. On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI still supports direct snapshot comparisons in either direction.
+On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
+
+## Investigating a commit
+
+Right-click a commit in the range picker for its details. Ctrl+Shift+G lists commits in the comparison. Ctrl+Shift+H shows the file’s history across renames. Both lists show up to 500 commits and can be filtered by author, date, hash or message. Right-click a source line or press Alt+H for the commit that last changed it.
+
+**Inspect commit** compares that commit to its first parent, or to the empty tree for an initial commit. Return to the original range with **Return to comparison** or Back after retracing any file navigation. Only **Keep as scope** saves this inspection in the switcher.
 
 ## Controls
 
@@ -47,15 +64,23 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 | Key | Action |
 | --- | --- |
-| Ctrl+O | Filter recent projects or open the folder chooser |
+| Ctrl+Shift+P or F1 | Search available actions and shortcuts |
+| Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
+| Ctrl+Shift+T | Reopen the last removed scope |
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
 | Ctrl+D / Ctrl+Shift+D | Choose the source / target |
-| Ctrl+L | Filter the tree by file, folder or path |
+| Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
+| Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
+| Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |
+| Alt+Page Down / Alt+Page Up | Next or previous changed file in the filtered tree |
+| Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file |
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
-| Ctrl+P | Fuzzy file search, with an optional `:line` |
-| Ctrl+Shift+F | Search file contents with literal or fuzzy matching |
-| Ctrl+F | Find in the open file. Enter and Shift+Enter move between occurrences |
+| Ctrl+P | Fuzzy file search with an optional `:line:column` suffix |
+| Ctrl+G | Go to a line, `line:column`, relative line (`+10`, `-5`) or hex-view byte offset |
+| Ctrl+Shift+C | Copy the current path and line |
+| Ctrl+Shift+F / F4 / Shift+F4 | Search files / next result / previous result |
+| Ctrl+F / F3 / Shift+F3 | Find in this file / next occurrence / previous occurrence |
 | Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition |
@@ -64,23 +89,29 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Alt+Up / Alt+Down | Previous or next change in this file |
 | Ctrl+R | Refresh the comparison |
 
-Choose **Changes** or **All files** above the filter. Hover over **Changes** to see how many files contributed to the line totals and whether Git excluded untracked files from rename detection. All files keeps deleted paths visible for review.
+## Reviewing files
 
-Hover over a tree row to replace its counts with actions. **Open in Current** opens just that file in Current, leaving your usual view unchanged. Deleted files offer **Open in Previous**. **Reveal in file explorer** selects the file or folder in the working tree. For missing paths it opens the nearest existing folder.
+Choose **Changes** or **All files**. Both keep deleted paths visible. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
+
+The filter menu narrows the tree by change type, hides generated files, expands or collapses folders and copies the listed paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. Right-click a row for file actions, history and path copying.
+
+Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
+
+Ctrl+Shift+F searches the current or previous side, optionally limited to changed files. Select text first to seed the query. Match case, match whole words or choose fuzzy matching or a Git extended regular expression. The list shows up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope. Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
 Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
-Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
+Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 
 Scroll past the end of a file to bring the last line to the top of the pane. Click the minimap on the right to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions. The map button in the header switches to a narrow scrollbar. Both display preferences carry over between files for the session.
 
 Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage. Windows and macOS then load the text for the native clipboard. Linux streams it over X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste on Linux. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
-**Previous** and **Current** show only the chosen revision. When a previous version exists, Current compares text in the background. Green bars mark additions, lavender bars mark edits and red triangles mark lines removed at that point. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches the base revision, including deleted paths and original names of renamed files. Other modes search the target.
+**Previous** and **Current** show only the chosen revision. When a previous version exists, Current compares text in the background. Green bars mark additions, lavender bars mark edits and red triangles mark lines removed at that point. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches include deleted paths and the original names of renamed files.
 
 ## File views
 
-Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with each open review for the session, including while it is in the recent review cache.
+Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with each open review for the session, while the review stays in memory.
 
 JSON opens as highlighted source. The list button in the header toggles **Formatted JSON**. Tercet runs Oxc locally on each revision before comparing them. This preserves literal spelling and leaves files untouched. Both formatted JSON and the explorer accept line comments, block comments and trailing commas. The formatted view shows comments and omits trailing commas. Formatted line numbers refer to the displayed text. Move links use original line numbers, so they appear only in the source view.
 
@@ -93,8 +124,6 @@ In **JSON Lines** files (`.jsonl` or `.ndjson`), the explorer lists records by p
 Formatting and the explorer support nesting up to 128 levels per document or record. The explorer requires unique object keys. Both run in memory on a worker. Use source for deeper nesting or files too large to fit comfortably in memory.
 
 Choose **XML** for SVG source or **SVG preview** for the drawing. For PDFs, use Page Up, Page Down or the page number to move between pages. Compare pairs pages by number. PDF pages and PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**.
-
-In text and hex views, Ctrl+F highlights exact occurrences and counts unchanged context once in a split diff. The case and regular-expression buttons toggle matching options. Patterns use Rust `regex` syntax, one displayed line at a time. Lookaround and backreferences are unsupported.
 
 ## Following moved code
 

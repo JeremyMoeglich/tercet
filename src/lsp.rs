@@ -718,6 +718,7 @@ impl Session {
                 }
                 return Ok(Hit {
                     line: Some(line),
+                    column: start["character"].as_u64().unwrap_or(0) as usize,
                     ..Hit::file(
                         rel.iter()
                             .map(|c| c.to_string_lossy())

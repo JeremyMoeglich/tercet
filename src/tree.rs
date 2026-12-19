@@ -1,6 +1,114 @@
 use crate::git::{Change, Snapshot};
 use std::collections::HashSet;
 
+#[derive(Clone, Default)]
+pub struct Filter {
+    pub all: bool,
+    pub query: String,
+    pub kind: Option<char>,
+    pub hide_deferred: bool,
+    pub unreviewed: bool,
+}
+
+impl Filter {
+    pub fn active(&self) -> bool {
+        !self.query.trim().is_empty()
+            || self.kind.is_some()
+            || self.hide_deferred
+            || self.unreviewed
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self {
+            all: self.all,
+            ..Self::default()
+        };
+    }
+
+    fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
+        let terms: Vec<_> = self
+            .query
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        move |path, old| {
+            if terms.is_empty() {
+                return true;
+            }
+            let name = path.to_lowercase();
+            let old = old.map(str::to_lowercase);
+            terms.iter().all(|term| {
+                let needle = term.strip_prefix('!').filter(|s| !s.is_empty());
+                let s = needle.unwrap_or(term);
+                let found = name.contains(s) || old.as_ref().is_some_and(|p| p.contains(s));
+                found != needle.is_some()
+            })
+        }
+    }
+
+    pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>) -> Tree {
+        let matches = self.matches();
+        let mut tree = Tree {
+            filtered: !self.query.trim().is_empty(),
+            ..Tree::default()
+        };
+        let mut add = |path: &str, ch: Option<&Change>| {
+            if self
+                .kind
+                .is_some_and(|kind| ch.is_none_or(|c| c.status() != kind))
+                || (self.hide_deferred && ch.is_some_and(|c| c.deferred))
+                || (self.unreviewed && (ch.is_none() || reviewed.contains(path)))
+                || !matches(path, ch.and_then(|c| c.old.as_deref()))
+            {
+                return;
+            }
+            tree.insert(path, ch);
+        };
+        let include_unchanged = self.all && !self.unreviewed && self.kind.is_none();
+        let mut files = if include_unchanged {
+            s.files.iter()
+        } else {
+            [].iter()
+        }
+        .peekable();
+        for (path, change) in &s.changes {
+            while let Some(file) = files.next_if(|p| *p < path) {
+                add(file, None);
+            }
+            files.next_if(|p| *p == path);
+            add(path, Some(change));
+        }
+        for file in files {
+            add(file, None);
+        }
+        tree.sort_folders();
+        tree
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Expansion {
+    pub open: Option<bool>,
+    toggled: HashSet<String>,
+}
+
+impl Expansion {
+    pub fn is_open(&self, path: &str, default: bool) -> bool {
+        self.open.unwrap_or(default) ^ self.toggled.contains(path)
+    }
+    pub fn set_all(&mut self, open: bool) {
+        self.open = Some(open);
+        self.toggled.clear();
+    }
+    pub fn toggle(&mut self, path: String) {
+        if !self.toggled.remove(&path) {
+            self.toggled.insert(path);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Tree {
     folders: Vec<(String, Tree)>,
@@ -21,33 +129,9 @@ pub struct Row {
     pub count: usize,
     pub changed: usize,
 }
+
 impl Tree {
-    pub fn build(s: &Snapshot, all: bool, query: &str) -> Self {
-        let q = query.trim().to_lowercase();
-        let mut t = Tree {
-            filtered: !q.is_empty(),
-            ..Tree::default()
-        };
-        // Both inputs are sorted. Merge them once, including deletions
-        // absent from the target and counting changed paths only once.
-        let mut files = if all { s.files.iter() } else { [].iter() }.peekable();
-        for (path, change) in &s.changes {
-            while let Some(file) = files.next_if(|p| *p < path) {
-                t.insert(file, None, &q);
-            }
-            files.next_if(|p| *p == path);
-            t.insert(path, Some(change), &q);
-        }
-        for file in files {
-            t.insert(file, None, &q);
-        }
-        t.sort_folders();
-        t
-    }
-    fn insert(&mut self, path: &str, ch: Option<&Change>, query: &str) {
-        if self.filtered && !path.to_lowercase().contains(query) {
-            return;
-        }
+    fn insert(&mut self, path: &str, ch: Option<&Change>) {
         let mut node = self;
         let mut name = path;
         loop {
@@ -55,7 +139,7 @@ impl Tree {
             node.changed += usize::from(ch.is_some());
             node.deferred += usize::from(ch.is_some_and(|c| c.deferred));
             let Some((dir, rest)) = name.split_once('/') else {
-                node.leaves.push(name.into());
+                node.leaves.push(path.into());
                 break;
             };
             // All paths under a directory are contiguous. Only the last
@@ -80,16 +164,62 @@ impl Tree {
             child.sort_folders();
         }
     }
-    pub fn rows(&self, toggled: &HashSet<String>, all: bool) -> Vec<Row> {
+    pub fn visit<'a>(&'a self, f: &mut impl FnMut(&'a str)) {
+        for (_, folder) in &self.folders {
+            folder.visit(f);
+        }
+        for file in &self.leaves {
+            f(file);
+        }
+    }
+    fn is_open(&self, path: &str, expansion: &Expansion, all: bool) -> bool {
+        expansion.is_open(
+            path,
+            self.filtered || (!all && self.total <= 200 && self.deferred < self.total),
+        )
+    }
+    // Only expand ancestors of a matching file. Compressed folders are
+    // keyed by the last directory in the chain, just like ordinary rows.
+    pub fn reveal(&self, path: &str, expansion: &mut Expansion, all: bool) -> bool {
+        let mut node = self;
+        let mut ancestors = vec![];
+        for (end, _) in path.match_indices('/') {
+            let full = &path[..end];
+            let name = full.rsplit('/').next().unwrap();
+            let Ok(i) = node
+                .folders
+                .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
+            else {
+                return false;
+            };
+            node = &node.folders[i].1;
+            if !node.is_open(full, expansion, all) {
+                ancestors.push(full);
+            }
+        }
+        if ancestors.is_empty()
+            || node
+                .leaves
+                .binary_search_by(|p| p.as_str().cmp(path))
+                .is_err()
+        {
+            return false;
+        }
+        for dir in ancestors {
+            expansion.toggle(dir.to_owned());
+        }
+        true
+    }
+    pub fn rows(&self, expansion: &Expansion, all: bool) -> Vec<Row> {
         let mut rows = vec![];
-        self.flatten("", 0, toggled, all, &mut rows);
+        self.flatten("", 0, expansion, all, &mut rows);
         rows
     }
     fn flatten(
         &self,
         parent: &str,
         indent: usize,
-        toggled: &HashSet<String>,
+        expansion: &Expansion,
         all: bool,
         rows: &mut Vec<Row>,
     ) {
@@ -103,9 +233,7 @@ impl Tree {
                 child = next;
             }
             let path = format!("{parent}{name}");
-            let open = (self.filtered
-                || (!all && child.total <= 200 && child.deferred < child.total))
-                ^ toggled.contains(&path);
+            let open = child.is_open(&path, expansion, all);
             rows.push(Row {
                 path: path.clone(),
                 name,
@@ -116,13 +244,13 @@ impl Tree {
                 changed: child.changed,
             });
             if open {
-                child.flatten(&format!("{path}/"), indent + 1, toggled, all, rows);
+                child.flatten(&format!("{path}/"), indent + 1, expansion, all, rows);
             }
         }
-        for name in &self.leaves {
+        for path in &self.leaves {
             rows.push(Row {
-                path: format!("{parent}{name}"),
-                name: name.clone(),
+                path: path.clone(),
+                name: path.rsplit('/').next().unwrap().into(),
                 indent,
                 folder: false,
                 open: false,

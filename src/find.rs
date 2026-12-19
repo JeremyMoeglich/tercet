@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub struct Pattern {
     pub query: String,
     case: bool,
+    word: bool,
     regex: bool,
     index: Option<Arc<Vec<usize>>>,
 }
@@ -43,6 +44,11 @@ impl Pattern {
             self.query.clone()
         } else {
             regex::escape(&self.query)
+        };
+        let pattern = if self.word {
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            pattern
         };
         let expression = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case)
@@ -185,6 +191,27 @@ impl Find {
         self.open = false;
         self.invalidate();
     }
+    pub fn hide(&mut self) {
+        self.open = false;
+        self.reveal = false;
+    }
+    pub fn step(&mut self, back: bool) {
+        let Some(m) = self.results.as_ref() else {
+            if !self.open {
+                self.show(None);
+            }
+            return;
+        };
+        self.open = true;
+        if m.count > 0 {
+            self.current = if back {
+                (self.current + m.count - 1) % m.count
+            } else {
+                (self.current + 1) % m.count
+            };
+            self.reveal = true;
+        }
+    }
     pub fn invalidate(&mut self) {
         self.refreshing = false;
         self.pattern.index = None;
@@ -266,6 +293,9 @@ impl Find {
         raw: &str,
         mut mark: impl FnMut(usize, usize, bool),
     ) {
+        if !self.open {
+            return;
+        }
         let Some(m) = &self.results else { return };
         let first = if page == m.page {
             let Some(first) = m.on_line(row, side) else {
@@ -292,7 +322,7 @@ impl Find {
         ui.horizontal(|ui| {
             ui.add_space(10.);
             ui.spacing_mut().item_spacing.x = 3.;
-            let width = (ui.available_width() - 300.).clamp(60., 360.);
+            let width = (ui.available_width() - 329.).clamp(60., 360.);
             let enter = ui.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     Event::Key {
@@ -322,6 +352,7 @@ impl Find {
             let mut changed = res.changed();
             for (flag, icon, title) in [
                 (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
+                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
                 (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
             ] {
                 if icons
@@ -368,21 +399,14 @@ impl Find {
             let enter = enter.filter(|_| res.lost_focus());
             let prev = icons
                 .button(ui, Icon::ArrowUp, "", false)
-                .on_hover_text("Previous match   Shift+Enter")
+                .on_hover_text("Previous match   Shift+Enter or Shift+F3")
                 .clicked();
             let next = icons
                 .button(ui, Icon::ArrowDown, "", false)
-                .on_hover_text("Next match   Enter")
+                .on_hover_text("Next match   Enter or F3")
                 .clicked();
             if enter.is_some() || prev || next {
-                if count > 0 {
-                    self.current = if prev || enter == Some(true) {
-                        (self.current + count - 1) % count
-                    } else {
-                        (self.current + 1) % count
-                    };
-                    self.reveal = true;
-                }
+                self.step(prev || enter == Some(true));
                 res.request_focus();
                 ui.ctx().request_repaint();
             }
@@ -392,7 +416,7 @@ impl Find {
                 .clicked()
             {
                 jobs.cancel_find();
-                self.close();
+                self.hide();
             }
         });
     }
@@ -410,7 +434,8 @@ fn occurrences_context_and_unicode_columns() {
     assert_eq!(m.on_line(0, 0), m.on_line(0, 1));
     assert_eq!(m.on_line(1, 0), Some(2));
     assert_eq!(m.on_line(1, 1), Some(3));
-    let f = Find {
+    let mut f = Find {
+        open: true,
         results: Some(m),
         current: 1,
         ..Default::default()
@@ -419,6 +444,13 @@ fn occurrences_context_and_unicode_columns() {
     f.paint(0, 0, 1, "\tβ cat Cat", |a, b, on| spans.push((a, b, on)));
     assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
     assert_eq!(f.active(&t, &t.split), Some((0, 1, 10)));
+    f.hide();
+    f.paint(0, 0, 1, "cat", |_, _, _| panic!("Hidden find painted"));
+    f.step(false);
+    assert_eq!(f.active(&t, &t.split), Some((1, 0, 0)));
+    p.word = true;
+    let words = Text::new("", "cat. cat5 5cat _cat catç Cat", "txt");
+    assert_eq!(p.scan(&words, false, || false).unwrap().count, 2);
     p.case = true;
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 2);
     p.regex = true;

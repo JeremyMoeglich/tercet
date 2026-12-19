@@ -208,7 +208,7 @@ impl Textures {
 pub struct Request {
     pub snapshot: Arc<Snapshot>,
     pub path: String,
-    pub line: Option<usize>,
+    pub position: Option<(usize, usize, usize)>, // side, source line, UTF-16 column
     pub block: usize,
     pub mode: Mode,
     pub options: crate::pages::Options,
@@ -264,6 +264,11 @@ impl Loader {
             size: egui::vec2(w as f32, h as f32),
             pixels: Pixels::Bitmap(Texture::register(&self.textures.gpu, &view)),
         }))
+    }
+
+    pub fn clear(&mut self) {
+        self.svgs = Default::default();
+        self.clear_pdf();
     }
 
     pub fn clear_pdf(&mut self) {
@@ -336,16 +341,31 @@ impl Loader {
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
         let [read_old, read_new] = mode.sides(kind);
+        let modes = ch.map_or([0; 2], |c| c.modes);
+        let source = |side: usize, rev, name| {
+            if modes[side] == crate::git::GITLINK {
+                Source::gitlink(&s.root, rev, name)
+            } else {
+                Source::open(&s.root, rev, name)
+            }
+        };
         let mut sources = [
             read_old
-                .then(|| Source::open(&s.root, Some(&s.left), old))
+                .then(|| source(0, Some(&s.left), old))
                 .transpose()?,
             read_new
-                .then(|| Source::open(&s.root, s.right.as_deref(), path))
+                .then(|| source(1, s.right.as_deref(), path))
                 .transpose()?,
         ];
         let name = if mode == Mode::Previous { old } else { path };
-        let file_type = FileType::detect(name, &sources, options.encoding);
+        let mut file_type = FileType::detect(name, &sources, options.encoding);
+        if modes
+            .iter()
+            .any(|&m| matches!(m, crate::git::SYMLINK | crate::git::GITLINK))
+            && file_type.format == Format::Text
+        {
+            file_type.language = Language::PLAIN;
+        }
         let mut format = options.resolve(file_type);
         if format == Format::JsonFormatted {
             for (src, path) in sources.iter_mut().zip([old, path]) {
@@ -472,10 +492,91 @@ pub struct Row {
     pub b: Option<usize>,
     pub changed: bool,
 }
+type Highlights = Box<[std::ops::Range<usize>]>;
+
+// Keep common runs intact within a changed pair. Trim the ends first so
+// the usual single edit needs no token table. Whole-file rewrites have a
+// bounded character-diff budget and still get the prefix/suffix treatment.
+fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
+    use crate::selection::columns;
+    use unicode_segmentation::UnicodeSegmentation;
+    if a == b || a.len().max(b.len()) > 2000 {
+        return Default::default();
+    }
+    let shared = |(a, b): &(&str, &str)| a == b;
+    let start: usize = a
+        .graphemes(true)
+        .zip(b.graphemes(true))
+        .take_while(shared)
+        .map(|(g, _)| g.len())
+        .sum();
+    let end: usize = a[start..]
+        .graphemes(true)
+        .rev()
+        .zip(b[start..].graphemes(true).rev())
+        .take_while(shared)
+        .map(|(g, _)| g.len())
+        .sum();
+    let offset = columns(&a[..start]);
+    let changed = [a, b].map(|s| &s[start..s.len() - end]);
+    let size = changed[0].len() + changed[1].len();
+    if size > (*budget).min(768) || changed.iter().any(|s| s.len() < 5) {
+        if start + end < 3 {
+            return Default::default();
+        }
+        return changed.map(|s| -> Highlights {
+            if s.is_empty() {
+                Box::default()
+            } else {
+                let span = offset..offset + columns(s);
+                Box::new([span])
+            }
+        });
+    }
+    *budget -= size;
+    let mut input = InternedInput::default();
+    input.update_before(changed[0].graphemes(true));
+    input.update_after(changed[1].graphemes(true));
+    let diff = Diff::compute(Algorithm::Myers, &input);
+    let common = input.before.len() - diff.count_removals() as usize;
+    if start + end + common < 3 {
+        return Default::default();
+    }
+    let mut hunks = Vec::<imara_diff::Hunk>::new();
+    for h in diff.hunks() {
+        if let Some(last) = hunks.last_mut()
+            && h.before.start - last.before.end < 3
+        {
+            last.before.end = h.before.end;
+            last.after.end = h.after.end;
+        } else {
+            hunks.push(h);
+        }
+    }
+    if hunks.len() > 24 {
+        return Default::default();
+    }
+    [0, 1].map(|side| {
+        let mut col = offset;
+        let mut offsets = vec![col];
+        for g in changed[side].graphemes(true) {
+            col += columns(g);
+            offsets.push(col);
+        }
+        hunks
+            .iter()
+            .filter_map(|h| {
+                let r = if side == 0 { &h.before } else { &h.after };
+                (!r.is_empty()).then(|| offsets[r.start as usize]..offsets[r.end as usize])
+            })
+            .collect()
+    })
+}
+
 pub struct Line {
     pub raw: String,
     pub ending: &'static str,
-    pub highlight: Option<(usize, usize)>,
+    pub highlights: Highlights,
 }
 pub(crate) type Spans = Vec<(usize, Color32)>;
 pub struct Styles {
@@ -490,6 +591,7 @@ pub struct Text {
     pub page: usize,
     pub book: Option<Arc<Book>>,
     pub numbers: [Vec<usize>; 2],
+    pub endings: [&'static str; 2],
     pub encoding: &'static str,
     pub file_type: FileType,
     can_color: bool,
@@ -511,14 +613,39 @@ fn lines(data: &str) -> Vec<Line> {
             Line {
                 raw: raw.to_owned(),
                 ending,
-                highlight: None,
+                highlights: Box::default(),
             }
         })
         .collect()
 }
 impl Text {
+    pub fn update_endings(&mut self) {
+        self.endings = self.lines.each_ref().map(|lines| {
+            let lf = lines.iter().any(|l| l.ending == "\n");
+            let crlf = lines.iter().any(|l| l.ending == "\r\n");
+            match (lf, crlf) {
+                (true, true) => "Mixed LF and CRLF",
+                (true, false) => "LF",
+                (false, true) => "CRLF",
+                (false, false) => "",
+            }
+        });
+    }
+
+    pub fn missing_newline(&self, side: usize) -> bool {
+        self.lines[side].last().is_some_and(|l| l.ending.is_empty())
+            && self
+                .book
+                .as_ref()
+                .is_none_or(|b| !b.hex && b.at_end(side, self.page))
+    }
+
     pub fn number(&self, side: usize, n: usize) -> usize {
-        self.numbers[side].get(n).copied().unwrap_or(n)
+        if self.book.as_ref().is_some_and(|b| b.hex) {
+            self.page * crate::pages::ROWS + n
+        } else {
+            self.numbers[side].get(n).copied().unwrap_or(n)
+        }
     }
     pub fn from_sides([a, b]: &[String; 2], mode: Mode, same: bool, file_type: FileType) -> Self {
         match mode {
@@ -668,34 +795,14 @@ impl Text {
         }
         equal(i, j, input.before.len() - i, &mut unified, &mut split);
         let mut lines = [lines(a), lines(b)];
+        let mut budget = 128 * 1024;
         for row in &split {
-            if !row.changed {
-                continue;
-            }
-            if let (Some(i), Some(j)) = (row.a, row.b) {
-                let a = &lines[0][i].raw;
-                let b = &lines[1][j].raw;
-                if a.len().max(b.len()) > 2000 {
-                    continue;
-                }
-                let a = a.replace('\t', "    ");
-                let b = b.replace('\t', "    ");
-                let start = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
-                let end = a
-                    .chars()
-                    .rev()
-                    .zip(b.chars().rev())
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                if start + end < 3 {
-                    continue;
-                }
-                for (line, len) in [(0, a.chars().count()), (1, b.chars().count())] {
-                    if len > start + end {
-                        lines[line][if line == 0 { i } else { j }].highlight =
-                            Some((start, len - end));
-                    }
-                }
+            if row.changed
+                && let (Some(i), Some(j)) = (row.a, row.b)
+            {
+                let [left, right] = intraline(&lines[0][i].raw, &lines[1][j].raw, &mut budget);
+                lines[0][i].highlights = left;
+                lines[1][j].highlights = right;
             }
         }
         Self::finish(lines, unified, split, file_type.into(), a.len() + b.len())
@@ -726,8 +833,9 @@ impl Text {
             .max()
             .unwrap_or_default();
         let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
-        Self {
+        let mut t = Self {
             file_type,
+            endings: ["", ""],
             can_color,
             styles: Default::default(),
             lines,
@@ -738,7 +846,9 @@ impl Text {
             book: None,
             numbers: Default::default(),
             encoding: "",
-        }
+        };
+        t.update_endings();
+        t
     }
 }
 

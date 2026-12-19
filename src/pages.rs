@@ -185,8 +185,17 @@ pub struct Source {
 }
 impl Source {
     pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
-        let size = git::size(root, rev, path)?;
-        Self::from_input(Input::open(root, rev, path)?, size)
+        let regular = || {
+            let size = git::size(root, rev, path)?;
+            Self::from_input(Input::open(root, rev, path)?, size)
+        };
+        // Unchanged paths in All files don't have a raw diff record.
+        regular().or_else(|e| Self::gitlink(root, rev, path).map_err(|_| e))
+    }
+    pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
+        let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);
+        let len = text.len() as u64;
+        Self::from_input(Input::Bytes(Cursor::new(text.into_bytes())), len)
     }
     pub fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
@@ -382,8 +391,10 @@ impl Side {
                 endings.push("");
                 s = &s[cut..];
             }
+            // Preserve real line endings when building the diff. Synthetic
+            // separators above only split exceptionally long source lines.
             out.push_str(s);
-            out.push('\n');
+            out.push_str(ending);
             lines.push(line + i);
             endings.push(ending);
         }
@@ -728,6 +739,7 @@ pub struct Book {
     mode: Mode,
     same: bool,
     pub hex: bool,
+    pub sizes: [u64; 2],
     pub encoding: &'static str,
     file_type: FileType,
 }
@@ -742,6 +754,10 @@ impl Book {
     ) -> Result<Arc<Self>> {
         let mut name = "";
         let mut sides = [None, None];
+        let mut sizes = sources.each_ref().map(|s| s.as_ref().map_or(0, |s| s.size));
+        if same && mode == Mode::Compare {
+            sizes[0] = sizes[1];
+        }
         for (i, src) in sources.into_iter().enumerate() {
             if let Some(src) = src {
                 let enc = src.encoding(encoding);
@@ -754,6 +770,7 @@ impl Book {
         }
         Ok(Arc::new(Self {
             sides,
+            sizes,
             mode,
             same,
             hex,
@@ -772,6 +789,19 @@ impl Book {
             total = total.max(n);
         }
         Ok((total.min(ready), ready == usize::MAX))
+    }
+    pub fn at_end(&self, side: usize, page: usize) -> bool {
+        let side = if self.same && self.mode == Mode::Compare {
+            1
+        } else {
+            side
+        };
+        let Some(side) = &self.sides[side] else {
+            return true;
+        };
+        let idx = side.index.lock().unwrap();
+        let end = |b: &(u64, usize, usize)| b.0 + b.1 as u64;
+        idx.done && idx.blocks.get(page).map(end) == idx.blocks.last().map(end)
     }
     // Estimate the final block's share of the track without running a diff
     // or loading its contents. Exact for ordinary single-side text and hex.
@@ -927,14 +957,32 @@ impl Book {
             return Ok(0);
         };
         if self.hex {
-            return Ok(0);
+            return Ok(line / ROWS);
         }
         loop {
             let idx = side.index.lock().unwrap();
+            if let Some(error) = &idx.error {
+                anyhow::bail!("{error}");
+            }
             let page = idx.blocks.partition_point(|b| b.2 < line);
             if idx.blocks.get(page).is_some_and(|b| b.2 == line) {
                 if let Some(i) = idx.blocks[page..].iter().position(|b| b.1 != 0) {
-                    return Ok(page + i);
+                    let page = page + i;
+                    let offset = idx.blocks[page].0;
+                    // A long row can start partway through the preceding
+                    // block, with this block beginning at its continuation.
+                    if page > 0
+                        && offset > 3
+                        && let Some(prev) = idx.blocks[..page].iter().rposition(|b| b.1 != 0)
+                    {
+                        drop(idx);
+                        let mut last = [0];
+                        side.file.read_exact_at(&mut last, offset - 1)?;
+                        if last[0] != b'\n' {
+                            return Ok(prev);
+                        }
+                    }
+                    return Ok(page);
                 }
                 if idx.done {
                     return Ok(page.saturating_sub(1));
@@ -946,6 +994,55 @@ impl Book {
             ensure!(!cancel(), "Cancelled");
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+    // Only read extra data for a position inside a line which actually
+    // spans multiple blocks. Return the column within the target block.
+    pub fn seek(
+        &self,
+        side: usize,
+        line: usize,
+        mut column: usize,
+        cancel: impl Fn() -> bool,
+    ) -> Result<(usize, usize)> {
+        let mut page = self.page_for_line(side, line, &cancel)?;
+        let side = if self.same && self.mode == Mode::Compare {
+            1
+        } else {
+            side
+        };
+        let Some(side) = &self.sides[side] else {
+            return Ok((page, column));
+        };
+        while !self.hex && column > 0 {
+            ensure!(!cancel(), "Cancelled");
+            let idx = side.index.lock().unwrap();
+            let Some(&(offset, len, first)) = idx.blocks.get(page) else {
+                break;
+            };
+            let next = idx.blocks[page + 1..].iter().position(|b| b.1 != 0);
+            let Some(next) = next.map(|n| n + page + 1) else {
+                if idx.done {
+                    break;
+                }
+                drop(idx);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                continue;
+            };
+            if idx.blocks[next].2 != line || first > line {
+                break;
+            }
+            drop(idx);
+            let mut buf = vec![0; len];
+            side.file.read_exact_at(&mut buf, offset)?;
+            let tail = buf.rsplit(|&b| b == b'\n').next().unwrap();
+            let width = String::from_utf8_lossy(tail).encode_utf16().count();
+            if column < width {
+                break;
+            }
+            column -= width;
+            page = next;
+        }
+        Ok((page, column))
     }
     pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
         let page = loop {
@@ -978,6 +1075,7 @@ impl Book {
                 line.ending = ending;
             }
         }
+        t.update_endings();
         t.numbers = numbers;
         t.page = page;
         t.book = Some(self.clone());
@@ -1073,7 +1171,7 @@ mod tests {
     #[test]
     fn wide_unicode_lines_remain_readable_across_blocks() -> Result<()> {
         let long = "東京ü".repeat(100_000);
-        let bytes = format!("\u{feff}{long}\nend\n");
+        let bytes = format!("\u{feff}title\n{long}\nend\n");
         let (_dir, src) = live(bytes.as_bytes())?;
         let b = Book::new(
             [None, Some(src)],
@@ -1083,14 +1181,16 @@ mod tests {
             0,
             Default::default(),
         )?;
-        let target = b.page_for_line(1, 1, || false)?;
+        let target = b.page_for_line(1, 2, || false)?;
         assert_eq!(target, 1);
-        assert_eq!(b.page_for_line(1, 0, || false)?, 0);
+        assert_eq!(b.page_for_line(1, 1, || false)?, 0);
         let mut full = String::new();
         for n in 0..=target {
             let t = b.page(n, || false)?;
             for (i, l) in t.lines[1].iter().enumerate() {
                 if t.number(1, i) == 0 {
+                    assert_eq!(l.raw, "title");
+                } else if t.number(1, i) == 1 {
                     full.push_str(&l.raw)
                 } else {
                     assert_eq!(l.raw, "end");
@@ -1098,6 +1198,14 @@ mod tests {
             }
         }
         assert_eq!(full, long);
+        let first = b.page(0, || false)?;
+        let units: usize = first.lines[1]
+            .iter()
+            .skip(1)
+            .map(|l| l.raw.encode_utf16().count())
+            .sum();
+        assert_eq!(b.seek(1, 1, units - 1, || false)?, (0, units - 1));
+        assert_eq!(b.seek(1, 1, units + 8, || false)?, (1, 8));
         Ok(())
     }
 

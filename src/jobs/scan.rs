@@ -68,6 +68,11 @@ impl Scanner {
         }
     }
 
+    pub fn stop(&mut self) {
+        self.cancel = None;
+        *self.analysis.lock().unwrap() = None;
+    }
+
     pub fn submit(&mut self, scan: Scan) {
         // Disconnecting wakes a sleeping watcher immediately. Serialize
         // cancellation with submitting move analysis from either worker.
@@ -95,11 +100,20 @@ impl Worker {
             return;
         }
         let emit = &self.emit;
-        let cmp = cmp.unwrap_or_else(|| {
-            let cmp = crate::app::remembered(&root);
+        let cmp = if let Some(mut cmp) = cmp {
+            if previous.is_none() {
+                let input = cmp.clone();
+                cmp.qualify(&root);
+                if cmp != input {
+                    emit(Event::Comparison(id, cmp.clone()));
+                }
+            }
+            cmp
+        } else {
+            let cmp = Compare::default_for(&root);
             emit(Event::Comparison(id, cmp.clone()));
             cmp
-        });
+        };
         let mut watch = None;
         let mut missed_edits = false;
         let mut changes = Changes::All;
@@ -197,6 +211,7 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
                 snapshot,
                 changes,
                 tree_changed,
+                ..
             } = event
             {
                 let _ = events.send((id, snapshot, changes, tree_changed));

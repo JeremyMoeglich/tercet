@@ -1,0 +1,608 @@
+//! A scope is one comparison in one worktree. The list survives restarts.
+//! Review and Recent separately own the bounded, in-memory viewer state.
+use super::*;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+const RECENT: usize = 30;
+
+fn config() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("tercet")
+}
+
+// Store only the input to Git. Labels, resolved commits and reading
+// positions are session state. The list order itself gives recency.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Scope {
+    root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comparison: Option<Compare>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+}
+
+impl Scope {
+    pub fn new(root: PathBuf, comparison: Option<Compare>) -> Self {
+        Self {
+            root,
+            comparison,
+            pinned: false,
+        }
+    }
+
+    pub fn matches(&self, review: &Review) -> bool {
+        self.root == review.root && self.comparison == review.cmp
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.root == other.root && self.comparison == other.comparison
+    }
+
+    fn range(&self) -> String {
+        let Some(cmp) = &self.comparison else {
+            return "Working tree".into();
+        };
+        let target = if cmp.live() {
+            "Working tree"
+        } else {
+            crate::git::ref_label(&cmp.target)
+        };
+        format!("{} → {target}", crate::git::ref_label(&cmp.base))
+    }
+
+    fn contains(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let mut text = format!("{} {}", self.root.display(), self.range());
+        if let Some(cmp) = &self.comparison {
+            text.push_str(&format!(" {} {}", cmp.base, cmp.target));
+        }
+        let text = text.to_lowercase();
+        query.split_whitespace().all(|q| text.contains(q))
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Scopes(Vec<Scope>);
+
+impl Scopes {
+    fn read(dir: &Path) -> Result<Self> {
+        fn read<T: serde::de::DeserializeOwned>(path: PathBuf) -> Result<Option<T>> {
+            match fs::read(path) {
+                Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        }
+
+        if let Some(list) = read(dir.join("scopes.json"))? {
+            return Ok(list);
+        }
+        // Import both pre-scope lists only when the new list is absent.
+        let recent: Vec<PathBuf> = read(dir.join("recent.json"))?.unwrap_or_default();
+        let mut ranges: BTreeMap<PathBuf, Compare> =
+            read(dir.join("reviews.json"))?.unwrap_or_default();
+        let mut list = Vec::new();
+        for root in recent {
+            let comparison = ranges.remove(&root);
+            list.push(Scope::new(root, comparison));
+        }
+        list.extend(
+            ranges
+                .into_iter()
+                .map(|(root, cmp)| Scope::new(root, Some(cmp))),
+        );
+        Ok(Self(list))
+    }
+
+    pub fn load() -> Self {
+        Self::read(&config()).unwrap_or_default()
+    }
+
+    // Merge with other windows' latest choices instead of writing the
+    // whole list we loaded at startup. Never overwrite unreadable settings.
+    fn update(&mut self, f: impl FnOnce(&mut Vec<Scope>)) -> Result<()> {
+        let dir = config();
+        let mut latest = Self::read(&dir)?;
+        let before = latest.0.clone();
+        f(&mut latest.0);
+        let path = dir.join("scopes.json");
+        if latest.0 != before || !path.exists() {
+            fs::create_dir_all(&dir)?;
+            let file = tempfile::NamedTempFile::new_in(&dir)?;
+            std::io::Write::write_all(&mut file.as_file(), &serde_json::to_vec_pretty(&latest)?)?;
+            file.persist(path)?;
+        }
+        *self = latest;
+        Ok(())
+    }
+
+    pub fn latest(&self, root: &Path) -> Option<Compare> {
+        self.0.iter().find(|s| s.root == root)?.comparison.clone()
+    }
+
+    fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
+        // A pending entry is either the scope being edited or the source
+        // entry before Git resolved a default or a legacy short ref.
+        list.retain(|entry| {
+            if entry.same(&scope)
+                || entry.same(previous)
+                || (entry.root == scope.root && entry.comparison.is_none())
+            {
+                scope.pinned |= entry.pinned;
+                false
+            } else {
+                true
+            }
+        });
+        list.insert(0, scope);
+        let mut count = 0;
+        list.retain(|s| {
+            if s.pinned {
+                return true;
+            }
+            count += 1;
+            count <= RECENT
+        });
+    }
+
+    fn previous(&self, review: &Review) -> Option<&Scope> {
+        self.0.iter().find(|s| !s.matches(review))
+    }
+
+    pub fn pinned(&self, review: &Review) -> bool {
+        self.0.iter().any(|s| s.matches(review) && s.pinned)
+    }
+}
+
+pub fn remembered(root: &Path) -> Compare {
+    Scopes::load()
+        .latest(root)
+        .unwrap_or_else(|| Compare::default_for(root))
+}
+
+impl App {
+    // Commit the new scope only once Git has successfully opened it.
+    pub(super) fn activate_scope(&mut self, s: &Snapshot) {
+        let Some(previous) = self.scope_pending.take() else {
+            return;
+        };
+        let scope = Scope::new(s.root.clone(), self.review.cmp.clone());
+        if let Err(e) = self
+            .scopes
+            .update(|list| Scopes::activate(list, scope, &previous))
+        {
+            self.problem = format!("Could not save scopes · {e}");
+        }
+    }
+
+    pub(super) fn open_project(&mut self, ctx: &Context, root: PathBuf) {
+        let cmp = self.scopes.latest(&root);
+        self.switch(ctx, root, cmp, false);
+    }
+
+    pub(super) fn switch(
+        &mut self,
+        ctx: &Context,
+        root: PathBuf,
+        cmp: Option<Compare>,
+        edit: bool,
+    ) {
+        self.close();
+        let project = self.review.root != root;
+        if !project && self.review.cmp == cmp && self.review.s.is_some() {
+            return;
+        }
+        let replace = edit && !self.scopes.pinned(&self.review);
+        self.scope_pending = Some(if replace {
+            Scope::new(self.review.root.clone(), self.review.cmp.clone())
+        } else {
+            Scope::new(root.clone(), cmp.clone())
+        });
+        self.jobs.reset_review();
+        self.progress.clear();
+        if project {
+            self.jobs.worktrees(root.clone(), false);
+            ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
+        }
+        let temporary = self.inspection.take().is_some();
+        self.recent
+            .switch(&mut self.review, root, cmp, !replace && !temporary);
+        self.focus_filter = false;
+        self.open_filtered = false;
+        self.tree_cursor = None;
+        self.from_bottom = false;
+        self.loading = false;
+        if self.review.filtering {
+            self.filter();
+        }
+        self.refresh();
+        ctx.request_repaint();
+    }
+
+    pub(super) fn has_previous(&self) -> bool {
+        self.scopes.previous(&self.review).is_some()
+    }
+
+    pub(super) fn previous_scope(&mut self, ctx: &Context) {
+        if let Some(prev) = self.scopes.previous(&self.review).cloned() {
+            self.select_scope(ctx, prev);
+        }
+    }
+
+    fn select_scope(&mut self, ctx: &Context, scope: Scope) {
+        if !scope.root.is_dir() {
+            if self.dialog != Some(Dialog::Scopes) {
+                self.dialog(Dialog::Scopes);
+            }
+            self.search_error = "Project folder is no longer available".into();
+            return;
+        }
+        self.switch(ctx, scope.root, scope.comparison, false);
+        ctx.request_discard("Switched scope");
+    }
+
+    pub(super) fn toggle_pin(&mut self) {
+        if self.inspection.is_some() && self.review.s.is_some() {
+            let mut scope = Scope::new(self.review.root.clone(), self.review.cmp.clone());
+            scope.pinned = true;
+            if let Err(e) = self
+                .scopes
+                .update(|list| Scopes::activate(list, scope.clone(), &scope))
+            {
+                self.problem = format!("Could not keep commit · {e}");
+            } else {
+                self.inspection = None;
+            }
+        } else if let Some(current) = self
+            .scopes
+            .0
+            .iter()
+            .find(|s| s.matches(&self.review))
+            .cloned()
+        {
+            self.pin(&current);
+        }
+    }
+
+    fn pin(&mut self, scope: &Scope) {
+        if let Err(e) = self.scopes.update(|list| {
+            if let Some(entry) = list.iter_mut().find(|s| s.same(scope)) {
+                entry.pinned = !scope.pinned;
+            }
+        }) {
+            self.problem = format!("Could not pin scope · {e}");
+        }
+    }
+
+    fn forget(&mut self, ctx: &Context, scope: Scope) {
+        let active = scope.matches(&self.review);
+        if let Err(e) = self.scopes.update(|list| list.retain(|s| !s.same(&scope))) {
+            self.search_error = e.to_string();
+            return;
+        }
+        self.recent.forget(&scope);
+        self.forgotten = Some(scope);
+        if active {
+            self.review.s = None;
+            if let Some(next) = self.scopes.0.first()
+                && next.root.is_dir()
+            {
+                self.switch(ctx, next.root.clone(), next.comparison.clone(), false);
+            } else {
+                self.clear_review(ctx);
+            }
+        }
+        ctx.request_discard("Removed scope");
+    }
+
+    pub(super) fn undo_forget(&mut self, ctx: &Context) {
+        let Some(scope) = self.forgotten.take() else {
+            return;
+        };
+        if let Err(e) = self.scopes.update(|list| {
+            if !list.iter().any(|s| s.same(&scope)) {
+                list.push(scope.clone());
+            }
+        }) {
+            self.problem = e.to_string();
+            self.forgotten = Some(scope);
+            return;
+        }
+        self.select_scope(ctx, scope);
+    }
+
+    pub(super) fn clear_review(&mut self, ctx: &Context) {
+        self.close();
+        self.jobs.stop_scan();
+        self.jobs.reset_review();
+        self.jobs.worktrees_id.fetch_add(1, Ordering::Relaxed);
+        self.progress.clear();
+        self.review = Review::new(PathBuf::new(), None);
+        self.busy = false;
+        self.loading = false;
+        self.scope_pending = None;
+        self.inspection = None;
+        self.problem.clear();
+        ctx.send_viewport_cmd(ViewportCommand::Title("Tercet".into()));
+        self.dialog(Dialog::Scopes);
+    }
+}
+
+enum Choice {
+    Open(Scope),
+    Pin(Scope),
+    Forget(Scope),
+    Folder,
+    Undo,
+}
+
+impl App {
+    fn open_folder(&mut self) {
+        self.search_error.clear();
+        self.searching = true;
+        self.hover_scopes = false;
+        let root = &self.review.root;
+        self.jobs.folder(root.parent().unwrap_or(root).to_owned());
+    }
+
+    pub(super) fn scope_picker(&mut self, ctx: &Context) {
+        let anchor = self.scope_button;
+        let mut pick = None;
+        let menu = Area::new(Id::unique("scopes"))
+            .order(Order::Foreground)
+            .movable(false)
+            .fade_in(false)
+            .fixed_pos(anchor.left_bottom() + vec2(0., 3.))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(POPUP)
+                    .inner_margin(12)
+                    .corner_radius(10)
+                    .stroke(Stroke::new(1., BORDER))
+                    .show(ui, |ui| {
+                        ui.set_width(500.);
+                        pick = self.scope_list(ui);
+                    });
+            })
+            .response;
+        let (pointer, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
+        let inside = pointer
+            .is_some_and(|p| anchor.expand(4.).contains(p) || menu.rect.expand(4.).contains(p));
+        if menu.contains_pointer() && pressed {
+            self.hover_scopes = false;
+        }
+        match pick {
+            Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
+            Some(Choice::Pin(scope)) => self.pin(&scope),
+            Some(Choice::Forget(scope)) => self.forget(ctx, scope),
+            Some(Choice::Folder) => self.open_folder(),
+            Some(Choice::Undo) => self.undo_forget(ctx),
+            None if ctx.input(|i| i.key_pressed(Key::Escape))
+                || (!inside && (self.hover_scopes || pressed)) =>
+            {
+                self.close()
+            }
+            None => {}
+        }
+    }
+
+    fn scope_list(&mut self, ui: &mut Ui) -> Option<Choice> {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Scopes").size(17.).strong());
+            if self.searching {
+                ui.spinner();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self
+                    .icons
+                    .button(ui, Icon::FolderPlus, "Open folder…", false)
+                    .clicked()
+                {
+                    pick = Some(Choice::Folder);
+                }
+                if self.forgotten.is_some()
+                    && self
+                        .icons
+                        .button(ui, Icon::Undo2, "Undo", false)
+                        .on_hover_text(hint(ui, "Reopen last removed scope", keys::REOPEN_SCOPE))
+                        .clicked()
+                {
+                    pick = Some(Choice::Undo);
+                }
+            });
+        });
+        let field = ui.add(
+            TextEdit::singleline(&mut self.query)
+                .desired_width(ui.available_width())
+                .hint_text("Filter by project, path or revision")
+                .margin(7),
+        );
+        let reset = std::mem::take(&mut self.focus);
+        if reset {
+            field.request_focus();
+        }
+        if field.has_focus() {
+            self.hover_scopes = false;
+        }
+        if field.changed() {
+            self.chosen = 0;
+            self.search_error.clear();
+        }
+        let query = self.query.to_lowercase();
+        let items: Vec<_> = self
+            .scopes
+            .0
+            .iter()
+            .filter(|s| s.contains(&query))
+            .collect();
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        if !self.search_error.is_empty() {
+            ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
+        }
+        if items.is_empty() {
+            let text = if self.query.is_empty() {
+                "Open a Git worktree to begin"
+            } else {
+                "No matching scopes"
+            };
+            ui.label(label(text, DIM));
+            if enter && !self.searching {
+                pick = Some(Choice::Folder);
+            }
+            return pick;
+        }
+
+        let (down, up) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
+        if down {
+            self.chosen += 1;
+        }
+        if up {
+            self.chosen = self.chosen.saturating_sub(1);
+        }
+        self.chosen = self.chosen.min(items.len() - 1);
+        if enter {
+            return Some(Choice::Open(items[self.chosen].clone()));
+        }
+        const ROW: f32 = 52.;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let height = (ui.ctx().content_rect().height() - 205.).clamp(ROW, ROW * 9.);
+        let mut list = picker_list(height).id_salt("scope-list");
+        if down || up || reset || field.changed() {
+            list = list.vertical_scroll_offset(self.chosen.saturating_sub(3) as f32 * ROW);
+        }
+        list.show_rows(ui, ROW, items.len(), |ui, range| {
+            for i in range {
+                let scope = items[i];
+                let active = scope.matches(&self.review);
+                let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
+                let body = row.with_max_x(row.right() - 66.);
+                let hit = ui.interact(body, ui.scope_id().with(("scope", i)), Sense::click());
+                let ink = self.foil.row(
+                    ui.painter(),
+                    Surface::Picker,
+                    row,
+                    !self.hover_scopes && self.chosen == i,
+                    hit.hovered(),
+                );
+                let clip = ui.painter().with_clip_rect(body);
+                self.icons.paint(
+                    &clip,
+                    if active {
+                        Icon::Check
+                    } else {
+                        Icon::GitCompare
+                    },
+                    row.left_center() + vec2(16., 0.),
+                    16.,
+                    if active { ACCENT } else { ink.dim },
+                );
+                let title = format!(
+                    "{}     {}",
+                    short(&project_name(&scope.root), 24),
+                    scope.range()
+                );
+                clip.text(
+                    row.left_top() + vec2(32., 16.),
+                    Align2::LEFT_CENTER,
+                    title,
+                    FontId::proportional(14.),
+                    ink.fg,
+                );
+                clip.text(
+                    row.left_top() + vec2(32., 36.),
+                    Align2::LEFT_CENTER,
+                    short(&scope.root.to_string_lossy(), 54),
+                    FontId::proportional(12.),
+                    ink.dim,
+                );
+                if hit.clicked() {
+                    pick = Some(Choice::Open(scope.clone()));
+                } else if hit.middle_clicked() {
+                    pick = Some(Choice::Forget(scope.clone()));
+                }
+                hit.on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("{}\n{}", scope.range(), scope.root.display()));
+                let action = |offset, icon, title| {
+                    let rect = Rect::from_center_size(
+                        row.right_center() - vec2(offset as f32, 0.),
+                        vec2(30., 30.),
+                    );
+                    let response =
+                        ui.interact(rect, ui.scope_id().with((i, offset)), Sense::click());
+                    if icon == Icon::PinOff && !response.hovered() {
+                        self.icons
+                            .paint(ui.painter(), Icon::Pin, rect.center(), 16., ACCENT);
+                        response.clicked()
+                    } else {
+                        self.icons.row_action(ui, response, icon, title)
+                    }
+                };
+                if scope.pinned || ui.rect_contains_pointer(row) {
+                    let (icon, title) = if scope.pinned {
+                        (Icon::PinOff, "Unpin this scope")
+                    } else {
+                        (Icon::Pin, "Keep this review when changing the comparison")
+                    };
+                    if action(49, icon, title) {
+                        pick = Some(Choice::Pin(scope.clone()));
+                    }
+                }
+                if action(17, Icon::X, "Remove from scopes · Files are untouched") {
+                    pick = Some(Choice::Forget(scope.clone()));
+                }
+            }
+        });
+        if self.has_previous() {
+            ui.add_space(6.);
+            ui.label(label(
+                hint(ui, "Switch to previous scope", keys::PREVIOUS_SCOPE),
+                DIM,
+            ));
+        }
+        pick
+    }
+}
+
+#[test]
+fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("recent.json"), r#"["beta","alpha"]"#)?;
+    fs::write(
+        dir.join("reviews.json"),
+        r#"{"alpha":{"base":"main","target":"HEAD"},"older":{"base":"v1","target":""}}"#,
+    )?;
+    let mut list = Scopes::read(dir)?.0;
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].root, Path::new("beta"));
+    assert_eq!(list[2].root, Path::new("older"));
+    let old = list[1].clone();
+    let mut exact = old.clone();
+    exact.comparison.as_mut().unwrap().base = "refs/heads/main".into();
+    Scopes::activate(&mut list, exact.clone(), &old);
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0], exact);
+    list[0].pinned = true;
+    let mut live = exact.clone();
+    live.comparison.as_mut().unwrap().target.clear();
+    Scopes::activate(&mut list, live.clone(), &live);
+    assert_eq!(list.len(), 4);
+    Scopes::activate(&mut list, exact, &live);
+    assert_eq!(list.len(), 3);
+    assert!(list[0].pinned);
+    assert_eq!(
+        serde_json::to_string(&live)?,
+        r#"{"root":"alpha","comparison":{"base":"refs/heads/main"}}"#
+    );
+    fs::write(dir.join("scopes.json"), "[]")?;
+    assert!(Scopes::read(dir)?.0.is_empty());
+    Ok(())
+}

@@ -1,6 +1,6 @@
 mod scan;
 use crate::{
-    document::{Document, Loader, Mode, Request, Text},
+    document::{Document, Loader, Request, Text},
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
     language::Language as Syntax,
@@ -23,6 +23,7 @@ use std::{
 
 pub enum Event {
     Comparison(u64, Compare),
+    Log(u64, Result<Vec<crate::history::Commit>, String>),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
     Folder(u64, Result<Option<PathBuf>, String>),
@@ -38,7 +39,12 @@ pub enum Event {
     Stats(u64, Stats),
     Done(u64),
     Error(u64, String),
-    File(u64, Result<Document, String>, Option<crate::track::Remap>),
+    File(
+        u64,
+        Result<Document, String>,
+        Option<crate::track::Remap>,
+        usize,
+    ),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
     Hover(u64, String),
@@ -56,14 +62,14 @@ enum Language {
 }
 pub enum Query {
     Paths(String, bool),
-    Content(String, bool, bool),
+    Content(String, search::Options, bool),
 }
 struct Filter {
     id: u64,
     snapshot: Arc<Snapshot>,
-    all: bool,
-    query: String,
-    toggled: std::collections::HashSet<String>,
+    filter: crate::tree::Filter,
+    expansion: crate::tree::Expansion,
+    reviewed: std::collections::HashSet<String>,
 }
 pub struct Jobs {
     pub events: Receiver<Event>,
@@ -73,7 +79,7 @@ pub struct Jobs {
     find: Sender<(u64, Arc<Text>, bool, Pattern)>,
     pub find_id: Arc<AtomicU64>,
     scan: scan::Scanner,
-    load: Option<Sender<(u64, Request)>>,
+    load: Option<Sender<(u64, Option<Request>)>>,
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Arc<Snapshot>, Query)>,
     language: Sender<Language>,
@@ -102,12 +108,12 @@ impl Jobs {
         let emit = send.clone();
         thread::spawn(move || {
             while let Ok(job) = rx.recv() {
-                if !job.query.is_empty() {
+                if !job.filter.query.is_empty() {
                     thread::sleep(Duration::from_millis(55));
                 }
                 let f = rx.try_iter().last().unwrap_or(job);
-                let tree = Tree::build(&f.snapshot, f.all, &f.query);
-                let rows = tree.rows(&f.toggled, f.all);
+                let tree = f.filter.build(&f.snapshot, &f.reviewed);
+                let rows = tree.rows(&f.expansion, f.filter.all);
                 emit(Event::Filtered(f.id, tree, rows));
             }
         });
@@ -127,7 +133,7 @@ impl Jobs {
                 );
             }
         });
-        let (load, rx) = mpsc::channel::<(u64, Request)>();
+        let (load, rx) = mpsc::channel::<(u64, Option<Request>)>();
         let emit = send.clone();
         let current = active_file.clone();
         let loader = thread::spawn(move || {
@@ -141,6 +147,11 @@ impl Jobs {
                 if current.load(Ordering::Relaxed) != id {
                     continue;
                 }
+                let Some(r) = r else {
+                    cache.clear();
+                    loader.clear();
+                    continue;
+                };
                 let next = Arc::downgrade(&r.snapshot);
                 if !snapshot.ptr_eq(&next) {
                     cache.clear();
@@ -163,8 +174,19 @@ impl Jobs {
                     }
                     book.page(page, cancel).map(Arc::new)
                 };
+                let mut column = r.position.map_or(0, |p| p.2);
+                let mut seek = |book: &crate::pages::Book, page| {
+                    let Some((side, line, col)) = r.position else {
+                        return Ok(page);
+                    };
+                    book.seek(side, line, col, cancel).map(|(page, within)| {
+                        column = within;
+                        page
+                    })
+                };
                 let result = if let Some((book, page)) = &r.page {
-                    read(book, *page)
+                    seek(book, *page)
+                        .and_then(|page| read(book, page))
                         .map(Document::Text)
                         .map_err(|e| format!("{e:#}"))
                 } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
@@ -187,18 +209,19 @@ impl Jobs {
                         })
                         .map_err(|e| e.to_string())
                 } else if let Ok(Document::Text(t)) = &result
-                    && (r.line.is_some() || r.block != 0)
+                    && (r.position.is_some() || r.block != 0)
                     && r.page.is_none()
                     && let Some(book) = &t.book
                 {
-                    let side = usize::from(r.mode != Mode::Previous);
-                    let page = if let Some(line) = r.line {
-                        book.page_for_line(side, line, cancel)
-                    } else {
-                        Ok(r.block)
-                    };
-                    page.and_then(|page| book.page(page, cancel))
-                        .map(|t| Document::Text(Arc::new(t)))
+                    seek(book, r.block)
+                        .and_then(|page| {
+                            if page == t.page {
+                                Ok(t.clone())
+                            } else {
+                                read(book, page)
+                            }
+                        })
+                        .map(Document::Text)
                         .map_err(|e| e.to_string())
                 } else {
                     result
@@ -217,7 +240,7 @@ impl Jobs {
                     }),
                     _ => None,
                 };
-                emit(Event::File(id, result, remap));
+                emit(Event::File(id, result, remap, column));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {
@@ -267,12 +290,12 @@ impl Jobs {
                 }
                 let hits = match q {
                     Query::Paths(p, base) => Ok(search::files(&s, &p, base, cancel)),
-                    Query::Content(p, fuzzy, base) => {
+                    Query::Content(p, options, base) => {
                         thread::sleep(Duration::from_millis(130));
                         if cancel() {
                             continue;
                         }
-                        search::grep(&s, &p, base, false, fuzzy, cancel)
+                        search::grep(&s, &p, base, options, cancel)
                     }
                 };
                 if !cancel() {
@@ -325,7 +348,13 @@ impl Jobs {
                         let hits = match session.lookup(&s, &pos, cancel) {
                             Ok(hit) => Ok(vec![hit]),
                             Err(_) if cancel() => continue,
-                            Err(_) => search::grep(&s, &pos.word, pos.base, true, false, cancel),
+                            Err(_) => search::grep(
+                                &s,
+                                &pos.word,
+                                pos.base,
+                                search::Options::DEFINITION,
+                                cancel,
+                            ),
                         };
                         if !cancel() {
                             emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
@@ -369,18 +398,22 @@ impl Jobs {
     pub fn filter(
         &mut self,
         snapshot: Arc<Snapshot>,
-        all: bool,
-        query: String,
-        toggled: std::collections::HashSet<String>,
+        filter: crate::tree::Filter,
+        expansion: crate::tree::Expansion,
+        reviewed: std::collections::HashSet<String>,
     ) {
         self.filter_id += 1;
         let _ = self.filter.send(Filter {
             id: self.filter_id,
             snapshot,
-            all,
-            query,
-            toggled,
+            filter,
+            expansion,
+            reviewed,
         });
+    }
+    pub fn stop_scan(&mut self) {
+        self.generation += 1;
+        self.scan.stop();
     }
     pub fn scan(&mut self, root: PathBuf, cmp: Option<Compare>, previous: Option<Arc<Snapshot>>) {
         self.generation += 1;
@@ -395,7 +428,7 @@ impl Jobs {
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
         if let Some(load) = &self.load {
-            let _ = load.send((self.file, r));
+            let _ = load.send((self.file, Some(r)));
         }
     }
     pub fn shutdown(&mut self) {
@@ -416,9 +449,15 @@ impl Jobs {
     pub fn cancel_hover(&self) {
         self.hover_id.fetch_add(1, Ordering::Relaxed);
     }
-    pub fn reset_language(&mut self) {
+    pub fn reset_review(&mut self) {
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
+        self.cancel_find();
+        self.filter_id += 1;
+        // A scope can close without ever requesting a replacement file.
+        if let Some(load) = &self.load {
+            let _ = load.send((self.file, None));
+        }
         let _ = self.language.send(Language::Reset);
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
@@ -444,6 +483,18 @@ impl Jobs {
     pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Definition(id, s, pos));
+    }
+    pub fn log(&self, snapshot: Arc<Snapshot>, request: crate::history::Request) {
+        let emit = self.send.clone();
+        let current = self.query.clone();
+        let id = current.fetch_add(1, Ordering::Relaxed) + 1;
+        thread::spawn(move || {
+            let stale = || current.load(Ordering::Relaxed) != id;
+            let result = crate::history::load(&snapshot, request, stale);
+            if !stale() {
+                emit(Event::Log(id, result.map_err(|e| e.to_string())));
+            }
+        });
     }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, source: bool) {
         let emit = self.send.clone();

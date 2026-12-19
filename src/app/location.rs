@@ -1,0 +1,164 @@
+use super::*;
+
+fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usize)> {
+    let input = input.trim();
+    if let Some(size) = bytes {
+        let offset: usize = if let Some(hex) = input
+            .strip_prefix("0x")
+            .or_else(|| input.strip_prefix("0X"))
+        {
+            usize::from_str_radix(hex, 16).ok()?
+        } else {
+            input.parse().ok()?
+        };
+        if offset as u64 >= size {
+            return None;
+        }
+        let digits = (offset.checked_ilog(16).unwrap_or(0) as usize + 1).max(8);
+        let byte = offset % 16;
+        return Some((offset / 16, digits + 2 + byte * 3 + usize::from(byte >= 8)));
+    }
+    let input = input.trim_start_matches(':');
+    let (line, column) = match input.split_once(':') {
+        Some((line, col)) => (line, col.parse::<usize>().ok()?.checked_sub(1)?),
+        None => (input, 0),
+    };
+    let line = if line.starts_with(['+', '-']) {
+        current.checked_add_signed(line.parse().ok()?)?
+    } else {
+        line.parse::<usize>().ok()?.checked_sub(1)?
+    };
+    Some((line, column))
+}
+
+impl App {
+    pub(super) fn copy_location(&self, ctx: &Context) {
+        let r = &self.review;
+        if let Some(Ok(Document::Text(t))) = &r.doc
+            && let Some(hit) = &r.current
+            && let Some((side, line)) = r.view.location(t)
+        {
+            let path = if side == 0 {
+                r.s.as_ref()
+                    .and_then(|s| s.changes.get(&hit.path))
+                    .and_then(|ch| ch.old.as_deref())
+                    .unwrap_or(&hit.path)
+            } else {
+                &hit.path
+            };
+            ctx.copy_text(format!("{path}:{}", line + 1));
+        }
+    }
+
+    pub(super) fn line_picker(&mut self, ctx: &Context) {
+        let r = &self.review;
+        let Some(Ok(Document::Text(t))) = &r.doc else {
+            self.close();
+            return;
+        };
+        let current = r.view.location(t);
+        if self.focus {
+            self.go_base = r.view.mode == Mode::Previous
+                || (r.view.mode == Mode::Compare
+                    && r.view.split
+                    && current.is_some_and(|(side, _)| side == 0));
+        }
+        let hex = t.book.as_ref().filter(|b| b.hex);
+        let mut jump = None;
+        let modal = Modal::new(Id::unique("location"))
+            .frame(
+                Frame::new()
+                    .fill(POPUP)
+                    .stroke(Stroke::new(1., BORDER))
+                    .corner_radius(10)
+                    .inner_margin(16),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(390.);
+                ui.horizontal(|ui| {
+                    let title = if hex.is_some() {
+                        "Go to byte"
+                    } else {
+                        "Go to line"
+                    };
+                    ui.label(RichText::new(title).size(17.).strong());
+                    if r.view.mode == Mode::Compare {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.selectable_value(&mut self.go_base, false, "Current");
+                            ui.selectable_value(&mut self.go_base, true, "Previous");
+                        });
+                    }
+                });
+                ui.add_space(6.);
+                let field = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .desired_width(ui.available_width())
+                        .hint_text(if hex.is_some() {
+                            "Byte offset, e.g. 512 or 0x200"
+                        } else {
+                            "Line, line:column or relative distance (+10, -5)"
+                        })
+                        .margin(8),
+                );
+                if std::mem::take(&mut self.focus) || field.changed() {
+                    field.request_focus();
+                }
+                let side = usize::from(!self.go_base);
+                let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
+                let bytes = hex.map(|b| b.sizes[side]);
+                let dest = target(&self.query, here, bytes);
+                let info = if let Some(n) = bytes {
+                    format!("{n} bytes   ·   offsets start at 0")
+                } else if t.book.is_none() {
+                    format!(
+                        "Line {} of {}",
+                        (here + 1).min(t.lines[side].len()),
+                        t.lines[side].len()
+                    )
+                } else {
+                    format!("Line {}", here + 1)
+                };
+                let valid = dest.filter(|(n, _)| t.book.is_some() || *n < t.lines[side].len());
+                ui.horizontal(|ui| {
+                    let bad = !self.query.is_empty() && valid.is_none();
+                    ui.label(label(info, if bad { MINUS } else { DIM }));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter))
+                        {
+                            jump = valid;
+                            if jump.is_none() {
+                                field.request_focus();
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some((line, column)) = jump {
+            self.seek(self.go_base, line, column);
+        } else if modal.should_close() {
+            self.close();
+        }
+    }
+
+    fn seek(&mut self, base: bool, line: usize, column: usize) {
+        self.close();
+        let Some(previous) = self.visit() else { return };
+        let r = &mut self.review;
+        r.remember(previous);
+        let (Some(hit), Some(Ok(Document::Text(t)))) = (&mut r.current, &r.doc) else {
+            return;
+        };
+
+        hit.line = Some(line);
+        hit.column = column;
+        hit.base = base;
+        if let Some(book) = &t.book {
+            r.pending = true;
+            let page = (book.clone(), t.page);
+            self.load(Some(page));
+        } else {
+            r.view.jump(t, Some(line), base, column);
+        }
+    }
+}
