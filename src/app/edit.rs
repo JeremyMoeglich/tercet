@@ -32,6 +32,9 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
     for (i, event) in events.iter().enumerate() {
         let batch = match event {
             Input::Text(_) | Input::Paste(_) | Input::Cut | Input::Ime(ImeEvent::Commit(_)) => Text,
+            // egui hit-tests at the last pointer position in a frame. Keep
+            // the press on its original row when a quick drag crosses lines.
+            Input::PointerMoved(_) if previous == Some(Click) => Click,
             Input::PointerButton { pressed: true, .. } => Click,
             Input::PointerButton { .. } if previous == Some(Click) => continue,
             Input::PointerButton { .. } => Click,
