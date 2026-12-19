@@ -86,6 +86,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition |
+| Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
 | Alt+Up / Alt+Down | Previous or next change in Compare or Current |
@@ -103,16 +104,16 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
-Ctrl+P shows recent files in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
+Ctrl+P lists up to 200 files with recent visits in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
 
-Ctrl+Shift+F searches across files. Select text first to seed the query. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope.
+Ctrl+Shift+F searches across files. Select text first to seed the query. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
 - **Changes** searches the current or previous side using Git extended regular expressions in regex mode. Choose **Changed files** to include surrounding code, or **Added lines** on Current and **Removed lines** on Previous to search just the edits. Line filtering uses the exact comparison, including whitespace. Click an active filter again to clear it.
 
 Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
-Click a file path in the header to copy it. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
+Click a file path in the header to copy it. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** or **Find references** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
 Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Right-click ¶ or open the command menu to ignore whitespace changes in this comparison. This affects the text diff, minimap, change navigation and Current gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
 
@@ -162,11 +163,13 @@ Hover over a live Rust or JavaScript/TypeScript identifier for a syntax-highligh
 
 - Rust uses rust-analyzer. Tercet requests offline, locked Cargo metadata and disables build scripts, procedural macros and checks on save. Some generated types may be unavailable.
 - JavaScript and TypeScript prefer [Oxc tsrs](https://github.com/oxc-project/tsrs) on PATH or in Tercet’s local data directory under `tercet/languages/node_modules/.bin`. Set `TERCET_LSP_TSRS` to an absolute path to use a specific installation. Tercet also supports typescript-language-server and vtsls.
-- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition or symbol request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
+- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition, reference or symbol request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
 
 Use trusted projects and servers. Tercet does not install servers or search the reviewed repository for executables. Paged files skip automatic startup. Sources larger than 16 MiB use declaration search without sending the full file to a server.
 
-Historical revisions and failed server lookups use a declaration search in the relevant Git snapshot. These matches can be ambiguous. No checkout or temporary worktree is created. File search returns up to 200 paths. Content search returns up to 300 matches, with fuzzy mode ranking up to 3,000 matching lines.
+Shift+F12 lists up to 300 references inside the project, including declarations. Each occurrence has a separate result, even on the same line. Enter opens a result and F4 or Shift+F4 steps through the list. Choose **Search as text** to include comments and other uses of the same spelling.
+
+For historical revisions or unavailable servers, F12 looks for likely declarations and Shift+F12 shows **Word matches** in that version. This is a case-sensitive text search with one result per matching line. No checkout or temporary worktree is created.
 
 ## Large repositories
 

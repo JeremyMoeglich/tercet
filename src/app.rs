@@ -15,7 +15,7 @@ use crate::{
     jobs::{Event, Folder, Jobs, Query},
     pages::{Book, ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
-    search::Hit,
+    search::{Hit, Origin},
     theme::*,
     tree::{self, Tree},
     view::*,
@@ -951,10 +951,14 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Results(id, hits, definition)
+                Event::Results(id, hits, origin)
                     if id == self.jobs.query.load(Ordering::Relaxed) =>
                 {
                     self.searching = false;
+                    let definition = origin == Origin::Definition;
+                    if self.dialog == Some(Dialog::Content) {
+                        self.review.search.origin = origin;
+                    }
                     match hits {
                         Ok(mut h) if definition && h.len() == 1 => {
                             self.open(h.pop().unwrap(), self.review.file_mode)
@@ -1567,7 +1571,7 @@ impl App {
         match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
-                if let Some(pos) = self.review.view.show(
+                if let Some((pos, target)) = self.review.view.show(
                     ui,
                     t,
                     &hit,
@@ -1578,16 +1582,8 @@ impl App {
                         viewer::links(&self.review.moves, &hit.path, detected)
                     },
                     self.dialog.is_none() && !self.transfer.modal(),
-                ) && let Some(s) = self.review.files(hit.disk)
-                {
-                    self.close();
-                    self.lookup = Some(Lookup {
-                        word: pos.word.clone(),
-                        since: Instant::now(),
-                        message: None,
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_millis(150));
-                    self.jobs.definition(s, pos);
+                ) {
+                    self.navigate_symbol(ui.ctx(), pos, target);
                 } else {
                     if was_hovering && !self.review.view.hover.as_ref().is_some_and(|h| h.requested)
                     {

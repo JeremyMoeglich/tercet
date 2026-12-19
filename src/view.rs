@@ -3,7 +3,7 @@ pub use images::{Background, ImageZoom, images};
 
 use crate::{
     document::{Line, Mode, Text},
-    lsp::Position,
+    lsp::{Position, Target},
     moves::{self, Link},
     search::Hit,
     selection::Selection,
@@ -224,7 +224,7 @@ impl View {
         change: Option<&crate::git::Change>,
         links: &[Link],
         active: bool,
-    ) -> Option<Position> {
+    ) -> Option<(Position, Target)> {
         let old = change.and_then(|c| c.old.as_deref()).unwrap_or(&hit.path);
         let mut jump = None;
         let mut select_all = false;
@@ -499,13 +499,15 @@ impl View {
                 }
             }
             if !hex
-                && ui.input(|i| i.key_pressed(Key::F12))
+                && let Some(target) = ui.input(text_menu::navigation)
                 && let Some((t, rows, _, _)) = page_at(cursor.head_page)
             {
                 let (i, col) = cursor.head;
                 let r = rows[i];
                 let side = cursor.pane.unwrap_or(usize::from(r.b.is_some()));
-                jump = [r.a, r.b][side].and_then(|n| symbol_at(t, side, n, col));
+                jump = [r.a, r.b][side]
+                    .and_then(|n| symbol_at(t, side, n, col))
+                    .map(|p| (p, target));
             }
         }
         let mut offset = self.offset.take().unwrap_or(self.scroll);
@@ -854,7 +856,12 @@ impl View {
                                 selection
                                     .is_some_and(|s| s.single_line())
                                     .then_some(Action::Find),
-                                symbol.is_some().then_some(Action::Definition),
+                                symbol
+                                    .is_some()
+                                    .then_some(Action::Navigate(Target::Definition)),
+                                symbol
+                                    .is_some()
+                                    .then_some(Action::Navigate(Target::References)),
                             ],
                         ) {
                             Some(Action::Copy) => copy = true,
@@ -873,7 +880,7 @@ impl View {
                             }
                             Some(Action::SelectAll) => select_all = true,
                             Some(Action::Find) => self.open_find(Some(t)),
-                            Some(Action::Definition) => jump = symbol,
+                            Some(Action::Navigate(target)) => jump = symbol.map(|p| (p, target)),
                             _ => {}
                         }
                     } else if let Some(p) = symbol {
@@ -882,7 +889,7 @@ impl View {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if cmd && response.clicked() {
-                            jump = Some(p);
+                            jump = Some((p, Target::Definition));
                         } else if !p.base && !down && !cmd && crate::lsp::supported(language) {
                             if let Some(hover) = &self.hover
                                 && hover.target == p

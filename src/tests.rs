@@ -634,6 +634,12 @@ fn rust_definition_across_modules() -> Result<()> {
     client.prepare(root, &pos.path, pos.language, || false)?;
     let jump = client.lookup(root, &pos, || false)?;
     eprintln!("rust cold definition {:?}", start.elapsed());
+    let refs = client.references(root, &pos, || false)?;
+    assert!(refs.iter().any(|hit| hit.path == "src/math.rs"));
+    assert!(
+        refs.iter()
+            .any(|hit| hit.path == "src/lib.rs" && &hit.preview[hit.mark.clone()] == "sum")
+    );
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
@@ -1223,7 +1229,9 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
                 "sunshine"
             ),
             "Go to definition" => {
-                let p = jump.unwrap();
+                let (p, lsp::Target::Definition) = jump.unwrap() else {
+                    panic!()
+                };
                 assert!(p.base);
                 assert_eq!(p.path, Path::new("old.rs"));
                 assert_eq!(p.word, "sunshine");

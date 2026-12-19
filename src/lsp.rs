@@ -1,9 +1,11 @@
 //! Local language servers for the working tree. A worker owns the processes.
 //! Their readers also handle server requests and progress while the UI is idle.
 mod hover;
+mod navigation;
 mod symbols;
-use crate::{language::Language, search::Hit};
+use crate::language::Language;
 use anyhow::{Context, Result, bail, ensure};
+pub use navigation::Target;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -544,12 +546,19 @@ impl Server {
         column: usize,
         cancel: &impl Fn() -> bool,
     ) -> Result<Value> {
-        let params = json!({"textDocument":{"uri":self.file.as_ref().unwrap().uri},"position":{"line":line,"character":column}});
+        let mut params = json!({"textDocument":{"uri":self.file.as_ref().unwrap().uri},"position":{"line":line,"character":column}});
+        let references = method == "textDocument/references";
+        if references {
+            params["context"] = json!({"includeDeclaration":true});
+        }
         let result = self.call(method, params.clone(), cancel)?;
         // During startup rust-analyzer can return nothing and vtsls
         // can resolve to the import itself or a provisional "any" type.
         if self.indexing
-            && (self.name == TS || result.is_null() || result.as_array().is_some_and(Vec::is_empty))
+            && (references
+                || self.name == TS
+                || result.is_null()
+                || result.as_array().is_some_and(Vec::is_empty))
         {
             let end = Instant::now() + Duration::from_secs(8);
             while self.indexing {
@@ -680,72 +689,6 @@ impl Session {
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
         hover::render(&result["contents"], pos.language).context("No hover")
-    }
-
-    pub fn lookup(
-        &mut self,
-        root: &Path,
-        pos: &Position,
-        cancel: impl Fn() -> bool,
-    ) -> Result<Hit> {
-        ensure!(!pos.base, "Historical source");
-        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
-        let mut target = (pos.line, pos.column);
-        for attempt in 0..2 {
-            let v = server.query("textDocument/definition", target.0, target.1, &cancel)?;
-            let locations = v
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_else(|| std::slice::from_ref(&v));
-            let mut import = None;
-            for loc in locations {
-                let Some(path) = loc["targetUri"]
-                    .as_str()
-                    .or(loc["uri"].as_str())
-                    .and_then(|u| Url::parse(u).ok()?.to_file_path().ok())
-                else {
-                    continue;
-                };
-                let Ok(rel) = path.strip_prefix(root) else {
-                    continue;
-                };
-                let Some(start) = loc
-                    .pointer("/targetSelectionRange/start")
-                    .or_else(|| loc.pointer("/range/start"))
-                else {
-                    continue;
-                };
-                let line = start["line"].as_u64().unwrap_or(0) as usize;
-                if attempt == 0
-                    && server.name == TS
-                    && rel == Path::new(&pos.path)
-                    && line != pos.line
-                    && server
-                        .file
-                        .as_ref()
-                        .unwrap()
-                        .text
-                        .lines()
-                        .nth(line)
-                        .is_some_and(|l| l.trim_start().starts_with("import "))
-                {
-                    import = Some((line, start["character"].as_u64().unwrap_or(0) as usize));
-                    continue;
-                }
-                return Ok(Hit {
-                    line: Some(line),
-                    column: start["character"].as_u64().unwrap_or(0) as usize,
-                    ..Hit::file(
-                        rel.to_str()
-                            .context("Unsupported definition path")?
-                            .replace(std::path::MAIN_SEPARATOR, "/"),
-                    )
-                });
-            }
-            // Some TS servers resolve to the import first. Follow it immediately.
-            target = import.context("No local definition")?;
-        }
-        bail!("No local definition")
     }
 }
 

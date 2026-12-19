@@ -1,4 +1,5 @@
 //! Commands shared by the read-only text views.
+use crate::lsp::Target;
 use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label};
 use eframe::egui::*;
 
@@ -12,7 +13,7 @@ pub enum Action {
     CopyFragment,
     SelectAll,
     Find,
-    Definition,
+    Navigate(Target),
 }
 
 impl Action {
@@ -26,11 +27,14 @@ impl Action {
             Self::CopyFragment => ("Copy fragment", None),
             Self::SelectAll => ("Select all", Some(Key::A)),
             Self::Find => ("Find selection", Some(Key::F)),
-            Self::Definition => ("Go to definition", Some(Key::F12)),
+            Self::Navigate(Target::References) => ("Find references", Some(Key::F12)),
+            Self::Navigate(Target::Definition) => ("Go to definition", Some(Key::F12)),
         };
         let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));
         if let Some(key) = key {
-            let mods = if key == Key::F12 {
+            let mods = if self == Self::Navigate(Target::References) {
+                Modifiers::SHIFT
+            } else if key == Key::F12 {
                 Modifiers::NONE
             } else {
                 Modifiers::COMMAND
@@ -40,6 +44,22 @@ impl Action {
         }
         ui.add(button).clicked()
     }
+}
+
+pub fn navigation(input: &InputState) -> Option<Target> {
+    input.events.iter().find_map(|e| match e {
+        Event::Key {
+            key: Key::F12,
+            pressed: true,
+            modifiers,
+            ..
+        } => Some(if modifiers.shift {
+            Target::References
+        } else {
+            Target::Definition
+        }),
+        _ => None,
+    })
 }
 
 pub fn select_all(input: &InputState) -> bool {
@@ -65,7 +85,7 @@ pub fn show(response: &Response, copy: Action, extras: &[Option<Action>]) -> Opt
             .into_iter()
             .chain(extras.iter().flatten().copied())
         {
-            if separate && matches!(item, Action::Find | Action::Definition) {
+            if separate && matches!(item, Action::Find | Action::Navigate(_)) {
                 ui.add(Separator::default().spacing(7.));
                 separate = false;
             }
@@ -77,10 +97,10 @@ pub fn show(response: &Response, copy: Action, extras: &[Option<Action>]) -> Opt
             action = Some(Action::SelectAll);
         } else if copy == Action::Copy && ui.input(|i| i.events.contains(&Event::Copy)) {
             action = Some(Action::Copy);
-        } else if extras.contains(&Some(Action::Definition))
-            && ui.input(|i| i.key_pressed(Key::F12))
+        } else if let Some(target) = ui.input(navigation)
+            && extras.contains(&Some(Action::Navigate(target)))
         {
-            action = Some(Action::Definition);
+            action = Some(Action::Navigate(target));
         }
         if action.is_some() {
             ui.close();

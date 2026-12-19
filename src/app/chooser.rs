@@ -4,6 +4,7 @@ use crate::search::{self, Area, Kind};
 #[derive(Default)]
 pub(super) struct Search {
     pub query: String,
+    pub origin: Origin,
     pub hits: Vec<Hit>,
     pub chosen: usize,
     pub active: Option<usize>,
@@ -14,6 +15,7 @@ pub(super) struct Search {
 
 impl Search {
     pub fn invalidate(&mut self) {
+        self.origin = Origin::Search;
         self.hits.clear();
         self.active = None;
     }
@@ -68,6 +70,41 @@ impl Review {
 }
 
 impl App {
+    pub(super) fn navigate_symbol(
+        &mut self,
+        ctx: &Context,
+        pos: crate::lsp::Position,
+        target: crate::lsp::Target,
+    ) {
+        let disk = self.review.disk();
+        let Some(s) = self.review.files(disk) else {
+            return;
+        };
+        self.close();
+        if target == crate::lsp::Target::References {
+            self.dialog = Some(Dialog::Content);
+            self.query.clone_from(&pos.word);
+            self.focus = true;
+            self.chosen = 0;
+            self.searching = true;
+            self.review.search = chooser::Search {
+                base: pos.base,
+                disk,
+                options: crate::search::Options::WORD,
+                origin: Origin::References,
+                ..Default::default()
+            };
+        } else {
+            self.lookup = Some(Lookup {
+                word: pos.word.clone(),
+                since: Instant::now(),
+                message: None,
+            });
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+        self.jobs.navigate(s, pos, target);
+    }
+
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
         let seed = match (&r.doc, &r.view.selection) {
@@ -88,7 +125,9 @@ impl App {
         self.query = std::mem::take(&mut saved.query);
         self.hits = std::mem::take(&mut saved.hits);
         self.chosen = saved.chosen;
-        if let Some(text) = seed {
+        if let Some(text) = seed
+            && text != self.query
+        {
             self.query = text;
             saved.options.kind = Kind::Literal;
             self.hits.clear();
@@ -100,7 +139,13 @@ impl App {
     }
 
     pub(super) fn search(&mut self) {
-        let Some(files) = self.review.files(self.review.filter.all) else {
+        let disk = if self.dialog == Some(Dialog::Content) {
+            self.review.search.origin = Origin::Search;
+            self.review.search.disk
+        } else {
+            self.review.filter.all
+        };
+        let Some(files) = self.review.files(disk) else {
             return;
         };
         self.chosen = 0;
@@ -209,6 +254,35 @@ impl App {
 
     fn search_controls(&mut self, ui: &mut Ui) {
         let state = &mut self.review.search;
+        if state.origin == Origin::References {
+            ui.label(label(
+                if self.searching {
+                    "Looking up symbol…"
+                } else {
+                    "Language server · includes declarations"
+                },
+                DIM,
+            ));
+            if button(ui, "Search as text", false).clicked() {
+                self.search();
+                self.focus = true;
+            }
+            return;
+        }
+        if state.origin == Origin::Words {
+            let source = if state.disk {
+                "On disk"
+            } else if state.base {
+                "Previous"
+            } else {
+                "Current"
+            };
+            ui.label(label(format!("{source} · Exact text, whole words"), DIM));
+            if button(ui, "Search options", false).clicked() {
+                state.origin = Origin::Search;
+            }
+            return;
+        }
         let options = &mut state.options;
         let before = (*options, state.base);
         ui.add_space(6.);
@@ -321,7 +395,11 @@ impl App {
                 Dialog::Scopes | Dialog::Log => unreachable!(),
                 Dialog::Paths if self.review.filter.all => "Go to file on disk",
                 Dialog::Paths => "Go to file",
-                Dialog::Content => "Search in files",
+                Dialog::Content => match self.review.search.origin {
+                    Origin::References => "Find references",
+                    Origin::Words => "Word matches",
+                    _ => "Search in files",
+                },
                 Dialog::Definition => "Go to definition",
                 Dialog::Symbols => "Go to symbol",
                 Dialog::Line | Dialog::Viewer => unreachable!(),

@@ -6,8 +6,8 @@ use crate::{
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
     language::Language as Syntax,
-    lsp::{self, Position},
-    search::{self, Hit},
+    lsp::{self, Position, Target},
+    search::{self, Hit, Origin},
     tree::Tree,
     watch::{Changes, Watch},
 };
@@ -49,7 +49,7 @@ pub enum Event {
         Option<Jump>,
     ),
     Neighbor(u64, Arc<Text>),
-    Results(u64, Result<Vec<Hit>, String>, bool),
+    Results(u64, Result<Vec<Hit>, String>, Origin),
     Hover(u64, Arc<egui::text::LayoutJob>),
     Outline(u64, Result<lsp::Outline, String>),
     Progress(String, Option<String>),
@@ -62,7 +62,7 @@ enum Language {
     Reset,
     Prepare(u64, PathBuf, PathBuf, Syntax),
     Hover(u64, PathBuf, Position),
-    Definition(u64, Files, Position),
+    Navigate(u64, Files, Position, Target),
     Outline(u64, Option<(PathBuf, PathBuf)>, Syntax, Arc<Text>, bool),
 }
 pub enum Folder {
@@ -308,7 +308,7 @@ impl Jobs {
                     emit(Event::Results(
                         id,
                         hits.map_err(|e| format!("{e:#}")),
-                        false,
+                        Origin::Search,
                     ));
                 }
             }
@@ -355,29 +355,52 @@ impl Jobs {
                             }
                         }
                     }
-                    Language::Definition(id, s, pos) => {
+                    Language::Navigate(id, s, pos, target) => {
                         let cancel = || current.load(Ordering::Relaxed) != id;
                         if cancel() {
                             continue;
                         }
-                        let live = s.comparison().is_none_or(|s| s.right.is_none());
-                        let hits =
-                            if live && let Ok(mut hit) = session.lookup(s.root(), &pos, cancel) {
-                                hit.disk = s.comparison().is_none();
-                                if hit.disk
-                                    && let Some(path) =
+                        let live = !pos.base && s.comparison().is_none_or(|s| s.right.is_none());
+                        let server = live.then(|| match target {
+                            Target::References => session.references(s.root(), &pos, cancel),
+                            Target::Definition => {
+                                session.lookup(s.root(), &pos, cancel).map(|h| vec![h])
+                            }
+                        });
+                        let mut origin = match target {
+                            Target::Definition => Origin::Definition,
+                            Target::References => Origin::References,
+                        };
+                        let hits = if let Some(Ok(mut hits)) = server {
+                            if s.comparison().is_none() {
+                                for hit in &mut hits {
+                                    hit.disk = true;
+                                    if let Some(path) =
                                         crate::files::display(std::path::Path::new(&hit.path))
-                                {
-                                    hit.path = path.into_owned();
+                                    {
+                                        hit.path = path.into_owned();
+                                    }
                                 }
-                                Ok(vec![hit])
-                            } else if cancel() {
-                                continue;
-                            } else {
-                                s.search(&pos.word, pos.base, search::Options::DEFINITION, cancel)
+                            }
+                            Ok(hits)
+                        } else if cancel() {
+                            continue;
+                        } else {
+                            let options = match target {
+                                Target::Definition => search::Options::DEFINITION,
+                                Target::References => {
+                                    origin = Origin::Words;
+                                    search::Options::WORD
+                                }
                             };
+                            s.search(&pos.word, pos.base, options, cancel)
+                        };
                         if !cancel() {
-                            emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
+                            emit(Event::Results(
+                                id,
+                                hits.map_err(|e| format!("{e:#}")),
+                                origin,
+                            ));
                         }
                     }
                 }
@@ -527,9 +550,9 @@ impl Jobs {
             .language
             .send(Language::Outline(id, live, language, text, base));
     }
-    pub fn definition(&self, s: Files, pos: Position) {
+    pub fn navigate(&self, s: Files, pos: Position, target: Target) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.language.send(Language::Definition(id, s, pos));
+        let _ = self.language.send(Language::Navigate(id, s, pos, target));
     }
     pub fn log(&self, snapshot: Arc<Snapshot>, request: crate::history::Request) {
         let emit = self.send.clone();

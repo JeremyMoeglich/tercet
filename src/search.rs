@@ -198,12 +198,27 @@ pub struct Options {
 }
 
 impl Options {
+    pub const WORD: Self = Self {
+        kind: Kind::Literal,
+        case: true,
+        word: true,
+        area: Area::All,
+    };
     pub const DEFINITION: Self = Self {
         kind: Kind::Declaration,
         case: true,
         word: false,
         area: Area::All,
     };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    #[default]
+    Search,
+    Definition,
+    References,
+    Words,
 }
 
 pub const LIMIT: usize = 300;
