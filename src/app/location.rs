@@ -56,6 +56,24 @@ impl App {
         }
     }
 
+    pub(super) fn load_outline(&mut self) {
+        let r = &self.review;
+        let (Some(Ok(Document::Text(t))), Some(hit)) = (&r.doc, &r.current) else {
+            self.close();
+            return;
+        };
+        let language = r.view.options.language.unwrap_or(t.file_info.language);
+        let live = (!self.go_base
+            && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
+            && crate::lsp::supported(language))
+        .then(|| (r.root.clone(), hit.relative().into_owned()));
+        self.jobs.outline(live, language, t.clone(), self.go_base);
+        self.outline = Default::default();
+        self.chosen = 0;
+        self.searching = true;
+        self.search_error.clear();
+    }
+
     pub(super) fn line_picker(&mut self, ctx: &Context) {
         let r = &self.review;
         let Some(Ok(Document::Text(t))) = &r.doc else {
@@ -63,12 +81,6 @@ impl App {
             return;
         };
         let current = r.view.location(t);
-        if self.focus {
-            self.go_base = r.view.mode == Mode::Previous
-                || (r.view.mode == Mode::Compare
-                    && r.view.split
-                    && current.is_some_and(|(side, _)| side == 0));
-        }
         let hex = t.book.as_ref().filter(|b| b.hex);
         let mut jump = None;
         let modal = picker_modal(Id::unique("location")).show(ctx, |ui| {
@@ -187,7 +199,7 @@ impl App {
         }
     }
 
-    fn seek(&mut self, base: bool, line: usize, column: usize) {
+    pub(super) fn seek(&mut self, base: bool, line: usize, column: usize) {
         self.close();
         let Some(previous) = self.visit() else { return };
         let r = &mut self.review;

@@ -51,6 +51,7 @@ pub enum Event {
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, bool),
     Hover(u64, Arc<egui::text::LayoutJob>),
+    Outline(u64, Result<lsp::Outline, String>),
     Progress(String, Option<String>),
     Worktrees(u64, Result<Vec<Worktree>, String>),
     Summary(u64, PathBuf, String),
@@ -62,6 +63,7 @@ enum Language {
     Prepare(u64, PathBuf, PathBuf, Syntax),
     Hover(u64, PathBuf, Position),
     Definition(u64, Files, Position),
+    Outline(u64, Option<(PathBuf, PathBuf)>, Syntax, Arc<Text>, bool),
 }
 pub enum Folder {
     Choose(PathBuf),
@@ -347,6 +349,15 @@ impl Jobs {
                             emit(Event::Hover(id, Arc::new(text)));
                         }
                     }
+                    Language::Outline(id, live, language, text, base) => {
+                        let cancel = || current.load(Ordering::Relaxed) != id;
+                        if !cancel() {
+                            let result = session.outline(live, language, &text, base, cancel);
+                            if !cancel() {
+                                emit(Event::Outline(id, result.map_err(|e| e.to_string())));
+                            }
+                        }
+                    }
                     Language::Definition(id, s, pos) => {
                         let cancel = || current.load(Ordering::Relaxed) != id;
                         if cancel() {
@@ -506,6 +517,18 @@ impl Jobs {
     pub fn search(&self, s: Files, q: Query) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.search.send((id, s, q));
+    }
+    pub fn outline(
+        &self,
+        live: Option<(PathBuf, PathBuf)>,
+        language: Syntax,
+        text: Arc<Text>,
+        base: bool,
+    ) {
+        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self
+            .language
+            .send(Language::Outline(id, live, language, text, base));
     }
     pub fn definition(&self, s: Files, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;

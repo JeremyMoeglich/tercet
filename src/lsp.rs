@@ -1,6 +1,7 @@
 //! Local language servers for the working tree. A worker owns the processes.
 //! Their readers also handle server requests and progress while the UI is idle.
 mod hover;
+mod symbols;
 use crate::{language::Language, search::Hit};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+pub use symbols::Outline;
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,6 +402,7 @@ impl Server {
                 "workspace":{"didChangeWatchedFiles":{"dynamicRegistration":name==TS}},
                 "experimental":{"serverStatusNotification":true},
                 "textDocument":{
+                    "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
                     "definition":{"linkSupport":true},
                     "hover":{"contentFormat":["markdown","plaintext"]}
                 }

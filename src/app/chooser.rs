@@ -266,6 +266,7 @@ impl App {
         let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
+        let symbols = d == Dialog::Symbols;
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -279,6 +280,7 @@ impl App {
                 Dialog::Paths => "Go to file",
                 Dialog::Content => "Search in files",
                 Dialog::Definition => "Go to definition",
+                Dialog::Symbols => "Go to symbol",
                 Dialog::Line | Dialog::Viewer => unreachable!(),
             };
             ui.horizontal(|ui| {
@@ -286,6 +288,21 @@ impl App {
 
                 if d == Dialog::Content {
                     self.search_controls(ui);
+                }
+                if symbols {
+                    if self.review.view.mode == Mode::Compare {
+                        let was = self.go_base;
+                        ui.selectable_value(&mut self.go_base, true, "Previous");
+                        ui.selectable_value(&mut self.go_base, false, "Current");
+                        if was != self.go_base {
+                            self.load_outline();
+                            self.focus = true;
+                        }
+                    }
+                    if self.outline.local {
+                        ui.label(label("From syntax", DIM))
+                            .on_hover_text("Inferred from the text of this version");
+                    }
                 }
                 if d == Dialog::Definition {
                     ui.label(label(&self.query, ACCENT));
@@ -301,6 +318,7 @@ impl App {
                     Dialog::Paths => "File name or path, optionally :line or :line:column",
                     Dialog::Commands => "Type to filter actions",
                     Dialog::Trees => "Branch or path",
+                    Dialog::Symbols => "Symbol name, kind or container",
                     _ if self.review.filter.all => {
                         "Search this folder, including ignored and hidden files"
                     }
@@ -324,6 +342,8 @@ impl App {
                     self.chosen = 0;
                     if search {
                         self.search();
+                    } else if symbols {
+                        self.outline.filter(&self.query);
                     }
                 }
             }
@@ -345,6 +365,8 @@ impl App {
             };
             let count = if palette {
                 commands.len()
+            } else if symbols {
+                self.outline.len()
             } else if d == Dialog::Trees {
                 matching.len()
             } else {
@@ -362,12 +384,15 @@ impl App {
                 .clamp(0., if definitions { 240. } else { 480. });
             let message = if !self.search_error.is_empty() {
                 Some(label(&self.search_error, MINUS))
+            } else if symbols && count == 0 && !self.searching && self.query.is_empty() {
+                Some(label("No symbols found in this version", DIM))
             } else if count == 0 && !self.searching && !self.query.is_empty() {
                 Some(label("No matches", DIM))
             } else {
                 None
             };
             if !search
+                && !symbols
                 && !palette
                 && let Some(message) = &message
             {
@@ -382,7 +407,7 @@ impl App {
                 &mut self.chosen,
                 reset || enter,
             )
-            .auto_shrink([true, !search && !palette])
+            .auto_shrink([true, !search && !palette && !symbols])
             .id_salt(("hits", d as u8));
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
@@ -421,7 +446,16 @@ impl App {
                         }
                         continue;
                     }
-                    let (top, bottom) = if d == Dialog::Trees {
+                    let (top, bottom) = if symbols {
+                        let sym = self.outline.get(i);
+                        if chosen {
+                            pick = Some(i);
+                        }
+                        (
+                            sym.name.clone(),
+                            format!("Line {}    ·    {}", sym.line + 1, sym.detail),
+                        )
+                    } else if d == Dialog::Trees {
                         let w = matching[i];
                         if chosen {
                             switch = Some(w.root.clone());
@@ -489,7 +523,7 @@ impl App {
                     );
                 }
             });
-            if search || palette || count > 0 {
+            if search || symbols || palette || count > 0 {
                 ui.add_space(7.);
                 let status = if count > 0 {
                     label(
@@ -499,6 +533,7 @@ impl App {
                             count,
                             if (d == Dialog::Content && count == search::LIMIT)
                                 || (d == Dialog::Paths && count == 200)
+                                || (symbols && self.outline.limited())
                             {
                                 "+"
                             } else {
@@ -534,7 +569,12 @@ impl App {
             // in this frame instead of submitting another frame of the old one.
             ctx.request_discard("Switched project");
         } else if let Some(i) = pick {
-            self.open_result(i)
+            if symbols {
+                let sym = self.outline.get(i);
+                self.seek(self.go_base, sym.line, sym.column);
+            } else {
+                self.open_result(i)
+            }
         } else if close {
             self.close();
         }

@@ -57,6 +57,13 @@ pub fn location(input: &str) -> (&str, Option<usize>, usize) {
 
 // Keep at most the best 200 paths, even when every file in a large
 // dependency tree matches. Empty queries stop at the first page.
+pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str) -> Option<u32> {
+    let pattern = Pattern::new(query, case, Normalization::Smart, AtomKind::Fuzzy);
+    let mut matcher = Matcher::new(config);
+    let mut buf = vec![];
+    move |text| pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
+}
+
 fn rank_paths(
     query: &str,
     base: bool,
@@ -64,17 +71,10 @@ fn rank_paths(
     visit: impl FnOnce(&mut dyn FnMut(&str) -> bool),
 ) -> Vec<Hit> {
     let (query, line, column) = location(query);
-    let pattern = Pattern::new(
-        query,
-        CaseMatching::Smart,
-        Normalization::Smart,
-        AtomKind::Fuzzy,
-    );
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let mut buf = vec![];
+    let mut score = fuzzy(query, CaseMatching::Smart, Config::DEFAULT.match_paths());
     let mut best = std::collections::BinaryHeap::<(std::cmp::Reverse<u32>, usize, String)>::new();
     visit(&mut |path| {
-        if let Some(score) = pattern.score(Utf32Str::new(path, &mut buf), &mut matcher) {
+        if let Some(score) = score(path) {
             let rank = std::cmp::Reverse(score);
             if best.len() < 200
                 || best
@@ -447,21 +447,13 @@ pub fn grep(
 
 fn finish(mut results: Vec<Hit>, query: &str, options: Options, expr: String) -> Vec<Hit> {
     if options.kind == Kind::Fuzzy {
-        let pattern = Pattern::new(
-            query,
-            if options.case {
-                CaseMatching::Respect
-            } else {
-                CaseMatching::Ignore
-            },
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-        );
-        let mut matcher = Matcher::new(Config::DEFAULT);
-        let mut buf = vec![];
-        results.sort_by_cached_key(|hit| {
-            std::cmp::Reverse(pattern.score(Utf32Str::new(&hit.preview, &mut buf), &mut matcher))
-        });
+        let case = if options.case {
+            CaseMatching::Respect
+        } else {
+            CaseMatching::Ignore
+        };
+        let mut score = fuzzy(query, case, Config::DEFAULT);
+        results.sort_by_cached_key(|hit| std::cmp::Reverse(score(&hit.preview)));
         results.truncate(LIMIT);
     }
     // Git determines membership and the exact start. Its extended regular

@@ -38,6 +38,8 @@ mod keys {
     pub const COMMITS: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
     pub const ORIGIN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::H);
+    pub const SYMBOLS: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
     pub const LINE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
     pub const COPY_LOCATION: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
@@ -102,6 +104,7 @@ pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
 enum Dialog {
     Log,
     Line,
+    Symbols,
     Commands,
     Viewer,
     Paths,
@@ -246,6 +249,7 @@ pub struct App {
     query: String,
     hits: Vec<Hit>,
     worktrees: Vec<Worktree>,
+    outline: crate::lsp::Outline,
     chosen: usize,
     open_on_result: bool,
     searching: bool,
@@ -303,6 +307,7 @@ impl App {
             query: String::new(),
             hits: vec![],
             worktrees: vec![],
+            outline: Default::default(),
             chosen: 0,
             open_on_result: false,
             searching: false,
@@ -574,6 +579,7 @@ impl App {
             self.revisions = Default::default();
         }
         self.worktrees.clear();
+        self.outline = Default::default();
         self.dialog = None;
         self.open_filtered = false;
         self.hover_scopes = false;
@@ -603,6 +609,16 @@ impl App {
             Dialog::Trees => {
                 self.searching = true;
                 self.jobs.worktrees(self.review.root.clone());
+            }
+            Dialog::Line | Dialog::Symbols => {
+                let r = &self.review;
+                self.go_base = r.view.mode == Mode::Previous
+                    || (r.view.mode == Mode::Compare
+                        && r.view.split
+                        && matches!(&r.doc, Some(Ok(Document::Text(t))) if r.view.location(t).is_some_and(|(side, _)| side == 0)));
+                if d == Dialog::Symbols {
+                    self.load_outline();
+                }
             }
             Dialog::Paths => self.search(),
             Dialog::Content => self.restore_search(),
@@ -912,6 +928,19 @@ impl App {
                     }
                     self.from_bottom = false;
                     self.review.doc = Some(doc);
+                    if self.dialog == Some(Dialog::Symbols) {
+                        self.load_outline();
+                    }
+                }
+                Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.searching = false;
+                    match result {
+                        Ok(mut outline) => {
+                            outline.filter(&self.query);
+                            self.outline = outline;
+                        }
+                        Err(e) => self.search_error = e,
+                    }
                 }
                 Event::Results(id, hits, definition)
                     if id == self.jobs.query.load(Ordering::Relaxed) =>

@@ -49,6 +49,7 @@ pub(super) type Command = (&'static str, Option<KeyboardShortcut>, Action);
 
 const COMMANDS: &[Command] = &[
     ("Go to file", Some(keys::FILES), Open(Paths)),
+    ("Go to symbol in file", Some(keys::SYMBOLS), Open(Symbols)),
     (
         "Go to line, column or byte offset",
         Some(keys::LINE),
@@ -195,6 +196,7 @@ impl App {
                 !r.root.as_os_str().is_empty()
                     && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
             }
+            Open(Symbols) => !self.loading && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
             EndInspection => self.inspection.is_some(),
             CopyFilePatch => r.change().is_some(),

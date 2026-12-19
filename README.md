@@ -78,6 +78,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
 | Ctrl+P | Fuzzy file search with an optional `:line:column` suffix |
+| Ctrl+Shift+O | Find a symbol in the open file |
 | Ctrl+G | Go to a line, `line:column`, relative line (`+10`, `-5`) or hex-view byte offset |
 | Ctrl+Shift+C | Copy the current path and line |
 | Ctrl+Shift+F / F4 / Shift+F4 | Search files / next result / previous result |
@@ -151,11 +152,13 @@ Tercet matches distinctive lines and three-line sequences across changed text fi
 
 ## Navigation
 
+Ctrl+Shift+O lists the file’s symbols in source order. Filter by name, kind or container, then press Enter to jump. In Compare, switch between Previous and Current. Live sources use the local language server when available. **From syntax** means the outline comes from the displayed version’s grammar. This also works for historical files, Markdown headings and TOML sections. The outline is limited to 10,000 entries and 16 MiB. Syntax lookup skips lines over 4 KiB.
+
 Hover over a live Rust or JavaScript/TypeScript identifier for a syntax-highlighted type or signature. Documentation appears below it. Ctrl+click or F12 follows definitions. Opening a live source file starts the local language server in the background. The bottom bar shows startup and indexing progress when available. Rust and TypeScript stay warm independently until you switch projects or comparisons or close Tercet.
 
 - Rust uses rust-analyzer. Tercet requests offline, locked Cargo metadata and disables build scripts, procedural macros and checks on save. Some generated types may be unavailable.
 - JavaScript and TypeScript prefer [Oxc tsrs](https://github.com/oxc-project/tsrs) on PATH or in Tercet’s local data directory under `tercet/languages/node_modules/.bin`. Set `TERCET_LSP_TSRS` to an absolute path to use a specific installation. Tercet also supports typescript-language-server and vtsls.
-- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
+- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition or symbol request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
 
 Use trusted projects and servers. Tercet does not install servers or search the reviewed repository for executables. Paged files skip automatic startup. Sources larger than 16 MiB use declaration search without sending the full file to a server.
 
