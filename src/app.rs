@@ -224,6 +224,7 @@ pub struct App {
     review: Review,
     recent: Recent,
     edits: edit::History,
+    pending_input: Vec<eframe::egui::Event>,
     log: log::Log,
     inspection: Option<log::Inspection>,
     focus_after_scan: Option<Hit>,
@@ -283,6 +284,7 @@ impl App {
             review: Review::new(location),
             recent: Default::default(),
             edits: Default::default(),
+            pending_input: vec![],
             log: Default::default(),
             inspection: None,
             focus_after_scan: None,
@@ -1933,6 +1935,7 @@ impl eframe::App for App {
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        edit::order(&mut raw.events, &mut self.pending_input);
         // Feed wheel notches directly to scroll areas, bypassing egui's
         // exponential smoothing. Leave zoom and pixel-precise input intact.
         raw.events.retain(|e| {
@@ -1964,6 +1967,9 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.pending_input.is_empty() {
+            ctx.request_repaint();
+        }
         if self.wheel != Vec2::ZERO {
             ctx.input_mut(|input| input.smooth_scroll_delta = std::mem::take(&mut self.wheel));
             ctx.request_repaint();

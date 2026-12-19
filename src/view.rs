@@ -457,17 +457,7 @@ impl View {
                         ..
                     } = event
                         && !modifiers.alt
-                        && matches!(
-                            key,
-                            Key::ArrowLeft
-                                | Key::ArrowRight
-                                | Key::ArrowUp
-                                | Key::ArrowDown
-                                | Key::Home
-                                | Key::End
-                                | Key::PageUp
-                                | Key::PageDown
-                        )
+                        && crate::selection::motion(*key)
                     {
                         if page_at(cursor.head_page).is_none()
                             || (cursor.head_page != t.page

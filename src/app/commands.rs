@@ -483,6 +483,11 @@ impl App {
             if self.review.view.find.open {
                 self.review.view.find.hide();
                 self.jobs.cancel_find();
+            } else if !ctx.egui_wants_keyboard_input()
+                && self.review.view.selection.take().is_some()
+            {
+                self.review.view.occurrences = Default::default();
+                self.review.view.focus = None;
             } else if self.review.filter.active() {
                 self.review.filter.clear();
                 self.refilter();

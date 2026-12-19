@@ -16,6 +16,60 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+// The app routes edits, shortcuts and selection movement in different
+// parts of a frame. Finish the preceding gesture before routing text, even
+// if e.g. Ctrl+P and the first letters of a filename arrived together.
+pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
+    if !pending.is_empty() {
+        pending.append(events);
+        std::mem::swap(events, pending);
+    }
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Batch {
+        Text,
+        Navigation,
+        Shortcut,
+        Click,
+    }
+    use Batch::*;
+    let mut previous = None;
+    for (i, event) in events.iter().enumerate() {
+        let batch = match event {
+            Input::Text(_) | Input::Paste(_) | Input::Cut | Input::Ime(ImeEvent::Commit(_)) => Text,
+            Input::PointerButton { pressed: true, .. } => Click,
+            Input::PointerButton { .. } if previous == Some(Click) => continue,
+            Input::PointerButton { .. } => Click,
+            Input::Copy => Shortcut,
+            Input::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => match key {
+                _ if crate::selection::motion(*key) && !modifiers.alt => Navigation,
+                Key::Delete | Key::Backspace if !modifiers.alt => Text,
+                Key::Enter
+                | Key::Tab
+                | Key::Escape
+                | Key::F1
+                | Key::F3
+                | Key::F4
+                | Key::F12
+                | Key::BrowserBack
+                | Key::BrowserForward => Shortcut,
+                _ if modifiers.command || modifiers.alt => Shortcut,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if previous.is_some_and(|p| p != batch || matches!(p, Shortcut | Click)) {
+            *pending = events.split_off(i);
+            break;
+        }
+        previous = Some(batch);
+    }
+}
+
 enum Action {
     Insert(String),
     Delete(bool),

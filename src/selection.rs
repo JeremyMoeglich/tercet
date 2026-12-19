@@ -8,6 +8,20 @@ pub fn columns(s: &str) -> usize {
     s.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
+pub fn motion(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+    )
+}
+
 pub fn byte_at(s: &str, column: usize) -> usize {
     let mut x = 0;
     for (byte, c) in s.char_indices() {
