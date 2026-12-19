@@ -140,6 +140,9 @@ impl Overview {
                     (samples[first].text.as_str(), None, 0)
                 } else {
                     let row = flow.row(first);
+                    if flow.hidden(row).is_some() && changed == [false, false] {
+                        continue;
+                    }
                     let part = first - flow.start(row);
                     let r = rows[row];
                     let side =

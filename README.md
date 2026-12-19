@@ -87,7 +87,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
-| Alt+Z | Toggle line wrapping |
+| Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
 | Alt+Up / Alt+Down | Previous or next change in Compare or Current |
 | Ctrl+R | Refresh the comparison |
 
@@ -113,6 +113,8 @@ Ctrl+F searches the open file using literal text or Rust regular expressions, wi
 Click a file path in the header to copy it. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
 Use the ¶ button or the command menu to show spaces, tabs and line endings. Trailing spaces stand out in red. Right-click ¶ or open the command menu to ignore whitespace changes in this comparison. This affects the text diff, minimap, change navigation and Current gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
+
+In unified or split text diffs, press Alt+C to keep three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
 
 Text wraps to the pane width by default. Press Alt+Z or click **Wrap lines** in the file header to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 

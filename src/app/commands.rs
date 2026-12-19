@@ -34,6 +34,7 @@ pub(super) enum Action {
     IgnoreSpace,
     Minimap,
     Split,
+    Collapse,
     SetMode(Mode),
     CopyPath(bool),
     CopyFilePatch,
@@ -145,6 +146,11 @@ const COMMANDS: &[Command] = &[
     ("Show previous version", None, SetMode(Mode::Previous)),
     ("Show current version", None, SetMode(Mode::Current)),
     ("Toggle split or unified diff", None, Split),
+    (
+        "Collapse or show unchanged lines",
+        Some(keys::CONTEXT),
+        Collapse,
+    ),
     ("Toggle line wrapping", Some(keys::WRAP), Wrap),
     ("Show or hide whitespace and line endings", None, Whitespace),
     ("Ignore whitespace in this comparison", None, IgnoreSpace),
@@ -228,6 +234,11 @@ impl App {
             }
             Minimap => matches!(&r.doc, Some(Ok(Document::Text(_)))),
             StepChange(_) => self.can_step_change(),
+            Collapse => {
+                r.view.mode == Mode::Compare
+                    && r.can_ignore_space()
+                    && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
+            }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Open(Base | Target | Trees) => r.cmp.is_some(),
             Refresh | PinScope => !r.root.as_os_str().is_empty(),
@@ -334,9 +345,14 @@ impl App {
             Whitespace => self.review.view.whitespace ^= true,
             IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.review.view.minimap ^= true,
-            Split => {
+            Split | Collapse => {
                 if let Some(Ok(Document::Text(t))) = &self.review.doc {
-                    self.review.view.change_split(t, !self.review.view.split);
+                    let view = &mut self.review.view;
+                    if matches!(action, Collapse) {
+                        view.toggle_context(t);
+                    } else {
+                        view.change_split(t, !view.split);
+                    }
                 }
             }
             SetMode(mode) => {

@@ -55,6 +55,7 @@ mod keys {
     pub const PREVIOUS_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageUp);
     pub const VIEWER: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
+    pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
     pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
     pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
     pub const PREVIOUS_SCOPE: KeyboardShortcut =
@@ -1304,6 +1305,17 @@ impl App {
                 if self.review.view.mode == Mode::Compare
                     && let Some(Ok(Document::Text(t))) = &self.review.doc
                 {
+                    if !tight
+                        && t.book.is_none()
+                        && comparing
+                        && self
+                            .icons
+                            .button(ui, Icon::ChevronsDownUp, "", self.review.view.collapse)
+                            .on_hover_text(hint(ui, "Collapse unchanged lines", keys::CONTEXT))
+                            .clicked()
+                    {
+                        self.review.view.toggle_context(t);
+                    }
                     for (split, title) in [(true, "Split"), (false, "Unified")] {
                         if self
                             .icons

@@ -1,6 +1,9 @@
 // The document, selection and find index always use logical rows and expanded
 // character columns. Only the viewport needs to know where a line folds.
-use crate::{document::Text, view::HEIGHT};
+use crate::{
+    document::{Row, Text},
+    view::HEIGHT,
+};
 use eframe::egui::{Vec2, vec2};
 use std::{
     collections::HashMap,
@@ -41,12 +44,14 @@ pub struct Flow {
     // One sentinel beyond the final row. An empty table is the identity.
     starts: Vec<usize>,
     cuts: [HashMap<usize, Vec<Cut>>; 2],
+    hidden: Vec<Range<usize>>,
 }
 
 #[derive(Default)]
 struct Entry {
     text: Weak<Text>,
     widths: [usize; 2],
+    collapsed: bool,
     flow: Arc<Flow>,
 }
 
@@ -55,18 +60,64 @@ struct Entry {
 #[derive(Default)]
 pub struct Cache([Entry; 3]);
 impl Cache {
-    pub fn get(&mut self, text: &Arc<Text>, widths: [usize; 2]) -> Arc<Flow> {
+    pub fn get(&mut self, text: &Arc<Text>, widths: [usize; 2], collapsed: bool) -> Arc<Flow> {
         let slot = &mut self.0[text.page % 3];
         let key = Arc::downgrade(text);
-        if !key.ptr_eq(&slot.text) || slot.widths != widths {
+        let split = widths[1] != 0;
+        let reset = !key.ptr_eq(&slot.text)
+            || slot.collapsed != collapsed
+            || (slot.widths[1] != 0) != split;
+        if reset || slot.widths != widths {
+            let hidden = if !collapsed {
+                vec![]
+            } else if reset {
+                gaps(if split { &text.split } else { &text.unified })
+            } else {
+                slot.flow.hidden.clone()
+            };
             *slot = Entry {
                 text: key,
                 widths,
-                flow: Arc::new(Flow::new(text, widths)),
+                collapsed,
+                flow: Arc::new(Flow::layout(text, widths, hidden)),
             };
         }
         slot.flow.clone()
     }
+
+    pub fn reveal(&mut self, text: &Text, row: usize) -> Arc<Flow> {
+        let slot = &mut self.0[text.page % 3];
+        if slot.flow.hidden(row).is_some() {
+            let mut hidden = slot.flow.hidden.clone();
+            hidden.retain(|r| !r.contains(&row));
+            slot.flow = Arc::new(Flow::layout(text, slot.widths, hidden));
+        }
+        slot.flow.clone()
+    }
+}
+
+// Keep three lines on each side of an edit. A file with no text edits
+// (e.g. a chmod or a pure rename) stays entirely readable.
+fn gaps(rows: &[Row]) -> Vec<Range<usize>> {
+    let mut hidden = vec![];
+    let mut at = 0;
+    for run in rows.chunk_by(|a, b| a.changed == b.changed) {
+        let start = at;
+        at += run.len();
+        if run[0].changed || run.len() == rows.len() {
+            continue;
+        }
+        let first = if start == 0 { 0 } else { start + 3 };
+        let end = if at == rows.len() {
+            at
+        } else {
+            at.saturating_sub(3)
+        };
+        if end >= first + 3 {
+            hidden.push(first..end);
+        }
+    }
+    hidden
 }
 
 // Use whitespace when possible, and split long runs at grapheme boundaries.
@@ -145,18 +196,45 @@ impl Piece {
     }
 }
 impl Flow {
-    // [0, 0] disables wrap. A zero second width denotes unified/single view.
+    #[cfg(test)]
     pub fn new(t: &Text, widths: [usize; 2]) -> Self {
-        let mut flow = Self::default();
+        Self::layout(t, widths, vec![])
+    }
+
+    // A zero first width disables wrapping. A nonzero second width
+    // selects the split rows even when wrapping is off.
+    fn layout(t: &Text, widths: [usize; 2], hidden: Vec<Range<usize>>) -> Self {
+        let mut flow = Self {
+            hidden,
+            ..Self::default()
+        };
         let split = widths[1] != 0;
-        if widths[0] == 0 || widths.iter().all(|&w| w == 0 || w >= t.max_width) {
+        let wrap = widths[0] != 0 && widths.iter().any(|&w| w != 0 && w < t.max_width);
+        if !wrap && flow.hidden.is_empty() {
             return flow;
         }
         let rows = if split { &t.split } else { &t.unified };
         flow.starts.reserve(rows.len() + 1);
         flow.starts.push(0);
         let mut total = 0;
+        let mut gaps = flow.hidden.iter().peekable();
         for (i, row) in rows.iter().enumerate() {
+            // Identical starts map a hidden interval to one visual row.
+            if let Some(gap) = gaps.peek()
+                && gap.contains(&i)
+            {
+                if i + 1 == gap.end {
+                    total += 1;
+                    gaps.next();
+                }
+                flow.starts.push(total);
+                continue;
+            }
+            if !wrap {
+                total += 1;
+                flow.starts.push(total);
+                continue;
+            }
             let mut height = 1;
             for (s, n) in [row.a, row.b].into_iter().enumerate() {
                 let Some(n) = n else { continue };
@@ -176,6 +254,10 @@ impl Flow {
             flow.starts.push(total);
         }
         flow
+    }
+    pub fn hidden(&self, row: usize) -> Option<&Range<usize>> {
+        let n = self.hidden.partition_point(|r| r.end <= row);
+        self.hidden.get(n).filter(|r| r.contains(&row))
     }
     pub fn start(&self, row: usize) -> usize {
         self.starts.get(row).copied().unwrap_or(row)
@@ -281,6 +363,41 @@ mod tests {
     use super::*;
     use crate::selection::Selection;
     use eframe::egui::{Key, Modifiers};
+
+    #[test]
+    fn folding_keeps_logical_rows_and_reveals_individual_gaps() {
+        let source: String = (0..60).map(|i| format!("long content {i:02}\n")).collect();
+        let other = source
+            .replace("content 10", "edit 10")
+            .replace("content 40", "edit 40");
+        let text = Arc::new(Text::new(&source, &other, "txt"));
+        let mut cache = Cache::default();
+        for widths in [[0, 0], [0, 1], [6, 0], [5, 6]] {
+            let flow = cache.get(&text, widths, true);
+            let rows = if widths[1] == 0 {
+                &text.unified
+            } else {
+                &text.split
+            };
+            assert_eq!(flow.hidden.len(), 3);
+            for (i, row) in rows.iter().enumerate() {
+                let j = flow.row(flow.start(i));
+                if let Some(gap) = flow.hidden(i) {
+                    assert!(!row.changed);
+                    assert_eq!(j, gap.end - 1);
+                } else {
+                    assert_eq!(j, i);
+                }
+            }
+            let shown = cache.reveal(&text, 22);
+            assert!(shown.hidden(22).is_none());
+            assert!(shown.hidden(0).is_some());
+            assert!(shown.hidden(rows.len() - 1).is_some());
+            assert!(shown.start(rows.len()) > flow.start(rows.len()));
+        }
+        let same = Text::new(&source, &source, "txt");
+        assert!(gaps(&same.split).is_empty());
+    }
 
     #[test]
     fn whitespace_tabs_and_graphemes_round_trip() {

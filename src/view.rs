@@ -27,6 +27,7 @@ pub struct View {
     pub hover: Option<Hover>,
     pub wrap: bool,
     pub whitespace: bool,
+    pub collapse: bool,
     pub ignore_space: bool,
     pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
@@ -84,6 +85,19 @@ impl View {
         self.preferred_column = None;
         self.split = split;
     }
+    pub fn toggle_context(&mut self, t: &Text) {
+        self.collapse ^= true;
+        self.offset = None;
+        self.anchor.jump = true;
+        if self.collapse {
+            // Keep the active hunk. A caret left in unchanged text should
+            // not immediately open the interval we just collapsed.
+            self.focus = self
+                .focus
+                .filter(|&i| self.rows(t).get(i).is_some_and(|r| r.changed));
+        }
+    }
+
     pub fn open_find(&mut self, text: Option<&Text>) {
         let seed = self.selection.take().and_then(|s| {
             let t = text?;
@@ -291,11 +305,20 @@ impl View {
                 [columns(w), 0]
             }
         } else {
-            [0, 0]
+            [0, usize::from(split)]
         };
-        let flow = self.layouts.get(t, widths);
-        let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths));
-        let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths));
+        let collapsed = self.collapse && self.mode == Mode::Compare && t.book.is_none();
+        let mut flow = self.layouts.get(t, widths, collapsed);
+        let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths, false));
+        let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths, false));
+        let reveal = std::mem::take(&mut self.find.reveal);
+        let found = reveal.then(|| self.find.active(t, rows)).flatten();
+        if collapsed
+            && let Some(row) = found.map(|p| p.0).or(self.focus)
+            && flow.hidden(row).is_some()
+        {
+            flow = self.layouts.reveal(t, row);
+        }
         self.scroll = flow.resolve(self.anchor);
         if wrap {
             self.scroll.x = 0.;
@@ -303,8 +326,7 @@ impl View {
         let visible = ((viewport.height() / HEIGHT) as usize)
             .saturating_sub(1)
             .max(1);
-        let reveal = std::mem::take(&mut self.find.reveal);
-        if reveal && let Some((row, side, column)) = self.find.active(t, rows) {
+        if let Some((row, side, column)) = found {
             self.focus = None;
             let y = flow.visual(row, side, column) as f32 * HEIGHT;
             if y < self.scroll.y || y + HEIGHT > self.scroll.y + viewport.height() {
@@ -513,6 +535,7 @@ impl View {
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
         let current = t.page;
+        let mut expand = None;
         let out = scroll.show_viewport(ui, |ui, area| {
             ui.set_min_size(vec2(width, viewport.height()));
             let top = y;
@@ -539,6 +562,17 @@ impl View {
             let mut marked = [None, None];
             for (t, row, i, start, map, part) in visible {
                 let painter = ui.painter();
+                let rect =
+                    Rect::from_min_size(pos2(left, viewport.top() + start - top), vec2(w, HEIGHT));
+                if let Some(gap) = map.hidden(i) {
+                    let chosen = self
+                        .selection
+                        .is_some_and(|s| (0..2).any(|side| s.range(t.page, i, side).is_some()));
+                    if gap_button(ui, rect, gap, chosen) {
+                        expand = Some(gap.start);
+                    }
+                    continue;
+                }
                 let sides = if split {
                     0..2
                 } else if row.b.is_some() {
@@ -549,13 +583,11 @@ impl View {
                 for side in sides {
                     let n = if side == 0 { row.a } else { row.b };
                     let dx = area.left();
-                    let mut r = Rect::from_min_size(
-                        pos2(left, viewport.top() + start - top),
-                        vec2(w, HEIGHT),
-                    );
-                    if split {
-                        r = pane(r, split_at, side);
-                    }
+                    let r = if split {
+                        pane(rect, split_at, side)
+                    } else {
+                        rect
+                    };
                     let link = n
                         .filter(|_| !hex && (row.changed || self.mode != Mode::Compare))
                         .and_then(|n| moves::at(links, side, t.number(side, n)));
@@ -1003,6 +1035,18 @@ impl View {
         });
         self.scroll = vec2(out.state.clamped_offset().x, y);
         self.anchor = flow.anchor(self.scroll);
+        if let Some(row) = expand {
+            // Keep the first revealed line where the button was.
+            self.anchor.row = self.anchor.row.min(row);
+            self.layouts.reveal(t, row);
+            ui.ctx().request_repaint();
+        } else if moved
+            && let Some(row) = self.focus
+            && flow.hidden(row).is_some()
+        {
+            self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+            ui.ctx().request_repaint();
+        }
         // A visible selection or the middle of the viewport can belong to
         // either adjacent page while the top row still belongs to this one.
         let caret = self.selection.and_then(|s| {
@@ -1105,6 +1149,34 @@ impl View {
         }
         jump
     }
+}
+
+fn gap_button(ui: &Ui, rect: Rect, gap: &std::ops::Range<usize>, selected: bool) -> bool {
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("context", gap.start)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hover = response.hovered();
+    let fill = if selected {
+        SELECTION
+    } else if hover {
+        HOVER
+    } else {
+        BAR
+    };
+    ui.painter()
+        .rect_filled(rect.shrink2(vec2(0., 1.)), 0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        format!("Show {} unchanged lines", gap.len()),
+        FontId::proportional(12.),
+        if hover || selected { ACCENT } else { DIM },
+    );
+    response.clicked()
 }
 
 fn whitespace(
