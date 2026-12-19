@@ -145,7 +145,8 @@ fn main() -> Result<()> {
         );
         let remote = remote::Link::parse(url)?.remote(&prefix)?;
         if inspect {
-            let s = remote::load(&remote, None, || false)?.unwrap();
+            let session = remote::Session::default();
+            let s = session.load(&remote, None, || false)?.unwrap();
             let counts = git::stats(&s)?;
             println!(
                 "{} · {} Git paths, {} changes, {} counts",

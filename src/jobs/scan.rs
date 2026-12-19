@@ -12,6 +12,7 @@ pub(super) struct Scanner {
     queue: Sender<(Scan, Receiver<()>)>,
     cancel: Option<Sender<()>>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
+    session: Arc<remote::Session>,
 }
 
 #[derive(Clone)]
@@ -19,6 +20,7 @@ struct Worker {
     emit: Arc<dyn Fn(Event) + Send + Sync>,
     analyze: Sender<(Arc<Snapshot>, Receiver<()>)>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
+    session: Arc<remote::Session>,
 }
 
 impl Scanner {
@@ -42,6 +44,7 @@ impl Scanner {
             emit,
             analyze,
             analysis: Default::default(),
+            session: Default::default(),
         };
         // One worker can take the new selection while Git finishes a slow
         // command for the previous one. Only the latest request stays live.
@@ -63,7 +66,13 @@ impl Scanner {
             queue,
             cancel: None,
             analysis: worker.analysis,
+            session: worker.session,
         }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop();
+        self.session.clear();
     }
 
     pub fn stop(&mut self) {
@@ -116,7 +125,8 @@ impl Worker {
             let start = std::time::Instant::now();
             let result = match &location {
                 Location::Remote { remote } => {
-                    remote::load(remote, previous.as_deref(), || cancelled(&cancel))
+                    self.session
+                        .load(remote, previous.as_deref(), || cancelled(&cancel))
                 }
                 Location::Local {
                     root,

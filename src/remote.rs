@@ -3,7 +3,7 @@
 mod api;
 mod fetch;
 pub use api::{Listing, Page, Row};
-pub use fetch::{Fetched, load};
+pub use fetch::{Fetched, Session};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};

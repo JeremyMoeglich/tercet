@@ -501,7 +501,7 @@ impl Jobs {
         // The loader owns a GPU device handle. Drop it before eframe destroys
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
-        self.stop_scan();
+        self.scan.shutdown();
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
         let _ = self.language.send(Language::Shutdown);

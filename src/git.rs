@@ -56,6 +56,10 @@ pub fn stream<T: Send>(
     cancel: impl Fn() -> bool,
     read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
 ) -> Result<T> {
+    // Git's HTTPS transport and pack helpers inherit its pipes. Cancel
+    // them with the parent so readers can finish even during a stalled fetch.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -86,6 +90,12 @@ pub fn stream<T: Send>(
             }
         };
         if !matches!(result, Ok((_, false))) {
+            #[cfg(unix)]
+            {
+                use rustix::process::{Pid, Signal, kill_process_group};
+                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            }
+            #[cfg(not(unix))]
             let _ = child.kill();
         }
         let status = child.wait()?;

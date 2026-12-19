@@ -5,15 +5,86 @@ use crate::git::{self, Compare, Index, Snapshot};
 use std::{
     io::Read,
     process::Command,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
 #[derive(Debug)]
 pub struct Fetched {
-    // Drop the on-disk objects with the last open view that uses them.
-    store: Arc<tempfile::TempDir>,
+    // The last open snapshot releases its copy of the object store.
+    _repo: Arc<Repository>,
     pub review: Option<api::Review>,
+}
+
+#[derive(Debug)]
+struct Repository {
+    project: Project,
+    dir: tempfile::TempDir,
+    fetches: Mutex<usize>,
+}
+
+// Share objects only between live snapshots from exactly the same project.
+// Dropping the outer directory also cleans up interrupted jobs on window exit.
+#[derive(Default)]
+pub struct Session(Mutex<Option<Pool>>);
+struct Pool {
+    root: tempfile::TempDir,
+    repos: Vec<Weak<Repository>>,
+}
+
+impl Session {
+    pub fn clear(&self) {
+        self.0.lock().unwrap().take();
+    }
+
+    fn repository(
+        &self,
+        project: &Project,
+        head: &str,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Arc<Repository>> {
+        let mut guard = self.0.lock().unwrap();
+        ensure!(!cancel(), "Cancelled");
+        if guard.is_none() {
+            *guard = Some(Pool {
+                root: tempfile::Builder::new()
+                    .prefix("tercet-remote-")
+                    .tempdir()?,
+                repos: Vec::new(),
+            });
+        }
+        let pool = guard.as_mut().unwrap();
+        pool.repos.retain(|r| r.strong_count() > 0);
+        // Rotate on long-running branches to bound obsolete packs. A
+        // cancelled worker can finish its own write without blocking a new one.
+        if let Some(repo) = pool
+            .repos
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|r| r.project == *project && r.fetches.try_lock().is_ok_and(|n| *n < 16))
+        {
+            return Ok(repo);
+        }
+        let dir = tempfile::tempdir_in(pool.root.path())?;
+        let format = if head.len() == 64 { "sha256" } else { "sha1" };
+        git::run(
+            project.git(dir.path()).args([
+                "init",
+                "-q",
+                "--bare",
+                "--template=",
+                &format!("--object-format={format}"),
+            ]),
+            None,
+        )?;
+        let repo = Arc::new(Repository {
+            project: project.clone(),
+            dir,
+            fetches: Mutex::new(0),
+        });
+        pool.repos.push(Arc::downgrade(&repo));
+        Ok(repo)
+    }
 }
 
 impl Project {
@@ -152,83 +223,85 @@ impl Project {
     }
 }
 
-pub fn load(
-    remote: &Remote,
-    previous: Option<&Snapshot>,
-    cancel: impl Fn() -> bool,
-) -> Result<Option<Index>> {
-    remote.validate()?;
-    let project = &remote.project;
-    let old = previous.and_then(|s| s.remote.as_deref());
-    let review = if let Target::Review(n) = remote.target {
-        Some(project.review(n, old.and_then(|s| s.review.as_ref()))?)
-    } else {
-        None
-    };
-    ensure!(!cancel(), "Cancelled");
-    let head = match &remote.target {
-        Target::Review(_) => review.as_ref().unwrap().head.clone(),
-        Target::Branch(branch) => {
-            project
-                .refs(Some(branch), &cancel)?
-                .into_iter()
-                .find(|(name, _)| name == branch)
-                .with_context(|| format!("Branch {branch} is no longer available on the server"))?
-                .1
+impl Session {
+    pub fn load(
+        &self,
+        remote: &Remote,
+        previous: Option<&Snapshot>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Option<Index>> {
+        remote.validate()?;
+        let project = &remote.project;
+        let old = previous.and_then(|s| s.remote.as_deref());
+        let review = if let Target::Review(n) = remote.target {
+            Some(project.review(n, old.and_then(|s| s.review.as_ref()))?)
+        } else {
+            None
+        };
+        ensure!(!cancel(), "Cancelled");
+        let head = match &remote.target {
+            Target::Review(_) => review.as_ref().unwrap().head.clone(),
+            Target::Branch(branch) => {
+                project
+                    .refs(Some(branch), &cancel)?
+                    .into_iter()
+                    .find(|(name, _)| name == branch)
+                    .with_context(|| {
+                        format!("Branch {branch} is no longer available on the server")
+                    })?
+                    .1
+            }
+            Target::Commit(sha) => sha.clone(),
+        };
+        if previous.is_some_and(|s| s.right.as_ref() == Some(&head))
+            && old.is_some_and(|s| s.review == review)
+        {
+            return Ok(None);
         }
-        Target::Commit(sha) => sha.clone(),
-    };
-    if previous.is_some_and(|s| s.right.as_ref() == Some(&head))
-        && old.is_some_and(|s| s.review == review)
-    {
-        return Ok(None);
-    }
 
-    let store = if let Some(old) = old {
-        old.store.clone()
-    } else {
-        let dir = tempfile::Builder::new()
-            .prefix("tercet-remote-")
-            .tempdir()?;
-        let format = if head.len() == 64 { "sha256" } else { "sha1" };
-        git::run(
-            project.git(dir.path()).args([
-                "init",
-                "-q",
-                "--bare",
-                "--template=",
-                &format!("--object-format={format}"),
-            ]),
-            None,
-        )?;
-        Arc::new(dir)
-    };
-    let root = store.path();
-    let mut ids = vec![head.as_str()];
-    if let Some(pr) = &review
-        && pr.base != head
-    {
-        ids.push(&pr.base);
+        let repo = self.repository(project, &head, &cancel)?;
+        let root = repo.dir.path();
+        let mut fetches = repo.fetches.lock().unwrap();
+        let mut ids = vec![head.as_str()];
+        if let Some(pr) = &review
+            && pr.base != head
+        {
+            ids.push(&pr.base);
+        }
+        ids.retain(|hash| git::resolve(root, hash).is_err());
+        if ids.is_empty()
+            && matches!(remote.target, Target::Commit(_))
+            && git::parents(root, &head)?
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|p| git::resolve(root, p).is_err())
+        {
+            ids.push(&head);
+        }
+        if !ids.is_empty() {
+            *fetches += 1;
+            project.fetch(root, &ids, &cancel)?;
+        }
+        drop(fetches);
+        ensure!(!cancel(), "Cancelled");
+        let cmp = match &remote.target {
+            Target::Commit(_) => Compare::commit(head),
+            Target::Review(_) => Compare {
+                base: review.as_ref().unwrap().base.clone(),
+                target: head,
+            },
+            Target::Branch(_) => Compare {
+                base: head.clone(),
+                target: head,
+            },
+        };
+        let mut index = git::index(root, &cmp)?;
+        let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
+        snapshot.branch = remote.label();
+        snapshot.remote = Some(Box::new(Fetched {
+            _repo: repo,
+            review,
+        }));
+        Ok(Some(index))
     }
-    ids.retain(|hash| git::resolve(root, hash).is_err());
-    if !ids.is_empty() {
-        project.fetch(root, &ids, &cancel)?;
-    }
-    ensure!(!cancel(), "Cancelled");
-    let cmp = match &remote.target {
-        Target::Commit(_) => Compare::commit(head),
-        Target::Review(_) => Compare {
-            base: review.as_ref().unwrap().base.clone(),
-            target: head,
-        },
-        Target::Branch(_) => Compare {
-            base: head.clone(),
-            target: head,
-        },
-    };
-    let mut index = git::index(root, &cmp)?;
-    let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
-    snapshot.branch = remote.label();
-    snapshot.remote = Some(Box::new(Fetched { store, review }));
-    Ok(Some(index))
 }
