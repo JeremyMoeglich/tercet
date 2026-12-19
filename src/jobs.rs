@@ -7,6 +7,7 @@ use crate::{
     git::{self, Compare, Snapshot, Stats, Worktree},
     language::Language as Syntax,
     lsp::{self, Position, Target},
+    remote,
     search::{self, Hit, Origin},
     tree::Tree,
     watch::{Changes, Watch},
@@ -25,6 +26,8 @@ use std::{
 
 pub enum Event {
     Comparison(u64, Compare),
+    Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
+    Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<Vec<crate::history::Commit>, String>),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
@@ -41,6 +44,7 @@ pub enum Event {
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Stats(u64, Stats),
     Done(u64),
+    Current(u64),
     Error(u64, String),
     File(
         u64,
@@ -468,12 +472,11 @@ impl Jobs {
         self.generation += 1;
         self.scan.stop();
     }
-    pub fn scan(&mut self, root: PathBuf, cmp: Compare, previous: Option<Arc<Snapshot>>) {
+    pub fn scan(&mut self, location: crate::scope::Location, previous: Option<Arc<Snapshot>>) {
         self.generation += 1;
         self.scan.submit(scan::Scan {
             id: self.generation,
-            root,
-            cmp,
+            location,
             previous,
         });
     }
@@ -498,6 +501,7 @@ impl Jobs {
         // The loader owns a GPU device handle. Drop it before eframe destroys
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
+        self.stop_scan();
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
         let _ = self.language.send(Language::Shutdown);
@@ -566,24 +570,47 @@ impl Jobs {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Navigate(id, s, pos, target));
     }
-    pub fn log(&self, snapshot: Arc<Snapshot>, request: crate::history::Request) {
+    fn lookup(&self, task: impl FnOnce(u64, &dyn Fn() -> bool) -> Event + Send + 'static) {
         let emit = self.send.clone();
         let current = self.query.clone();
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
             let stale = || current.load(Ordering::Relaxed) != id;
-            let result = crate::history::load(&snapshot, request, stale);
+            let event = task(id, &stale);
             if !stale() {
-                emit(Event::Log(id, result.map_err(|e| e.to_string())));
+                emit(event);
             }
         });
     }
+    pub fn remotes(&self, root: PathBuf) {
+        self.lookup(move |id, _| {
+            Event::Remotes(id, remote::remotes(&root).map_err(|e| e.to_string()))
+        });
+    }
+    pub fn listing(&self, project: remote::Project, page: remote::Page, number: usize) {
+        self.lookup(move |id, stale| {
+            Event::Listing(
+                id,
+                project
+                    .list(page, number, stale)
+                    .map_err(|e| format!("{e:#}")),
+            )
+        });
+    }
+    pub fn log(&self, snapshot: Arc<Snapshot>, request: crate::history::Request) {
+        self.lookup(move |id, stale| {
+            Event::Log(
+                id,
+                crate::history::load(&snapshot, request, stale).map_err(|e| e.to_string()),
+            )
+        });
+    }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: crate::revisions::Pick) {
-        let emit = self.send.clone();
-        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        thread::spawn(move || {
-            let history = crate::revisions::History::load(&root, &cmp, pick);
-            emit(Event::Revisions(id, history.map_err(|e| e.to_string())));
+        self.lookup(move |id, _| {
+            Event::Revisions(
+                id,
+                crate::revisions::History::load(&root, &cmp, pick).map_err(|e| e.to_string()),
+            )
         });
     }
     pub fn check_range(&self, root: PathBuf, mut cmp: Compare) {

@@ -1,10 +1,10 @@
 use super::*;
+use crate::{remote, scope::Location};
 use std::sync::Mutex;
 
 pub(super) struct Scan {
     pub id: u64,
-    pub root: PathBuf,
-    pub cmp: Compare,
+    pub location: Location,
     pub previous: Option<Arc<Snapshot>>,
 }
 
@@ -90,18 +90,22 @@ impl Worker {
     fn run(&self, scan: Scan, cancel: Receiver<()>) {
         let Scan {
             id,
-            root,
-            mut cmp,
+            mut location,
             mut previous,
         } = scan;
         if cancelled(&cancel) {
             return;
         }
         let emit = &self.emit;
-        if previous.is_none() {
+        if previous.is_none()
+            && let Location::Local {
+                root,
+                comparison: Some(cmp),
+            } = &mut location
+        {
             let input = cmp.clone();
-            cmp.qualify(&root);
-            if cmp != input {
+            cmp.qualify(root);
+            if *cmp != input {
                 emit(Event::Comparison(id, cmp.clone()));
             }
         }
@@ -110,12 +114,22 @@ impl Worker {
         let mut changes = Changes::All;
         while !cancelled(&cancel) {
             let start = std::time::Instant::now();
-            let result = git::index(&root, &cmp);
+            let result = match &location {
+                Location::Remote { remote } => {
+                    remote::load(remote, previous.as_deref(), || cancelled(&cancel))
+                }
+                Location::Local {
+                    root,
+                    comparison: Some(cmp),
+                } => git::index(root, cmp).map(Some),
+                _ => return,
+            };
             if cancelled(&cancel) {
                 return;
             }
             match result {
-                Ok(s) => {
+                Ok(None) => emit(Event::Current(id)),
+                Ok(Some(s)) => {
                     let tree_changed = previous
                         .as_ref()
                         .is_none_or(|old| old.files != s.files || old.changes != s.changes);
@@ -133,7 +147,9 @@ impl Worker {
                     });
                     previous = Some(s.snapshot.clone());
                     missed_edits = false;
-                    if let Err(e) = Watch::sync(&mut watch, &s, &cmp) {
+                    if let Some(cmp) = location.comparison()
+                        && let Err(e) = Watch::sync(&mut watch, &s, cmp)
+                    {
                         emit(Event::Error(
                             id,
                             format!("Live updates limited ({e}). Refresh with Ctrl+R."),
@@ -165,6 +181,18 @@ impl Worker {
                 }
             }
             emit(Event::Done(id));
+            if let Some(remote) = location.remote() {
+                if matches!(remote.target, remote::Target::Commit(_))
+                    || !matches!(
+                        cancel.recv_timeout(Duration::from_secs(60)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    )
+                {
+                    return;
+                }
+                changes = Changes::All;
+                continue;
+            }
             let (Some(watch), Some(s)) = (&mut watch, &previous) else {
                 return;
             };
@@ -214,8 +242,7 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     }));
     let request = |id| Scan {
         id,
-        root: root.into(),
-        cmp: cmp.clone(),
+        location: Location::local(root.into(), Some(cmp.clone())),
         previous: Some(previous.clone()),
     };
     let timeout = Duration::from_secs(10);

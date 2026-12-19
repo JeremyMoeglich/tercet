@@ -412,6 +412,7 @@ pub struct Counts {
 pub type Stats = HashMap<String, Counts>;
 #[derive(Debug)]
 pub struct Snapshot {
+    pub remote: Option<Box<crate::remote::Fetched>>,
     pub root: PathBuf,
     pub left: String,
     pub right: Option<String>,
@@ -771,6 +772,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         generated(root, right.as_deref(), &mut changes)?;
         Ok(Index {
             snapshot: Arc::new(Snapshot {
+                remote: None,
                 root: root.into(),
                 left,
                 right,

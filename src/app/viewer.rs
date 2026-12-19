@@ -209,7 +209,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 impl App {
     pub(super) fn failed_comparison(&self) -> bool {
         !self.review.disk_list()
-            && self.review.cmp.is_some()
+            && !self.review.location.folder()
             && self.review.s.is_none()
             && !self.problem.is_empty()
             && self.review.current.is_none()
@@ -218,7 +218,7 @@ impl App {
     pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
         let r = &self.review;
         ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
-        if r.root.as_os_str().is_empty() {
+        if r.location.empty() {
             ui.label(RichText::new("Open a folder or Git worktree").size(20.));
             if button(ui, hint(ui, "Browse scopes", keys::SCOPES), true).clicked() {
                 self.dialog(Dialog::Scopes);
@@ -227,20 +227,21 @@ impl App {
             ui.label(RichText::new("Comparison unavailable").size(20.));
             ui.add(Label::new(label(&self.problem, MINUS)).wrap());
             ui.add_space(6.);
-            if button(ui, "Compare HEAD to working tree", true).clicked() {
-                self.switch(
-                    ui.ctx(),
-                    self.review.root.clone(),
-                    Some(Local::All.comparison()),
-                    true,
-                );
-            }
-            if button(ui, hint(ui, "Switch worktree", keys::WORKTREES), false).clicked() {
-                self.dialog(Dialog::Trees);
-            }
-            if button(ui, "Browse files on disk", false).clicked() {
-                self.sidebar_hidden = false;
-                self.on_disk(ui.ctx());
+            if r.location.remote().is_some() {
+                if button(ui, hint(ui, "Retry", keys::REFRESH), true).clicked() {
+                    self.refresh();
+                }
+            } else {
+                if button(ui, "Compare HEAD to working tree", true).clicked() {
+                    self.change_comparison(ui.ctx(), Local::All.comparison());
+                }
+                if button(ui, hint(ui, "Switch worktree", keys::WORKTREES), false).clicked() {
+                    self.dialog(Dialog::Trees);
+                }
+                if button(ui, "Browse files on disk", false).clicked() {
+                    self.sidebar_hidden = false;
+                    self.on_disk(ui.ctx());
+                }
             }
             if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
                 self.dialog(Dialog::Scopes);
@@ -308,9 +309,10 @@ impl App {
             && crate::lsp::primary(lang)
             && let Some(hit) = &self.review.current
             && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
+            && let Some(root) = self.review.location.root()
         {
             self.jobs
-                .prepare(self.review.root.clone(), hit.relative().into_owned(), lang);
+                .prepare(root.into(), hit.relative().into_owned(), lang);
         }
     }
 

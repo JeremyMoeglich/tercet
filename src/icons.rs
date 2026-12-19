@@ -19,6 +19,8 @@ const ICONS: &[Icon] = &[
     Icon::Keyboard,
     Icon::GitBranch,
     Icon::GitCompare,
+    Icon::Cloud,
+    Icon::GitPullRequest,
     Icon::GitMergeConflict,
     Icon::Tag,
     Icon::GitCommitHorizontal,

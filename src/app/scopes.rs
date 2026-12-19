@@ -1,5 +1,4 @@
-//! A scope is a folder or a comparison in one worktree. The list survives restarts.
-//! Review and Recent separately own the bounded, in-memory viewer state.
+//! Persist only the scope's inputs, its pin and the order of the list.
 use super::*;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -13,48 +12,34 @@ fn config() -> PathBuf {
         .join("tercet")
 }
 
-// Store only the input to Git. Labels, resolved commits and reading
-// positions are session state. The list order itself gives recency.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Scope {
-    root: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    comparison: Option<Compare>,
+    #[serde(flatten)]
+    location: Location,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
 }
 
 impl Scope {
-    pub fn new(root: PathBuf, comparison: Option<Compare>) -> Self {
+    pub fn new(location: Location) -> Self {
         Self {
-            root,
-            comparison,
+            location,
             pinned: false,
         }
     }
-
     pub fn matches(&self, review: &Review) -> bool {
-        self.root == review.root && self.comparison == review.cmp
+        self.location == review.location
     }
-
     fn same(&self, other: &Self) -> bool {
-        self.root == other.root && self.comparison == other.comparison
-    }
-
-    fn range(&self) -> String {
-        let Some(cmp) = &self.comparison else {
-            return "Folder".into();
-        };
-        cmp.label()
+        self.location == other.location
     }
 
     fn contains(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
-        let mut text = format!("{} {}", self.root.display(), self.range());
-        if let Some(cmp) = &self.comparison {
+        let mut text = format!("{} {}", self.location.address(), self.location.label());
+        if let Some(cmp) = self.location.comparison() {
             text.push_str(&format!(" {} {}", cmp.base, cmp.target));
         }
         let text = text.to_lowercase();
@@ -86,12 +71,12 @@ impl Scopes {
         let mut list = Vec::new();
         for root in recent {
             let comparison = ranges.remove(&root);
-            list.push(Scope::new(root, comparison));
+            list.push(Scope::new(Location::local(root, comparison)));
         }
         list.extend(
             ranges
                 .into_iter()
-                .map(|(root, cmp)| Scope::new(root, Some(cmp))),
+                .map(|(root, cmp)| Scope::new(Location::local(root, Some(cmp)))),
         );
         Ok(Self(list))
     }
@@ -121,8 +106,8 @@ impl Scopes {
     pub fn latest(&self, root: &Path) -> Option<Compare> {
         self.0
             .iter()
-            .filter(|s| s.root == root)
-            .find_map(|s| s.comparison.clone())
+            .filter(|s| s.location.root() == Some(root))
+            .find_map(|s| s.location.comparison().cloned())
     }
 
     fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
@@ -172,7 +157,7 @@ impl App {
         let Some(previous) = self.scope_pending.take() else {
             return;
         };
-        let scope = Scope::new(self.review.root.clone(), self.review.cmp.clone());
+        let scope = Scope::new(self.review.location.clone());
         if let Err(e) = self
             .scopes
             .update(|list| Scopes::activate(list, scope, &previous))
@@ -182,7 +167,9 @@ impl App {
     }
 
     pub(super) fn on_disk(&mut self, ctx: &Context) {
-        let root = self.review.root.clone();
+        let Some(root) = self.review.location.root().map(Path::to_owned) else {
+            return;
+        };
         let file = self.review.current.as_ref().and_then(|h| {
             let path = h.relative();
             if !crate::files::entry_type(&root, &path)?.is_dir() {
@@ -195,7 +182,7 @@ impl App {
                 None
             }
         });
-        self.switch(ctx, root, None, false);
+        self.switch(ctx, Location::local(root, None), false);
         if let Some(hit) = file {
             self.open(hit, Mode::Current);
         }
@@ -203,23 +190,23 @@ impl App {
 
     pub(super) fn open_project(&mut self, ctx: &Context, root: PathBuf) {
         if let Some(cmp) = self.scopes.latest(&root) {
-            self.switch(ctx, root, Some(cmp), false);
+            self.switch(ctx, Location::local(root, Some(cmp)), false);
         } else {
             self.searching = true;
             self.jobs.folder(Folder::Open(root));
         }
     }
 
-    pub(super) fn switch(
-        &mut self,
-        ctx: &Context,
-        root: PathBuf,
-        cmp: Option<Compare>,
-        edit: bool,
-    ) {
+    pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
+        if let Some(root) = self.review.location.root() {
+            self.switch(ctx, Location::local(root.to_owned(), Some(cmp)), true);
+        }
+    }
+
+    pub(super) fn switch(&mut self, ctx: &Context, location: Location, edit: bool) {
         self.close();
-        let project = self.review.root != root;
-        if !project && self.review.cmp == cmp && (self.review.s.is_some() || cmp.is_none()) {
+        let project = self.review.location.root() != location.root();
+        if self.review.location == location && (self.review.s.is_some() || location.folder()) {
             return;
         }
         self.focus_after_scan = self
@@ -230,19 +217,17 @@ impl App {
             .map(|h| Hit::file(&h.path));
         let replace = edit && !self.scopes.pinned(&self.review);
         self.scope_pending = Some(if replace {
-            Scope::new(self.review.root.clone(), self.review.cmp.clone())
+            Scope::new(self.review.location.clone())
         } else {
-            Scope::new(root.clone(), cmp.clone())
+            Scope::new(location.clone())
         });
         self.edits = Default::default();
         self.jobs.reset_review();
         self.progress.clear();
-        if project {
-            ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
-        }
+        ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
         let temporary = self.inspection.take().is_some();
         self.recent
-            .switch(&mut self.review, root, cmp, !replace && !temporary);
+            .switch(&mut self.review, location, !replace && !temporary);
         self.focus_filter = false;
         self.open_filtered = false;
         self.tree_cursor = None;
@@ -266,20 +251,20 @@ impl App {
     }
 
     pub(super) fn select_scope(&mut self, ctx: &Context, scope: Scope) {
-        if !scope.root.is_dir() {
+        if scope.location.root().is_some_and(|p| !p.is_dir()) {
             if self.dialog != Some(Dialog::Scopes) {
                 self.dialog(Dialog::Scopes);
             }
             self.search_error = "Project folder is no longer available".into();
             return;
         }
-        self.switch(ctx, scope.root, scope.comparison, false);
+        self.switch(ctx, scope.location, false);
         ctx.request_discard("Switched scope");
     }
 
     pub(super) fn toggle_pin(&mut self) {
         if self.inspection.is_some() && self.review.s.is_some() {
-            let mut scope = Scope::new(self.review.root.clone(), self.review.cmp.clone());
+            let mut scope = Scope::new(self.review.location.clone());
             scope.pinned = true;
             if let Err(e) = self
                 .scopes
@@ -325,8 +310,14 @@ impl App {
         self.forgotten = Some(scope);
         if active {
             self.review.s = None;
-            self.review.root.clear();
-            if let Some(next) = self.scopes.0.iter().find(|s| s.root.is_dir()).cloned() {
+            self.review.location = Location::local(PathBuf::new(), None);
+            if let Some(next) = self
+                .scopes
+                .0
+                .iter()
+                .find(|s| s.location.root().is_none_or(Path::is_dir))
+                .cloned()
+            {
                 self.select_scope(ctx, next);
             } else {
                 self.clear_review(ctx);
@@ -357,7 +348,7 @@ impl App {
         self.edits = Default::default();
         self.jobs.reset_review();
         self.progress.clear();
-        self.review = Review::new(PathBuf::new(), None);
+        self.review = Review::new(Location::local(PathBuf::new(), None));
         self.busy = false;
         self.loading = false;
         self.scope_pending = None;
@@ -374,6 +365,7 @@ enum Choice {
     Pin(Scope),
     Forget(Scope),
     Folder(Folder),
+    Link(crate::remote::Link),
     Undo,
 }
 
@@ -404,6 +396,7 @@ impl App {
             self.hover_scopes = false;
         }
         match menu.inner {
+            Some(Choice::Link(link)) => self.open_link(ctx, link),
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
@@ -426,7 +419,11 @@ impl App {
     fn scope_list(&mut self, ui: &mut Ui) -> Option<Choice> {
         let mut pick = None;
         let choose = || {
-            let root = &self.review.root;
+            let root = self
+                .review
+                .location
+                .root()
+                .unwrap_or_else(|| Path::new("."));
             Choice::Folder(Folder::Choose(root.parent().unwrap_or(root).to_owned()))
         };
         ui.horizontal(|ui| {
@@ -456,7 +453,7 @@ impl App {
         let field = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
-                .hint_text("Filter by project or revision, or paste a folder path")
+                .hint_text("Filter scopes, paste a folder path or a review URL")
                 .margin(7),
         );
         let reset = std::mem::take(&mut self.focus);
@@ -490,7 +487,36 @@ impl App {
         if !self.search_error.is_empty() {
             ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
         }
-        let path = entered_path(&self.query, &self.review.root);
+        if self.query.trim_start().starts_with("https://") {
+            match crate::remote::Link::parse(&self.query) {
+                Ok(link) => {
+                    let name = if link.target.is_some() {
+                        "Open on server"
+                    } else {
+                        "Browse on server"
+                    };
+                    if self
+                        .icons
+                        .button(ui, Icon::Cloud, &format!("{name}    Enter"), true)
+                        .clicked()
+                        || enter
+                    {
+                        return Some(Choice::Link(link));
+                    }
+                }
+                Err(e) => {
+                    ui.label(label(e.to_string(), DIM));
+                }
+            }
+            return pick;
+        }
+        let path = entered_path(
+            &self.query,
+            self.review
+                .location
+                .root()
+                .unwrap_or_else(|| Path::new(".")),
+        );
         let mut room = ui.ctx().content_rect().height() - 205.;
         if let Some(path) = path {
             room -= 34.;
@@ -578,7 +604,9 @@ impl App {
                     &clip,
                     if active {
                         Icon::Check
-                    } else if scope.comparison.is_none() {
+                    } else if scope.location.remote().is_some() {
+                        Icon::Cloud
+                    } else if scope.location.folder() {
                         Icon::FolderOpen
                     } else {
                         Icon::GitCompare
@@ -589,8 +617,8 @@ impl App {
                 );
                 let title = format!(
                     "{}     {}",
-                    short(&project_name(&scope.root), 24),
-                    scope.range()
+                    short(&scope.location.name(), 24),
+                    scope.location.label()
                 );
                 clip.text(
                     row.left_top() + vec2(32., 16.),
@@ -602,7 +630,7 @@ impl App {
                 clip.text(
                     row.left_top() + vec2(32., 36.),
                     Align2::LEFT_CENTER,
-                    short(&scope.root.to_string_lossy(), 54),
+                    short(&scope.location.address(), 54),
                     FontId::proportional(12.),
                     ink.dim,
                 );
@@ -612,7 +640,11 @@ impl App {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
                 hit.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}\n{}", scope.range(), scope.root.display()));
+                    .on_hover_text(format!(
+                        "{}\n{}",
+                        scope.location.label(),
+                        scope.location.address()
+                    ));
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(
                         row.right_center() - vec2(offset as f32, 0.),
@@ -667,17 +699,29 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     )?;
     let mut list = Scopes::read(dir)?.0;
     assert_eq!(list.len(), 3);
-    assert_eq!(list[0].root, Path::new("beta"));
-    assert_eq!(list[2].root, Path::new("older"));
+    assert_eq!(list[0].location.root(), Some(Path::new("beta")));
+    assert_eq!(list[2].location.root(), Some(Path::new("older")));
     let old = list[1].clone();
     let mut exact = old.clone();
-    exact.comparison.as_mut().unwrap().base = "refs/heads/main".into();
+    if let Location::Local {
+        comparison: Some(c),
+        ..
+    } = &mut exact.location
+    {
+        c.base = "refs/heads/main".into();
+    }
     Scopes::activate(&mut list, exact.clone(), &old);
     assert_eq!(list.len(), 3);
     assert_eq!(list[0], exact);
     list[0].pinned = true;
     let mut live = exact.clone();
-    live.comparison.as_mut().unwrap().target.clear();
+    if let Location::Local {
+        comparison: Some(c),
+        ..
+    } = &mut live.location
+    {
+        c.target.clear();
+    }
     Scopes::activate(&mut list, live.clone(), &live);
     assert_eq!(list.len(), 4);
     Scopes::activate(&mut list, exact, &live);
@@ -687,12 +731,15 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
         serde_json::to_string(&live)?,
         r#"{"root":"alpha","comparison":{"base":"refs/heads/main"}}"#
     );
-    let folder = Scope::new(live.root.clone(), None);
+    let folder = Scope::new(Location::local("alpha".into(), None));
     Scopes::activate(&mut list, folder.clone(), &folder);
     assert_eq!(serde_json::to_string(&folder)?, r#"{"root":"alpha"}"#);
     assert_eq!(list.len(), 4);
     assert!(list[1].pinned);
-    assert_eq!(Scopes(list).latest(&live.root).unwrap().target, "HEAD");
+    assert_eq!(
+        Scopes(list).latest(Path::new("alpha")).unwrap().target,
+        "HEAD"
+    );
     fs::write(dir.join("scopes.json"), "[]")?;
     assert!(Scopes::read(dir)?.0.is_empty());
     Ok(())

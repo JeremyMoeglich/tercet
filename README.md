@@ -4,13 +4,13 @@
 
 A native file viewer and Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
 
-- Switch between worktrees, filter the file tree or choose a comparison range in the commit graph without changing your checkout.
+- Switch worktrees, inspect staged or unstaged changes, or choose a range from the commit graph. Open a GitHub, GitLab or Forgejo review without changing your checkout.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
 - Search a project, explore JSON by field, inspect bytes in hex or compare images, SVGs and PDF pages with linked zoom and a wipe divider.
 
 ## Install
 
-Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet/releases). For comparisons, install a recent Git on your PATH. Tercet uses wgpu and requires a hardware GPU. It runs locally without a webview, account or remote service.
+Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet/releases). For comparisons, install a recent Git on your PATH. Tercet uses wgpu and requires a hardware GPU. Local projects need no account or remote service. Hosted reviews use Git over HTTPS and a provider CLI or curl.
 
 - **Windows x64** · Install Git for Windows, then run the per-user installer or extract the portable ZIP and open `tercet.exe`. The builds are unsigned. SmartScreen may show a warning or block them. Requires DirectX 12 or Vulkan.
 - **macOS** · Extract the universal ZIP and drag `tercet.app` to Applications. This Metal build supports Apple silicon and Intel. It is ad hoc signed and unnotarized, so Gatekeeper may block it. For the CLI, add `/Applications/tercet.app/Contents/MacOS` to PATH.
@@ -26,22 +26,37 @@ tercet . --base HEAD~5 --target HEAD
 tercet . --working
 tercet . --staged
 tercet . --unstaged
+tercet . --commit HEAD
+tercet https://github.com/BurntSushi/ripgrep/pull/3672
 ```
 
-With no path, Tercet opens the current repository or shows the scope picker. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory without consulting Git.
+With no path, Tercet opens the current repository or shows the scope picker. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory with no comparison.
 
 ## Scopes
 
-A scope is a folder or a Git comparison. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
+A scope can be a folder, a local comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly. If a revision disappears, you can switch worktrees, browse files on disk or compare HEAD with the working tree.
 - Editing the source or target updates this scope. Choose **Pin or unpin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
-The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
+The ordered list in `tercet/scopes.json` in the local configuration directory stores paths and revision choices for local scopes, or the provider, instance URL, project path and target for remote ones. A pin adds a single flag. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
 
 Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, navigation history, filter, expanded folders and reading marks. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
+
+## Hosted reviews and branches
+
+Choose **On server** (Ctrl+Shift+R) in a checkout, then choose a remote and a pull request, merge request or branch. The filter searches loaded results. Enter a review number to go directly to it, including a closed review, or paste a full commit ID for a fixed commit. Ctrl+O also accepts HTTPS project, review, branch and commit links. The command line accepts links to reviews, branches and commits.
+
+- **Local branches** and **Last fetched** are refs in the local repository. **On server** reads the live project. Once open, a remote scope is independent of the checkout that supplied its URL.
+- **Changes** in a review compares the merge base with the proposed head. **Snapshot** browses that head, or the selected branch tip. A remote scope is read-only. The commit ID beside its name opens commit details.
+- A live branch or review checks for updates once a minute while active and whenever you return to it. Ctrl+R checks immediately. A failed refresh leaves the previous view visible with a warning. A full commit ID stays fixed.
+- Tercet fetches a short history into temporary bare Git repositories. It leaves local branches, remote-tracking refs, the index and working files alone. A host must allow fetching the selected commits over HTTPS.
+
+Public projects on github.com, gitlab.com and codeberg.org work without a vendor CLI. Tercet uses an existing `gh` or `glab` login for the selected instance when available. For a self-hosted GitHub or GitLab server, sign in with `gh auth login --hostname HOST` or `glab auth login --hostname HOST`. For an ambiguous clone URL, choose the provider. Tercet does not try several APIs to identify it.
+
+For private Forgejo projects, configure an HTTPS Git credential helper with a token that can read the repository and reviews. Tercet reuses that login through Git, requires no OAuth application registration and saves no credentials. SSH-only access cannot list reviews. Hosts on a custom port or installation path also use the HTTPS helper and curl. When a self-hosted GitLab instance lives under a path, enter that prefix separately from any nested groups, or pass `--instance-path /gitlab`.
 
 ## Choosing a comparison
 
@@ -80,6 +95,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+P or F1 | Search available actions and shortcuts |
 | Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
 | Ctrl+Shift+T | Reopen the last removed scope |
+| Ctrl+Shift+R | Browse hosted reviews and live branches |
 | Ctrl+W | Switch between existing worktrees without changing their checkouts |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |

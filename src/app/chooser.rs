@@ -374,6 +374,9 @@ impl App {
     }
 
     pub(super) fn modal(&mut self, ctx: &Context, d: Dialog) {
+        if d == Dialog::Server {
+            return self.server_picker(ctx);
+        }
         if d == Dialog::Log {
             self.log_picker(ctx);
             return;
@@ -412,7 +415,7 @@ impl App {
                 Dialog::Revisions(_) => unreachable!(),
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Switch worktree",
-                Dialog::Scopes | Dialog::Log => unreachable!(),
+                Dialog::Scopes | Dialog::Log | Dialog::Server => unreachable!(),
                 Dialog::Paths if self.review.disk_list() => "Go to file on disk",
                 Dialog::Paths => "Go to file",
                 Dialog::Content => match self.review.search.origin {
@@ -617,7 +620,7 @@ impl App {
                         if chosen {
                             switch = Some(w.root.clone());
                         }
-                        let current = if w.root == self.review.root {
+                        let current = if Some(w.root.as_path()) == self.review.location.root() {
                             "  ·  Current"
                         } else {
                             ""

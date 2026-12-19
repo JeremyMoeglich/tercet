@@ -24,7 +24,7 @@ impl Log {
 }
 
 pub(super) struct Inspection {
-    original: Compare,
+    original: Location,
     subject: String,
 }
 
@@ -80,21 +80,26 @@ impl App {
             ..Hit::file(p)
         });
         self.close();
-        if self.review.cmp.as_ref() == Some(&cmp) {
+        let location = match &self.review.location {
+            Location::Local { root, .. } => Location::local(root.clone(), Some(cmp)),
+            Location::Remote { remote } => Location::Remote {
+                remote: crate::remote::Remote {
+                    project: remote.project.clone(),
+                    target: crate::remote::Target::Commit(entry.id),
+                },
+            },
+        };
+        if self.review.location == location {
             if let Some(hit) = focus {
                 self.open(hit, Mode::Compare);
             }
             return;
         }
-        let Some(original) = self
+        let original = self
             .inspection
             .as_ref()
-            .map(|i| i.original.clone())
-            .or_else(|| self.review.cmp.clone())
-        else {
-            return;
-        };
-        self.switch(ctx, self.review.root.clone(), Some(cmp), false);
+            .map_or_else(|| self.review.location.clone(), |i| i.original.clone());
+        self.switch(ctx, location, false);
         // Drilling into history never grows the list of open scopes.
         self.scope_pending = None;
         self.inspection = Some(Inspection {
@@ -107,12 +112,7 @@ impl App {
 
     pub(super) fn end_inspection(&mut self, ctx: &Context) {
         if let Some(i) = &self.inspection {
-            self.switch(
-                ctx,
-                self.review.root.clone(),
-                Some(i.original.clone()),
-                false,
-            );
+            self.switch(ctx, i.original.clone(), false);
         }
     }
 
@@ -158,8 +158,8 @@ impl App {
             self.end_inspection(ui.ctx());
         } else if keep {
             self.toggle_pin();
-        } else if details && let Some(cmp) = &self.review.cmp {
-            self.open_log(Request::Commit(cmp.target.clone()));
+        } else if details && let Some(id) = self.review.s.as_ref().and_then(|s| s.right.clone()) {
+            self.open_log(Request::Commit(id));
         }
     }
 

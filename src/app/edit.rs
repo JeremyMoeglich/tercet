@@ -200,7 +200,8 @@ impl History {
     ) -> Result<Option<(Arc<Text>, usize, usize)>> {
         let hit = r.current.as_ref().unwrap();
         let relative = hit.relative();
-        let path = r.root.join(&relative);
+        let root = r.location.root().context("Remote snapshot is read-only")?;
+        let path = root.join(&relative);
         let old = contents(t, 1);
         let bom = t.file_info.bytes[1] == Some(old.len() as u64 + 3);
         if self.path != path || self.version != version(&old) {
@@ -296,7 +297,7 @@ impl History {
             };
             (range.start, Some(change))
         };
-        replace(&r.root, &relative, &old, &value, bom)?;
+        replace(root, &relative, &old, &value, bom)?;
         if let Some(cut) = cut {
             ctx.copy_text(cut);
         }

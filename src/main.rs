@@ -16,8 +16,10 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
+mod remote;
 mod reveal;
 mod revisions;
+mod scope;
 mod scroll;
 mod search;
 mod selection;
@@ -69,6 +71,7 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 fn main() -> Result<()> {
     let mut directory = None;
     let mut folder = false;
+    let mut prefix = String::new();
     let mut base = None;
     let mut target = String::new();
     let mut local = None;
@@ -107,20 +110,59 @@ fn main() -> Result<()> {
                     _ => git::Local::All,
                 });
             }
+            "--instance-path" => {
+                prefix = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Expected installation path"))?
+            }
             "--folder" => folder = true,
             "--direct" => direct = true,
             "--inspect" => inspect = true,
             "-h" | "--help" => {
                 println!(
-                    "tercet [path] [--folder | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
+                    "tercet URL [--instance-path /gitlab] [--inspect]\ntercet [path] [--folder | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
                 );
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
-            _ if directory.is_some() => bail!("Expected one folder"),
+            _ if directory.is_some() => bail!("Expected one folder or review URL"),
             _ => directory = Some(PathBuf::from(arg)),
         }
     }
+    if let Some(url) = directory
+        .as_deref()
+        .and_then(Path::to_str)
+        .filter(|s| s.starts_with("https://"))
+    {
+        anyhow::ensure!(
+            !folder
+                && base.is_none()
+                && target.is_empty()
+                && local.is_none()
+                && commit.is_none()
+                && !direct,
+            "Use a review, branch or commit URL on its own"
+        );
+        let remote = remote::Link::parse(url)?.remote(&prefix)?;
+        if inspect {
+            let s = remote::load(&remote, None, || false)?.unwrap();
+            let counts = git::stats(&s)?;
+            println!(
+                "{} · {} Git paths, {} changes, {} counts",
+                remote.url(),
+                s.files.len(),
+                s.changes.len(),
+                counts.len()
+            );
+            println!("{} → {}", s.left, s.right.as_deref().unwrap_or_default());
+            for (p, c) in &s.changes {
+                println!("{}  {p}", c.kind);
+            }
+            return Ok(());
+        }
+        return run(scope::Location::Remote { remote });
+    }
+    anyhow::ensure!(prefix.is_empty(), "--instance-path requires a remote URL");
     let explicit = directory.is_some() || folder;
     let (mut repo, mut comparison) =
         project(&directory.unwrap_or(std::env::current_dir()?), folder)?;
@@ -184,6 +226,10 @@ fn main() -> Result<()> {
         println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
         return Ok(());
     }
+    run(scope::Location::local(repo, comparison))
+}
+
+fn run(location: scope::Location) -> Result<()> {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = wgpu::Backends::PRIMARY;
     setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
@@ -207,7 +253,7 @@ fn main() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("tercet")
             .with_icon(icon)
-            .with_title(app::project_name(&repo))
+            .with_title(location.name())
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
@@ -219,7 +265,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         "Tercet",
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, repo, comparison)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, location)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }

@@ -122,6 +122,11 @@ const COMMANDS: &[Command] = &[
         Some(keys::ORIGIN),
         LineOrigin,
     ),
+    (
+        "On server · Pull requests, merge requests and branches",
+        Some(keys::SERVER),
+        Open(Server),
+    ),
     ("Commits in comparison", Some(keys::COMMITS), Commits),
     ("Return to original comparison", None, EndInspection),
     ("Go back", Some(keys::BACK), Navigate(false)),
@@ -208,18 +213,19 @@ impl App {
         let r = &self.review;
 
         match action {
+            Open(Server) => !r.location.folder(),
             Open(Scopes | Commands) | Sidebar => true,
             PreviousScope => self.has_previous(),
-            FolderScope => r.cmp.is_some(),
+            FolderScope => r.location.comparison().is_some(),
             ReopenScope => self.forgotten.is_some(),
             Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
             Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
-            List(false) if r.cmp.is_none() => false,
+            List(false) if r.location.folder() || r.location.branch() => false,
             Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
             Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
             Filter | Fold(_) | List(_) | StepResult(_) | Open(Paths | Content) => {
-                !r.root.as_os_str().is_empty()
+                !r.location.empty()
                     && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
             }
             Open(Symbols) => !self.loading && self.available(Whitespace),
@@ -267,9 +273,9 @@ impl App {
                     && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
-            Working(_) | Open(Revisions(_) | Trees) => r.cmp.is_some(),
-            Refresh | PinScope => !r.root.as_os_str().is_empty(),
-            Commits => r.s.is_some(),
+            Working(_) | Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
+            Refresh | PinScope => !r.location.empty(),
+            Commits => r.s.is_some() && !r.location.branch(),
             Open(Log | Definition) => false,
         }
     }
@@ -298,12 +304,7 @@ impl App {
         Popup::close_all(ctx);
         match action {
             Open(d) => self.dialog(d),
-            Working(which) => self.switch(
-                ctx,
-                self.review.root.clone(),
-                Some(which.comparison()),
-                true,
-            ),
+            Working(which) => self.change_comparison(ctx, which.comparison()),
             Refresh => self.refresh(),
             Commits => self.open_log(crate::history::Request::Range),
             EndInspection => self.end_inspection(ctx),
@@ -402,9 +403,10 @@ impl App {
                 self.change_mode(mode);
             }
             Reveal => {
-                if let Some(hit) = &self.review.current {
-                    self.jobs
-                        .reveal(self.review.root.clone(), hit.relative().into_owned());
+                if let Some(hit) = &self.review.current
+                    && let Some(root) = self.review.location.root()
+                {
+                    self.jobs.reveal(root.into(), hit.relative().into_owned());
                 }
             }
             CopyLocation => self.copy_location(ctx),
@@ -413,11 +415,13 @@ impl App {
                     return;
                 };
                 let path = self.display_path(&hit.path);
-                ctx.copy_text(if absolute {
-                    self.review.root.join(path).display().to_string()
-                } else {
-                    path.to_owned()
-                });
+                ctx.copy_text(
+                    if absolute && let Some(root) = self.review.location.root() {
+                        root.join(path).display().to_string()
+                    } else {
+                        path.to_owned()
+                    },
+                );
             }
         }
         ctx.request_repaint();

@@ -78,7 +78,12 @@ impl App {
         let live = (!self.go_base
             && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
             && crate::lsp::supported(language))
-        .then(|| (r.root.clone(), hit.relative().into_owned()));
+        .then(|| {
+            r.location
+                .root()
+                .map(|root| (root.into(), hit.relative().into_owned()))
+        })
+        .flatten();
         self.jobs.outline(live, language, t.clone(), self.go_base);
         self.outline = Default::default();
         self.chosen = 0;

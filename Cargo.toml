@@ -30,6 +30,7 @@ oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba
 oxc_formatter_json = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 regex = "1"
 url = "2"
+percent-encoding = "2"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }

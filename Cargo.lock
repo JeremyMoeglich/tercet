@@ -3723,6 +3723,7 @@ dependencies = [
  "nucleo-matcher",
  "oxc_allocator",
  "oxc_formatter_json",
+ "percent-encoding",
  "regex",
  "resvg",
  "rfd",

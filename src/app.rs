@@ -6,6 +6,7 @@ mod log;
 mod picker;
 mod review;
 mod scopes;
+mod server;
 mod sidebar;
 pub use scopes::remembered;
 mod viewer;
@@ -17,6 +18,7 @@ use crate::{
     pages::{Book, ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     revisions::Pick,
+    scope::Location,
     search::{Hit, Origin},
     theme::*,
     tree::{self, Tree},
@@ -35,6 +37,8 @@ use std::{
 mod keys {
     use super::{Key, KeyboardShortcut, Modifiers};
 
+    pub const SERVER: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::R);
     pub const FILE_HISTORY: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H);
     pub const COMMITS: KeyboardShortcut =
@@ -98,12 +102,6 @@ fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
     format!("{action}   {}", ui.ctx().format_shortcut(&shortcut))
 }
 
-pub fn project_name(root: &Path) -> std::borrow::Cow<'_, str> {
-    root.file_name()
-        .unwrap_or(root.as_os_str())
-        .to_string_lossy()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Dialog {
     Log,
@@ -117,6 +115,7 @@ enum Dialog {
     Revisions(Pick),
     Trees,
     Scopes,
+    Server,
 }
 
 fn picker_frame(margin: i8) -> Frame {
@@ -262,17 +261,14 @@ pub struct App {
     searching: bool,
     search_error: String,
     scopes: scopes::Scopes,
+    server: server::Server,
     forgotten: Option<scopes::Scope>,
     scope_button: Rect,
     hover_scopes: bool,
     scope_pending: Option<scopes::Scope>,
 }
 impl App {
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        root: PathBuf,
-        cmp: Option<Compare>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(cc: &eframe::CreationContext<'_>, location: Location) -> anyhow::Result<Self> {
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
         let info = gpu.adapter.get_info();
@@ -283,8 +279,8 @@ impl App {
         let icons = Icons::new(&mut vectors, &cc.egui_ctx)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
-            scope_pending: Some(scopes::Scope::new(root.clone(), cmp.clone())),
-            review: Review::new(root, cmp),
+            scope_pending: Some(scopes::Scope::new(location.clone())),
+            review: Review::new(location),
             recent: Default::default(),
             edits: Default::default(),
             log: Default::default(),
@@ -322,11 +318,12 @@ impl App {
             searching: false,
             search_error: String::new(),
             scopes: scopes::Scopes::load(),
+            server: Default::default(),
             forgotten: None,
             scope_button: Rect::NOTHING,
             hover_scopes: false,
         };
-        if a.review.root.as_os_str().is_empty() {
+        if a.review.location.empty() {
             a.clear_review(&cc.egui_ctx);
         } else {
             a.scan()
@@ -337,14 +334,16 @@ impl App {
         // A type can come from an imported file. Requery even when the
         // pointer hasn't moved and the visible source itself is unchanged.
         self.review.view.hover = None;
-        self.jobs.changed(self.review.root.clone(), changes);
+        if let Some(root) = self.review.location.root() {
+            self.jobs.changed(root.into(), changes);
+        }
     }
     fn refresh(&mut self) {
         self.edits.error = None;
         let r = &self.review;
         // The sidebar and the open document can have different sources.
         let disk_only = r.disk_list() && r.current.as_ref().is_none_or(|h| h.disk);
-        if r.disk() && (disk_only || r.cmp.as_ref().is_some_and(|c| !c.live())) {
+        if r.disk() && disk_only {
             self.sources_changed(crate::watch::Changes::All);
         }
         if disk_only {
@@ -367,10 +366,10 @@ impl App {
     fn scan(&mut self) {
         self.problem.clear();
         self.reload_folder();
-        self.busy = self.review.cmp.is_some();
-        if let Some(cmp) = &self.review.cmp {
+        self.busy = !self.review.location.folder();
+        if self.busy {
             self.jobs
-                .scan(self.review.root.clone(), cmp.clone(), self.review.s.clone());
+                .scan(self.review.location.clone(), self.review.s.clone());
         } else {
             self.jobs.stop_scan();
         }
@@ -621,6 +620,7 @@ impl App {
         self.hits.clear();
         self.search_error.clear();
         self.worktrees.clear();
+        self.server = Default::default();
         self.outline = Default::default();
         self.dialog = None;
         self.open_filtered = false;
@@ -640,9 +640,12 @@ impl App {
             Dialog::Scopes => {
                 self.scopes = scopes::Scopes::load();
             }
+            Dialog::Server => self.begin_server(),
             Dialog::Trees => {
                 self.searching = true;
-                self.jobs.worktrees(self.review.root.clone());
+                if let Some(root) = self.review.location.root() {
+                    self.jobs.worktrees(root.into());
+                }
             }
             Dialog::Line | Dialog::Symbols => {
                 let r = &self.review;
@@ -671,7 +674,9 @@ impl App {
                 Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(Some((path, cmp))) => self.switch(ctx, path, cmp, false),
+                        Ok(Some((path, cmp))) => {
+                            self.switch(ctx, Location::local(path, cmp), false)
+                        }
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
                             self.search_error = e;
@@ -692,9 +697,9 @@ impl App {
                 }
                 Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     match result {
-                        Ok(cmp) if self.review.cmp.as_ref() == Some(&cmp) => self.close(),
+                        Ok(cmp) if self.review.location.comparison() == Some(&cmp) => self.close(),
                         Ok(cmp) => {
-                            self.switch(ctx, self.review.root.clone(), Some(cmp), true);
+                            self.change_comparison(ctx, cmp);
                         }
                         Err(error) => {
                             self.revisions.reject(error);
@@ -703,17 +708,21 @@ impl App {
                     }
                 }
                 Event::Comparison(id, cmp) if id == self.jobs.generation => {
-                    self.review.cmp = Some(cmp);
+                    if let Location::Local { comparison, .. } = &mut self.review.location {
+                        *comparison = Some(cmp);
+                    }
                     if let Some(Dialog::Revisions(pick)) = self.dialog {
                         self.load_revisions(pick);
                     }
                 }
                 Event::Disk(changes) => {
                     let r = &mut self.review;
-                    let update = r
-                        .current
-                        .as_ref()
-                        .is_some_and(|h| h.disk && changes.touches(&r.root.join(h.relative())));
+                    let update = r.current.as_ref().is_some_and(|h| {
+                        h.disk
+                            && r.location
+                                .root()
+                                .is_some_and(|root| changes.touches(&root.join(h.relative())))
+                    });
                     if r.search.disk {
                         r.search.invalidate();
                     }
@@ -737,7 +746,8 @@ impl App {
                 Event::Filtered(id, tree, rows)
                     if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
                 {
-                    if self.review.cmp.is_none() && (tree.warning.is_none() || !rows.is_empty()) {
+                    if self.review.location.folder() && (tree.warning.is_none() || !rows.is_empty())
+                    {
                         self.activate_scope();
                     }
                     self.review.tree = tree;
@@ -831,6 +841,13 @@ impl App {
                     }
                 }
                 Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
+                Event::Current(id) if id == self.jobs.generation => {
+                    self.problem.clear();
+                    self.activate_scope();
+                    if self.review.current.is_some() && self.review.doc.is_none() && !self.loading {
+                        self.load(None);
+                    }
+                }
                 Event::Done(id) if id == self.jobs.generation => self.busy = false,
                 Event::Neighbor(id, text) if id == self.jobs.file => {
                     if let Some(Ok(Document::Text(t))) = &self.review.doc
@@ -1021,6 +1038,20 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
+                Event::Remotes(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.searching = false;
+                    match result {
+                        Ok(list) => self.set_remotes(list),
+                        Err(e) => self.search_error = e,
+                    }
+                }
+                Event::Listing(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.searching = false;
+                    match result {
+                        Ok(list) => self.server.extend(list, &self.query),
+                        Err(e) => self.search_error = e,
+                    }
+                }
                 Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
@@ -1040,13 +1071,17 @@ impl App {
         }
     }
     fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
-        let Some(cmp) = &self.review.cmp else {
-            if let Some(parent) = self.review.root.parent() {
+        let Some(root) = self.review.location.root() else {
+            self.server_toolbar(ui, compact);
+            return;
+        };
+        let Some(cmp) = self.review.location.comparison() else {
+            if let Some(parent) = root.parent() {
                 ui.label(label(
                     short(&parent.to_string_lossy(), if compact { 32 } else { 60 }),
                     DIM,
                 ))
-                .on_hover_text(self.review.root.display().to_string());
+                .on_hover_text(root.display().to_string());
             }
             return;
         };
@@ -1100,7 +1135,23 @@ impl App {
         {
             self.open_log(crate::history::Request::Range);
         }
-        if worktrees {
+        if self
+            .icons
+            .button(
+                ui,
+                Icon::Cloud,
+                if compact { "" } else { "On server" },
+                self.dialog == Some(Dialog::Server),
+            )
+            .on_hover_text(hint(
+                ui,
+                "Browse pull requests and live branches",
+                keys::SERVER,
+            ))
+            .clicked()
+        {
+            self.dialog(Dialog::Server);
+        } else if worktrees {
             self.dialog(Dialog::Trees);
         } else if chooser.clicked() {
             if popup {
@@ -1121,10 +1172,7 @@ impl App {
             {
                 self.sidebar_hidden ^= true;
             }
-            let repo = short(
-                &project_name(&self.review.root),
-                if compact { 12 } else { 20 },
-            );
+            let repo = short(&self.review.location.name(), if compact { 12 } else { 20 });
             let project = self.icons.button(
                 ui,
                 if self.scopes.pinned(&self.review) {
@@ -1151,7 +1199,7 @@ impl App {
                 self.focus = false;
                 self.hover_scopes = true;
             }
-            if self.review.root.as_os_str().is_empty() {
+            if self.review.location.empty() {
                 return;
             }
             self.comparison_toolbar(ui, compact);
@@ -1631,12 +1679,12 @@ impl App {
                         && !self.loading
                         && self.lookup.is_none()
                         && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
+                        && let Some(root) = self.review.location.root()
                     {
                         let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
                         if wait.is_zero() {
                             hover.requested = true;
-                            self.jobs
-                                .hover(self.review.root.clone(), hover.target.clone());
+                            self.jobs.hover(root.into(), hover.target.clone());
                         } else {
                             ui.ctx().request_repaint_after(wait);
                         }
@@ -1951,7 +1999,7 @@ impl eframe::App for App {
         if self.inspection.is_some() {
             self.inspection_bar(ui);
         }
-        if !self.sidebar_hidden && !self.review.root.as_os_str().is_empty() {
+        if !self.sidebar_hidden && !self.review.location.empty() {
             Panel::left("sidebar")
                 .default_size(314.)
                 .size_range(220.0..=560.)

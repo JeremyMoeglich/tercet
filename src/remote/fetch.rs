@@ -1,0 +1,234 @@
+//! Read server refs into short-lived, checkout-free object stores. All
+//! downstream readers use the same validated pair of Git objects.
+use super::*;
+use crate::git::{self, Compare, Index, Snapshot};
+use std::{
+    io::Read,
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug)]
+pub struct Fetched {
+    // Drop the on-disk objects with the last open view that uses them.
+    store: Arc<tempfile::TempDir>,
+    pub review: Option<api::Review>,
+}
+
+impl Project {
+    pub(super) fn git(&self, dir: &Path) -> Command {
+        let mut cmd = git::git(dir);
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.env("GCM_INTERACTIVE", "never")
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .args([
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "http.lowSpeedLimit=512",
+                "-c",
+                "http.lowSpeedTime=20",
+            ]);
+        self.isolate(&mut cmd);
+        // Keep configured helpers first. Reuse a CLI login for Git access
+        // without changing the user's Git configuration.
+        if let Some(cli) = self.cli() {
+            cmd.args([
+                "-c",
+                &format!("credential.helper=!{cli} auth git-credential"),
+            ]);
+        }
+        cmd
+    }
+
+    fn refs(
+        &self,
+        branch: Option<&str>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Vec<(String, String)>> {
+        let mut cmd = self.git(&std::env::temp_dir());
+        cmd.args(["ls-remote", "--symref", &format!("{}.git", self.url())]);
+        if let Some(name) = branch {
+            cmd.arg(format!("refs/heads/{name}"));
+        } else {
+            cmd.args(["HEAD", "refs/heads/*"]);
+        }
+        let start = Instant::now();
+        let data = git::stream(
+            &mut cmd,
+            || cancel() || start.elapsed() > Duration::from_secs(30),
+            |out| {
+                let mut s = String::new();
+                out.take(32 << 20).read_to_string(&mut s)?;
+                ensure!(s.len() < 32 << 20, "Too many branch names");
+                Ok((s, false))
+            },
+        )
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Could not read branches · Check HTTPS Git access to {}",
+                self.url()
+            )
+        })?;
+        let mut default = "";
+        let mut refs = vec![];
+        for line in data.lines() {
+            let Some((hash, name)) = line.split_once('\t') else {
+                continue;
+            };
+            if name == "HEAD"
+                && let Some(s) = hash.strip_prefix("ref: refs/heads/")
+            {
+                default = s;
+            }
+            if let Some(name) = name.strip_prefix("refs/heads/")
+                && oid(hash)
+                && valid_branch(name)
+            {
+                refs.push((name.to_owned(), hash.to_owned()));
+            }
+        }
+        if let Some(i) = refs.iter().position(|(name, _)| name == default) {
+            refs[..=i].rotate_right(1);
+        }
+        Ok(refs)
+    }
+
+    pub(super) fn branches(&self, cancel: impl Fn() -> bool) -> Result<Listing> {
+        let rows = self
+            .refs(None, cancel)?
+            .into_iter()
+            .map(|(name, hash)| Row {
+                target: Target::Branch(name.clone()),
+                title: name,
+                detail: hash,
+            })
+            .collect();
+        Ok(Listing { rows, more: false })
+    }
+
+    fn fetch(&self, root: &Path, ids: &[&str], cancel: impl Fn() -> bool) -> Result<()> {
+        let mut cmd = self.git(root);
+        cmd.args([
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            "--depth=16",
+            &format!("{}.git", self.url()),
+        ])
+        .args(ids);
+        let start = Instant::now();
+        git::stream(
+            &mut cmd,
+            || cancel() || start.elapsed() > Duration::from_secs(150),
+            |out| {
+                std::io::copy(&mut out.take(1024), &mut std::io::sink())?;
+                Ok(((), false))
+            },
+        )
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Could not fetch the selected commits · Check HTTPS Git access to {}",
+                self.url()
+            )
+        })?;
+        for hash in ids {
+            ensure!(git::resolve(root, hash)? == *hash, "Expected commit {hash}");
+        }
+        Ok(())
+    }
+}
+
+pub fn load(
+    remote: &Remote,
+    previous: Option<&Snapshot>,
+    cancel: impl Fn() -> bool,
+) -> Result<Option<Index>> {
+    remote.validate()?;
+    let project = &remote.project;
+    let old = previous.and_then(|s| s.remote.as_deref());
+    let review = if let Target::Review(n) = remote.target {
+        Some(project.review(n, old.and_then(|s| s.review.as_ref()))?)
+    } else {
+        None
+    };
+    ensure!(!cancel(), "Cancelled");
+    let head = match &remote.target {
+        Target::Review(_) => review.as_ref().unwrap().head.clone(),
+        Target::Branch(branch) => {
+            project
+                .refs(Some(branch), &cancel)?
+                .into_iter()
+                .find(|(name, _)| name == branch)
+                .with_context(|| format!("Branch {branch} is no longer available on the server"))?
+                .1
+        }
+        Target::Commit(sha) => sha.clone(),
+    };
+    if previous.is_some_and(|s| s.right.as_ref() == Some(&head))
+        && old.is_some_and(|s| s.review == review)
+    {
+        return Ok(None);
+    }
+
+    let store = if let Some(old) = old {
+        old.store.clone()
+    } else {
+        let dir = tempfile::Builder::new()
+            .prefix("tercet-remote-")
+            .tempdir()?;
+        let format = if head.len() == 64 { "sha256" } else { "sha1" };
+        git::run(
+            project.git(dir.path()).args([
+                "init",
+                "-q",
+                "--bare",
+                "--template=",
+                &format!("--object-format={format}"),
+            ]),
+            None,
+        )?;
+        Arc::new(dir)
+    };
+    let root = store.path();
+    let mut ids = vec![head.as_str()];
+    if let Some(pr) = &review
+        && pr.base != head
+    {
+        ids.push(&pr.base);
+    }
+    ids.retain(|hash| git::resolve(root, hash).is_err());
+    if !ids.is_empty() {
+        project.fetch(root, &ids, &cancel)?;
+    }
+    ensure!(!cancel(), "Cancelled");
+    let cmp = match &remote.target {
+        Target::Commit(_) => Compare::commit(head),
+        Target::Review(_) => Compare {
+            base: review.as_ref().unwrap().base.clone(),
+            target: head,
+        },
+        Target::Branch(_) => Compare {
+            base: head.clone(),
+            target: head,
+        },
+    };
+    let mut index = git::index(root, &cmp)?;
+    let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
+    snapshot.branch = remote.label();
+    snapshot.remote = Some(Box::new(Fetched { store, review }));
+    Ok(Some(index))
+}

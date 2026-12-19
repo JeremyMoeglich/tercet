@@ -1,0 +1,280 @@
+//! Provider-specific endpoint names and wire fields end here.
+use super::*;
+use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Reviews,
+    Branches,
+}
+
+pub struct Row {
+    pub target: Target,
+    pub title: String,
+    pub detail: String,
+}
+
+pub struct Listing {
+    pub rows: Vec<Row>,
+    pub more: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Review {
+    pub title: String,
+    pub branch: String,
+    pub head: String,
+    pub base: String,
+    pub tip: String,
+}
+
+fn field<'a>(v: &'a Value, path: &str) -> Result<&'a str> {
+    v.pointer(path)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("Missing {path} in review response"))
+}
+
+fn object(v: &Value, path: &str) -> Result<String> {
+    let s = field(v, path)?;
+    ensure!(oid(s), "Invalid commit ID from server");
+    Ok(s.into())
+}
+
+impl Project {
+    pub fn list(&self, page: Page, number: usize, cancel: impl Fn() -> bool) -> Result<Listing> {
+        self.validate()?;
+        if page == Page::Branches {
+            return self.branches(cancel);
+        }
+        const SIZE: usize = 30;
+        let (state, limit) = match self.provider {
+            GitHub => ("open", "per_page"),
+            GitLab => ("opened", "per_page"),
+            Forgejo => ("open", "limit"),
+        };
+        let url = format!(
+            "{}?state={state}&{limit}={SIZE}&page={number}",
+            self.reviews()
+        );
+        let reply = self.get(&url)?;
+        let items = reply.as_array().context("Expected a list of reviews")?;
+        let rows = items.iter().map(|i| self.row(i)).collect::<Result<_>>()?;
+        Ok(Listing {
+            rows,
+            more: items.len() == SIZE,
+        })
+    }
+
+    fn row(&self, i: &Value) -> Result<Row> {
+        let (number, user, from, to) = if self.provider == GitLab {
+            (
+                "iid",
+                "/author/username",
+                "/source_branch",
+                "/target_branch",
+            )
+        } else {
+            ("number", "/user/login", "/head/ref", "/base/ref")
+        };
+        let n = i[number].as_u64().context("No review number")?;
+        let title = field(i, "/title")?.to_owned();
+        let author = field(i, user).unwrap_or("unknown");
+        let from = field(i, from).unwrap_or("deleted branch");
+        let to = field(i, to).unwrap_or("?");
+        let draft = if i["draft"] == true {
+            "Draft   ·   "
+        } else {
+            ""
+        };
+        Ok(Row {
+            target: Target::Review(n),
+            title,
+            detail: format!("{draft}{author}   ·   {from} → {to}"),
+        })
+    }
+
+    fn reviews(&self) -> String {
+        match self.provider {
+            GitLab => format!(
+                "projects/{}/merge_requests",
+                self.path.replace('/', "%2F").replace('+', "%2B")
+            ),
+            GitHub | Forgejo => format!("repos/{}/pulls", self.path),
+        }
+    }
+
+    pub(super) fn review(&self, number: u64, previous: Option<&Review>) -> Result<Review> {
+        let reply = self.get(&format!("{}/{number}", self.reviews()))?;
+        let title = field(&reply, "/title")?.to_owned();
+        if self.provider == GitLab {
+            let head = object(&reply, "/diff_refs/head_sha")
+                .context("GitLab is still preparing the comparison")?;
+            ensure!(
+                head == field(&reply, "/sha")?,
+                "GitLab is still updating the comparison"
+            );
+            return Ok(Review {
+                title,
+                branch: field(&reply, "/target_branch")?.into(),
+                base: object(&reply, "/diff_refs/base_sha")?,
+                tip: object(&reply, "/diff_refs/start_sha")?,
+                head,
+            });
+        }
+        let branch = field(&reply, "/base/ref")?.to_owned();
+        let head = object(&reply, "/head/sha")?;
+        let tip = object(&reply, "/base/sha")?;
+        let base = if self.provider == Forgejo {
+            object(&reply, "/merge_base")?
+        } else if let Some(old) = previous
+            && old.head == head
+            && old.tip == tip
+        {
+            old.base.clone()
+        } else {
+            // GitHub returns the current target tip. Comparing it directly
+            // would also show unrelated changes made since the split.
+            let diff = self.get(&format!(
+                "repos/{}/compare/{tip}...{head}?per_page=1",
+                self.path
+            ))?;
+            object(&diff, "/merge_base_commit/sha")?
+        };
+        Ok(Review {
+            title,
+            branch,
+            head,
+            base,
+            tip,
+        })
+    }
+
+    fn get(&self, route: &str) -> Result<Value> {
+        let site = web_url(&self.instance)?;
+        let host = &site[Position::BeforeHost..Position::AfterPort];
+        let main = self.instance == self.provider.site();
+        let cli = self.cli();
+        let cwd = std::env::temp_dir();
+        // These clients own their logins. Specify the host even when the
+        // working directory or a default instance would suggest another one.
+        if let Some(cli) = cli {
+            let mut request = crate::command(cli);
+            request
+                .current_dir(&cwd)
+                .args(["api", "--hostname", host, "--method", "GET", route]);
+            self.isolate(&mut request);
+            match request.output() {
+                Ok(out) if out.status.success() => return decode(&out.stdout),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !main => {
+                    bail!("Install {cli} and run {cli} auth login --hostname {host}")
+                }
+                Ok(out) => {
+                    let diagnostic = String::from_utf8_lossy(&out.stderr);
+                    if let Some((_, status)) = diagnostic.split_once("HTTP ")
+                        && let Some(code) = status.get(..3).and_then(|c| c.parse().ok())
+                    {
+                        return Err(api_error(host, code, Some(cli)));
+                    }
+                    if !main {
+                        bail!(
+                            "Could not reach {host} with {cli} · Check {cli} auth login --hostname {host}"
+                        );
+                    }
+                }
+                _ if !main => bail!("Could not run {cli} for {host}"),
+                _ => {}
+            }
+        }
+        let base = match self.provider {
+            GitHub if main => "https://api.github.com".to_owned(),
+            GitHub => format!("{}/api/v3", self.instance),
+            GitLab => format!("{}/api/v4", self.instance),
+            Forgejo => format!("{}/api/v1", self.instance),
+        };
+        let mut request = crate::command("curl");
+        request.current_dir(cwd).args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--write-out",
+            "%{http_code}",
+            "--globoff",
+            "--connect-timeout",
+            "6",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "16777216",
+            "--url",
+            &format!("{base}/{route}"),
+        ]);
+        let mut login = !main;
+        loop {
+            let input = if login {
+                request.args(["--header", "@-"]);
+                Some(self.authorization(host)?)
+            } else {
+                None
+            };
+            let bytes = crate::git::run(&mut request, input).map_err(|_| {
+                anyhow::anyhow!(
+                    "Could not reach {host} · Check the connection and that curl is installed"
+                )
+            })?;
+            let (body, status) = bytes.split_at(bytes.len().saturating_sub(3));
+            let code = std::str::from_utf8(status)?.parse()?;
+            match code {
+                200..=299 => return decode(body),
+                401 | 403 | 404 if self.provider == Forgejo && !login => login = true,
+                _ => return Err(api_error(host, code, cli)),
+            }
+        }
+    }
+
+    fn authorization(&self, host: &str) -> Result<Vec<u8>> {
+        // Use the documented Git helper contract for this HTTPS project.
+        // Never put credentials in an argument, URL, log or settings file.
+        let mut helper = self.git(&std::env::temp_dir());
+        helper.args(["-c", "credential.interactive=false", "credential", "fill"]);
+        let input = format!("url={}.git\n\n", self.url());
+        let credentials =
+            crate::git::run(&mut helper, Some(input.into_bytes())).unwrap_or_default();
+        let password = std::str::from_utf8(&credentials)
+            .ok()
+            .and_then(|s| s.lines().find_map(|s| s.strip_prefix("password=")))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()));
+        let Some(token) = password else {
+            bail!(
+                "No HTTPS Git login for {host} · Configure a credential helper with a read token. An SSH key alone cannot list reviews"
+            );
+        };
+        let header = if self.provider == GitLab {
+            "PRIVATE-TOKEN:"
+        } else {
+            "Authorization: Bearer"
+        };
+        Ok(format!("{header} {token}\n").into_bytes())
+    }
+}
+
+fn api_error(host: &str, code: u16, cli: Option<&str>) -> anyhow::Error {
+    match code {
+        401 | 403 | 404 => {
+            let login = cli.map_or_else(
+                || "Check HTTPS Git credentials and API access".into(),
+                |name| format!("Sign in with {name} auth login --hostname {host}"),
+            );
+            anyhow::anyhow!(
+                "Project or review unavailable on {host} (HTTP {code}) · Check the URL · {login}"
+            )
+        }
+        429 => anyhow::anyhow!("Request limit reached on {host} · Try again later"),
+        _ => anyhow::anyhow!("{host} returned HTTP {code}"),
+    }
+}
+
+fn decode(data: &[u8]) -> Result<Value> {
+    serde_json::from_slice(data).context("The review server did not return valid JSON")
+}

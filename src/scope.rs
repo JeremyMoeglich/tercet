@@ -1,0 +1,89 @@
+//! Only a local location has a filesystem root. Remote Git storage is a
+//! disposable implementation detail and must never become a user's path.
+use crate::{
+    git::Compare,
+    remote::{Remote, Target},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Location {
+    Local {
+        root: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comparison: Option<Compare>,
+    },
+    Remote {
+        remote: Remote,
+    },
+}
+
+impl Location {
+    pub fn local(root: PathBuf, comparison: Option<Compare>) -> Self {
+        Self::Local { root, comparison }
+    }
+    pub fn root(&self) -> Option<&Path> {
+        match self {
+            Self::Local { root, .. } => Some(root),
+            _ => None,
+        }
+    }
+    pub fn comparison(&self) -> Option<&Compare> {
+        match self {
+            Self::Local { comparison, .. } => comparison.as_ref(),
+            _ => None,
+        }
+    }
+    pub fn remote(&self) -> Option<&Remote> {
+        match self {
+            Self::Remote { remote } => Some(remote),
+            _ => None,
+        }
+    }
+    pub fn empty(&self) -> bool {
+        self.root().is_some_and(|p| p.as_os_str().is_empty())
+    }
+    pub fn folder(&self) -> bool {
+        matches!(
+            self,
+            Self::Local {
+                comparison: None,
+                ..
+            }
+        )
+    }
+    pub fn branch(&self) -> bool {
+        self.remote()
+            .is_some_and(|remote| matches!(remote.target, Target::Branch(_)))
+    }
+    pub fn name(&self) -> Cow<'_, str> {
+        match self {
+            Self::Local { root, .. } => root
+                .file_name()
+                .unwrap_or(root.as_os_str())
+                .to_string_lossy(),
+            Self::Remote { remote } => remote.project.name().into(),
+        }
+    }
+    pub fn address(&self) -> Cow<'_, str> {
+        match self {
+            Self::Local { root, .. } => root.to_string_lossy(),
+            Self::Remote { remote } => remote.project.url().into(),
+        }
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Self::Remote { remote } => {
+                format!("{} · {}", remote.project.provider.name(), remote.label())
+            }
+            Self::Local { comparison, .. } => comparison
+                .as_ref()
+                .map_or_else(|| "Folder".to_owned(), Compare::label),
+        }
+    }
+}

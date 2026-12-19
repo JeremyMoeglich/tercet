@@ -425,7 +425,7 @@ impl App {
                 let snapshot = self.review.snapshot();
                 let full = if snapshot { "Snapshot" } else { "All files" };
                 for (all, name) in [(false, "Changes"), (true, full)] {
-                    if !all && self.review.cmp.is_none() { continue; }
+                    if !all && (self.review.location.folder() || self.review.location.branch()) { continue; }
                     let tab = self.foil.tab(
                         ui,
                         Surface::TreeTab,
@@ -450,7 +450,7 @@ impl App {
                         self.show_all(all);
                     }
                 }
-                if snapshot && self.icons.button(ui,Icon::FolderOpen,"",false)
+                if snapshot && self.review.location.root().is_some() && self.icons.button(ui,Icon::FolderOpen,"",false)
                     .on_hover_text("Open this worktree on disk as a separate scope").clicked() {
                     self.on_disk(ui.ctx());
                     return;
@@ -584,7 +584,7 @@ impl App {
         }
         let salt = (
             "tree",
-            &self.review.root,
+            self.review.location.root(),
             self.review.filter.all,
             self.review.filter.active(),
         );
@@ -868,20 +868,18 @@ impl App {
                             if !all && !row.folder && ch.is_some_and(|c| c.has_patch(false)) {
                                 action(ui, "Copy file patch", Action::Patch);
                             }
-                            for (name, value) in [
-                                ("Copy relative path", Some(row.path.to_string())),
-                                (
-                                    "Copy absolute path",
-                                    local.then(|| {
-                                        self.review
-                                            .root
-                                            .join(row.path.as_ref())
-                                            .display()
-                                            .to_string()
-                                    }),
-                                ),
-                                ("Copy previous path", ch.and_then(|c| c.old.clone())),
-                            ] {
+                            for (name, value) in
+                                [
+                                    ("Copy relative path", Some(row.path.to_string())),
+                                    (
+                                        "Copy absolute path",
+                                        self.review.location.root().filter(|_| local).map(|p| {
+                                            p.join(row.path.as_ref()).display().to_string()
+                                        }),
+                                    ),
+                                    ("Copy previous path", ch.and_then(|c| c.old.clone())),
+                                ]
+                            {
                                 if let Some(text) = value
                                     && ui.button(name).clicked()
                                 {
@@ -942,13 +940,19 @@ impl App {
                 Action::History => self.file_history(p, false),
                 Action::Patch => self.copy_patch(ui.ctx(), p, None),
                 Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
-                Action::Reveal => self.jobs.reveal(
-                    self.review.root.clone(),
-                    crate::files::relative(&p, all).into_owned(),
-                ),
-                Action::FolderScope => {
-                    let root = self.review.root.join(crate::files::relative(&p, all));
-                    self.select_scope(ui.ctx(), scopes::Scope::new(root, None));
+                Action::Reveal | Action::FolderScope => {
+                    let Some(root) = self.review.location.root() else {
+                        return;
+                    };
+                    let relative = crate::files::relative(&p, self.review.disk_list());
+                    if matches!(action, Action::Reveal) {
+                        self.jobs.reveal(root.into(), relative.into_owned());
+                    } else {
+                        self.select_scope(
+                            ui.ctx(),
+                            scopes::Scope::new(Location::local(root.join(relative), None)),
+                        );
+                    }
                 }
                 Action::SearchFolder => self.search_folder(p),
                 Action::OnlyFolder => {

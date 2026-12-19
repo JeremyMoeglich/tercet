@@ -31,8 +31,7 @@ fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
 // layout and navigation state together so a return doesn't need a worker
 // round trip. Only the active review has a watcher and language servers.
 pub(super) struct Review {
-    pub root: PathBuf,
-    pub cmp: Option<Compare>,
+    pub location: Location,
     pub s: Option<Arc<Snapshot>>,
     pub tree: Tree,
     pub search: chooser::Search,
@@ -59,11 +58,10 @@ pub(super) struct Review {
 }
 
 impl Review {
-    pub fn new(root: PathBuf, cmp: Option<Compare>) -> Self {
-        let folder = cmp.is_none() && !root.as_os_str().is_empty();
+    pub fn new(location: Location) -> Self {
+        let folder = (location.folder() && !location.empty()) || location.branch();
         Self {
-            root,
-            cmp,
+            location,
             s: None,
             tree: Default::default(),
             search: Default::default(),
@@ -102,7 +100,7 @@ impl Review {
     // The full listing follows the right endpoint. A revision never
     // silently falls back to files in the surrounding checkout.
     pub fn snapshot(&self) -> bool {
-        self.cmp.as_ref().is_some_and(|c| !c.live())
+        self.location.remote().is_some() || self.location.comparison().is_some_and(|c| !c.live())
     }
 
     pub fn disk_list(&self) -> bool {
@@ -111,8 +109,10 @@ impl Review {
 
     pub fn files(&self, disk: bool) -> Option<crate::files::Files> {
         if disk {
-            (!self.root.as_os_str().is_empty() && !self.snapshot())
-                .then(|| crate::files::Files::Folder(self.root.clone()))
+            if self.location.empty() || self.snapshot() {
+                return None;
+            }
+            Some(crate::files::Files::Folder(self.location.root()?.into()))
         } else {
             self.s.clone().map(crate::files::Files::Comparison)
         }
@@ -128,7 +128,14 @@ impl Review {
 
     pub fn side_labels(&self) -> [&'static str; 2] {
         use crate::git::{INDEX, PARENT};
-        let Some(cmp) = &self.cmp else {
+        if let Some(remote) = self.location.remote() {
+            return match remote.target {
+                crate::remote::Target::Review(_) => ["Base", "Head"],
+                crate::remote::Target::Commit(_) => ["Parent", "Commit"],
+                crate::remote::Target::Branch(_) => ["Previous", "Snapshot"],
+            };
+        }
+        let Some(cmp) = self.location.comparison() else {
             return ["Previous", "On disk"];
         };
         let before = match cmp.base.as_str() {
@@ -147,7 +154,7 @@ impl Review {
     }
 
     pub fn only(&self) -> Option<Mode> {
-        if self.disk() {
+        if self.disk() || self.location.branch() {
             Some(Mode::Current)
         } else {
             self.change().and_then(|c| Mode::only(c.kind))
@@ -231,21 +238,15 @@ impl Recent {
         self.0.retain(|r| !scope.matches(r));
     }
 
-    pub fn switch(
-        &mut self,
-        current: &mut Review,
-        root: PathBuf,
-        cmp: Option<Compare>,
-        keep: bool,
-    ) {
+    pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool) {
         let mut next = self
             .0
             .iter()
-            .position(|r| r.root == root && r.cmp == cmp)
+            .position(|r| r.location == location)
             .and_then(|i| self.0.remove(i))
             .unwrap_or_else(|| {
                 // Cold scopes still share the window's reading preferences.
-                let mut next = Review::new(root, cmp);
+                let mut next = Review::new(location);
                 next.view.split = current.view.split;
                 next
             });
@@ -259,7 +260,7 @@ impl Recent {
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
         if keep
-            && !old.root.as_os_str().is_empty()
+            && !old.location.empty()
             && (old.s.is_some() || old.current.is_some() || !old.rows.is_empty())
             && old.paths() <= MAX_PATHS
         {
@@ -280,14 +281,15 @@ mod tests {
     use crate::{document::Text, selection::Selection};
 
     fn review(root: &str) -> Review {
-        let mut r = Review::new(
+        let mut r = Review::new(Location::local(
             root.into(),
             Some(Compare {
                 base: "refs/heads/main".into(),
                 target: String::new(),
             }),
-        );
+        ));
         let s = Arc::new(Snapshot {
+            remote: None,
             root: root.into(),
             left: "base".into(),
             right: None,
@@ -321,11 +323,11 @@ mod tests {
         active.view.anchor.row = 1;
         active.view.split = true;
         let snapshot = active.s.clone().unwrap();
-        recent.switch(&mut active, "second".into(), None, true);
+        recent.switch(&mut active, Location::local("second".into(), None), true);
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
         assert!(!active.filter.active());
         active.view.wrap = false;
-        recent.switch(&mut active, "first".into(), review("first").cmp, true);
+        recent.switch(&mut active, review("first").location, true);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Ok(Document::Text(t))) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
@@ -340,19 +342,23 @@ mod tests {
     #[test]
     fn two_ranges_in_one_worktree_restore_independent_views() {
         let mut active = review("repo");
-        let live = active.cmp.clone();
+        let live = active.location.clone();
         let commit = Some(Compare {
             base: "HEAD~".into(),
             target: "HEAD".into(),
         });
         let mut recent = Recent::default();
-        recent.switch(&mut active, "repo".into(), commit.clone(), true);
+        recent.switch(
+            &mut active,
+            Location::local("repo".into(), commit.clone()),
+            true,
+        );
         assert!(active.current.is_none());
         active.s = review("repo").s;
         active.filter.query = "tests".into();
-        recent.switch(&mut active, "repo".into(), live, true);
+        recent.switch(&mut active, live, true);
         assert_eq!(active.filter.query, "main");
-        recent.switch(&mut active, "repo".into(), commit, true);
+        recent.switch(&mut active, Location::local("repo".into(), commit), true);
         assert_eq!(active.filter.query, "tests");
     }
 
@@ -362,20 +368,36 @@ mod tests {
         let mut active = review("0");
         for i in 1..=6 {
             let name = i.to_string();
-            recent.switch(&mut active, name.clone().into(), None, true);
+            recent.switch(
+                &mut active,
+                Location::local(name.clone().into(), None),
+                true,
+            );
             active = review(&name);
         }
         assert_eq!(recent.0.len(), 5);
-        assert_eq!(recent.0.back().unwrap().root, Path::new("1"));
-        recent.switch(&mut active, "1".into(), review("1").cmp, true);
+        assert_eq!(
+            recent.0.back().unwrap().location.root(),
+            Some(Path::new("1"))
+        );
+        recent.switch(&mut active, review("1").location, true);
         assert!(active.s.is_some());
         let next = Compare {
             base: "HEAD~3".into(),
             target: "HEAD".into(),
         };
-        recent.switch(&mut active, "1".into(), Some(next.clone()), false);
-        assert_eq!(active.cmp, Some(next));
+        recent.switch(
+            &mut active,
+            Location::local("1".into(), Some(next.clone())),
+            false,
+        );
+        assert_eq!(active.location.comparison(), Some(&next));
         assert!(active.s.is_none() && active.current.is_none());
-        assert!(recent.0.iter().all(|r| r.root != Path::new("1")));
+        assert!(
+            recent
+                .0
+                .iter()
+                .all(|r| r.location.root() != Some(Path::new("1")))
+        );
     }
 }

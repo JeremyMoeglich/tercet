@@ -432,7 +432,7 @@ impl List<'_> {
 
 impl App {
     fn range_input(&self) -> Option<Compare> {
-        let mut cmp = self.review.cmp.clone()?;
+        let mut cmp = self.review.location.comparison()?.clone();
         if cmp.base == crate::git::PARENT
             && let Some(s) = &self.review.s
         {
@@ -442,8 +442,10 @@ impl App {
     }
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
-        if let Some(cmp) = self.range_input() {
-            self.jobs.revisions(self.review.root.clone(), cmp, pick);
+        if let Some(cmp) = self.range_input()
+            && let Some(root) = self.review.location.root()
+        {
+            self.jobs.revisions(root.into(), cmp, pick);
         }
     }
 
@@ -467,10 +469,12 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
             self.close();
-        } else if let Some(cmp) = menu.inner {
+        } else if let Some(cmp) = menu.inner
+            && let Some(root) = self.review.location.root()
+        {
             self.revisions.checking = true;
             self.revisions.error.clear();
-            self.jobs.check_range(self.review.root.clone(), cmp);
+            self.jobs.check_range(root.into(), cmp);
         }
     }
 
@@ -484,6 +488,9 @@ impl App {
                 ui.add(Spinner::new().size(14.));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.icons.button(ui,Icon::Cloud,"On server",false).on_hover_text("Browse live branches without fetching into this checkout").clicked(){
+                    self.server_branches();
+                }
                 toggle = self.icons.button(ui, Icon::Pin, if pinned { "Scope pinned" } else { "Pin current scope" }, pinned)
                     .on_hover_text("Keep the current comparison in Pinned when you choose another. Live revisions still update.")
                     .clicked();
@@ -620,7 +627,7 @@ impl App {
             foil: &self.foil,
             icons: &self.icons,
             snapshot: self.review.s.as_deref(),
-            cmp: self.review.cmp.as_ref()?,
+            cmp: self.review.location.comparison()?,
             pick: kind,
             graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
             navigating: picker.selected.is_some(),
