@@ -1,3 +1,5 @@
+pub mod patch;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{

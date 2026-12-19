@@ -44,7 +44,7 @@ pub struct View {
     pub landing: Option<(bool, usize)>,
     pub copying: Option<Selection>,
     pub follow: Option<(Link, usize)>,
-    pub origin: Option<(usize, usize)>,
+    pub line_action: Option<(Action, usize, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -794,13 +794,24 @@ impl View {
                         } else {
                             Action::CopyLine
                         };
+                        let source =
+                            !hex && self.options.format != crate::pages::Format::JsonFormatted;
+                        let git = source && !hit.disk;
+                        let patch = git
+                            && t.comparison != crate::document::Comparison::Same
+                            && (row.changed || self.mode != Mode::Compare);
                         match text_menu::show(
                             &response,
                             copy_action,
-                            selection.is_some_and(|s| s.single_line()),
-                            symbol.is_some(),
-                            !hex,
-                            !hex && !hit.disk,
+                            &[
+                                source.then_some(Action::CopyLocation),
+                                patch.then_some(Action::CopyHunk),
+                                git.then_some(Action::Origin),
+                                selection
+                                    .is_some_and(|s| s.single_line())
+                                    .then_some(Action::Find),
+                                symbol.is_some().then_some(Action::Definition),
+                            ],
                         ) {
                             Some(Action::Copy) => copy = true,
                             Some(Action::CopyLine) => {
@@ -808,7 +819,9 @@ impl View {
                                 line.head.1 = usize::MAX;
                                 self.copying = Some(line);
                             }
-                            Some(Action::Origin) => self.origin = Some((side, t.number(side, n))),
+                            Some(action @ (Action::Origin | Action::CopyHunk)) => {
+                                self.line_action = Some((action, side, t.number(side, n)));
+                            }
                             Some(Action::CopyLocation) => {
                                 let path = if side == 0 { old } else { &hit.path };
                                 ui.ctx()

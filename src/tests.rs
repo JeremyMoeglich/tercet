@@ -266,6 +266,45 @@ fn changed_lines_filter_before_capping_and_follow_each_revision() -> Result<()> 
 }
 
 #[test]
+fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let original = (0..35).map(|i| format!("item {i}\r\n")).collect::<String>() + "old";
+    fs::write(root.join("old.txt"), &original)?;
+    commit(root);
+    let index = || fs::read(root.join(".git/index"));
+    let before = index()?;
+    fs::remove_file(root.join("old.txt"))?;
+    fs::write(
+        root.join(RENAMED),
+        original
+            .replace("item 3\r", "changed early\r")
+            .replace("old", "new"),
+    )?;
+    fs::write(root.join("untracked"), "new")?;
+    fs::write(root.join("binary"), [0, 1, 200, 3])?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    let patch = |path, hunk| -> Result<_> {
+        let mut data = vec![];
+        git::patch::write(&s, path, hunk, &mut data, || false)?;
+        git::run(
+            git::git(root).args(["apply", "--cached", "--check", "-"]),
+            Some(data.clone()),
+        )?;
+        Ok(String::from_utf8(data)?)
+    };
+    let early = patch(RENAMED, Some((1, 3)))?;
+    assert!(early.contains("+changed early\r\n") && !early.contains("+new"));
+    let late = patch(RENAMED, Some((0, 35)))?;
+    assert!(late.contains("+new\n") && !late.contains("changed early"));
+    assert!(patch(RENAMED, Some((1, 18))).is_err());
+    assert!(patch("untracked", Some((1, 0)))?.contains("+new"));
+    assert!(patch("binary", None)?.contains("GIT binary patch"));
+    assert_eq!(before, index()?);
+    Ok(())
+}
+
+#[test]
 fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<()> {
     use crate::history::{Request, load};
     let t = sample();

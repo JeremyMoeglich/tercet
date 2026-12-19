@@ -36,6 +36,8 @@ pub(super) enum Action {
     Split,
     SetMode(Mode),
     CopyPath(bool),
+    CopyFilePatch,
+    CopyHunk,
     CopyLocation,
     Reveal,
 }
@@ -151,6 +153,8 @@ const COMMANDS: &[Command] = &[
         Some(keys::COPY_LOCATION),
         CopyLocation,
     ),
+    ("Copy hunk as patch", None, CopyHunk),
+    ("Copy file patch", None, CopyFilePatch),
     ("Copy relative path", None, CopyPath(false)),
     ("Copy absolute path", None, CopyPath(true)),
     ("Reveal in file explorer", None, Reveal),
@@ -193,7 +197,10 @@ impl App {
             }
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
             EndInspection => self.inspection.is_some(),
+            CopyFilePatch => r.change().is_some(),
+            CopyHunk => r.change().is_some() && self.available(CopyLocation),
             LineOrigin if r.disk() => false,
+            CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
                 matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
             }
@@ -251,11 +258,20 @@ impl App {
                     self.file_history(hit.path.clone(), self.review.view.mode == Mode::Previous);
                 }
             }
-            LineOrigin => {
+            CopyFilePatch => {
+                if let Some(hit) = &self.review.current {
+                    self.copy_patch(ctx, hit.path.clone(), None);
+                }
+            }
+            LineOrigin | CopyHunk => {
                 if let Some(Ok(Document::Text(t))) = &self.review.doc
                     && let Some((side, line)) = self.review.view.location(t)
                 {
-                    self.line_origin(side, line);
+                    if matches!(action, LineOrigin) {
+                        self.line_origin(side, line);
+                    } else if let Some(hit) = &self.review.current {
+                        self.copy_patch(ctx, hit.path.clone(), Some((side, line)));
+                    }
                 }
             }
             PinScope => self.toggle_pin(),

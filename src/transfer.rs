@@ -30,10 +30,14 @@ enum Request {
         split: bool,
     },
     Raw(Arc<String>, std::ops::Range<usize>),
+    Patch(Arc<crate::git::Snapshot>, String, Option<(usize, usize)>),
 }
 impl Request {
-    fn write(&self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<()> {
+    fn write(&self, out: &mut (impl Write + Send), cancel: impl Fn() -> bool) -> Result<()> {
         let (text, s, split) = match self {
+            Self::Patch(s, path, hunk) => {
+                return crate::git::patch::write(s, path, *hunk, out, cancel);
+            }
             Self::Raw(data, range) => return Ok(out.write_all(data[range.clone()].as_bytes())?),
             Self::Text {
                 text,
@@ -67,6 +71,7 @@ impl Request {
     }
     fn prepare(self, cancel: impl Fn() -> bool) -> Result<Prepared> {
         let size = match &self {
+            Self::Patch(..) => None,
             Self::Raw(_, range) => Some(range.len() as u64),
             Self::Text {
                 text, selection, ..
@@ -184,6 +189,17 @@ impl Transfer {
         };
         self.spawn(ctx, move |stop| {
             request.prepare(|| stop.load(Ordering::Relaxed))
+        });
+    }
+    pub fn patch(
+        &mut self,
+        ctx: &Context,
+        s: Arc<crate::git::Snapshot>,
+        path: String,
+        hunk: Option<(usize, usize)>,
+    ) {
+        self.spawn(ctx, move |stop| {
+            Request::Patch(s, path, hunk).prepare(|| stop.load(Ordering::Relaxed))
         });
     }
     pub fn raw(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
@@ -331,7 +347,11 @@ impl Transfer {
                 let cancelled = || stop.load(Ordering::Relaxed);
                 if save {
                     let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("selection.txt")
+                        .set_file_name(if matches!(req, Request::Patch(..)) {
+                            "change.patch"
+                        } else {
+                            "selection.txt"
+                        })
                         .save_file()
                     else {
                         return Ok(Prepared::Saved);

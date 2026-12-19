@@ -499,6 +499,7 @@ impl App {
             FolderScope,
             Review,
             History,
+            Patch,
             Open(Mode),
             Reveal,
         }
@@ -821,6 +822,9 @@ impl App {
                             }
                             action(ui, "Reveal in file explorer", Action::Reveal);
                             ui.separator();
+                            if ch.is_some() && !all && !row.folder {
+                                action(ui, "Copy file patch", Action::Patch);
+                            }
                             for (name, value) in [
                                 ("Copy relative path", Some(row.path.to_string())),
                                 (
@@ -891,6 +895,7 @@ impl App {
         if let Some((p, action)) = selected {
             match action {
                 Action::History => self.file_history(p, false),
+                Action::Patch => self.copy_patch(ui.ctx(), p, None),
                 Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
                 Action::Reveal => self.jobs.reveal(
                     self.review.root.clone(),

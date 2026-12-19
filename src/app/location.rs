@@ -32,6 +32,12 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
 }
 
 impl App {
+    pub(super) fn copy_patch(&mut self, ctx: &Context, path: String, hunk: Option<(usize, usize)>) {
+        if let Some(s) = &self.review.s {
+            self.transfer.patch(ctx, s.clone(), path, hunk);
+        }
+    }
+
     pub(super) fn copy_location(&self, ctx: &Context) {
         let r = &self.review;
         if let Some(Ok(Document::Text(t))) = &r.doc

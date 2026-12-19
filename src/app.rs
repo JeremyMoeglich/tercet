@@ -1552,9 +1552,6 @@ impl App {
             self.follow(link, line);
             return;
         }
-        if let Some((side, line)) = self.review.view.origin.take() {
-            self.line_origin(side, line);
-        }
         if mode != self.review.view.mode {
             self.preferred_mode = mode;
             self.change_mode(mode);
@@ -1647,6 +1644,7 @@ impl App {
                             self.review.view.mode
                         },
                     );
+                    return;
                 }
             }
             Some(Ok(Document::Images(pics))) => {
@@ -1679,6 +1677,13 @@ impl App {
                         _ => {}
                     }
                 });
+            }
+        }
+        if let Some((action, side, line)) = self.review.view.line_action.take() {
+            if action == crate::text_menu::Action::Origin {
+                self.line_origin(side, line);
+            } else {
+                self.copy_patch(ui.ctx(), hit.path.clone(), Some((side, line)));
             }
         }
         if let Some((link, line)) = self.review.view.follow.take() {
