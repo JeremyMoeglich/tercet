@@ -56,7 +56,7 @@ pub(super) struct Review {
     pub pending: bool,
     pub history: VecDeque<Visit>,
     pub interpretations: BTreeMap<String, Options>,
-    pub json_paths: BTreeMap<String, Vec<String>>,
+    pub json_paths: BTreeMap<String, crate::json::Location>,
     pub forward: VecDeque<Visit>,
 }
 

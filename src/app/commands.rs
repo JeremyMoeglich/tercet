@@ -23,6 +23,9 @@ pub(super) enum Action {
     Mark(bool),
     StepFile(bool),
     StepChange(bool),
+    JsonChange(bool),
+    JsonPointer,
+    JsonValue,
     StepResult(bool),
     StepMatch(bool),
     Find,
@@ -51,6 +54,18 @@ const COMMANDS: &[Command] = &[
     ),
     ("Search in files", Some(keys::SEARCH), Open(Content)),
     ("Find in file", Some(keys::FIND), Find),
+    (
+        "Next changed JSON field",
+        Some(keys::JSON_NEXT),
+        JsonChange(false),
+    ),
+    (
+        "Previous changed JSON field",
+        Some(keys::JSON_PREV),
+        JsonChange(true),
+    ),
+    ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
+    ("Copy JSON value or unquoted text", None, JsonValue),
     (
         "Next match in file",
         Some(keys::NEXT_MATCH),
@@ -193,8 +208,11 @@ impl App {
             Mark(_) => r.change().is_some() && !self.loading,
             StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
             SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
-            StepMatch(_) => matches!(&r.doc, Some(Ok(Document::Text(_)))),
-            Find => matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_)))),
+            JsonChange(_) => matches!(&r.doc,Some(Ok(Document::Json(e))) if e.changes()>0),
+            JsonPointer | JsonValue => matches!(&r.doc, Some(Ok(Document::Json(_)))),
+            StepMatch(_) | Find => {
+                matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_))))
+            }
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
                 matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
@@ -270,7 +288,25 @@ impl App {
             StepFile(back) => self.step_file(back, false),
             StepChange(back) => self.step_change(back),
             StepResult(back) => self.step_result(back),
-            StepMatch(back) => self.review.view.find.step(back),
+            StepMatch(back) => match &mut self.review.doc {
+                Some(Ok(Document::Json(e))) => e.step_match(back),
+                _ => self.review.view.find.step(back),
+            },
+            JsonChange(back) => {
+                if let Some(Ok(Document::Json(e))) = &mut self.review.doc {
+                    e.step_change(back);
+                }
+            }
+            JsonPointer => {
+                if let Some(Ok(Document::Json(e))) = &self.review.doc {
+                    ctx.copy_text(e.pointer());
+                }
+            }
+            JsonValue => {
+                if let Some(Ok(Document::Json(e))) = &self.review.doc {
+                    e.copy_value(ctx, &mut self.transfer);
+                }
+            }
             Find => match &mut self.review.doc {
                 Some(Ok(Document::Json(explorer))) => explorer.focus_search = true,
                 Some(Ok(Document::Text(t))) => self.review.view.open_find(Some(t)),
@@ -387,12 +423,12 @@ impl App {
                     let shortcut = (*shortcut)?;
                     (shortcut.logical_key == *key
                         && modifiers.matches_exact(shortcut.modifiers)
-                        && !(*repeat && matches!(action, Mark(_))))
+                        && !(*repeat && matches!(action, Mark(_)))
+                        && self.available(*action))
                     .then_some((shortcut, *action))
                 })
             })
-        }) && self.available(action)
-            && pressed(shortcut)
+        }) && pressed(shortcut)
         {
             self.run(ctx, action);
         }

@@ -250,7 +250,7 @@ impl Preview {
         let sides = match (node.span[0].is_empty(), node.span[1].is_empty()) {
             (true, true) => 0..0,
             (_, true) => 0..1,
-            (false, false) if node.changed => 0..2,
+            (false, false) if node.changed() => 0..2,
             _ => 1..2,
         };
         if self.id == Some(id) {
@@ -303,7 +303,7 @@ impl Preview {
             let preview = self.output[side].get();
             ui.push_id(("json-fragment", id, side), |ui| {
                 ui.horizontal(|ui| {
-                    let (title, color) = match (node.changed, side) {
+                    let (title, color) = match (node.changed(), side) {
                         (false, _) => ("Value", DIM),
                         (true, 0) => ("Previous", MINUS),
                         _ => ("Current", PLUS),
@@ -315,6 +315,19 @@ impl Preview {
                         .clicked()
                     {
                         transfer.raw(ui.ctx(), data.source[side].clone(), data.fragment(id, side));
+                    }
+                    if value.starts_with('"')
+                        && !data.is_records(id)
+                        && icons
+                            .button(ui, Icon::Quote, "", false)
+                            .on_hover_text("Copy text without JSON quotes or escapes")
+                            .clicked()
+                    {
+                        transfer.json_string(
+                            ui.ctx(),
+                            data.source[side].clone(),
+                            node.span[side].clone(),
+                        );
                     }
                     if let Some(Ok(code)) = preview
                         && code.offsets.len() > 2

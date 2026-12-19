@@ -75,6 +75,9 @@ mod keys {
     pub const BASE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
     pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
     pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+    pub const JSON_NEXT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowDown);
+    pub const JSON_PREV: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowUp);
     pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
     pub const PREVIOUS_CHANGE: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
@@ -1626,17 +1629,15 @@ impl App {
             }
             Some(Ok(Document::Json(explorer))) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
-                let selected = explorer.selected();
                 let source = explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
-                if explorer.selected() != selected || source.is_some() {
-                    self.review
-                        .json_paths
-                        .insert(hit.path.clone(), explorer.remember());
+                if let Some(location) = explorer.take_location(source.is_some()) {
+                    self.review.json_paths.insert(hit.path.clone(), location);
                 }
-                if let Some((line, base)) = source {
+                if let Some((line, column, base)) = source {
                     self.open(
                         Hit {
                             line: Some(line),
+                            column,
                             disk: hit.disk,
                             ..Hit::file(hit.path)
                         },

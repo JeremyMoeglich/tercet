@@ -191,6 +191,19 @@ impl Transfer {
             Request::Raw(data, range).prepare(|| stop.load(Ordering::Relaxed))
         });
     }
+    pub fn json_string(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
+        self.spawn(ctx, move |stop| {
+            let raw = &data[range.clone()];
+            let request = if raw.contains('\\') {
+                let text: String = serde_json::from_str(raw)?;
+                let len = text.len();
+                Request::Raw(Arc::new(text), 0..len)
+            } else {
+                Request::Raw(data, range.start + 1..range.end - 1)
+            };
+            request.prepare(|| stop.load(Ordering::Relaxed))
+        });
+    }
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }

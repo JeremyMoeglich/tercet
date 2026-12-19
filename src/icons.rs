@@ -23,6 +23,7 @@ const ICONS: &[Icon] = &[
     Icon::Tag,
     Icon::GitCommitHorizontal,
     Icon::ChevronDown,
+    Icon::ChevronUp,
     Icon::ChevronRight,
     Icon::ArrowLeft,
     Icon::ArrowUp,

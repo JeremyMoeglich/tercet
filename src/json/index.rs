@@ -41,10 +41,19 @@ impl<'de> Deserialize<'de> for Object<'de> {
 #[derive(Default)]
 pub(super) struct Node {
     pub parent: usize,
-    key: Option<Box<str>>,
+    pub key: Option<Box<str>>,
     pub span: [Range<usize>; 2],
     pub children: Range<usize>,
-    pub changed: bool,
+    // Depth-first change ordinals. Two u32s replace the old padded bool.
+    // The range is empty for unchanged nodes. A wholly added, removed or
+    // replaced subtree shares a single stop with all its descendants.
+    pub changes: Range<u32>,
+}
+
+impl Node {
+    pub fn changed(&self) -> bool {
+        !self.changes.is_empty()
+    }
 }
 
 pub(super) struct Index {
@@ -90,7 +99,7 @@ impl Index {
             records || pair.iter().any(Option::is_some),
             "Empty JSON document"
         );
-        index.build(0, pair, clean, 0, cancel)?;
+        index.build(0, pair, clean, 0, 0, cancel)?;
         Ok(index)
     }
 
@@ -100,13 +109,13 @@ impl Index {
         pair: Pair<'_>,
         clean: [&str; 2],
         depth: usize,
+        first: u32,
         cancel: &impl Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> Result<u32> {
         ensure!(depth <= 128, "Deep JSON. Switch to JSON source to read it.");
         ensure!(!cancel(), "Cancelled");
         let mut objects = IndexMap::<String, Pair<'_>>::new();
         let mut arrays = [Vec::new(), Vec::new()];
-        let mut changed = false;
         for (i, v) in pair.into_iter().enumerate() {
             if self.records && id == 0 {
                 // A virtual array keeps record navigation and comparison by
@@ -132,16 +141,9 @@ impl Index {
                 _ => {}
             }
         }
-        if self.compare {
-            changed = match pair {
-                [None, None] => false,
-                [Some(l), Some(r)] => match (l.get().as_bytes()[0], r.get().as_bytes()[0]) {
-                    (b'{', b'{') | (b'[', b'[') => false,
-                    _ => l.get() != r.get(),
-                },
-                _ => true,
-            };
-        }
+        let direct =
+            self.compare && !self.shared_container(id) && self.raw(id, 0) != self.raw(id, 1);
+        let mut next = first;
         let start = self.nodes.len();
         let count = objects.len() + arrays[0].len().max(arrays[1].len());
         self.nodes[id].children = start..start + count;
@@ -155,10 +157,41 @@ impl Index {
         for (i, (key, child)) in entries.chain(items).enumerate() {
             self.nodes[start + i].parent = id;
             self.nodes[start + i].key = key;
-            changed |= self.build(start + i, child, clean, child_depth, cancel)?;
+            let end = self.build(start + i, child, clean, child_depth, next, cancel)?;
+            if !direct {
+                next = end;
+            }
         }
-        self.nodes[id].changed = changed;
-        Ok(changed)
+        if direct {
+            next = first
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Too many JSON changes"))?;
+        }
+        self.nodes[id].changes = first..next;
+        Ok(next)
+    }
+
+    pub fn shared_container(&self, id: usize) -> bool {
+        self.is_records(id)
+            || matches!(
+                (
+                    self.raw(id, 0).as_bytes().first(),
+                    self.raw(id, 1).as_bytes().first()
+                ),
+                (Some(b'{'), Some(b'{')) | (Some(b'['), Some(b'['))
+            )
+    }
+
+    // Children are contiguous and their change ranges are ordered. Jump
+    // directly to a stop even in large arrays without a second node list.
+    pub fn change_at(&self, n: u32) -> usize {
+        let mut id = 0;
+        while self.shared_container(id) {
+            let children = self.nodes[id].children.clone();
+            let offset = self.nodes[children.clone()].partition_point(|node| node.changes.end <= n);
+            id = children.start + offset;
+        }
+        id
     }
 
     pub fn key(&self, id: usize) -> std::borrow::Cow<'_, str> {
@@ -168,21 +201,23 @@ impl Index {
         let n = &self.nodes[id];
         match &n.key {
             Some(s) => s.as_ref().into(),
-            None => {
-                let siblings = self.nodes[n.parent].children.clone();
-                // When an object becomes an array the old keys precede indices.
-                let offset = self.nodes[siblings.clone()].partition_point(|n| n.key.is_some());
-                (id - siblings.start - offset).to_string().into()
-            }
+            None => (id - self.items(n.parent).start).to_string().into(),
         }
+    }
+
+    // When the two sides have different container types, the object
+    // fields precede array items. A key named "0" remains a separate field.
+    pub fn items(&self, parent: usize) -> Range<usize> {
+        let mut range = self.nodes[parent].children.clone();
+        let fields = &self.nodes[range.clone()];
+        if fields.first().is_some_and(|n| n.key.is_some()) {
+            range.start += fields.partition_point(|n| n.key.is_some());
+        }
+        range
     }
 
     pub fn is_records(&self, id: usize) -> bool {
         id == 0 && self.records
-    }
-
-    pub fn is_array(&self, id: usize) -> bool {
-        self.is_records(id) || self.value(id).starts_with('[')
     }
 
     // Include comments before and after the root when previewing or copying
@@ -233,8 +268,8 @@ impl Index {
                     .into_iter()
                     .find(|&n| self.nodes[n].key == expected.key)?
             } else {
-                let offset = field - self.nodes[expected.parent].children.start;
-                children.into_iter().nth(offset)?
+                let offset = field - self.items(expected.parent).start;
+                self.items(item).nth(offset)?
             };
         }
         Some(item)
@@ -266,12 +301,13 @@ impl Index {
             {
                 return snippet(v);
             }
-            let unit = if raw.starts_with('{') { "key" } else { "item" };
-            return format!(
-                "{} {unit}{}",
-                range.len(),
-                if range.len() == 1 { "" } else { "s" }
-            );
+            let items = self.items(id).len();
+            let (count, unit) = if raw.starts_with('{') {
+                (range.len() - items, "key")
+            } else {
+                (items, "item")
+            };
+            return format!("{count} {unit}{}", if count == 1 { "" } else { "s" });
         }
         snippet(raw)
     }
@@ -302,7 +338,7 @@ mod tests {
     fn jsonc_tracks_the_original_bytes_and_compares_values() -> Result<()> {
         let raw = "// 前\r\n{ /* ó\n */ \"x\": [\"// ,] 🪶\", /* a */ 4,], } // end";
         let index = parse(raw, r#"{"x":["// ,] 🪶",4]}"#)?;
-        assert!(!index.nodes.iter().any(|n| n.changed));
+        assert!(!index.nodes.iter().any(|n| n.changed()));
         assert_eq!(&index.source[0][index.fragment(0, 0)], raw);
         assert_eq!(index.raw(1, 0), r#"["// ,] 🪶", /* a */ 4,]"#);
         assert_eq!(index.raw(2, 0), r#""// ,] 🪶""#);
@@ -318,8 +354,8 @@ mod tests {
         let t = parse(a, b)?;
         assert!(t.is_records(0));
         assert_eq!(t.nodes[0].children, 1..4);
-        assert!(!t.nodes[1].changed);
-        assert!(t.nodes[2].changed && t.nodes[3].changed);
+        assert!(!t.nodes[1].changed());
+        assert!(t.nodes[2].changed() && t.nodes[3].changed());
         assert_eq!(t.pointer(5), "/1/id");
         assert_eq!(t.raw(5, 0), "2");
         assert_eq!(t.raw(5, 1), "3");
@@ -335,11 +371,11 @@ mod tests {
             r#"{"x/y":[{"~":1234567890123456789012346}],"z":true,"added":0}"#,
         )?;
         assert_eq!(t.pointer(6), "/x~1y/0/~0");
-        assert!(t.nodes[6].changed);
+        assert!(t.nodes[6].changed());
         assert!(t.raw(3, 1).is_empty());
         assert!(t.raw(4, 0).is_empty());
         assert_eq!(t.raw(6, 0), "1234567890123456789012345");
-        assert!(!parse(r#"{"a":1,"b":2}"#, r#"{ "b":2, "a":1 }"#)?.nodes[0].changed);
+        assert!(!parse(r#"{"a":1,"b":2}"#, r#"{ "b":2, "a":1 }"#)?.nodes[0].changed());
         assert!(parse("null", r#"{"a":1,"a":2}"#).is_err());
         Ok(())
     }
@@ -359,7 +395,7 @@ mod tests {
         assert_eq!(t.value(t.related(2, &[4, 5]).unwrap()), "null");
         assert_eq!(t.related(3, &[4, 5]), None);
         assert_eq!(t.summary(2), r#""Sky""#);
-        assert!(!t.nodes.iter().any(|n| n.changed));
+        assert!(!t.nodes.iter().any(|n| n.changed()));
         Ok(())
     }
 }

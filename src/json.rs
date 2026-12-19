@@ -15,9 +15,49 @@ use eframe::egui::*;
 use lucide_static_svg::Icon;
 use std::sync::{Arc, OnceLock};
 
+enum Part {
+    Field(Box<str>),
+    Item(usize),
+}
+
+impl Part {
+    fn child(&self, data: &Index, id: usize) -> Option<usize> {
+        match self {
+            Self::Field(name) => data.nodes[id]
+                .children
+                .clone()
+                .find(|&n| data.nodes[n].key.as_ref() == Some(name)),
+            Self::Item(index) => data.items(id).nth(*index),
+        }
+    }
+}
+
+fn resolve(data: &Index, pointer: &str, side: usize) -> Option<usize> {
+    let mut id = 0;
+    for key in pointer.strip_prefix('/')?.split('/') {
+        let part = if data.is_records(id) || data.raw(id, side).starts_with('[') {
+            Part::Item(key.parse().ok()?)
+        } else {
+            Part::Field(key.replace("~1", "/").replace("~0", "~").into())
+        };
+        id = part.child(data, id)?;
+        if data.nodes[id].span[side].is_empty() {
+            return None;
+        }
+    }
+    // Reject malformed escapes and non-canonical indices such as 01.
+    (data.pointer(id) == pointer).then_some(id)
+}
+
+pub struct Location {
+    path: Vec<Part>,
+    changes_only: bool,
+}
+
 pub struct Explorer {
     data: Arc<Index>,
     selected: usize,
+    moved: bool,
     columns: Vec<Column>,
     changes_only: bool,
     reveal: bool,
@@ -27,7 +67,33 @@ pub struct Explorer {
 }
 struct Column {
     parent: usize,
-    members: Vec<usize>,
+    children: std::ops::Range<usize>,
+    filtered: Option<Vec<usize>>,
+}
+
+impl Column {
+    fn len(&self) -> usize {
+        self.filtered
+            .as_ref()
+            .map_or_else(|| self.children.len(), Vec::len)
+    }
+
+    fn get(&self, pos: usize) -> Option<usize> {
+        match &self.filtered {
+            Some(members) => members.get(pos).copied(),
+            None => self.children.clone().nth(pos),
+        }
+    }
+
+    fn position(&self, id: usize) -> Option<usize> {
+        match &self.filtered {
+            Some(members) => members.binary_search(&id).ok(),
+            None => self
+                .children
+                .contains(&id)
+                .then(|| id - self.children.start),
+        }
+    }
 }
 #[derive(Default)]
 struct Search {
@@ -52,17 +118,31 @@ impl Search {
             if data.nodes.len() > 10000 {
                 std::thread::sleep(std::time::Duration::from_millis(80));
             }
+            if output.strong_count() == 0 {
+                return;
+            }
+            // A copied pointer can designate different fields on either
+            // side if an object and array exchanged places.
             let mut found = Vec::new();
-            if let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(&query))
-                .case_insensitive(true)
-                .build()
+            for side in [1, 0] {
+                if let Some(id) = resolve(&data, &query, side)
+                    && (!changes_only || data.nodes[id].changed())
+                    && !found.contains(&id)
+                {
+                    found.push(id);
+                }
+            }
+            if found.is_empty()
+                && let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(&query))
+                    .case_insensitive(true)
+                    .build()
             {
                 let paths = query.contains('/');
                 for (id, node) in data.nodes.iter().enumerate() {
                     if id % 512 == 0 && output.strong_count() == 0 {
                         return;
                     }
-                    if changes_only && !node.changed {
+                    if changes_only && !node.changed() {
                         continue;
                     }
                     if pattern.is_match(&data.key(id))
@@ -88,6 +168,22 @@ impl Search {
         });
     }
 
+    fn step(&mut self, back: bool) -> Option<usize> {
+        let found = self.results.get()?.as_slice();
+        let len = found.len();
+        if len == 0 {
+            return None;
+        }
+        let i = match (self.current, back) {
+            (None, false) => 0,
+            (None, true) => len - 1,
+            (Some(i), true) => (i + len - 1) % len,
+            (Some(i), false) => (i + 1) % len,
+        };
+        self.current = Some(i);
+        Some(found[i])
+    }
+
     fn bar(
         &mut self,
         ui: &mut Ui,
@@ -96,10 +192,11 @@ impl Search {
         data: &Arc<Index>,
         changes: bool,
     ) -> Option<usize> {
+        let reserve = if data.compare { 374. } else { 190. };
         let edit = ui.add(
             TextEdit::singleline(&mut self.query)
                 .id_salt("json-find")
-                .desired_width((ui.available_width() - 200.).clamp(90., 245.))
+                .desired_width((ui.available_width() - reserve).clamp(90., 245.))
                 .margin(6)
                 .hint_text("Find key, value or /path"),
         );
@@ -126,22 +223,14 @@ impl Search {
                 ui.label(label(format!("{} / {len}", current + 1), DIM));
                 let prev = icons
                     .button(ui, Icon::ArrowUp, "", false)
-                    .on_hover_text("Previous match")
+                    .on_hover_text("Previous match   Shift+F3")
                     .clicked();
                 let next = icons
                     .button(ui, Icon::ArrowDown, "", false)
-                    .on_hover_text("Next match")
+                    .on_hover_text("Next match   F3")
                     .clicked();
                 if self.current.is_none() || prev || next || enter {
-                    let i = if prev || enter && ui.input(|i| i.modifiers.shift) {
-                        (current + len - 1) % len
-                    } else if next || enter {
-                        (current + 1) % len
-                    } else {
-                        0
-                    };
-                    self.current = Some(i);
-                    select = Some(results[i]);
+                    select = self.step(prev || enter && ui.input(|i| i.modifiers.shift));
                 }
             }
         } else {
@@ -217,12 +306,13 @@ impl Explorer {
         let first = root
             .children
             .clone()
-            .find(|&id| data.nodes[id].changed)
+            .find(|&id| data.nodes[id].changed())
             .or_else(|| root.children.clone().next())
             .unwrap_or(0);
         let mut viewer = Self {
             data,
             selected: 0,
+            moved: false,
             columns: vec![],
             changes_only: false,
             reveal: false,
@@ -231,6 +321,7 @@ impl Explorer {
             preview: Default::default(),
         };
         viewer.select(first);
+        viewer.moved = false;
         Ok(viewer)
     }
 
@@ -242,48 +333,105 @@ impl Explorer {
         !self.search.query.is_empty()
     }
 
-    pub fn remember(&self) -> Vec<String> {
-        self.data
+    pub fn take_location(&mut self, leaving: bool) -> Option<Location> {
+        if !std::mem::take(&mut self.moved) && !leaving {
+            return None;
+        }
+        let path = self
+            .data
             .path(self.selected)
             .into_iter()
             .skip(1)
-            .map(|id| self.data.key(id).into_owned())
-            .collect()
+            .map(|id| {
+                let node = &self.data.nodes[id];
+                match &node.key {
+                    Some(key) => Part::Field(key.clone()),
+                    None => Part::Item(id - self.data.items(node.parent).start),
+                }
+            })
+            .collect();
+        Some(Location {
+            path,
+            changes_only: self.changes_only,
+        })
     }
 
-    pub fn restore(&mut self, path: &[String]) {
+    pub fn restore(&mut self, location: &Location) {
+        self.changes_only = location.changes_only && self.data.compare;
+        self.columns.clear();
         let mut id = 0;
-        for key in path {
-            let children = self.data.nodes[id].children.clone();
-            let next = if self.data.is_array(id) {
-                key.parse()
-                    .ok()
-                    .and_then(|index| children.into_iter().nth(index))
-            } else {
-                children.into_iter().find(|&n| self.data.key(n) == *key)
+        for key in &location.path {
+            let Some(next) = key.child(&self.data, id) else {
+                break;
             };
-            let Some(next) = next else { break };
+            if self.changes_only && !self.data.nodes[next].changed() {
+                break;
+            }
             id = next;
         }
         self.select(id);
+        self.moved = false;
     }
 
-    fn source(&self) -> (usize, bool) {
+    fn source(&self) -> (usize, usize, bool) {
         let span = &self.data.nodes[self.selected].span;
         let base = span[1].is_empty();
         let side = usize::from(!base);
-        let line = self.data.source[side].as_bytes()[..span[side].start]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count();
-        (line, base)
+        let before = &self.data.source[side][..span[side].start];
+        let line = before.bytes().filter(|&b| b == b'\n').count();
+        let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
+        (line, col, base)
     }
 
-    pub fn selected(&self) -> usize {
-        self.selected
+    pub fn changes(&self) -> u32 {
+        self.data.nodes[0].changes.end
+    }
+
+    pub fn step_change(&mut self, back: bool) {
+        let count = self.changes();
+        if count == 0 {
+            return;
+        }
+        let first = self.data.nodes[self.selected].changes.start;
+        let direct =
+            self.data.nodes[self.selected].changed() && !self.data.shared_container(self.selected);
+        let i = if back {
+            first.checked_sub(1).unwrap_or(count - 1)
+        } else {
+            (first + u32::from(direct)) % count
+        };
+        self.select(self.data.change_at(i));
+    }
+
+    pub fn step_match(&mut self, back: bool) {
+        if self.search.query.is_empty() {
+            self.focus_search = true;
+        } else if let Some(id) = self.search.step(back) {
+            self.select(id);
+        }
+    }
+
+    pub fn copy_value(&self, ctx: &Context, transfer: &mut Transfer) {
+        let data = &self.data;
+        let id = self.selected;
+        let side = usize::from(!data.nodes[id].span[1].is_empty());
+        if !data.is_records(id) && data.raw(id, side).starts_with('"') {
+            transfer.json_string(
+                ctx,
+                data.source[side].clone(),
+                data.nodes[id].span[side].clone(),
+            );
+        } else {
+            transfer.raw(ctx, data.source[side].clone(), data.fragment(id, side));
+        }
+    }
+
+    pub fn pointer(&self) -> String {
+        self.data.pointer(self.selected)
     }
 
     fn select(&mut self, id: usize) {
+        self.moved = true;
         self.selected = id;
         self.reveal = true;
         let mut keep = 0;
@@ -294,10 +442,18 @@ impl Explorer {
             }
             if self.columns.get(keep).is_none_or(|c| c.parent != parent) {
                 self.columns.truncate(keep);
-                let members = children
-                    .filter(|&n| !self.changes_only || self.data.nodes[n].changed)
-                    .collect();
-                self.columns.push(Column { parent, members });
+                let filtered =
+                    (self.changes_only && self.data.shared_container(parent)).then(|| {
+                        children
+                            .clone()
+                            .filter(|&n| self.data.nodes[n].changed())
+                            .collect()
+                    });
+                self.columns.push(Column {
+                    parent,
+                    children,
+                    filtered,
+                });
             }
             keep += 1;
         }
@@ -308,7 +464,7 @@ impl Explorer {
         self.changes_only = !self.changes_only;
         self.columns.clear();
         let mut id = self.selected;
-        while self.changes_only && id != 0 && !self.data.nodes[id].changed {
+        while self.changes_only && id != 0 && !self.data.nodes[id].changed() {
             id = self.data.nodes[id].parent;
         }
         self.select(id);
@@ -321,17 +477,17 @@ impl Explorer {
         if alt && matches!(key, Key::ArrowUp | Key::ArrowDown) {
             let path = data.path(self.selected);
             let at = self.array(&path)?;
-            let range = data.nodes[path[at]].children.clone();
+            let range = data.items(path[at]);
             let item = path[at + 1];
-            let next = if key == Key::ArrowUp {
-                item.checked_sub(1)?
-            } else {
-                item + 1
+            let candidate = |next| {
+                let field = data.related(next, &path[at + 2..]).unwrap_or(next);
+                (!self.changes_only || data.nodes[field].changed()).then_some(field)
             };
-            return range
-                .contains(&next)
-                .then(|| data.related(next, &path[at + 2..]).unwrap_or(next))
-                .filter(|&n| !self.changes_only || data.nodes[n].changed);
+            return if key == Key::ArrowUp {
+                (range.start..item).rev().find_map(candidate)
+            } else {
+                (item + 1..range.end).find_map(candidate)
+            };
         }
         if key == Key::ArrowLeft {
             return Some(node.parent);
@@ -341,29 +497,23 @@ impl Explorer {
                 .columns
                 .iter()
                 .find(|c| c.parent == self.selected)?
-                .members
-                .first()
-                .copied();
+                .get(0);
         }
-        let siblings = &self
-            .columns
-            .iter()
-            .find(|c| c.parent == node.parent)?
-            .members;
-        let pos = siblings.binary_search(&self.selected).ok()?;
-        match key {
-            Key::ArrowUp => siblings.get(pos.checked_sub(1)?),
-            Key::ArrowDown => siblings.get(pos + 1),
-            Key::Home => siblings.first(),
-            Key::End => siblings.last(),
-            _ => None,
-        }
-        .copied()
+        let siblings = self.columns.iter().find(|c| c.parent == node.parent)?;
+        let pos = siblings.position(self.selected)?;
+        let index = match key {
+            Key::ArrowUp => pos.checked_sub(1)?,
+            Key::ArrowDown => pos + 1,
+            Key::Home => 0,
+            Key::End => siblings.len() - 1,
+            _ => return None,
+        };
+        siblings.get(index)
     }
 
     fn array(&self, path: &[usize]) -> Option<usize> {
         path.windows(2)
-            .rposition(|pair| self.data.is_array(pair[0]))
+            .rposition(|pair| self.data.nodes[pair[1]].key.is_none())
     }
 
     pub fn show(
@@ -373,7 +523,7 @@ impl Explorer {
         foil: &Foil,
         transfer: &mut Transfer,
         active: bool,
-    ) -> Option<(usize, bool)> {
+    ) -> Option<(usize, usize, bool)> {
         let mut source = false;
         if active && !Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
@@ -412,6 +562,7 @@ impl Explorer {
         }
         let mut pick = None;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
             ui.add_space(6.);
             icons.paint(
                 ui.painter(),
@@ -428,8 +579,35 @@ impl Explorer {
                 &self.data,
                 self.changes_only,
             );
-            if self.data.compare && button(ui, "Changes only", self.changes_only).clicked() {
-                self.toggle_changes(ui.ctx());
+            if self.data.compare {
+                if button(ui, "Changes only", self.changes_only).clicked() {
+                    self.toggle_changes(ui.ctx());
+                }
+                let count = self.changes();
+                let node = &self.data.nodes[self.selected];
+                let text = if node.changed() && !self.data.shared_container(self.selected) {
+                    format!("{} / {count}", node.changes.start + 1)
+                } else if count == 1 {
+                    "1 change".to_owned()
+                } else {
+                    format!("{count} changes")
+                };
+                ui.separator();
+                ui.label(label(text, DIM));
+                if count > 0 {
+                    for (back, icon, name) in [
+                        (true, Icon::ChevronUp, "Previous changed field   Ctrl+Up"),
+                        (false, Icon::ChevronDown, "Next changed field   Ctrl+Down"),
+                    ] {
+                        if icons
+                            .button(ui, icon, "", false)
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            self.step_change(back);
+                        }
+                    }
+                }
             }
         });
         if let Some(n) = pick.take() {
@@ -474,7 +652,7 @@ impl Explorer {
             }
             if icons
                 .button(ui, Icon::Copy, "", false)
-                .on_hover_text("Copy JSON pointer")
+                .on_hover_text("Copy JSON pointer   Ctrl+Shift+C")
                 .clicked()
             {
                 ui.ctx().copy_text(data.pointer(self.selected));
@@ -573,22 +751,23 @@ impl Explorer {
         p.text(
             bar.right_center() - vec2(14., 0.),
             Align2::RIGHT_CENTER,
-            column.members.len(),
+            column.len(),
             FontId::monospace(12.),
             DIM,
         );
-        if column.members.is_empty() {
+        if column.len() == 0 {
             ui.add_space(10.);
             ui.label(label("  No matching changes", DIM));
             return None;
         }
         let reveal = selected
             .filter(|_| self.reveal)
-            .and_then(|id| column.members.binary_search(&id).ok());
+            .and_then(|id| column.position(id));
         let list = row_list(ui, "fields", H, reveal);
         let mut pick = None;
-        list.show_rows(ui, H, column.members.len(), |ui, range| {
-            for &id in &column.members[range] {
+        list.show_rows(ui, H, column.len(), |ui, range| {
+            for i in range {
+                let id = column.get(i).unwrap();
                 let n = &data.nodes[id];
                 let (r, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
@@ -610,7 +789,7 @@ impl Explorer {
                 } else {
                     ACCENT
                 };
-                if n.changed {
+                if n.changed() {
                     p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, status);
                 }
                 icons.paint(&p, icon, center + vec2(17., 0.), 14., color);
@@ -632,7 +811,7 @@ impl Explorer {
                     Align2::RIGHT_CENTER,
                     short(&summary, ((right.x - end - 12.) / 7.6).max(1.) as usize),
                     FontId::monospace(12.),
-                    if n.changed { status } else { ink.dim },
+                    if n.changed() { status } else { ink.dim },
                 );
                 if !n.children.is_empty() {
                     icons.paint(
@@ -675,7 +854,7 @@ impl Explorer {
         ui.horizontal(|ui| {
             ui.add(icons.image(icon, color));
             ui.label(label(ty, color));
-            if node.changed {
+            if node.changed() {
                 let (name, c) = if node.span[0].is_empty() {
                     ("Added", PLUS)
                 } else if node.span[1].is_empty() {
@@ -694,7 +873,7 @@ impl Explorer {
         let Some(level) = at else {
             return pick;
         };
-        let siblings = data.nodes[path[level]].children.clone();
+        let siblings = data.items(path[level]);
         let tail = &path[level + 2..];
         ui.add_space(5.);
         ui.separator();
@@ -722,7 +901,7 @@ impl Explorer {
                 let item = siblings.start + i;
                 let field = data.related(item, tail);
                 let target = field.unwrap_or(item);
-                let enabled = !self.changes_only || data.nodes[target].changed;
+                let enabled = !self.changes_only || data.nodes[target].changed();
                 let (r, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
                 let p = ui.painter().with_clip_rect(r);
@@ -845,10 +1024,13 @@ mod tests {
             input::lines_path("test.NDJSON"),
             &|| false,
         )?;
-        assert_eq!(e.source(), (2, false));
+        assert_eq!(e.source(), (2, 2, false));
         assert_eq!(e.data.pointer(e.selected), "/0");
-        e.restore(&["0".into(), "name".into()]);
-        assert_eq!(e.source(), (2, false));
+        e.restore(&Location {
+            path: vec![Part::Item(0), Part::Field("name".into())],
+            changes_only: false,
+        });
+        assert_eq!(e.source(), (2, 10, false));
         assert_eq!(e.data.pointer(e.selected), "/0/name");
         Ok(())
     }
@@ -865,13 +1047,55 @@ mod tests {
             false,
             &|| false,
         )?;
-        assert_eq!(e.source(), (1, true));
-        let path = e.remember();
+        assert_eq!(e.source(), (1, 10, true));
+        let path = e.take_location(true).unwrap();
         e.select(0);
         e.toggle_changes(&Context::default());
-        assert_eq!(e.columns[0].members, vec![1]);
+        assert_eq!(e.columns[0].filtered, Some(vec![1]));
         e.restore(&path);
         assert_eq!(e.data.pointer(e.selected), "/gone");
+        Ok(())
+    }
+
+    #[test]
+    fn change_stops_follow_paths_and_skip_replaced_subtrees() -> anyhow::Result<()> {
+        let mut e = Explorer::parse(
+            [
+                Some(r#"{"a":[1,2],"keep":0,"x":{"0":false,"z":1},"gone":{"p":true}}"#.into()),
+                Some(r#"{"a":[3,2],"keep":0,"x":["first","second"],"add":[1,2,3]}"#.into()),
+            ],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        assert_eq!(e.changes(), 4);
+        for at in ["/a/0", "/x", "/gone", "/add", "/a/0"] {
+            e.step_change(false);
+            assert_eq!(e.pointer(), at);
+        }
+        e.step_change(true);
+        assert_eq!(e.pointer(), "/add");
+        e.select(e.data.change_at(1));
+        assert_eq!(e.data.summary(e.selected), "2 items");
+        let object_key = e.navigate(Key::ArrowRight, false).unwrap();
+        let item = e.data.items(e.selected).start;
+        for target in [item, object_key] {
+            e.select(target);
+            assert_eq!(e.pointer(), "/x/0");
+            assert_eq!(
+                resolve(&e.data, &e.pointer(), usize::from(target == item)),
+                Some(target)
+            );
+            let saved = e.take_location(false).unwrap();
+            e.select(0);
+            e.restore(&saved);
+            assert_eq!(e.selected, target);
+            assert_eq!(
+                e.navigate(Key::ArrowDown, true),
+                (target == item).then_some(item + 1)
+            );
+        }
         Ok(())
     }
 
