@@ -64,7 +64,9 @@ impl Format {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct FileType {
+pub struct FileInfo {
+    /// Original source lengths, before decoding or pretty printing.
+    pub bytes: [Option<u64>; 2],
     pub format: Format,
     pub language: Language,
 }
@@ -76,7 +78,7 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn resolve(self, detected: FileType) -> Format {
+    pub fn resolve(self, detected: FileInfo) -> Format {
         if self.format == Format::Auto {
             detected.format
         } else {
@@ -85,11 +87,13 @@ impl Options {
     }
 }
 
-impl FileType {
+impl FileInfo {
     pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
+        let bytes = sources.each_ref().map(|s| s.as_ref().map(|s| s.size));
         let mut inputs = sources.iter().rev().flatten().filter(|s| s.size > 0);
         let Some(src) = inputs.next() else {
             return Self {
+                bytes,
                 format: Format::Text,
                 language: Language::detect(path, ""),
             };
@@ -107,16 +111,21 @@ impl FileType {
         } else {
             Language::detect(path, &head)
         };
-        Self { format, language }
+        Self {
+            bytes,
+            format,
+            language,
+        }
     }
 }
 
 #[cfg(test)]
-impl From<&str> for FileType {
+impl From<&str> for FileInfo {
     fn from(ext: &str) -> Self {
         Self {
             format: Format::Text,
             language: Language::detect(ext, ""),
+            ..Default::default()
         }
     }
 }
@@ -790,9 +799,8 @@ pub struct Book {
     mode: Mode,
     comparison: Comparison,
     pub hex: bool,
-    pub sizes: [u64; 2],
     pub encoding: &'static str,
-    file_type: FileType,
+    file_info: FileInfo,
 }
 impl Book {
     pub fn new(
@@ -801,14 +809,10 @@ impl Book {
         comparison: Comparison,
         hex: bool,
         encoding: usize,
-        file_type: FileType,
+        file_info: FileInfo,
     ) -> Result<Arc<Self>> {
         let mut name = "";
         let mut sides = [None, None];
-        let mut sizes = sources.each_ref().map(|s| s.as_ref().map_or(0, |s| s.size));
-        if comparison == Comparison::Same && mode == Mode::Compare {
-            sizes[0] = sizes[1];
-        }
         for (i, src) in sources.into_iter().enumerate() {
             if let Some(src) = src {
                 let enc = src.encoding(encoding);
@@ -821,12 +825,11 @@ impl Book {
         }
         Ok(Arc::new(Self {
             sides,
-            sizes,
             mode,
             comparison,
             hex,
             encoding: name,
-            file_type,
+            file_info,
         }))
     }
     pub fn count(&self) -> Result<(usize, bool)> {
@@ -1219,7 +1222,7 @@ impl Book {
             numbers[0] = numbers[1].clone();
             endings[0] = endings[1].clone();
         }
-        let mut t = Text::from_sides(&data, self.mode, self.comparison, self.file_type);
+        let mut t = Text::from_sides(&data, self.mode, self.comparison, self.file_info);
         for (lines, endings) in t.lines.iter_mut().zip(endings) {
             for (line, ending) in lines.iter_mut().zip(endings) {
                 line.ending = ending;
@@ -1249,7 +1252,7 @@ mod tests {
         let input = |data: &[u8]| {
             Source::from_input(Input::Bytes(Cursor::new(data.to_vec())), data.len() as u64)
         };
-        let svg = FileType::detect("drawing", &[None, Some(input(b"<svg></svg>")?)], 0);
+        let svg = FileInfo::detect("drawing", &[None, Some(input(b"<svg></svg>")?)], 0);
         assert_eq!(svg.format, Format::Image);
         assert_eq!(svg.language, Language::XML);
         assert_eq!(
@@ -1263,10 +1266,10 @@ mod tests {
         let pdf = input(b"%PDF-1.6\n%pdf")?;
         assert_eq!(pdf.guess(), Format::Pdf);
         assert_eq!(
-            FileType::detect("pair", &[Some(pdf), Some(input(b"plain")?)], 0).format,
+            FileInfo::detect("pair", &[Some(pdf), Some(input(b"plain")?)], 0).format,
             Format::Hex
         );
-        let json = FileType::detect("data.json", &[None, Some(input(b"{}")?)], 0);
+        let json = FileInfo::detect("data.json", &[None, Some(input(b"{}")?)], 0);
         assert_eq!(json.format, Format::Text);
         assert_eq!(json.language, Language::JSON);
         Ok(())

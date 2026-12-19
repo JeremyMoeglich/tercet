@@ -13,7 +13,7 @@ use crate::{
     document::{Document, Jump, Mode, Request, extension},
     git::{Compare, Snapshot, Stats, Worktree},
     jobs::{Event, Jobs, Query},
-    pages::{Book, ENCODINGS, FileType, Format, Options},
+    pages::{Book, ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     search::Hit,
     theme::*,
@@ -268,7 +268,7 @@ impl App {
         let foil = Foil::new(&gpu);
         let loader = crate::document::Loader::new(gpu);
         let mut vectors = loader.vectors()?;
-        let icons = Icons::new(&mut vectors)?;
+        let icons = Icons::new(&mut vectors, &cc.egui_ctx)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
             scope_pending: Some(scopes::Scope::new(root.clone(), cmp.clone())),
@@ -790,7 +790,7 @@ impl App {
                                 .view
                                 .options
                                 .language
-                                .unwrap_or(text.file_type.language),
+                                .unwrap_or(text.file_info.language),
                         );
                         self.review.view.paging.neighbors[usize::from(text.page > t.page)]
                             .get_or_insert(text);
@@ -1249,11 +1249,12 @@ impl App {
         let info = match &self.review.doc {
             Some(Ok(doc)) => doc.info(options),
             Some(Err(_)) => {
-                let file = FileType::for_path(path);
+                let file = FileInfo::for_path(path);
                 (file, options.resolve(file), "")
             }
-            None => (FileType::default(), options.format, ""),
+            None => (FileInfo::default(), options.format, ""),
         };
+        let submodule = change.is_some_and(|c| c.modes.contains(&crate::git::GITLINK));
         let detected = info.1;
         let mut toggle = None;
         let links = if hit.disk {
@@ -1514,7 +1515,13 @@ impl App {
                                     },
                                 )
                                 .inner
-                                .on_hover_text(format!("{p}\nClick to copy path"));
+                                .on_hover_ui(|ui| {
+                                    ui.label(&p);
+                                    if !submodule && let Some(sizes) = info.0.description() {
+                                        ui.label(sizes);
+                                    }
+                                    ui.weak("Click to copy path");
+                                });
                             if copied.clicked() {
                                 ui.ctx().copy_text(path.clone());
                             }
@@ -1655,7 +1662,7 @@ impl App {
                 });
                 images(
                     ui,
-                    &pics.pics,
+                    pics,
                     &mut self.review.view,
                     &mut self.jobs.svg,
                     &mut self.vectors,

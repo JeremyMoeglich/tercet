@@ -97,7 +97,10 @@ impl App {
             }
             let side = usize::from(!self.go_base);
             let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
-            let bytes = hex.map(|b| b.sizes[side]);
+            let bytes = hex.map(|_| {
+                let sizes = t.file_info.bytes;
+                sizes[side].or(sizes[1]).unwrap_or_default()
+            });
             let dest = target(&self.query, here, bytes);
             let info = if let Some(n) = bytes {
                 format!("{n} bytes   ·   offsets start at 0")

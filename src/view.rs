@@ -1,5 +1,8 @@
+mod images;
+pub use images::{Background, ImageZoom, images};
+
 use crate::{
-    document::{Line, Mode, Picture, Text},
+    document::{Line, Mode, Text},
     lsp::Position,
     moves::{self, Link},
     search::Hit,
@@ -47,6 +50,7 @@ pub struct View {
     pub options: crate::pages::Options,
     pub wipe: bool,
     pub zoom: ImageZoom,
+    pub background: Background,
     pub fraction: f32,
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
@@ -223,7 +227,7 @@ impl View {
         }
         let split = self.split && self.mode == Mode::Compare;
         let unified = !split && self.mode == Mode::Compare;
-        let language = self.options.language.unwrap_or(t.file_type.language);
+        let language = self.options.language.unwrap_or(t.file_info.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
         let symbol_at = |t: &Text, side: usize, n: usize, col: usize| {
             let (column, word) = identifier(&t.lines[side][n].raw, col)?;
@@ -1190,233 +1194,4 @@ fn divider(ui: &Ui, r: Rect, x: f32, fraction: &mut f32) {
         Stroke::new(1., BORDER)
     };
     ui.painter().vline(x, r.y_range(), stroke);
-}
-
-#[derive(Default)]
-pub struct ImageZoom {
-    // Physical display pixels per source pixel. None tracks the available pane.
-    scale: Option<f32>,
-    pan: Vec2,
-}
-
-impl ImageZoom {
-    fn change(&mut self, fit: f32, factor: f32, anchor: Vec2) {
-        let old = self.scale.unwrap_or(fit);
-        let new = (old * factor).clamp(fit.min(1.) / 8., fit.max(128.));
-        self.pan = anchor + (self.pan - anchor) * (new / old);
-        self.scale = Some(new);
-    }
-
-    fn controls(&mut self, ui: &mut Ui, icons: &crate::icons::Icons, r: Rect, fit: f32) {
-        use lucide_static_svg::Icon;
-        let row = Rect::from_center_size(r.center(), vec2(200., 28.));
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(row)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                if icons
-                    .button(ui, Icon::Minus, "", false)
-                    .on_hover_text("Zoom out")
-                    .clicked()
-                {
-                    self.change(fit, 0.8, Vec2::ZERO);
-                }
-                let pct = self.scale.unwrap_or(fit) * 100.;
-                let text = if pct < 10. {
-                    format!("{pct:.1}%")
-                } else {
-                    format!("{pct:.0}%")
-                };
-                let (readout, _) = ui.allocate_exact_size(vec2(60., 27.), Sense::hover());
-                ui.painter().text(
-                    readout.center(),
-                    Align2::CENTER_CENTER,
-                    text,
-                    FontId::proportional(13.),
-                    FG,
-                );
-                if icons
-                    .button(ui, Icon::Plus, "", false)
-                    .on_hover_text("Zoom in")
-                    .clicked()
-                {
-                    self.change(fit, 1.25, Vec2::ZERO);
-                }
-                if button(ui, "1:1", self.scale == Some(1.))
-                    .on_hover_text("Actual size · one image pixel per screen pixel")
-                    .clicked()
-                {
-                    self.scale = Some(1.);
-                    self.pan = Vec2::ZERO;
-                }
-                if button(ui, "Fit", self.scale.is_none())
-                    .on_hover_text("Fit image · double-click")
-                    .clicked()
-                {
-                    *self = Self::default();
-                }
-            },
-        );
-    }
-}
-
-pub fn images(
-    ui: &mut Ui,
-    pics: &[Option<std::sync::Arc<Picture>>; 2],
-    view: &mut View,
-    svg: &mut crate::document::svg::Refiner,
-    vectors: &mut crate::document::svg::Vectors,
-    icons: &crate::icons::Icons,
-) {
-    use crate::document::Pixels;
-    use emath::GuiRounding;
-    let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-    let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
-    if r.width() < 1. || r.height() < 1. {
-        return;
-    }
-    let ppp = ui.pixels_per_point();
-    let both = pics.iter().all(Option::is_some);
-    let wipe = view.wipe && both;
-    let split = both && !wipe;
-    let split_at = divider_position(r, view.split_fraction);
-    let cell = |i| if split { pane(r, split_at, i) } else { r };
-    let width = cell(0).width().min(cell(1).width());
-    let size = pics
-        .iter()
-        .flatten()
-        .map(|pic| pic.size)
-        .fold(Vec2::ZERO, Vec2::max);
-    if size.x <= 0. || size.y <= 0. {
-        return;
-    }
-    let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
-    let zoom = &mut view.zoom;
-    let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
-    if let Some(pos) = response.hover_pos() {
-        let factor = ui.input_mut(|i| {
-            let scroll = std::mem::take(&mut i.smooth_scroll_delta.y);
-            let steps = (scroll / (3. * HEIGHT)).clamp(-5., 5.);
-            1.125_f32.powf(steps) * i.zoom_delta()
-        });
-        if factor != 1. {
-            let pane = cell(usize::from(pos.x > split_at));
-            zoom.change(fit, factor, pos - pane.center());
-        }
-    }
-    if response.double_clicked() {
-        *zoom = ImageZoom::default();
-    } else if response.dragged() {
-        zoom.pan += response.drag_delta();
-    }
-    zoom.controls(ui, icons, bar, fit);
-    let scale = zoom.scale.unwrap_or(fit) / ppp;
-    let limit = (size * (scale - fit / ppp) * 0.5).max(Vec2::ZERO);
-    zoom.pan = zoom.pan.clamp(-limit, limit);
-    if limit != Vec2::ZERO {
-        response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
-            CursorIcon::Grabbing
-        } else {
-            CursorIcon::Grab
-        });
-    }
-    let x = r.left() + r.width() * view.fraction;
-    let p = ui.painter();
-    svg.request(pics, scale * ppp);
-    for (i, pic) in pics.iter().enumerate() {
-        let Some(pic) = pic else { continue };
-        let cell = cell(i);
-        // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
-        let display = (pic.size * scale)
-            .round_to_pixels(ppp)
-            .max(Vec2::splat(1. / ppp));
-        let origin = (cell.center() + zoom.pan - display * 0.5).round_to_pixels(ppp);
-        let image = Rect::from_min_size(origin, display);
-        let crop = image.intersect(cell).round_to_pixels(ppp);
-        let clip = if wipe { pane(cell, x, i) } else { cell };
-        let layer = p.with_clip_rect(clip);
-        if crop.is_positive() {
-            layer.rect_filled(image, 3, BORDER);
-            let (id, rect) = match &pic.pixels {
-                Pixels::Bitmap(tex) => (tex.id, image),
-                Pixels::Preview(preview) => (preview.texture.id, image),
-                Pixels::Vector(scene) => match vectors.frame(i, pic, scene, image, crop, ppp) {
-                    Ok(id) => (id, crop),
-                    Err(err) => {
-                        layer.text(
-                            cell.center(),
-                            Align2::CENTER_CENTER,
-                            err.to_string(),
-                            FontId::proportional(13.),
-                            MINUS,
-                        );
-                        continue;
-                    }
-                },
-            };
-            layer.image(
-                id,
-                rect,
-                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                Color32::WHITE,
-            );
-        }
-        if bar.width() > 540. {
-            let right = both && i == 1;
-            p.text(
-                if right {
-                    bar.right_center() - vec2(16., 0.)
-                } else {
-                    bar.left_center() + vec2(16., 0.)
-                },
-                if right {
-                    Align2::RIGHT_CENTER
-                } else {
-                    Align2::LEFT_CENTER
-                },
-                format!(
-                    "{}    {} × {}",
-                    if i == 0 { "Before" } else { "After" },
-                    pic.size.x,
-                    pic.size.y
-                ),
-                FontId::proportional(13.),
-                DIM,
-            );
-        }
-    }
-    if wipe {
-        let handle = Rect::from_x_y_ranges(x - 7. ..=x + 7., r.y_range());
-        let res = ui
-            .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
-            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-        if res.dragged()
-            && let Some(pos) = res.interact_pointer_pos()
-        {
-            view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
-            ui.ctx().request_repaint();
-        }
-        p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
-        p.rect_filled(
-            Rect::from_center_size(pos2(x, r.center().y), vec2(6., 30.)),
-            3,
-            ACCENT,
-        );
-    } else if split {
-        divider(ui, r, split_at, &mut view.split_fraction);
-    }
-}
-
-#[test]
-fn image_zoom_keeps_the_source_point_under_the_pointer() {
-    let mut zoom = ImageZoom::default();
-    let fit = 0.75;
-    let anchor = vec2(96., -48.);
-    zoom.change(fit, 2., anchor);
-    zoom.pan += vec2(18., -3.);
-    let source = (anchor - zoom.pan) / zoom.scale.unwrap();
-    zoom.change(fit, 1.25, anchor);
-    assert_eq!((anchor - zoom.pan) / zoom.scale.unwrap(), source);
 }

@@ -2,14 +2,14 @@ use super::*;
 use crate::{
     document::{Pagination, Text},
     language::Language,
-    pages::FileType,
+    pages::FileInfo,
 };
 
 impl Document {
-    pub(super) fn info(&self, options: Options) -> (FileType, Format, &'static str) {
+    pub(super) fn info(&self, options: Options) -> (FileInfo, Format, &'static str) {
         match self {
             Self::Text(t) => (
-                t.file_type,
+                t.file_info,
                 if t.book.as_ref().is_some_and(|b| b.hex) {
                     Format::Hex
                 } else if options.format == Format::JsonFormatted {
@@ -20,7 +20,7 @@ impl Document {
                 t.encoding,
             ),
             Self::Images(images) => (
-                images.file_type,
+                images.file_info,
                 if images.pdf.is_some() {
                     Format::Pdf
                 } else {
@@ -63,7 +63,7 @@ fn name(format: Format, lang: Language, svg: bool) -> &'static str {
 }
 
 pub(super) fn alternative(
-    file: FileType,
+    file: FileInfo,
     actual: Format,
     options: Options,
 ) -> Option<(Icon, &'static str, Format, Option<Language>)> {
@@ -89,7 +89,7 @@ pub(super) fn alternative(
     }
 }
 
-fn choices(file: FileType, options: Options, query: &str) -> Vec<Options> {
+fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     let q = query.trim().trim_start_matches('.').to_lowercase();
     let mut list = Vec::new();
     let mut add = |format, language| {
@@ -213,7 +213,7 @@ impl App {
             .view
             .options
             .language
-            .unwrap_or(t.file_type.language);
+            .unwrap_or(t.file_info.language);
         if t.book.as_ref().is_some_and(|b| b.hex) {
             return;
         }
@@ -251,14 +251,14 @@ impl App {
             && let Some(Ok(Document::Text(t))) = &self.review.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && previous.format != Format::JsonFormatted
-            && options.resolve(t.file_type) == Format::Text
+            && options.resolve(t.file_info) == Format::Text
         {
             self.review.view.overview = Default::default();
             self.text_services(t);
             for neighbor in self.review.view.paging.neighbors.iter().flatten() {
                 self.jobs.highlight(
                     neighbor,
-                    options.language.unwrap_or(neighbor.file_type.language),
+                    options.language.unwrap_or(neighbor.file_info.language),
                 );
             }
             return;
@@ -283,7 +283,7 @@ impl App {
             .as_ref()
             .and_then(|d| d.as_ref().ok())
             .map(|doc| doc.info(self.review.view.options).0)
-            .unwrap_or_else(|| FileType::for_path(&hit.path));
+            .unwrap_or_else(|| FileInfo::for_path(&hit.path));
         let mut options = self.review.view.options;
         if options.format == Format::Text && options.language.is_none() {
             options.language = Some(file.language);
@@ -445,7 +445,15 @@ impl App {
     }
 }
 
-impl FileType {
+impl FileInfo {
+    pub(super) fn description(self) -> Option<String> {
+        match self.bytes {
+            [Some(a), Some(b)] => Some(format!("{a} → {b} bytes   ({:+})", b as i128 - a as i128)),
+            [Some(n), None] | [None, Some(n)] => Some(format!("{n} bytes")),
+            _ => None,
+        }
+    }
+
     pub(super) fn for_path(path: &str) -> Self {
         Self {
             format: match extension(path).as_str() {
@@ -454,6 +462,7 @@ impl FileType {
                 _ => Format::Text,
             },
             language: Language::detect(path, ""),
+            ..Default::default()
         }
     }
 }
@@ -462,7 +471,7 @@ pub(super) fn menus(
     ui: &mut Ui,
     icons: &Icons,
     options: &mut Options,
-    (file, actual, encoding): (FileType, Format, &str),
+    (file, actual, encoding): (FileInfo, Format, &str),
     tight: bool,
     narrow: bool,
 ) -> Response {
@@ -564,6 +573,14 @@ pub(super) fn pdf_controls(
         }
         if a != b && a.min(b) > 0 {
             ui.label(label(format!("Previous {a}    Current {b}"), DIM));
+            if page > a.min(b) {
+                let (message, color) = if page > a {
+                    ("Added page", PLUS)
+                } else {
+                    ("Removed page", MINUS)
+                };
+                ui.label(label(message, color));
+            }
         }
     });
     (page != pdf.page + 1).then_some(page - 1)
@@ -700,7 +717,7 @@ mod tests {
     use super::*;
     #[test]
     fn relevant_views_first_and_searchable_by_extension() {
-        let list = |path, q| choices(FileType::for_path(path), Options::default(), q);
+        let list = |path, q| choices(FileInfo::for_path(path), Options::default(), q);
         let svg = list("a.svg", "");
         assert_eq!(svg[1].format, Format::Image);
         assert_eq!(svg[2].language, Some(Language::XML));

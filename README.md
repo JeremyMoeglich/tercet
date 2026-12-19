@@ -130,7 +130,9 @@ In **JSON Lines** files (`.jsonl` or `.ndjson`), the explorer lists records by p
 
 Formatting and the explorer support nesting up to 128 levels per document or record. The explorer requires unique object keys. Both run in memory on a worker. Use source for deeper nesting or files too large to fit comfortably in memory.
 
-Choose **XML** for SVG source or **SVG preview** for the drawing. For PDFs, use Page Up, Page Down or the page number to move between pages. Compare pairs pages by number. PDF pages and PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**.
+Hover the file path for exact source sizes and the change in bytes. This includes the original sizes when viewing formatted JSON.
+
+Choose **XML** for SVG source or **SVG preview** for the drawing. Use the dark, white and checkerboard swatches beside **Fit** to inspect transparency. For PDFs, use Page Up, Page Down or the page number to move between pages. Compare pairs pages by number. PDF pages and PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 
 ## Following moved code
 

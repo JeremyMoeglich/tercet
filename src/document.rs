@@ -3,7 +3,7 @@ pub mod svg;
 use crate::{
     files::Files,
     language::{Language, SYNTAX},
-    pages::{Book, FileType, Format, Options, Source, is_svg},
+    pages::{Book, FileInfo, Format, Options, Source, is_svg},
 };
 use anyhow::{Context, Result, ensure};
 use eframe::{
@@ -50,7 +50,7 @@ pub enum Document {
 
 pub struct Pictures {
     pub pics: [Option<Arc<Picture>>; 2],
-    pub file_type: FileType,
+    pub file_info: FileInfo,
     pub pdf: Option<Pagination>,
 }
 
@@ -62,7 +62,7 @@ pub struct Pagination {
 struct PdfPair {
     path: String,
     mode: Mode,
-    file_type: FileType,
+    file_info: FileInfo,
     files: [Option<Pdf>; 2],
 }
 
@@ -93,7 +93,7 @@ impl PdfPair {
         }
         Ok(Document::Images(Pictures {
             pics,
-            file_type: self.file_type,
+            file_info: self.file_info,
             pdf: Some(Pagination { page, counts }),
         }))
     }
@@ -293,7 +293,7 @@ impl Loader {
         &mut self,
         sources: &mut [Option<Source>; 2],
         format: Format,
-        file_type: FileType,
+        file_info: FileInfo,
         path: &str,
         mode: Mode,
         page: usize,
@@ -302,7 +302,7 @@ impl Loader {
             let mut pair = PdfPair {
                 path: path.to_owned(),
                 mode,
-                file_type,
+                file_info,
                 files: [None, None],
             };
             for (file, src) in pair.files.iter_mut().zip(sources) {
@@ -327,7 +327,7 @@ impl Loader {
             ensure!(pics.iter().any(Option::is_some), "Empty image");
             Ok(Document::Images(Pictures {
                 pics,
-                file_type,
+                file_info,
                 pdf: None,
             }))
         }
@@ -345,7 +345,7 @@ impl Loader {
         let mode = request.mode;
         let block = request.block;
         if let Some(pair) = &self.pdf
-            && options.resolve(pair.file_type) == Format::Pdf
+            && options.resolve(pair.file_info) == Format::Pdf
             && pair.mode == mode
             && pair.path == path
         {
@@ -375,15 +375,15 @@ impl Loader {
                 .transpose()?,
         ];
         let name = if mode == Mode::Previous { old } else { path };
-        let mut file_type = FileType::detect(name, &sources, options.encoding);
+        let mut file_info = FileInfo::detect(name, &sources, options.encoding);
         if modes
             .iter()
             .any(|&m| matches!(m, crate::git::SYMLINK | crate::git::GITLINK))
-            && file_type.format == Format::Text
+            && file_info.format == Format::Text
         {
-            file_type.language = Language::PLAIN;
+            file_info.language = Language::PLAIN;
         }
-        let mut format = options.resolve(file_type);
+        let mut format = options.resolve(file_info);
         if format == Format::JsonFormatted {
             for (src, path) in sources.iter_mut().zip([old, path]) {
                 let Some(source) = src else { continue };
@@ -399,7 +399,7 @@ impl Loader {
             .unwrap_or_default();
         if matches!(format, Format::Image | Format::Pdf) {
             if max <= 64 << 20 || options.format == Format::Pdf {
-                match self.preview(&mut sources, format, file_type, path, mode, block) {
+                match self.preview(&mut sources, format, file_info, path, mode, block) {
                     Ok(doc) => return Ok(doc),
                     Err(err) if options.format != Format::Auto => {
                         return Err(err.context("Cannot preview file"));
@@ -438,7 +438,7 @@ impl Loader {
             }
             let explorer = crate::json::Explorer::parse(
                 data,
-                file_type,
+                file_info,
                 encoding,
                 crate::json::input::lines_path(name),
                 &cancelled,
@@ -482,7 +482,7 @@ impl Loader {
                 comparison,
                 format == Format::Hex,
                 options.encoding,
-                file_type,
+                file_info,
             )?
             .page(0, cancelled)?
         } else {
@@ -490,14 +490,14 @@ impl Loader {
             // match exactly, keep the diff, syntax spans and view layout.
             if let Some(old) = request.reading.as_ref().map(|r| &r.text)
                 && old.cacheable()
-                && old.file_type == file_type
+                && old.file_info == file_info
                 && old.encoding == encoding
                 && old.comparison == comparison
                 && old.matches(&data, mode, comparison == Comparison::Same)
             {
                 return Ok(Document::Text(old.clone()));
             }
-            let mut text = Text::from_sides(&data, mode, comparison, file_type);
+            let mut text = Text::from_sides(&data, mode, comparison, file_info);
             text.encoding = encoding;
             text
         };
@@ -658,7 +658,7 @@ pub struct Text {
     pub numbers: [Vec<usize>; 2],
     pub endings: [&'static str; 2],
     pub encoding: &'static str,
-    pub file_type: FileType,
+    pub file_info: FileInfo,
     can_color: bool,
     styles: RwLock<Option<Arc<Styles>>>,
 }
@@ -716,15 +716,15 @@ impl Text {
         [a, b]: &[String; 2],
         mode: Mode,
         comparison: Comparison,
-        file_type: FileType,
+        file_info: FileInfo,
     ) -> Self {
         let mut text = match mode {
-            Mode::Previous => Text::single(a, file_type, 0),
-            Mode::Current => Text::single(b, file_type, 1),
+            Mode::Previous => Text::single(a, file_info, 0),
+            Mode::Current => Text::single(b, file_info, 1),
             Mode::Compare => Text::compare(
                 if comparison == Comparison::Same { b } else { a },
                 b,
-                file_type,
+                file_info,
                 comparison,
             ),
         };
@@ -825,10 +825,10 @@ impl Text {
         }
     }
     #[cfg(test)]
-    pub fn new(a: &str, b: &str, file_type: impl Into<FileType>) -> Self {
-        Self::compare(a, b, file_type.into(), Comparison::Exact)
+    pub fn new(a: &str, b: &str, file_info: impl Into<FileInfo>) -> Self {
+        Self::compare(a, b, file_info.into(), Comparison::Exact)
     }
-    fn compare(a: &str, b: &str, file_type: FileType, comparison: Comparison) -> Self {
+    fn compare(a: &str, b: &str, file_info: FileInfo, comparison: Comparison) -> Self {
         let diff = comparison.diff(a.as_bytes(), b.as_bytes());
         let mut lines = [lines(a), lines(b)];
         let mut unified = vec![];
@@ -884,9 +884,9 @@ impl Text {
                 lines[1][j].highlights = right;
             }
         }
-        Self::finish(lines, unified, split, file_type, a.len() + b.len())
+        Self::finish(lines, unified, split, file_info, a.len() + b.len())
     }
-    pub fn single(data: &str, file_type: impl Into<FileType>, side: usize) -> Self {
+    pub fn single(data: &str, file_info: impl Into<FileInfo>, side: usize) -> Self {
         let mut source = [vec![], vec![]];
         source[side] = lines(data);
         let rows = (0..source[side].len())
@@ -896,13 +896,13 @@ impl Text {
                 changed: false,
             })
             .collect();
-        Self::finish(source, rows, vec![], file_type.into(), data.len())
+        Self::finish(source, rows, vec![], file_info.into(), data.len())
     }
     fn finish(
         lines: [Vec<Line>; 2],
         unified: Vec<Row>,
         split: Vec<Row>,
-        file_type: FileType,
+        file_info: FileInfo,
         bytes: usize,
     ) -> Self {
         let max_width = lines
@@ -914,7 +914,7 @@ impl Text {
         let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
         let mut t = Self {
             comparison: Comparison::Exact,
-            file_type,
+            file_info,
             endings: ["", ""],
             can_color,
             styles: Default::default(),

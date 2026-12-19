@@ -105,11 +105,12 @@ fn icon_rect(center: Pos2, size: f32, ppp: f32) -> Rect {
 
 pub struct Icons {
     atlas: Texture,
+    pub checker: TextureHandle,
     types: FileTypes,
     rows: usize,
 }
 impl Icons {
-    pub fn new(vectors: &mut Vectors) -> anyhow::Result<Self> {
+    pub fn new(vectors: &mut Vectors, ctx: &Context) -> anyhow::Result<Self> {
         let mut types: FileTypes = serde_json::from_str(include_str!("../assets/material.json"))?;
         let rows = (types.svgs.len() + ICONS.len()).div_ceil(COLS);
         let mut scene = vello::Scene::new();
@@ -132,7 +133,18 @@ impl Icons {
         }
         let (w, h) = (COLS as u32 * TILE, rows as u32 * TILE);
         let atlas = vectors.atlas(w, h, &scene)?;
-        Ok(Self { atlas, types, rows })
+        let [a, b] = [152, 202].map(Color32::from_gray);
+        let checker = ctx.load_texture(
+            "transparency",
+            ColorImage::new([2, 2], vec![a, b, b, a]),
+            TextureOptions::NEAREST_REPEAT,
+        );
+        Ok(Self {
+            atlas,
+            types,
+            rows,
+            checker,
+        })
     }
     fn tile(&self, i: usize) -> Rect {
         let w = 1. / COLS as f32;

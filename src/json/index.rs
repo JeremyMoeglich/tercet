@@ -1,7 +1,7 @@
 //! A structural comparison. Keep original scalar spellings (including big
 //! integers) and object order. Only visible rows need text layout.
 use super::input;
-use crate::pages::FileType;
+use crate::pages::FileInfo;
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
@@ -61,14 +61,14 @@ pub(super) struct Index {
     pub nodes: Vec<Node>,
     pub compare: bool,
     records: bool,
-    pub file_type: FileType,
+    pub file_info: FileInfo,
     pub encoding: &'static str,
 }
 
 impl Index {
     pub fn parse(
         data: [Option<String>; 2],
-        file_type: FileType,
+        file_info: FileInfo,
         encoding: &'static str,
         lines: bool,
         cancel: &impl Fn() -> bool,
@@ -84,7 +84,7 @@ impl Index {
             nodes: vec![Node::default()],
             compare,
             records,
-            file_type,
+            file_info,
             encoding,
         };
         let [a, b] = clean.map(|s| {

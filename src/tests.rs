@@ -761,7 +761,7 @@ fn syntax_does_not_block_the_document() {
     let t = Text::new("fn original() {}", "fn changed() {}", "rs");
     let line = &t.lines[1][0];
     assert_eq!(line.raw, "fn changed() {}");
-    let rust = t.file_type.language;
+    let rust = t.file_info.language;
     assert!(t.styles(rust).is_none());
     t.colorize(rust, || true, || {});
     assert!(t.styles(rust).is_none());

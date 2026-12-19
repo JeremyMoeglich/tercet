@@ -231,6 +231,7 @@ impl Recent {
         next.view.fraction = current.view.fraction;
         next.view.split_fraction = current.view.split_fraction;
         next.view.wipe = current.view.wipe;
+        next.view.background = current.view.background;
         if !project && !keep && next.s.is_none() {
             next.interpretations = std::mem::take(&mut current.interpretations);
             next.json_paths = std::mem::take(&mut current.json_paths);

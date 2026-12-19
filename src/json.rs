@@ -6,7 +6,7 @@ mod preview;
 use self::index::{Index, snippet};
 use crate::{
     icons::Icons,
-    pages::FileType,
+    pages::FileInfo,
     paint::{Foil, Surface},
     theme::*,
     transfer::Transfer,
@@ -296,12 +296,12 @@ fn row_list(ui: &Ui, salt: impl AsIdSalt, height: f32, reveal: Option<usize>) ->
 impl Explorer {
     pub fn parse(
         data: [Option<String>; 2],
-        file_type: FileType,
+        file_info: FileInfo,
         encoding: &'static str,
         lines: bool,
         cancel: &impl Fn() -> bool,
     ) -> anyhow::Result<Self> {
-        let data = Arc::new(Index::parse(data, file_type, encoding, lines, cancel)?);
+        let data = Arc::new(Index::parse(data, file_info, encoding, lines, cancel)?);
         let root = &data.nodes[0];
         let first = root
             .children
@@ -325,8 +325,8 @@ impl Explorer {
         Ok(viewer)
     }
 
-    pub fn info(&self) -> (FileType, &'static str) {
-        (self.data.file_type, self.data.encoding)
+    pub fn info(&self) -> (FileInfo, &'static str) {
+        (self.data.file_info, self.data.encoding)
     }
 
     pub fn searching(&self) -> bool {
