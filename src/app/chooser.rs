@@ -1,5 +1,5 @@
 use super::*;
-use crate::search::{self, Kind};
+use crate::search::{self, Area, Kind};
 
 #[derive(Default)]
 pub(super) struct Search {
@@ -10,6 +10,43 @@ pub(super) struct Search {
     pub base: bool,
     pub disk: bool,
     pub options: search::Options,
+}
+
+impl Search {
+    pub fn invalidate(&mut self) {
+        self.hits.clear();
+        self.active = None;
+    }
+
+    pub fn refresh(&mut self, old: &Snapshot, next: &Snapshot, tree_changed: bool) {
+        if self.disk {
+            return;
+        }
+        let left_changed = old.left != next.left;
+        let right_changed = next.right.is_none() || old.right != next.right;
+        let side_changed = if self.base {
+            left_changed
+        } else {
+            right_changed
+        };
+        if match self.options.area {
+            Area::All => side_changed,
+            Area::ChangedFiles => side_changed || tree_changed,
+            Area::ChangedLines => left_changed || right_changed || tree_changed,
+        } {
+            self.invalidate();
+        }
+    }
+
+    fn result_mode(&self, preferred: Mode) -> Mode {
+        if self.base && (preferred != Mode::Compare || self.options.area != Area::ChangedLines) {
+            Mode::Previous
+        } else if preferred == Mode::Previous {
+            Mode::Current
+        } else {
+            preferred
+        }
+    }
 }
 
 impl App {
@@ -28,8 +65,7 @@ impl App {
         let saved = &mut r.search;
         if saved.disk != r.filter.all {
             saved.disk = r.filter.all;
-            saved.hits.clear();
-            saved.active = None;
+            saved.invalidate();
         }
         self.query = std::mem::take(&mut saved.query);
         self.hits = std::mem::take(&mut saved.hits);
@@ -87,13 +123,14 @@ impl App {
             return;
         };
         self.chosen = index;
-        let mut mode = self.preferred_mode;
-        if self.dialog == Some(Dialog::Content) {
+        let mode = if self.dialog == Some(Dialog::Content) {
             self.review.search.active = Some(index);
-            if !hit.base && mode == Mode::Previous {
-                mode = Mode::Current;
-            }
-        }
+            self.review.search.result_mode(self.preferred_mode)
+        } else if hit.base {
+            Mode::Previous
+        } else {
+            self.preferred_mode
+        };
         self.open(hit, mode);
     }
 
@@ -118,11 +155,7 @@ impl App {
             short(&saved.query, 52),
             index + 1
         );
-        let mode = if !hit.base && self.preferred_mode == Mode::Previous {
-            Mode::Current
-        } else {
-            self.preferred_mode
-        };
+        let mode = saved.result_mode(self.preferred_mode);
         self.open(hit, mode);
         self.lookup = Some(Lookup {
             word: String::new(),
@@ -181,7 +214,21 @@ impl App {
             };
         }
         if !state.disk {
-            ui.checkbox(&mut options.changed, "Changed files");
+            ui.separator();
+            let lines = if state.base {
+                "Removed lines"
+            } else {
+                "Added lines"
+            };
+            for (area, title) in [
+                (Area::ChangedFiles, "Changed files"),
+                (Area::ChangedLines, lines),
+            ] {
+                let active = options.area == area;
+                if ui.selectable_label(active, title).clicked() {
+                    options.area = if active { Area::All } else { area };
+                }
+            }
         }
         if before != (*options, state.base) {
             self.focus = true;

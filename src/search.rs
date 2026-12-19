@@ -1,11 +1,14 @@
-use crate::git::{self, Snapshot};
+use crate::{
+    git::{self, Snapshot},
+    pages::{ChangedLines, SMALL_FILE, Source},
+};
 use anyhow::{Result, ensure};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io::{self, BufRead, BufReader, Read},
 };
 
@@ -175,11 +178,19 @@ pub enum Kind {
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    #[default]
+    All,
+    ChangedFiles,
+    ChangedLines,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub kind: Kind,
     pub case: bool,
     pub word: bool,
-    pub changed: bool,
+    pub area: Area,
 }
 
 impl Options {
@@ -187,7 +198,7 @@ impl Options {
         kind: Kind::Declaration,
         case: true,
         word: false,
-        changed: false,
+        area: Area::All,
     };
 }
 
@@ -249,7 +260,7 @@ fn read_hits(
     out: impl Read,
     historical: bool,
     base: bool,
-    paths: Option<&HashSet<&str>>,
+    mut accept: impl FnMut(&str, usize) -> Result<bool>,
     limit: usize,
 ) -> Result<Vec<Hit>> {
     let mut r = BufReader::new(out);
@@ -270,10 +281,14 @@ fn read_hits(
                 name
             }
         });
-        let Some(path) = path.filter(|path| paths.is_none_or(|set| set.contains(path))) else {
+        let Some(path) = path else {
             r.skip_until(b'\n')?;
             continue;
         };
+        if !accept(path, line)? {
+            r.skip_until(b'\n')?;
+            continue;
+        }
         let mut hit = Hit {
             base,
             line: Some(line),
@@ -307,7 +322,7 @@ impl crate::files::Files {
         query: &str,
         base: bool,
         options: Options,
-        cancel: impl Fn() -> bool,
+        cancel: impl Fn() -> bool + Sync,
     ) -> Result<Vec<Hit>> {
         match self {
             Self::Comparison(s) => grep(s, query, base, options, cancel),
@@ -321,7 +336,7 @@ pub fn grep(
     query: &str,
     base: bool,
     options: Options,
-    cancel: impl Fn() -> bool,
+    cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     if query.trim().is_empty() {
         return Ok(vec![]);
@@ -365,33 +380,65 @@ pub fn grep(
     .args(rev)
     .arg("--");
 
-    let mut paths = None;
-    if options.changed {
-        let changed: HashSet<_> = s
-            .changes
-            .iter()
-            .filter(|(_, c)| c.kind != if base { 'A' } else { 'D' })
-            .map(|(p, c)| {
-                if base {
-                    c.old.as_deref().unwrap_or(p)
-                } else {
-                    p.as_str()
-                }
-            })
-            .collect();
-        if changed.is_empty() {
+    let mut paths = HashMap::new();
+    if options.area != Area::All {
+        for (path, ch) in &s.changes {
+            if ch.kind == if base { 'A' } else { 'D' } {
+                continue;
+            }
+            let name = if base {
+                ch.old.as_deref().unwrap_or(path)
+            } else {
+                path
+            };
+            paths.insert(name, path.as_str());
+        }
+        if paths.is_empty() {
             return Ok(vec![]);
         }
-        // Limit the argument vector on all platforms. For large changes
-        // filter the stream before counting results against the budget.
-        if changed.iter().map(|p| p.len() + 3).sum::<usize>() < 16000 {
-            c.args(&changed);
-        } else {
-            paths = Some(changed);
+        // Large path lists are filtered in the stream before the result cap.
+        if paths.keys().map(|p| p.len() + 3).sum::<usize>() < 16000 {
+            c.args(paths.keys());
         }
     }
-    let results = git::stream(&mut c, cancel, move |out| {
-        let hits = read_hits(out, rev.is_some(), base, paths.as_ref(), limit)?;
+
+    let results = git::stream(&mut c, &cancel, |out| {
+        let mut blobs = None;
+        let mut current: Option<(&str, ChangedLines)> = None;
+        let accept = |name: &str, line: usize| {
+            if options.area == Area::All {
+                return Ok(true);
+            }
+            let Some(&path) = paths.get(name) else {
+                return Ok(false);
+            };
+            if let Some((last, edits)) = &mut current
+                && *last == path
+            {
+                return edits.contains(line, &cancel);
+            }
+            let change = &s.changes[path];
+            if options.area == Area::ChangedFiles || matches!(change.kind, 'A' | 'D') {
+                return Ok(true);
+            }
+            let reader = match &mut blobs {
+                Some(reader) => reader,
+                None => blobs.insert(git::Blobs::new(&s.root)?),
+            };
+            let mut source = |rev: Option<&str>, file: &str| {
+                if let Some(rev) = rev
+                    && let Some(data) = reader.read(rev, file, SMALL_FILE)?
+                {
+                    return Source::bytes(data);
+                }
+                Source::open(&s.root, rev, file)
+            };
+            let old = source(Some(&s.left), change.old.as_deref().unwrap_or(path))?;
+            let new = source(s.right.as_deref(), path)?;
+            let edits = ChangedLines::new(old, new, usize::from(!base))?;
+            current.insert((path, edits)).1.contains(line, &cancel)
+        };
+        let hits = read_hits(out, rev.is_some(), base, accept, limit)?;
         let stop = hits.len() == limit;
         Ok((hits, stop))
     })?;

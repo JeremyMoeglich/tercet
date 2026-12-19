@@ -3,7 +3,7 @@
 // a retained copy makes an anchor ambiguous and must not imply a move.
 use crate::{
     git::{Blobs, Snapshot},
-    pages::{Format, Input, Source},
+    pages::{Format, Source},
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
@@ -323,10 +323,7 @@ pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
             }
             let src = if let Some(rev) = rev {
                 match blobs.read(rev, path[side], MAX_INPUT) {
-                    Ok(Some(bytes)) => {
-                        let size = bytes.len() as u64;
-                        Source::from_input(Input::Bytes(std::io::Cursor::new(bytes)), size).ok()
-                    }
+                    Ok(Some(bytes)) => Source::bytes(bytes).ok(),
                     Ok(None) => None,
                     Err(_) => return Links::new(),
                 }

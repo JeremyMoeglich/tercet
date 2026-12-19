@@ -22,6 +22,7 @@ use crate::windows_file::FileExt;
 use std::os::unix::fs::FileExt;
 
 pub const ROWS: usize = 1024;
+pub const SMALL_FILE: u64 = 2 << 20;
 const HEX_BYTES: usize = ROWS * 16;
 const SEGMENT: usize = 4096;
 pub const ENCODINGS: &[&str] = &[
@@ -220,8 +221,7 @@ impl Source {
     }
     pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);
-        let len = text.len() as u64;
-        Self::from_input(Input::Bytes(Cursor::new(text.into_bytes())), len)
+        Self::bytes(text.into_bytes())
     }
     pub fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
@@ -233,6 +233,34 @@ impl Source {
             original_encoding: None,
         })
     }
+    pub fn bytes(data: Vec<u8>) -> Result<Self> {
+        let size = data.len() as u64;
+        Self::from_input(Input::Bytes(Cursor::new(data)), size)
+    }
+
+    // Retain the input for paging when a short file has many or very long lines.
+    pub fn small_text(&mut self, enc: &'static Encoding) -> Result<Option<String>> {
+        if self.size > SMALL_FILE {
+            return Ok(None);
+        }
+        self.input
+            .by_ref()
+            .take((SMALL_FILE + 1).saturating_sub(self.prefix.len() as u64))
+            .read_to_end(&mut self.prefix)?;
+        if self.prefix.len() as u64 > SMALL_FILE {
+            return Ok(None);
+        }
+        let text = enc.decode_with_bom_removal(&self.prefix).0;
+        if text
+            .lines()
+            .enumerate()
+            .any(|(i, line)| i >= 50000 || line.len() > 16384)
+        {
+            return Ok(None);
+        }
+        Ok(Some(text.into_owned()))
+    }
+
     pub fn all(&mut self) -> Result<Vec<u8>> {
         self.input.read_to_end(&mut self.prefix)?;
         Ok(std::mem::take(&mut self.prefix))
@@ -632,7 +660,7 @@ fn aligned_cut(
     old: &[u8],
     new: &[u8],
     comparison: Comparison,
-    mut edit: impl FnMut(usize, usize, usize),
+    mut edit: impl FnMut([usize; 2], [usize; 2]),
 ) -> ([usize; 2], [u64; 2]) {
     if old == new {
         return ([ROWS; 2], [0; 2]);
@@ -655,7 +683,7 @@ fn aligned_cut(
                 *mask |= (u64::MAX << first) & (u64::MAX >> (63 - last));
             }
         }
-        edit(b, h.before.len().min(left), h.after.len().min(left));
+        edit([a, b], [h.before.len().min(left), h.after.len().min(left)]);
         a += h.before.len().min(left);
         b += h.after.len().min(left);
         left = left.saturating_sub(h.before.len().max(h.after.len()));
@@ -665,6 +693,78 @@ fn aligned_cut(
     }
     ([a + left, b + left], changes)
 }
+// Git grep delivers matches in line order. Diff only the file it is
+// currently reporting and retain at most one page of large-file edits.
+pub struct ChangedLines {
+    side: usize,
+    ranges: Vec<std::ops::Range<usize>>,
+    rolling: Option<([Side; 2], [Window; 2])>,
+}
+
+impl ChangedLines {
+    pub fn new(mut a: Source, mut b: Source, side: usize) -> Result<Self> {
+        let (left, right) = (a.encoding(0), b.encoding(0));
+        let mut ranges = Vec::new();
+        let rolling = if let Some(old) = a.small_text(left)?
+            && let Some(new) = b.small_text(right)?
+        {
+            let diff = Comparison::Exact.diff(old.as_bytes(), new.as_bytes());
+            for h in diff.hunks() {
+                let r = if side == 0 { h.before } else { h.after };
+                if !r.is_empty() {
+                    ranges.push(r.start as usize..r.end as usize);
+                }
+            }
+            None
+        } else {
+            Some((
+                [Side::new(a, false, left)?, Side::new(b, false, right)?],
+                Default::default(),
+            ))
+        };
+        Ok(Self {
+            side,
+            ranges,
+            rolling,
+        })
+    }
+
+    pub fn contains(&mut self, line: usize, cancel: &impl Fn() -> bool) -> Result<bool> {
+        let side = self.side;
+        if let Some((inputs, windows)) = &mut self.rolling {
+            while line >= windows[side].line {
+                // Very long lines can span several blocks.
+                if self.ranges.last().is_some_and(|r| r.contains(&line)) {
+                    return Ok(true);
+                }
+                for (window, source) in windows.iter_mut().zip(inputs.iter()) {
+                    window.fill(source, cancel)?;
+                }
+                if cancel() || windows.iter().all(|w| w.data.is_empty()) {
+                    return Ok(false);
+                }
+                self.ranges.clear();
+                let (cut, _) = aligned_cut(
+                    &windows[0].data,
+                    &windows[1].data,
+                    Comparison::Exact,
+                    |at, count| {
+                        let start = windows[side].line + at[side];
+                        if count[side] > 0 {
+                            self.ranges.push(start..start + count[side]);
+                        }
+                    },
+                );
+                for (window, n) in windows.iter_mut().zip(cut) {
+                    window.take(n);
+                }
+            }
+        }
+        let i = self.ranges.partition_point(|r| r.end <= line);
+        Ok(self.ranges.get(i).is_some_and(|r| r.contains(&line)))
+    }
+}
+
 // Use the same rolling diff as Compare, but leave the current book's
 // original page boundaries intact. A deleted block consumes no visible rows.
 pub fn current_changes(
@@ -696,7 +796,7 @@ pub fn current_changes(
             &a.data,
             &b.data,
             text.comparison,
-            |offset, before, after| {
+            |[_, offset], [before, after]| {
                 batch.push(crate::gutter::Edit {
                     start: b.line.max(eof) + offset,
                     before,
@@ -753,7 +853,7 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) -> Result<()> {
                     &windows[0].data,
                     &windows[1].data,
                     comparison,
-                    |at, _, added| {
+                    |[_, at], [_, added]| {
                         if last_end.is_none() && at_boundary && at == 0 {
                             continued = true;
                         } else {

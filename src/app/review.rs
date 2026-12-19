@@ -177,8 +177,7 @@ impl Review {
             self.rows = vec![];
         }
         if self.search.disk {
-            self.search.hits.clear();
-            self.search.active = None;
+            self.search.invalidate();
         }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.

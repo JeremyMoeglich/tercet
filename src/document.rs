@@ -13,7 +13,7 @@ use eframe::{
 use hayro_svg::hayro_syntax::Pdf;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
-    io::{Cursor, Read},
+    io::Cursor,
     path::Path,
     sync::{Arc, LazyLock, OnceLock, RwLock},
 };
@@ -448,22 +448,17 @@ impl Loader {
         }
         let mut data = [String::new(), String::new()];
         let mut encoding = "";
-        let mut paged = format == Format::Hex || max > 2 << 20;
+        let mut paged = format == Format::Hex || max > crate::pages::SMALL_FILE;
         if !paged {
             for (i, src) in sources.iter_mut().enumerate() {
                 if let Some(src) = src {
                     let enc = src.encoding(options.encoding);
                     encoding = src.original_encoding.unwrap_or(enc.name());
-                    src.input.read_to_end(&mut src.prefix)?;
-                    data[i] = enc.decode_with_bom_removal(&src.prefix).0.into_owned();
-                    let mut lines = 0;
-                    if data[i].lines().any(|line| {
-                        lines += 1;
-                        lines > 50000 || line.len() > 16384
-                    }) {
+                    let Some(text) = src.small_text(enc)? else {
                         paged = true;
                         break;
-                    }
+                    };
+                    data[i] = text;
                 }
             }
         }

@@ -171,7 +171,7 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     )?;
     let s = git::index(t.path(), &Compare::default_for(t.path()))?;
     let mut options = Options {
-        changed: true,
+        area: search::Area::ChangedFiles,
         ..Default::default()
     };
     assert!(grep(&s, "unchanged", false, options, || false)?.is_empty());
@@ -194,6 +194,75 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     assert_eq!(grep(&s, "cat [0-9]+", false, options, || false)?.len(), 1);
     assert!(grep(&s, "[", false, options, || false).is_err());
     Ok(())
+}
+
+#[test]
+fn changed_lines_filter_before_capping_and_follow_each_revision() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    // Force paged comparison, with more unchanged matches than the result limit.
+    let mut body = (0..51000)
+        .map(|i| format!("item {i}\n"))
+        .collect::<String>();
+    body.push_str("item removed");
+    fs::write(root.join("old.txt"), &body)?;
+    fs::write(root.join("gone"), "item deleted")?;
+    fs::write(root.join("single"), "item kept\nitem A\n")?;
+    commit(root);
+    fs::rename(root.join("old.txt"), root.join(RENAMED))?;
+    fs::write(
+        root.join(RENAMED),
+        body.replace("item 2049\n", "item inserted\nitem 2049\n")
+            .replace("item removed", "item added"),
+    )?;
+    fs::remove_file(root.join("gone"))?;
+    fs::write(root.join("new"), "item new")?;
+    fs::write(root.join("single"), "item kept\nitem B\n")?;
+    let cmp = Compare {
+        base: "main".into(),
+        target: String::new(),
+    };
+    let check = |cmp: &Compare| -> Result<()> {
+        let s = git::index(root, cmp)?;
+        let hits = |base| -> Result<Vec<_>> {
+            let options = search::Options {
+                area: search::Area::ChangedLines,
+                ..Default::default()
+            };
+            let mut list = search::grep(&s, "item", base, options, || false)?
+                .into_iter()
+                .map(|hit| (hit.path, hit.line.unwrap()))
+                .collect::<Vec<_>>();
+            list.sort();
+            Ok(list)
+        };
+        assert_eq!(
+            hits(false)?,
+            [
+                (RENAMED.into(), 2049),
+                (RENAMED.into(), 51001),
+                ("new".into(), 0),
+                ("single".into(), 1)
+            ]
+        );
+        assert_eq!(
+            hits(true)?,
+            [
+                ("gone".into(), 0),
+                ("old.txt".into(), 51000),
+                ("single".into(), 1)
+            ]
+        );
+        Ok(())
+    };
+    check(&cmp)?;
+    run(root, &["switch", "-qc", "feature"]);
+    commit(root);
+    fs::write(root.join("single"), "unrelated")?;
+    check(&Compare {
+        target: "feature".into(),
+        ..cmp
+    })
 }
 
 #[test]

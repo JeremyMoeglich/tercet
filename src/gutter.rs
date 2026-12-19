@@ -153,7 +153,7 @@ fn compare(
             new.push_str(&line.raw);
             new.push_str(line.ending);
         }
-        if old.size <= 2 << 20 {
+        if old.size <= pages::SMALL_FILE {
             let bytes = old.all()?;
             let old = enc.decode_with_bom_removal(&bytes).0;
             let diff = text.comparison.diff(old.as_bytes(), new.as_bytes());

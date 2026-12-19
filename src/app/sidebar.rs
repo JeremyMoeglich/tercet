@@ -122,8 +122,7 @@ impl App {
         r.rows.clear();
         r.tree = Default::default();
         if r.search.disk != all {
-            r.search.hits.clear();
-            r.search.active = None;
+            r.search.invalidate();
         }
         self.refilter();
     }

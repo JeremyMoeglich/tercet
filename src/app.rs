@@ -335,8 +335,7 @@ impl App {
             self.load(None);
         }
         if self.review.search.disk {
-            self.review.search.hits.clear();
-            self.review.search.active = None;
+            self.review.search.invalidate();
         }
     }
     fn scan(&mut self) {
@@ -463,8 +462,11 @@ impl App {
             {
                 hit.path.clone_from(path);
             }
-            hit.base = false;
-            Mode::Previous
+            if mode == Mode::Compare && hit.line.is_some() {
+                Mode::Compare
+            } else {
+                Mode::Previous
+            }
         } else {
             mode
         };
@@ -666,8 +668,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|h| h.disk && changes.touches(&r.root.join(h.relative())));
                     if r.search.disk {
-                        r.search.hits.clear();
-                        r.search.active = None;
+                        r.search.invalidate();
                     }
                     if r.filter.all && changes.structural() && !r.filtering {
                         self.filter();
@@ -707,15 +708,7 @@ impl App {
                                 .is_none_or(|old| changes.affects(old, &s, &hit.path))
                     });
                     if let Some(old) = &self.review.s {
-                        let search = &mut self.review.search;
-                        if !search.disk
-                            && ((search.options.changed && tree_changed)
-                                || (search.base && old.left != s.left)
-                                || (!search.base && (s.right.is_none() || old.right != s.right)))
-                        {
-                            search.hits.clear();
-                            search.active = None;
-                        }
+                        self.review.search.refresh(old, &s, tree_changed);
                     }
                     let marks_changed = self.review.update_marks(&s, &changes);
                     if tree_changed {

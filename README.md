@@ -102,7 +102,12 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
-In All files, Ctrl+P and Ctrl+Shift+F search the folder on disk including ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions. In Changes, Ctrl+Shift+F searches the current or previous side, optionally limited to changed files. Select text first to seed the query. Both searches support matching case, whole words and fuzzy queries. Regex in Changes uses Git extended regular expressions. The list shows up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope. Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
+Ctrl+Shift+F searches across files. Select text first to seed the query. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope.
+
+- **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
+- **Changes** searches the current or previous side using Git extended regular expressions in regex mode. Choose **Changed files** to include surrounding code, or **Added lines** on Current and **Removed lines** on Previous to search just the edits. Line filtering uses the exact comparison, including whitespace. Click an active filter again to clear it.
+
+Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
 Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
