@@ -234,9 +234,9 @@ impl View {
                 word,
                 base: side == 0,
                 path: if side == 0 {
-                    old.to_owned()
+                    old.into()
                 } else {
-                    hit.path.clone()
+                    hit.relative().into_owned()
                 },
             })
         };

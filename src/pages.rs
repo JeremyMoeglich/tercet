@@ -136,8 +136,10 @@ impl Input {
                 .spawn()?;
             return Ok(Self::Git(child));
         }
-        let file = root.join(path);
-        let meta = fs::symlink_metadata(&file)?;
+        Self::local(&root.join(path))
+    }
+    fn local(file: &Path) -> Result<Self> {
+        let meta = fs::symlink_metadata(file)?;
         if meta.is_symlink() {
             return Ok(Self::Bytes(Cursor::new(
                 fs::read_link(file)?.as_os_str().as_encoded_bytes().to_vec(),
@@ -199,7 +201,7 @@ impl Source {
         })
     }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
-        let input = Input::open(root, None, path)?;
+        let input = Input::local(&root.join(crate::files::relative(path, true)))?;
         let size = match &input {
             Input::File(file, _) => file.metadata()?.len(),
             Input::Bytes(bytes) => bytes.get_ref().len() as u64,

@@ -225,7 +225,7 @@ impl App {
             && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
         {
             self.jobs
-                .prepare(self.review.root.clone(), hit.path.clone(), lang);
+                .prepare(self.review.root.clone(), hit.relative().into_owned(), lang);
         }
     }
 

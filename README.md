@@ -94,7 +94,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 **Changes** lists the selected Git comparison, including deletions. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
 
-**All files** browses the actual folder on disk, even when comparing two commits. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. Deleted paths stay in Changes. Switch between the two without altering the Git range.
+**All files** browses the actual folder on disk, even when comparing two commits. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. On Unix, names display invalid UTF-8 bytes as `\xFF` and double literal backslashes. Deleted paths stay in Changes. Switch between the two without altering the Git range.
 
 The browser reads directories as you expand them. A filter walks the whole folder. Expanded directories and the open file are watched independently of Git. Ctrl+R refreshes the current listing. There is no directory index on disk or in the inactive scope cache.
 

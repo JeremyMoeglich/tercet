@@ -59,7 +59,7 @@ enum Language {
     Shutdown,
     Changed(PathBuf, Changes),
     Reset,
-    Prepare(u64, PathBuf, String, Syntax),
+    Prepare(u64, PathBuf, PathBuf, Syntax),
     Hover(u64, PathBuf, Position),
     Definition(u64, Files, Position),
 }
@@ -351,6 +351,12 @@ impl Jobs {
                         let hits =
                             if live && let Ok(mut hit) = session.lookup(s.root(), &pos, cancel) {
                                 hit.disk = s.comparison().is_none();
+                                if hit.disk
+                                    && let Some(path) =
+                                        crate::files::display(std::path::Path::new(&hit.path))
+                                {
+                                    hit.path = path.into_owned();
+                                }
                                 Ok(vec![hit])
                             } else if cancel() {
                                 continue;
@@ -432,7 +438,10 @@ impl Jobs {
     pub fn load(&mut self, r: Request) {
         if r.page.is_none() {
             let parent = match &r.files {
-                Files::Folder(root) => root.join(&r.path).parent().map(PathBuf::from),
+                Files::Folder(root) => root
+                    .join(crate::files::relative(&r.path, true))
+                    .parent()
+                    .map(PathBuf::from),
                 Files::Comparison(_) => None,
             };
             let _ = self.filter.send(browser::Task::Parent(parent));
@@ -475,7 +484,7 @@ impl Jobs {
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
         let _ = self.highlight.send((self.file, t.clone(), language));
     }
-    pub fn prepare(&self, s: PathBuf, path: String, syntax: Syntax) {
+    pub fn prepare(&self, s: PathBuf, path: PathBuf, syntax: Syntax) {
         let _ = self
             .language
             .send(Language::Prepare(self.file, s, path, syntax));
@@ -525,12 +534,15 @@ impl Jobs {
             emit(Event::Range(id, result));
         });
     }
-    pub fn reveal(&self, root: PathBuf, path: String) {
+    pub fn reveal(&self, root: PathBuf, path: PathBuf) {
         let id = self.generation;
         let emit = self.send.clone();
         thread::spawn(move || {
             if let Err(e) = crate::reveal::reveal(&root, &path) {
-                emit(Event::Error(id, format!("Could not reveal {path} · {e}")));
+                emit(Event::Error(
+                    id,
+                    format!("Could not reveal {} · {e}", path.display()),
+                ));
             }
         });
     }

@@ -15,7 +15,7 @@ use url::Url;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
     pub language: Language,
-    pub path: String,
+    pub path: PathBuf,
     pub line: usize,
     pub column: usize,
     pub word: String,
@@ -615,7 +615,7 @@ impl Session {
     fn document(
         &mut self,
         root: &Path,
-        path: &str,
+        path: &Path,
         language: Language,
         force: bool,
         cancel: &impl Fn() -> bool,
@@ -646,7 +646,7 @@ impl Session {
     pub fn prepare(
         &mut self,
         root: &Path,
-        path: &str,
+        path: &Path,
         language: Language,
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
@@ -720,10 +720,9 @@ impl Session {
                     line: Some(line),
                     column: start["character"].as_u64().unwrap_or(0) as usize,
                     ..Hit::file(
-                        rel.iter()
-                            .map(|c| c.to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/"),
+                        rel.to_str()
+                            .context("Unsupported definition path")?
+                            .replace(std::path::MAIN_SEPARATOR, "/"),
                     )
                 });
             }

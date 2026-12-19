@@ -511,7 +511,7 @@ impl App {
             return;
         }
         if let Some(warning) = &self.review.tree.warning {
-            ui.add(Label::new(label("Some entries could not be read", MINUS)).truncate())
+            ui.add(Label::new(label(warning, MINUS)).truncate())
                 .on_hover_text(warning);
         }
         if self.review.rows.is_empty() {
@@ -525,6 +525,8 @@ impl App {
                         })
                     {
                         "All changes reviewed"
+                    } else if self.review.tree.warning.is_some() {
+                        "Some files could not be listed"
                     } else if !self.review.filter.active() && self.review.filter.all {
                         "This folder is empty"
                     } else if !self.review.filter.active() {
@@ -838,9 +840,12 @@ impl App {
             match action {
                 Action::History => self.file_history(p, false),
                 Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
-                Action::Reveal => self.jobs.reveal(self.review.root.clone(), p),
+                Action::Reveal => self.jobs.reveal(
+                    self.review.root.clone(),
+                    crate::files::relative(&p, all).into_owned(),
+                ),
                 Action::FolderScope => {
-                    let root = self.review.root.join(p);
+                    let root = self.review.root.join(crate::files::relative(&p, all));
                     self.select_scope(ui.ctx(), scopes::Scope::new(root, None));
                 }
                 Action::OnlyFolder => {

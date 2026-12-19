@@ -272,7 +272,8 @@ impl App {
             }
             Reveal => {
                 if let Some(hit) = &self.review.current {
-                    self.jobs.reveal(self.review.root.clone(), hit.path.clone());
+                    self.jobs
+                        .reveal(self.review.root.clone(), hit.relative().into_owned());
                 }
             }
             CopyLocation => self.copy_location(ctx),

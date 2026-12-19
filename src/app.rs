@@ -586,7 +586,7 @@ impl App {
                     let update = r
                         .current
                         .as_ref()
-                        .is_some_and(|h| h.disk && changes.touches(&r.root.join(&h.path)));
+                        .is_some_and(|h| h.disk && changes.touches(&r.root.join(h.relative())));
                     if r.search.disk {
                         r.search.hits.clear();
                         r.search.active = None;

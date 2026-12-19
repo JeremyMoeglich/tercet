@@ -2,8 +2,9 @@
 //! There is no directory index. Read the visible folders, or walk the
 //! filesystem on demand for a filter or search.
 use crate::git::Snapshot;
-use std::fs;
 use std::{
+    borrow::Cow,
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -27,6 +28,63 @@ impl Files {
             Self::Folder(_) => None,
         }
     }
+}
+
+// Disk names double literal backslashes and escape non-UTF-8 bytes.
+// This keeps the tree, path picker and content search on the same unique
+// string key without a path lookup table or a lossy replacement character.
+pub fn display(path: &Path) -> Option<Cow<'_, str>> {
+    #[cfg(unix)]
+    {
+        use std::{fmt::Write, os::unix::ffi::OsStrExt};
+        if let Some(s) = path.to_str()
+            && !s.contains('\\')
+        {
+            return Some(Cow::Borrowed(s));
+        }
+        let mut name = String::new();
+        for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+            name.push_str(&chunk.valid().replace('\\', "\\\\"));
+            for b in chunk.invalid() {
+                write!(name, "\\x{b:02X}").unwrap();
+            }
+        }
+        Some(Cow::Owned(name))
+    }
+    #[cfg(windows)]
+    path.to_str().map(|s| Cow::Owned(s.replace('\\', "/")))
+}
+
+pub fn relative(name: &str, disk: bool) -> Cow<'_, Path> {
+    #[cfg(unix)]
+    if disk && name.contains('\\') {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = name.as_bytes();
+        let mut path = Vec::with_capacity(name.len());
+        while !bytes.is_empty() {
+            match bytes {
+                [b'\\', b'\\', rest @ ..] => {
+                    path.push(b'\\');
+                    bytes = rest;
+                }
+                [b'\\', b'x', a, b, rest @ ..]
+                    if matches!(a, b'8'..=b'9' | b'A'..=b'F') && b.is_ascii_hexdigit() =>
+                {
+                    let nibble = |b: u8| (b as char).to_digit(16).unwrap() as u8;
+                    path.push(nibble(*a) << 4 | nibble(*b));
+                    bytes = rest;
+                }
+                _ => {
+                    path.push(bytes[0]);
+                    bytes = &bytes[1..];
+                }
+            }
+        }
+        return Cow::Owned(std::ffi::OsString::from_vec(path).into());
+    }
+    #[cfg(windows)]
+    let _ = disk;
+    Cow::Borrowed(Path::new(name))
 }
 
 pub enum Walk {
@@ -69,7 +127,7 @@ pub fn walk(
         if cancelled() {
             break;
         }
-        let Some(path) = file.strip_prefix(root).ok().and_then(Path::to_str) else {
+        let Some(path) = file.strip_prefix(root).ok().and_then(display) else {
             unreadable.get_or_insert_with(|| {
                 format!(
                     "Cannot display a non-UTF-8 path in {}",
@@ -78,9 +136,7 @@ pub fn walk(
             });
             continue;
         };
-        #[cfg(windows)]
-        let path = &path.replace('\\', "/");
-        match visit(path, ty, &file) {
+        match visit(&path, ty, &file) {
             Walk::Stop => break,
             Walk::Descend if ty.is_dir() => {
                 if let Err(e) = children(&file, &mut pending) {

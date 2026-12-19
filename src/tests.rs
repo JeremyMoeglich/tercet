@@ -1092,7 +1092,7 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
             "Go to definition" => {
                 let p = jump.unwrap();
                 assert!(p.base);
-                assert_eq!(p.path, "old.rs");
+                assert_eq!(p.path, Path::new("old.rs"));
                 assert_eq!(p.word, "sunshine");
             }
             _ => assert_eq!(view.selection.unwrap().whole, Some(0)),
@@ -1285,5 +1285,43 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     let s = git::index(root, &Compare::default_for(root))?;
     assert_eq!(s.changes["src/lib.rs"].kind, 'D');
     assert!(!s.changes.contains_key("ignored/.sample"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<()> {
+    use crate::{files, pages::Source, tree::Expansion};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let temp = TempDir::new()?;
+    let root = temp.path();
+    let dir = root.join(OsStr::from_bytes(b"folder-\xFE"));
+    fs::create_dir(&dir)?;
+    let names = [
+        (OsStr::from_bytes(b"ab\xff.txt"), "raw"),
+        (OsStr::new(r"ab\xFF.txt"), "escaped"),
+        (OsStr::new("ab�.txt"), "unicode"),
+    ];
+    let mut folds = Expansion::default();
+    folds.set_all(true);
+    for &(name, data) in &names {
+        fs::write(dir.join(name), data)?;
+    }
+    let tree = Filter::default().folder(root, &folds, || false);
+    assert!(tree.warning.is_none());
+    let rows = tree.rows(&folds, true);
+    assert_eq!(rows.len(), 4);
+    for &(name, data) in &names {
+        let hits = search::disk_grep(root, data, Default::default(), || false)?;
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(root.join(hit.relative()), dir.join(name));
+        assert_eq!(
+            files::relative(&hit.path, false).as_ref(),
+            Path::new(&hit.path)
+        );
+        assert_eq!(rows.iter().filter(|r| r.path == hit.path).count(), 1);
+        assert_eq!(Source::disk(root, &hit.path)?.all()?, data.as_bytes());
+    }
     Ok(())
 }

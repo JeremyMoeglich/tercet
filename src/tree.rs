@@ -81,8 +81,10 @@ impl Filter {
             filtered,
             ..Default::default()
         };
+        let mut escaped = false;
         tree.warning = files::walk(root, cancel, |path, ty, _| {
             let directory = ty.is_dir();
+            escaped |= path.contains('\\');
             if matches(path, None) {
                 tree.insert(path, None, directory);
             }
@@ -92,6 +94,11 @@ impl Filter {
                 Walk::Descend
             }
         });
+        // Native byte order can differ from the escaped display order
+        // used by the binary searches in reveal().
+        if escaped {
+            tree.sort_folders();
+        }
         tree
     }
 }
@@ -185,6 +192,7 @@ impl Tree {
     fn sort_folders(&mut self) {
         // "a-b/" precedes "a/" in Git paths. Display "a" first.
         self.folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.leaves.sort_unstable();
         for (_, child) in &mut self.folders {
             child.sort_folders();
         }

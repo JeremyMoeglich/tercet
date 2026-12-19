@@ -23,7 +23,7 @@ fn target<'a>(root: &'a Path, path: &'a Path) -> Result<(&'a Path, bool)> {
     Ok((dir, false))
 }
 
-pub fn reveal(root: &Path, path: &str) -> Result<()> {
+pub fn reveal(root: &Path, path: &Path) -> Result<()> {
     let path = root.join(path);
     let (path, select) = target(root, &path)?;
     show(path, select)

@@ -20,6 +20,10 @@ pub struct Hit {
     pub disk: bool,
 }
 impl Hit {
+    pub fn relative(&self) -> std::borrow::Cow<'_, std::path::Path> {
+        crate::files::relative(&self.path, self.disk)
+    }
+
     pub fn file(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),

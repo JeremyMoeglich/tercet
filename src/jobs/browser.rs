@@ -71,7 +71,7 @@ pub(super) fn start(
                                 tree.warning.get_or_insert_with(|| "Live updates limited to 2,048 expanded folders. Refresh with Ctrl+R.".into());
                                 break;
                             }
-                            dirs.insert(root.join(&row.path));
+                            dirs.insert(root.join(crate::files::relative(&row.path, true)));
                         }
                     }
                     emit(Event::Filtered(f.id, tree, rows));
