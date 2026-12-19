@@ -16,8 +16,10 @@ impl Review {
             "Some files could not be listed"
         } else if self.filter.active() {
             "No matching files"
-        } else if self.filter.all {
+        } else if self.disk_list() {
             "This folder is empty"
+        } else if self.filter.all {
+            "This snapshot is empty"
         } else {
             "No changes in this comparison"
         }
@@ -34,7 +36,7 @@ impl Review {
     }
 
     pub(super) fn expand_disk_path(&mut self) -> bool {
-        self.filter.all
+        self.disk_list()
             && !self.filter.active()
             && self
                 .current
@@ -44,7 +46,7 @@ impl Review {
 
     fn tree_hit(&self, path: &str) -> Hit {
         Hit {
-            disk: self.filter.all,
+            disk: self.disk_list(),
             ..Hit::file(path)
         }
     }
@@ -73,7 +75,7 @@ impl Review {
         let current = self
             .current
             .as_ref()
-            .filter(|h| h.disk == self.filter.all)
+            .filter(|h| h.disk == self.disk_list())
             .map(|h| h.path.as_str());
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
@@ -102,7 +104,7 @@ impl Review {
 impl App {
     pub(super) fn filter(&mut self) {
         let r = &mut self.review;
-        if let Some(files) = r.files(r.filter.all) {
+        if let Some(files) = r.files(r.disk_list()) {
             if r.reveal {
                 r.expand_disk_path();
             }
@@ -141,7 +143,7 @@ impl App {
         r.filter.hide_deferred = false;
         r.rows.clear();
         r.tree = Default::default();
-        if r.search.disk != all {
+        if r.search.disk != r.disk_list() {
             r.search.invalidate();
         }
         self.refilter();
@@ -151,10 +153,10 @@ impl App {
         self.sidebar_hidden = false;
         let r = &mut self.review;
         r.reveal = true;
-        let disk = r.disk() || r.change().is_none();
-        if r.filter.all != disk {
+        let all = r.disk() || r.change().is_none();
+        if r.filter.all != all {
             r.filter.clear();
-            self.show_all(disk);
+            self.show_all(all);
         } else if r.filter.active() || r.expand_disk_path() {
             r.filter.clear();
             self.refilter();
@@ -165,6 +167,7 @@ impl App {
 
     pub(super) fn fold(&mut self, path: Option<String>, open: bool) {
         let r = &mut self.review;
+        let disk = r.disk_list();
         let idx = r.folds();
         let folds = &mut r.expansions[idx];
         if let Some(path) = path {
@@ -172,16 +175,24 @@ impl App {
         } else {
             folds.set_all(open);
         }
-        if r.filtering || (r.filter.all && !r.filter.active()) {
+        if r.filtering || (disk && !r.filter.active()) {
             self.filter();
         } else {
             r.rows = r.tree.rows(folds, r.filter.all);
         }
     }
 
+    pub(super) fn list_mode(&self) -> Mode {
+        if self.review.filter.all {
+            Mode::Current
+        } else {
+            self.preferred_mode
+        }
+    }
+
     pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) {
         if let Some(path) = self.review.neighbor(back, unreviewed) {
-            self.open(self.review.tree_hit(&path), self.preferred_mode);
+            self.open(self.review.tree_hit(&path), self.list_mode());
         }
     }
 
@@ -296,7 +307,7 @@ impl App {
                 self.fold(Some(row.path.to_string()), false);
                 self.focus_filter = true;
             } else {
-                self.open(self.review.tree_hit(&row.path), self.preferred_mode);
+                self.open(self.review.tree_hit(&row.path), self.list_mode());
             }
         }
     }
@@ -324,7 +335,7 @@ impl App {
                             .icons
                             .button(ui, Icon::ListFilter, "", self.review.filter.active())
                             .on_hover_text(if self.review.filter.all {
-                                "Organize files on disk"
+                                "Organize files"
                             } else {
                                 "Filter changes and organize the tree"
                             });
@@ -411,7 +422,9 @@ impl App {
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.add_space(6.);
-                for (all, name) in [(false, "Changes"), (true, "All files")] {
+                let snapshot = self.review.snapshot();
+                let full = if snapshot { "Snapshot" } else { "All files" };
+                for (all, name) in [(false, "Changes"), (true, full)] {
                     if !all && self.review.cmp.is_none() { continue; }
                     let tab = self.foil.tab(
                         ui,
@@ -420,7 +433,11 @@ impl App {
                         self.review.filter.all == all,
                         Sense::click(),
                     );
-                    if all {
+                    if all && snapshot {
+                        if let Some(rev) = self.review.s.as_ref().and_then(|s|s.right.as_deref()) {
+                            tab.clone().on_hover_text(format!("Browse files in {} · read only", crate::git::ref_label(rev)));
+                        }
+                    } else if all {
                         tab.clone().on_hover_text("Browse this folder on disk, including hidden and ignored files");
                     } else if !self.busy
                         && let Some(s) = &self.review.s
@@ -433,9 +450,14 @@ impl App {
                         self.show_all(all);
                     }
                 }
+                if snapshot && self.icons.button(ui,Icon::FolderOpen,"",false)
+                    .on_hover_text("Open this worktree on disk as a separate scope").clicked() {
+                    self.on_disk(ui.ctx());
+                    return;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.);
-                    if (self.busy && !self.review.filter.all) || self.review.filtering {
+                    if (self.busy && !self.review.disk_list()) || self.review.filtering {
                         ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
                             .on_hover_text(if self.review.filtering {
                                 "Filtering files"
@@ -452,7 +474,7 @@ impl App {
                     }
                     if self.review.filter.all {
                         if self.review.filter.active() && self.review.tree.total > 0 {
-                            ui.label(label(self.review.tree.total.to_string(), DIM)).on_hover_text("Matching files on disk");
+                            ui.label(label(self.review.tree.total.to_string(), DIM)).on_hover_text("Matching files");
                         }
                     } else if let Some(s) = &self.review.s {
                         let reviewed = self.review.reviewed.len();
@@ -544,6 +566,7 @@ impl App {
             return;
         }
         let all = self.review.filter.all;
+        let local = !self.review.snapshot();
         let s = self.review.s.as_ref().filter(|_| !all);
         if !all && s.is_none() {
             return;
@@ -591,7 +614,8 @@ impl App {
                     // Register distinct hit regions even before hover so the
                     // first press goes to the right action on a fast pointer.
                     let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
-                    let (body, reveal) = r.split_left_right_at_x(r.right() - 30.);
+                    let (body, reveal) =
+                        r.split_left_right_at_x(r.right() - if local { 30. } else { 0. });
                     let (body, open) = body.split_left_right_at_x(
                         body.right() - if row.folder || all { 0. } else { 26. },
                     );
@@ -604,13 +628,14 @@ impl App {
                         .split_left_right_at_x(body.right() - if ch.is_some() { 26. } else { 0. });
                     let mark = ch.map(|_| ui.interact(mark, id.with("review"), Sense::click()));
                     let res = ui.interact(body, id, Sense::click());
-                    let reveal = ui.interact(reveal, id.with("reveal"), Sense::click());
+                    let reveal =
+                        local.then(|| ui.interact(reveal, id.with("reveal"), Sense::click()));
                     let open = (!row.folder && !all)
                         .then(|| ui.interact(open, id.with("current"), Sense::click()));
                     let active = !row.folder
                         && self.review.current.as_ref().is_some_and(|h| {
                             h.path == *row.path
-                                && (h.disk == all
+                                && (h.disk == self.review.disk_list()
                                     || (all
                                         && self
                                             .review
@@ -653,12 +678,14 @@ impl App {
                         );
                     }
                     if hover {
-                        if self.icons.row_action(
-                            ui,
-                            reveal,
-                            Icon::FolderOpen,
-                            "Reveal in file explorer",
-                        ) {
+                        if let Some(reveal) = reveal
+                            && self.icons.row_action(
+                                ui,
+                                reveal,
+                                Icon::FolderOpen,
+                                "Reveal in file explorer",
+                            )
+                        {
                             selected = Some((row.path.to_string(), Action::Reveal));
                         }
                         if let Some(open) = open {
@@ -784,7 +811,7 @@ impl App {
                             if row.folder {
                                 Action::Toggle
                             } else {
-                                Action::Open(self.preferred_mode)
+                                Action::Open(self.list_mode())
                             },
                         ));
                     }
@@ -798,7 +825,9 @@ impl App {
                                 }
                             };
                             if row.folder {
-                                action(ui, "Open folder as scope", Action::FolderScope);
+                                if local {
+                                    action(ui, "Open folder as scope", Action::FolderScope);
+                                }
                                 action(ui, "Search in folder", Action::SearchFolder);
                                 action(ui, "Filter to folder", Action::OnlyFolder);
                             } else if !all {
@@ -825,7 +854,9 @@ impl App {
                                 }
                                 action(ui, "File history", Action::History);
                             }
-                            action(ui, "Reveal in file explorer", Action::Reveal);
+                            if local {
+                                action(ui, "Reveal in file explorer", Action::Reveal);
+                            }
                             ui.separator();
                             if !all && !row.folder && ch.is_some_and(|c| c.has_patch(false)) {
                                 action(ui, "Copy file patch", Action::Patch);
@@ -834,13 +865,13 @@ impl App {
                                 ("Copy relative path", Some(row.path.to_string())),
                                 (
                                     "Copy absolute path",
-                                    Some(
+                                    local.then(|| {
                                         self.review
                                             .root
                                             .join(row.path.as_ref())
                                             .display()
-                                            .to_string(),
-                                    ),
+                                            .to_string()
+                                    }),
                                 ),
                                 ("Copy previous path", ch.and_then(|c| c.old.clone())),
                             ] {

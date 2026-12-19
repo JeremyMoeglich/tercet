@@ -673,7 +673,22 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
             None
         };
         let mut files = if index_side == Some(1) {
-            paths(run(git(root).args(["ls-files", "--cached", "-z"]), None)?)?
+            // Stage zero, excluding intent-to-add placeholders and unresolved
+            // paths. ls-files lists both even though neither has staged content.
+            paths(run(
+                git(root).args([
+                    "diff",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--no-renames",
+                    "--diff-filter=A",
+                    "--name-only",
+                    "-z",
+                    &empty_tree(root)?,
+                    "--",
+                ]),
+                None,
+            )?)?
         } else if let Some(r) = &right {
             paths(run(
                 git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),

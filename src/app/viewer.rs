@@ -208,7 +208,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 
 impl App {
     pub(super) fn failed_comparison(&self) -> bool {
-        !self.review.filter.all
+        !self.review.disk_list()
             && self.review.cmp.is_some()
             && self.review.s.is_none()
             && !self.problem.is_empty()
@@ -240,17 +240,17 @@ impl App {
             }
             if button(ui, "Browse files on disk", false).clicked() {
                 self.sidebar_hidden = false;
-                self.show_all(true);
+                self.on_disk(ui.ctx());
             }
             if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
                 self.dialog(Dialog::Scopes);
             }
-        } else if (self.busy && !r.filter.all && r.s.is_none())
+        } else if (self.busy && !r.disk_list() && r.s.is_none())
             || (r.rows.is_empty() && r.filtering)
         {
             ui.spinner();
             ui.label(label(
-                if r.filter.all {
+                if r.disk_list() {
                     "Reading folder…"
                 } else {
                     "Reading changes…"
@@ -276,7 +276,12 @@ impl App {
                     self.refresh();
                 }
             } else {
-                if empty && button(ui, "Browse files on disk", true).clicked() {
+                let browse = if r.snapshot() {
+                    "Browse this snapshot"
+                } else {
+                    "Browse files on disk"
+                };
+                if empty && button(ui, browse, true).clicked() {
                     self.sidebar_hidden = false;
                     self.show_all(true);
                 }

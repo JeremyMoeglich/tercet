@@ -99,9 +99,19 @@ impl Review {
         }
     }
 
+    // The full listing follows the right endpoint. A revision never
+    // silently falls back to files in the surrounding checkout.
+    pub fn snapshot(&self) -> bool {
+        self.cmp.as_ref().is_some_and(|c| !c.live())
+    }
+
+    pub fn disk_list(&self) -> bool {
+        self.filter.all && !self.snapshot()
+    }
+
     pub fn files(&self, disk: bool) -> Option<crate::files::Files> {
         if disk {
-            (!self.root.as_os_str().is_empty())
+            (!self.root.as_os_str().is_empty() && !self.snapshot())
                 .then(|| crate::files::Files::Folder(self.root.clone()))
         } else {
             self.s.clone().map(crate::files::Files::Comparison)
@@ -187,7 +197,7 @@ impl Review {
             selection.dragging = false;
         }
         // Disk results are rebuilt from the filesystem on return.
-        if self.filter.all {
+        if self.disk_list() {
             self.tree = Default::default();
             self.rows = vec![];
         }

@@ -105,14 +105,26 @@ fn rank_paths(
         .collect()
 }
 
-pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
+pub fn files(
+    s: &Snapshot,
+    query: &str,
+    mode: crate::document::Mode,
+    cancel: impl Fn() -> bool,
+) -> Vec<Hit> {
+    use crate::document::Mode;
+    let base = mode == Mode::Previous;
     rank_paths(query, base, false, |add| {
         let deleted = s
             .changes
             .iter()
             .filter(|(_, c)| c.kind == 'D')
             .map(|(p, _)| p);
-        let paths = s.files.iter().chain(deleted);
+        let paths = s.files.iter().chain(
+            (mode != Mode::Current)
+                .then_some(deleted)
+                .into_iter()
+                .flatten(),
+        );
         for (i, p) in paths.enumerate() {
             if i % 1024 == 0 && cancel() {
                 break;
@@ -335,7 +347,7 @@ impl crate::files::Files {
     pub fn paths(
         &self,
         query: &str,
-        base: bool,
+        mode: crate::document::Mode,
         recent: Vec<String>,
         cancel: impl Fn() -> bool,
     ) -> Result<Vec<Hit>> {
@@ -364,7 +376,7 @@ impl crate::files::Files {
             }]);
         }
         let mut hits = match self {
-            Self::Comparison(s) => files(s, &query, base, &cancel),
+            Self::Comparison(s) => files(s, &query, mode, &cancel),
             Self::Folder(root) => disk_files(root, &query, &cancel)?,
         };
         if recent.is_empty() || cancel() {
@@ -374,7 +386,8 @@ impl crate::files::Files {
         for path in recent {
             let exists = match self {
                 Self::Comparison(s) => {
-                    s.files.binary_search(&path).is_ok() || s.changes.contains_key(&path)
+                    s.files.binary_search(&path).is_ok()
+                        || (mode != crate::document::Mode::Current && s.changes.contains_key(&path))
                 }
                 Self::Folder(root) => crate::files::listed_file(root, &path),
             };

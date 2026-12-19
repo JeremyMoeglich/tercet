@@ -59,7 +59,7 @@ A partially staged file can appear in both layers. The staged view ignores subse
 
 For a custom comparison, choose **After** to exclude a starting commit and **Through** to include the final one. For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
 
-The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
+**Local** lists branches in the repository. **Last fetched** lists the remote-tracking refs that Git has stored here. Neither contacts a server. The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
 
 - **Split with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. If none exists it uses HEAD.
 - A branch selected as the end follows its latest commit. Live branch comparisons refresh when either reference moves. To freeze an endpoint, choose a commit ID.
@@ -108,7 +108,9 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 **Changes** lists the selected Git comparison, including deletions. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
 
-**All files** browses the actual folder on disk, even when comparing two commits. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. On Unix, names display invalid UTF-8 bytes as `\xFF` and double literal backslashes. Deleted paths stay in Changes. Switch between the two without altering the Git range.
+**All files** browses the actual folder on disk in a folder or working-tree scope. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. On Unix, names display invalid UTF-8 bytes as `\xFF` and double literal backslashes. Deleted paths stay in Changes.
+
+In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. The folder icon beside Snapshot opens the checkout as a separate **On disk** scope, carrying the file across if it exists. Ctrl+Tab returns to the comparison.
 
 The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. The browser watches the open file and up to 2,048 directories it has read, including ones where the filter currently finds nothing. Ctrl+R refreshes the current listing. There is no directory index on disk or in the inactive scope cache.
 

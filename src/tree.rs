@@ -70,6 +70,15 @@ impl Filter {
             filtered: !self.query.trim().is_empty(),
             ..Tree::default()
         };
+        if self.all {
+            for path in &s.files {
+                if matches(path, None) {
+                    tree.insert(path, None, false);
+                }
+            }
+            tree.sort_folders();
+            return tree;
+        }
         for (path, ch) in &s.changes {
             if self.kind.is_some_and(|kind| ch.status() != kind)
                 || (self.hide_deferred && ch.deferred)

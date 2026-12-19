@@ -61,7 +61,7 @@ impl Review {
             .rev()
             .chain(self.forward.iter().rev())
             .filter(|v| {
-                v.hit.disk == self.filter.all
+                v.hit.disk == self.disk_list()
                     && self
                         .current
                         .as_ref()
@@ -107,9 +107,10 @@ impl App {
     }
 
     pub(super) fn search_folder(&mut self, path: String) {
+        let disk = self.review.disk_list();
         let saved = &mut self.review.search;
         saved.invalidate();
-        saved.disk = self.review.filter.all;
+        saved.disk = disk;
         saved.options.folder = format!("{path}/");
         self.dialog(Dialog::Content);
     }
@@ -126,9 +127,10 @@ impl App {
             }
             _ => None,
         };
+        let disk = r.disk_list();
         let saved = &mut r.search;
-        if saved.disk != r.filter.all {
-            saved.disk = r.filter.all;
+        if saved.disk != disk {
+            saved.disk = disk;
             saved.options.folder.clear();
             saved.invalidate();
         }
@@ -143,7 +145,7 @@ impl App {
             self.hits.clear();
         }
         if self.hits.is_empty() {
-            saved.base = !saved.disk && r.view.mode == Mode::Previous;
+            saved.base = !r.filter.all && r.file_mode == Mode::Previous;
             self.search();
         }
     }
@@ -153,7 +155,7 @@ impl App {
             self.review.search.origin = Origin::Search;
             self.review.search.disk
         } else {
-            self.review.filter.all
+            self.review.disk_list()
         };
         let Some(files) = self.review.files(disk) else {
             return;
@@ -167,7 +169,11 @@ impl App {
         let q = if self.dialog == Some(Dialog::Paths) {
             // A deleted file forces its viewer to Previous. It mustn't
             // turn the next file lookup into a search of the old tree.
-            let base = !self.review.filter.all && self.review.file_mode == Mode::Previous;
+            let mode = if self.review.filter.all {
+                Mode::Current
+            } else {
+                self.review.file_mode
+            };
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
@@ -191,7 +197,7 @@ impl App {
                         .map(|v| v.hit.path.clone()),
                 );
             }
-            Query::Paths(self.query.clone(), base, recent)
+            Query::Paths(self.query.clone(), mode, recent)
         } else {
             let search = &mut self.review.search;
             search.active = None;
@@ -229,7 +235,7 @@ impl App {
         } else if hit.base {
             Mode::Previous
         } else {
-            self.preferred_mode
+            self.list_mode()
         };
         self.open(hit, mode);
     }
@@ -407,7 +413,7 @@ impl App {
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Switch worktree",
                 Dialog::Scopes | Dialog::Log => unreachable!(),
-                Dialog::Paths if self.review.filter.all => "Go to file on disk",
+                Dialog::Paths if self.review.disk_list() => "Go to file on disk",
                 Dialog::Paths => "Go to file",
                 Dialog::Content => match self.review.search.origin {
                     Origin::References => "Find references",
@@ -470,7 +476,7 @@ impl App {
                     Dialog::Commands => "Type to filter actions",
                     Dialog::Trees => "Branch or path",
                     Dialog::Symbols => "Symbol name, kind or container",
-                    _ if self.review.filter.all => {
+                    _ if self.review.disk_list() => {
                         "Search this folder, including ignored and hidden files"
                     }
                     _ => "Search this revision",

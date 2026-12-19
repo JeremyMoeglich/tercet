@@ -181,6 +181,26 @@ impl App {
         }
     }
 
+    pub(super) fn on_disk(&mut self, ctx: &Context) {
+        let root = self.review.root.clone();
+        let file = self.review.current.as_ref().and_then(|h| {
+            let path = h.relative();
+            if !crate::files::entry_type(&root, &path)?.is_dir() {
+                let name = crate::files::display(&path)?;
+                Some(Hit {
+                    disk: true,
+                    ..Hit::file(name.into_owned())
+                })
+            } else {
+                None
+            }
+        });
+        self.switch(ctx, root, None, false);
+        if let Some(hit) = file {
+            self.open(hit, Mode::Current);
+        }
+    }
+
     pub(super) fn open_project(&mut self, ctx: &Context, root: PathBuf) {
         if let Some(cmp) = self.scopes.latest(&root) {
             self.switch(ctx, root, Some(cmp), false);
@@ -227,7 +247,7 @@ impl App {
         self.tree_cursor = None;
         self.from_bottom = false;
         self.loading = false;
-        if self.review.filtering && !self.review.filter.all {
+        if self.review.filtering && !self.review.disk_list() {
             self.filter();
         }
         self.scan();

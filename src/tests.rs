@@ -159,6 +159,8 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
     fs::remove_file(root.join("gone"))?;
     fs::write(root.join("both"), "keep\nworking\n")?;
     fs::write(root.join("untracked"), "new\n")?;
+    fs::write(root.join("intent"), "future\n")?;
+    run(root, &["add", "-N", "intent"]);
     let index = || fs::read(root.join(".git/index"));
     let before = index()?;
     for (cmp, base, expected, other) in [
@@ -170,6 +172,8 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
         assert_eq!(s.changes["gone"].kind, if base { 'D' } else { 'A' });
         assert_eq!(s.files.iter().any(|p| p == "gone"), !base);
         assert_eq!(s.changes.contains_key("untracked"), base);
+        assert_eq!(s.files.iter().any(|p| p == "intent"), base);
+        assert_eq!(s.changes.contains_key("intent"), base);
         assert_eq!(
             git::contents(root, s.revision(base), "both")?,
             b"keep\nindexed\n"
@@ -233,7 +237,10 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert!(old[0].base);
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
-    assert_eq!(search::files(&s, "srs:2", false, || false)[0].line, Some(1));
+    assert_eq!(
+        search::files(&s, "srs:2", crate::document::Mode::Compare, || false)[0].line,
+        Some(1)
+    );
     Ok(())
 }
 #[test]
@@ -1048,7 +1055,7 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
     let s = git::index(root, &Compare::default_for(root))?;
-    let old = search::files(&s, "", true, || false);
+    let old = search::files(&s, "", crate::document::Mode::Previous, || false);
     assert!(old.iter().all(|h| h.base));
     let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
     assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));

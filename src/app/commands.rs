@@ -194,7 +194,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
     ("Pin or unpin current scope", None, PinScope),
-    ("Open this project as a folder scope", None, FolderScope),
+    ("Open worktree on disk as folder scope", None, FolderScope),
     (
         "Reopen forgotten scope",
         Some(keys::REOPEN_SCOPE),
@@ -212,7 +212,8 @@ impl App {
             PreviousScope => self.has_previous(),
             FolderScope => r.cmp.is_some(),
             ReopenScope => self.forgotten.is_some(),
-            Open(Viewer) | CopyPath(_) | Locate | Reveal => r.current.is_some(),
+            Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
+            Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
             List(false) if r.cmp.is_none() => false,
             Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
@@ -277,6 +278,13 @@ impl App {
         COMMANDS
             .iter()
             .copied()
+            .map(|(name, key, action)| {
+                let name = match action {
+                    List(true) if self.review.snapshot() => "Browse files in snapshot",
+                    _ => name,
+                };
+                (name, key, action)
+            })
             .filter(|(name, _, action)| {
                 self.available(*action)
                     && query
@@ -322,7 +330,7 @@ impl App {
             }
             PinScope => self.toggle_pin(),
             PreviousScope => self.previous_scope(ctx),
-            FolderScope => self.switch(ctx, self.review.root.clone(), None, false),
+            FolderScope => self.on_disk(ctx),
             ReopenScope => self.undo_forget(ctx),
             Navigate(forward) => self.navigate(ctx, forward),
             Filter => {

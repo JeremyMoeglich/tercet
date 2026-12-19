@@ -10,6 +10,7 @@ enum Tab {
     #[default]
     Graph,
     Branches,
+    Fetched,
     Tags,
 }
 
@@ -52,7 +53,8 @@ impl Picker {
                 let r = &rows[i];
                 let kind = match self.tab {
                     Tab::Graph => true,
-                    Tab::Branches => r.kind == Kind::Branch,
+                    Tab::Branches => r.name.starts_with("refs/heads/"),
+                    Tab::Fetched => r.name.starts_with("refs/remotes/"),
                     Tab::Tags => r.kind == Kind::Tag,
                 };
                 kind && (q.is_empty() || r.title().to_lowercase().contains(&q))
@@ -556,12 +558,15 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (tab, name) in [
                     (Tab::Tags, "Tags"),
-                    (Tab::Branches, "Branches"),
+                    (Tab::Fetched, "Last fetched"),
+                    (Tab::Branches, "Local"),
                     (Tab::Graph, "Graph"),
                 ] {
-                    if button(ui, name, picker_tab == tab).clicked() {
+                    let response=button(ui, name, picker_tab == tab);
+                    if response.clicked() {
                         picker_tab = tab;
                     }
+                    if tab==Tab::Fetched {response.on_hover_text("Remote-tracking branches stored in this repository. No network request.");}
                 }
             });
         });

@@ -339,7 +339,7 @@ impl App {
     fn refresh(&mut self) {
         let r = &self.review;
         // The sidebar and the open document can have different sources.
-        let disk_only = r.filter.all && r.current.as_ref().is_none_or(|h| h.disk);
+        let disk_only = r.disk_list() && r.current.as_ref().is_none_or(|h| h.disk);
         if r.disk() && (disk_only || r.cmp.as_ref().is_some_and(|c| !c.live())) {
             self.sources_changed(crate::watch::Changes::All);
         }
@@ -350,7 +350,7 @@ impl App {
         }
     }
     fn reload_folder(&mut self) {
-        if self.review.filter.all {
+        if self.review.disk_list() {
             self.filter();
         }
         if self.review.disk() {
@@ -711,7 +711,7 @@ impl App {
                     if r.search.disk {
                         r.search.invalidate();
                     }
-                    if r.filter.all {
+                    if r.disk_list() {
                         if changes.structural() && !r.filtering {
                             self.filter();
                         }
@@ -770,12 +770,12 @@ impl App {
                         self.review.moves.clear();
                     }
                     self.review.s = Some(s.clone());
-                    if !self.review.filter.all
+                    if !self.review.disk_list()
                         && (tree_changed || (marks_changed && self.review.filter.unreviewed))
                     {
                         self.filter();
                     }
-                    if !self.review.filter.all
+                    if !self.review.disk_list()
                         && matches!(self.dialog, Some(Dialog::Paths | Dialog::Content))
                     {
                         self.search();
@@ -1046,7 +1046,14 @@ impl App {
             }
             return;
         };
-        let branch = self.review.s.as_ref().map_or("Worktrees", |s| &s.branch);
+        let branch = if self.review.snapshot() && cmp.target != crate::git::INDEX {
+            "Local history"
+        } else {
+            self.review
+                .s
+                .as_ref()
+                .map_or("Worktrees", |s| s.branch.as_str())
+        };
         let worktrees = self
             .icons
             .button(

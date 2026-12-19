@@ -83,7 +83,7 @@ pub(super) fn start(
                     let mut tree = match &f.files {
                         Files::Comparison(s) => {
                             let mut tree = f.filter.build(s, &f.reviewed);
-                            if f.filter.order == crate::tree::Order::Size {
+                            if !f.filter.all && f.filter.order == crate::tree::Order::Size {
                                 tree.largest_first(&f.stats);
                             }
                             tree
