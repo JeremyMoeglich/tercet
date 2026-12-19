@@ -4,7 +4,29 @@ const ROW: f32 = 27.;
 
 impl Review {
     fn folds(&self) -> usize {
-        usize::from(self.filter.active())
+        if self.filter.active() {
+            1
+        } else if self.filter.all {
+            2
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn expand_disk_path(&mut self) -> bool {
+        self.filter.all
+            && !self.filter.active()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|hit| self.expansions[2].expand_to(&hit.path))
+    }
+
+    fn tree_hit(&self, path: &str) -> Hit {
+        Hit {
+            disk: self.filter.all,
+            ..Hit::file(path)
+        }
     }
 
     pub(super) fn reveal_file(&mut self) {
@@ -59,10 +81,13 @@ impl Review {
 impl App {
     pub(super) fn filter(&mut self) {
         let r = &mut self.review;
-        if let Some(s) = &r.s {
+        if let Some(files) = r.files(r.filter.all) {
+            if r.reveal {
+                r.expand_disk_path();
+            }
             r.filtering = true;
             self.jobs.filter(
-                s.clone(),
+                files,
                 r.filter.clone(),
                 r.expansions[r.folds()].clone(),
                 if r.filter.unreviewed {
@@ -71,6 +96,9 @@ impl App {
                     Default::default()
                 },
             );
+        } else {
+            r.filtering = false;
+            self.jobs.clear_filter();
         }
     }
 
@@ -88,7 +116,13 @@ impl App {
         r.filter.all = all;
         r.filter.kind = None;
         r.filter.unreviewed = false;
-        r.expansions = Default::default();
+        r.filter.hide_deferred = false;
+        r.rows.clear();
+        r.tree = Default::default();
+        if r.search.disk != all {
+            r.search.hits.clear();
+            r.search.active = None;
+        }
         self.refilter();
     }
 
@@ -96,13 +130,12 @@ impl App {
         self.sidebar_hidden = false;
         let r = &mut self.review;
         r.reveal = true;
-        let unchanged = r.current.as_ref().is_some_and(|hit| {
-            r.s.as_ref()
-                .is_some_and(|s| !s.changes.contains_key(&hit.path))
-        });
-        if r.filter.active() || (!r.filter.all && unchanged) {
+        let disk = r.disk() || r.change().is_none();
+        if r.filter.all != disk {
             r.filter.clear();
-            r.filter.all |= unchanged;
+            self.show_all(disk);
+        } else if r.filter.active() || r.expand_disk_path() {
+            r.filter.clear();
             self.refilter();
         } else {
             r.reveal_file();
@@ -118,7 +151,7 @@ impl App {
         } else {
             folds.set_all(open);
         }
-        if r.filtering {
+        if r.filtering || (r.filter.all && !r.filter.active()) {
             self.filter();
         } else {
             r.rows = r.tree.rows(folds, r.filter.all);
@@ -152,34 +185,33 @@ impl App {
 
     fn filter_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(204.);
-        let f = &mut self.review.filter;
-        let mut changed = false;
-        for (kind, title) in [
-            (None, "Any change"),
-            (Some('M'), "Modified"),
-            (Some('A'), "Added"),
-            (Some('D'), "Deleted"),
-            (Some('R'), "Renamed"),
-            (Some('T'), "Type changed"),
-            (Some('U'), "Unresolved conflicts"),
-        ] {
-            changed |= ui.selectable_value(&mut f.kind, kind, title).changed();
-        }
-        ui.separator();
-        changed |= ui
-            .checkbox(&mut f.unreviewed, "Unreviewed changes")
-            .changed();
-        changed |= ui
-            .checkbox(&mut f.hide_deferred, "Hide generated files")
-            .on_hover_text("Also hides file types whose counts were deferred in bulk imports")
-            .changed();
-        if changed {
-            if f.kind.is_some() || f.unreviewed {
-                f.all = false;
+        if !self.review.filter.all {
+            let f = &mut self.review.filter;
+            let mut changed = false;
+            for (kind, title) in [
+                (None, "Any change"),
+                (Some('M'), "Modified"),
+                (Some('A'), "Added"),
+                (Some('D'), "Deleted"),
+                (Some('R'), "Renamed"),
+                (Some('T'), "Type changed"),
+                (Some('U'), "Unresolved conflicts"),
+            ] {
+                changed |= ui.selectable_value(&mut f.kind, kind, title).changed();
             }
-            self.refilter();
+            ui.separator();
+            changed |= ui
+                .checkbox(&mut f.unreviewed, "Unreviewed changes")
+                .changed();
+            changed |= ui
+                .checkbox(&mut f.hide_deferred, "Hide generated files")
+                .on_hover_text("Also hides file types whose counts were deferred in bulk imports")
+                .changed();
+            if changed {
+                self.refilter();
+            }
+            ui.separator();
         }
-        ui.separator();
         for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
             if ui.button(name).clicked() {
                 self.fold(None, open);
@@ -190,7 +222,14 @@ impl App {
             self.reveal_current();
             ui.close();
         }
-        if ui.button("Copy listed paths").clicked() {
+        if ui
+            .button(if self.review.filter.all && !self.review.filter.active() {
+                "Copy visible file paths"
+            } else {
+                "Copy listed paths"
+            })
+            .clicked()
+        {
             let mut list = String::new();
             self.review.tree.visit(&mut |p| {
                 if !list.is_empty() {
@@ -220,7 +259,7 @@ impl App {
                 self.fold(Some(row.path.clone()), false);
                 self.focus_filter = true;
             } else {
-                self.open(Hit::file(&row.path), self.preferred_mode);
+                self.open(self.review.tree_hit(&row.path), self.preferred_mode);
             }
         }
     }
@@ -247,7 +286,11 @@ impl App {
                         let menu = self
                             .icons
                             .button(ui, Icon::ListFilter, "", self.review.filter.active())
-                            .on_hover_text("Filter changes and organize the tree");
+                            .on_hover_text(if self.review.filter.all {
+                                "Organize files on disk"
+                            } else {
+                                "Filter changes and organize the tree"
+                            });
                         Popup::menu(&menu).show(|ui| self.filter_menu(ui));
                         let f = &mut self.review.filter;
                         let hint_text = if f.unreviewed {
@@ -340,8 +383,9 @@ impl App {
                         self.review.filter.all == all,
                         Sense::click(),
                     );
-                    if !all
-                        && !self.busy
+                    if all {
+                        tab.clone().on_hover_text("Browse this folder on disk, including hidden and ignored files");
+                    } else if !self.busy
                         && let Some(s) = &self.review.s
                     {
                         tab.clone().on_hover_ui(|ui| {
@@ -354,7 +398,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.);
-                    if self.busy || self.review.filtering {
+                    if (self.busy && !self.review.filter.all) || self.review.filtering {
                         ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
                             .on_hover_text(if self.review.filtering {
                                 "Filtering files"
@@ -369,9 +413,13 @@ impl App {
                     {
                         self.refresh();
                     }
-                    if let Some(s) = &self.review.s {
+                    if self.review.filter.all {
+                        if self.review.filter.active() && self.review.tree.total > 0 {
+                            ui.label(label(self.review.tree.total.to_string(), DIM)).on_hover_text("Matching files on disk");
+                        }
+                    } else if let Some(s) = &self.review.s {
                         let reviewed = self.review.reviewed.len();
-                        let count = if !self.review.filter.all && reviewed > 0 {
+                        let count = if reviewed > 0 {
                             format!("{reviewed}/{}", s.changes.len())
                         } else {
                             self.review.tree.total.to_string()
@@ -390,12 +438,13 @@ impl App {
                 });
             },
         );
-        if let Some(conflicts) = self
-            .review
-            .s
-            .as_ref()
-            .map(|s| s.conflicts)
-            .filter(|n| *n > 0)
+        if !self.review.filter.all
+            && let Some(conflicts) = self
+                .review
+                .s
+                .as_ref()
+                .map(|s| s.conflicts)
+                .filter(|n| *n > 0)
         {
             ui.horizontal(|ui| {
                 ui.add_space(6.);
@@ -454,19 +503,28 @@ impl App {
             });
             return;
         }
-        let Some(s) = &self.review.s else { return };
+        let all = self.review.filter.all;
+        let s = self.review.s.as_ref().filter(|_| !all);
+        if !all && s.is_none() {
+            return;
+        }
+        if let Some(warning) = &self.review.tree.warning {
+            ui.add(Label::new(label("Some entries could not be read", MINUS)).truncate())
+                .on_hover_text(warning);
+        }
         if self.review.rows.is_empty() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.label(label(
                     if self.review.filter.unreviewed
-                        && self.review.reviewed.len() == s.changes.len()
-                        && !s.changes.is_empty()
+                        && s.is_some_and(|s| {
+                            self.review.reviewed.len() == s.changes.len() && !s.changes.is_empty()
+                        })
                     {
                         "All changes reviewed"
                     } else if !self.review.filter.active() && self.review.filter.all {
-                        "No files in this review"
+                        "This folder is empty"
                     } else if !self.review.filter.active() {
                         "No changes in this comparison"
                     } else {
@@ -509,23 +567,31 @@ impl App {
                     // first press goes to the right action on a fast pointer.
                     let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
                     let (body, reveal) = r.split_left_right_at_x(r.right() - 30.);
-                    let (body, open) = body
-                        .split_left_right_at_x(body.right() - if row.folder { 0. } else { 26. });
-                    let ch = (!row.folder).then(|| s.changes.get(&row.path)).flatten();
+                    let (body, open) = body.split_left_right_at_x(
+                        body.right() - if row.folder || all { 0. } else { 26. },
+                    );
+                    let ch = s
+                        .filter(|_| !row.folder)
+                        .and_then(|s| s.changes.get(&row.path));
                     let reviewed = ch.is_some() && self.review.reviewed.contains_key(&row.path);
                     let (body, mark) = body
                         .split_left_right_at_x(body.right() - if ch.is_some() { 26. } else { 0. });
                     let mark = ch.map(|_| ui.interact(mark, id.with("review"), Sense::click()));
                     let res = ui.interact(body, id, Sense::click());
                     let reveal = ui.interact(reveal, id.with("reveal"), Sense::click());
-                    let open = (!row.folder)
+                    let open = (!row.folder && !all)
                         .then(|| ui.interact(open, id.with("current"), Sense::click()));
                     let active = !row.folder
-                        && self
-                            .review
-                            .current
-                            .as_ref()
-                            .is_some_and(|h| h.path == row.path);
+                        && self.review.current.as_ref().is_some_and(|h| {
+                            h.path == row.path
+                                && (h.disk == all
+                                    || (all
+                                        && self
+                                            .review
+                                            .s
+                                            .as_ref()
+                                            .is_some_and(|s| s.right.is_none())))
+                        });
                     let paint = ui.painter();
                     let ink = self.foil.row(paint, Surface::File, r, active, hover);
                     if self.tree_cursor == Some(i) {
@@ -590,19 +656,15 @@ impl App {
                             }
                         }
                         end = body.right() - 4.;
-                    } else if row.folder {
-                        let count = if self.review.filter.all && row.changed > 0 {
-                            format!("{}/{}", row.changed, row.count)
-                        } else {
-                            row.count.to_string()
-                        };
+                    } else if row.folder && (!all || self.review.filter.active()) && row.count > 0 {
+                        let count = row.count.to_string();
                         end = paint
                             .text(
                                 pos2(end, r.center().y),
                                 Align2::RIGHT_CENTER,
                                 count,
                                 FontId::monospace(11.5),
-                                if row.changed > 0 { ink.accent } else { ink.dim },
+                                if all { ink.dim } else { ink.accent },
                             )
                             .left()
                             - 8.;
@@ -646,7 +708,7 @@ impl App {
                             end -= 22.;
                         }
                     }
-                    if !hover && !row.folder && self.review.moves.contains_key(&row.path) {
+                    if !all && !hover && !row.folder && self.review.moves.contains_key(&row.path) {
                         self.icons.paint(
                             paint,
                             Icon::Waypoints,
@@ -656,7 +718,7 @@ impl App {
                         );
                         end -= 20.;
                     }
-                    let color = if active || (!reviewed && ch.is_some()) || row.changed > 0 {
+                    let color = if all || active || row.folder || !reviewed {
                         ink.fg
                     } else {
                         ink.dim
@@ -691,7 +753,7 @@ impl App {
                             };
                             if row.folder {
                                 action(ui, "Filter to folder", Action::OnlyFolder);
-                            } else {
+                            } else if !all {
                                 if let Some(ch) = ch {
                                     action(
                                         ui,
@@ -721,7 +783,7 @@ impl App {
                                 ("Copy relative path", Some(row.path.clone())),
                                 (
                                     "Copy absolute path",
-                                    Some(s.root.join(&row.path).display().to_string()),
+                                    Some(self.review.root.join(&row.path).display().to_string()),
                                 ),
                                 ("Copy previous path", ch.and_then(|c| c.old.clone())),
                             ] {
@@ -772,8 +834,8 @@ impl App {
         if let Some((p, action)) = selected {
             match action {
                 Action::History => self.file_history(p, false),
-                Action::Open(mode) => self.open(Hit::file(p), mode),
-                Action::Reveal => self.jobs.reveal(s.root.clone(), p),
+                Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
+                Action::Reveal => self.jobs.reveal(self.review.root.clone(), p),
                 Action::OnlyFolder => {
                     self.review.filter.query = format!("{p}/");
                     self.refilter();

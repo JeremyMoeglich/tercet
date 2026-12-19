@@ -189,8 +189,23 @@ impl Source {
             let size = git::size(root, rev, path)?;
             Self::from_input(Input::open(root, rev, path)?, size)
         };
-        // Unchanged paths in All files don't have a raw diff record.
-        regular().or_else(|e| Self::gitlink(root, rev, path).map_err(|_| e))
+        // Unchanged submodules have no raw diff record.
+        regular().or_else(|e| {
+            if rev.is_some() || root.join(path).is_dir() {
+                Self::gitlink(root, rev, path).map_err(|_| e)
+            } else {
+                Err(e)
+            }
+        })
+    }
+    pub fn disk(root: &Path, path: &str) -> Result<Self> {
+        let input = Input::open(root, None, path)?;
+        let size = match &input {
+            Input::File(file, _) => file.metadata()?.len(),
+            Input::Bytes(bytes) => bytes.get_ref().len() as u64,
+            Input::Git(_) => unreachable!(),
+        };
+        Self::from_input(input, size)
     }
     pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);

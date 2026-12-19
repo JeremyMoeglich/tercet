@@ -1,6 +1,6 @@
 //! Local language servers for the working tree. A worker owns the processes.
 //! Their readers also handle server requests and progress while the UI is idle.
-use crate::{git::Snapshot, language::Language, search::Hit};
+use crate::{language::Language, search::Hit};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -614,19 +614,18 @@ impl Session {
 
     fn document(
         &mut self,
-        s: &Snapshot,
+        root: &Path,
         path: &str,
         language: Language,
         force: bool,
         cancel: &impl Fn() -> bool,
     ) -> Result<&mut Server> {
-        ensure!(s.right.is_none(), "Historical source");
         let (name, language) = server(language).context("No server")?;
-        if self.root != s.root {
+        if self.root != root {
             self.clear();
-            self.root.clone_from(&s.root);
+            self.root = root.to_owned();
         }
-        let path = s.root.join(path);
+        let path = root.join(path);
         let meta = path.symlink_metadata()?;
         ensure!(
             meta.is_file() && meta.len() <= 16 << 20,
@@ -637,7 +636,7 @@ impl Session {
         });
         if !self.servers.iter().any(|s| s.name == name) {
             self.servers
-                .push(Server::start(&s.root, name, self.report.clone(), cancel)?);
+                .push(Server::start(root, name, self.report.clone(), cancel)?);
         }
         let server = self.servers.iter_mut().find(|s| s.name == name).unwrap();
         server.open(&path, language, force)?;
@@ -646,34 +645,35 @@ impl Session {
 
     pub fn prepare(
         &mut self,
-        s: &Snapshot,
+        root: &Path,
         path: &str,
         language: Language,
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
-        self.document(s, path, language, true, &cancel).map(|_| ())
+        self.document(root, path, language, true, &cancel)
+            .map(|_| ())
     }
 
     pub fn hover(
         &mut self,
-        s: &Snapshot,
+        root: &Path,
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<String> {
         ensure!(!pos.base, "Historical source");
-        let server = self.document(s, &pos.path, pos.language, false, &cancel)?;
+        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
         hover_text(&result["contents"]).context("No hover")
     }
 
     pub fn lookup(
         &mut self,
-        s: &Snapshot,
+        root: &Path,
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<Hit> {
         ensure!(!pos.base, "Historical source");
-        let server = self.document(s, &pos.path, pos.language, false, &cancel)?;
+        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let mut target = (pos.line, pos.column);
         for attempt in 0..2 {
             let v = server.query("textDocument/definition", target.0, target.1, &cancel)?;
@@ -690,7 +690,7 @@ impl Session {
                 else {
                     continue;
                 };
-                let Ok(rel) = path.strip_prefix(&s.root) else {
+                let Ok(rel) = path.strip_prefix(root) else {
                     continue;
                 };
                 let Some(start) = loc

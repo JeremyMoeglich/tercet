@@ -1,6 +1,8 @@
+mod browser;
 mod scan;
 use crate::{
     document::{Document, Loader, Request, Text},
+    files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats, Worktree},
     language::Language as Syntax,
@@ -35,6 +37,7 @@ pub enum Event {
         tree_changed: bool,
     },
     Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
+    Disk(Changes),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Stats(u64, Stats),
     Done(u64),
@@ -56,9 +59,9 @@ enum Language {
     Shutdown,
     Changed(PathBuf, Changes),
     Reset,
-    Prepare(u64, Arc<Snapshot>, String, Syntax),
-    Hover(u64, Arc<Snapshot>, Position),
-    Definition(u64, Arc<Snapshot>, Position),
+    Prepare(u64, PathBuf, String, Syntax),
+    Hover(u64, PathBuf, Position),
+    Definition(u64, Files, Position),
 }
 pub enum Query {
     Paths(String, bool),
@@ -66,7 +69,7 @@ pub enum Query {
 }
 struct Filter {
     id: u64,
-    snapshot: Arc<Snapshot>,
+    files: Files,
     filter: crate::tree::Filter,
     expansion: crate::tree::Expansion,
     reviewed: std::collections::HashSet<String>,
@@ -74,14 +77,14 @@ struct Filter {
 pub struct Jobs {
     pub events: Receiver<Event>,
     pub svg: crate::document::svg::Refiner,
-    filter: Sender<Filter>,
-    pub filter_id: u64,
+    filter: Sender<browser::Task>,
+    pub filter_id: Arc<AtomicU64>,
     find: Sender<(u64, Arc<Text>, bool, Pattern)>,
     pub find_id: Arc<AtomicU64>,
     scan: scan::Scanner,
     load: Option<Sender<(u64, Option<Request>)>>,
     loader: Option<thread::JoinHandle<()>>,
-    search: Sender<(u64, Arc<Snapshot>, Query)>,
+    search: Sender<(u64, Files, Query)>,
     language: Sender<Language>,
     highlight: Sender<(u64, Arc<Text>, Syntax)>,
     language_worker: Option<thread::JoinHandle<()>>,
@@ -104,19 +107,8 @@ impl Jobs {
         });
         let (language, language_rx) = mpsc::channel();
         let scan = scan::Scanner::new(send.clone(), language.clone());
-        let (filter, rx) = mpsc::channel::<Filter>();
-        let emit = send.clone();
-        thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
-                if !job.filter.query.is_empty() {
-                    thread::sleep(Duration::from_millis(55));
-                }
-                let f = rx.try_iter().last().unwrap_or(job);
-                let tree = f.filter.build(&f.snapshot, &f.reviewed);
-                let rows = tree.rows(&f.expansion, f.filter.all);
-                emit(Event::Filtered(f.id, tree, rows));
-            }
-        });
+        let filter_id = Arc::new(AtomicU64::new(0));
+        let filter = browser::start(filter_id.clone(), send.clone());
         let active_file = Arc::new(AtomicU64::new(0));
         let current = active_file.clone();
         let repaint = ctx.clone();
@@ -137,7 +129,7 @@ impl Jobs {
         let emit = send.clone();
         let current = active_file.clone();
         let loader = thread::spawn(move || {
-            let mut snapshot = std::sync::Weak::new();
+            let mut snapshot = None::<std::sync::Weak<Snapshot>>;
             let mut cache = std::collections::VecDeque::new();
             // The UI owns the window. Reuse a prefetched block on entry
             // without keeping an inactive book or its backing files alive.
@@ -152,8 +144,8 @@ impl Jobs {
                     loader.clear();
                     continue;
                 };
-                let next = Arc::downgrade(&r.snapshot);
-                if !snapshot.ptr_eq(&next) {
+                let next = r.files.comparison().map(Arc::downgrade);
+                if !matches!((&snapshot, &next), (Some(old), Some(new)) if old.ptr_eq(new)) {
                     cache.clear();
                     loader.clear_pdf();
                     snapshot = next;
@@ -227,6 +219,7 @@ impl Jobs {
                     result
                 };
                 if let Ok(Document::Text(t)) = &result
+                    && r.files.comparison().is_some()
                     && t.cacheable()
                 {
                     cache.push_front((key, t.clone()));
@@ -277,7 +270,7 @@ impl Jobs {
                 }
             }
         });
-        let (search, rx) = mpsc::channel::<(u64, Arc<Snapshot>, Query)>();
+        let (search, rx) = mpsc::channel::<(u64, Files, Query)>();
         let emit = send.clone();
         let query = Arc::new(AtomicU64::new(0));
         let current = query.clone();
@@ -289,13 +282,16 @@ impl Jobs {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(p, base) => Ok(search::files(&s, &p, base, cancel)),
+                    Query::Paths(p, base) => match &s {
+                        Files::Comparison(s) => Ok(search::files(s, &p, base, cancel)),
+                        Files::Folder(root) => search::disk_files(root, &p, cancel),
+                    },
                     Query::Content(p, options, base) => {
                         thread::sleep(Duration::from_millis(130));
                         if cancel() {
                             continue;
                         }
-                        search::grep(&s, &p, base, options, cancel)
+                        s.search(&p, base, options, cancel)
                     }
                 };
                 if !cancel() {
@@ -345,17 +341,16 @@ impl Jobs {
                         if cancel() {
                             continue;
                         }
-                        let hits = match session.lookup(&s, &pos, cancel) {
-                            Ok(hit) => Ok(vec![hit]),
-                            Err(_) if cancel() => continue,
-                            Err(_) => search::grep(
-                                &s,
-                                &pos.word,
-                                pos.base,
-                                search::Options::DEFINITION,
-                                cancel,
-                            ),
-                        };
+                        let live = s.comparison().is_none_or(|s| s.right.is_none());
+                        let hits =
+                            if live && let Ok(mut hit) = session.lookup(s.root(), &pos, cancel) {
+                                hit.disk = s.comparison().is_none();
+                                Ok(vec![hit])
+                            } else if cancel() {
+                                continue;
+                            } else {
+                                s.search(&pos.word, pos.base, search::Options::DEFINITION, cancel)
+                            };
                         if !cancel() {
                             emit(Event::Results(id, hits.map_err(|e| format!("{e:#}")), true));
                         }
@@ -366,7 +361,7 @@ impl Jobs {
         Self {
             events,
             filter,
-            filter_id: 0,
+            filter_id,
             find,
             find_id,
             scan,
@@ -397,19 +392,23 @@ impl Jobs {
     }
     pub fn filter(
         &mut self,
-        snapshot: Arc<Snapshot>,
+        files: Files,
         filter: crate::tree::Filter,
         expansion: crate::tree::Expansion,
         reviewed: std::collections::HashSet<String>,
     ) {
-        self.filter_id += 1;
-        let _ = self.filter.send(Filter {
-            id: self.filter_id,
-            snapshot,
+        let id = self.filter_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.filter.send(browser::Task::List(Filter {
+            id,
+            files,
             filter,
             expansion,
             reviewed,
-        });
+        }));
+    }
+    pub fn clear_filter(&self) {
+        self.filter_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.filter.send(browser::Task::Clear);
     }
     pub fn stop_scan(&mut self) {
         self.generation += 1;
@@ -425,6 +424,13 @@ impl Jobs {
         });
     }
     pub fn load(&mut self, r: Request) {
+        if r.page.is_none() {
+            let parent = match &r.files {
+                Files::Folder(root) => root.join(&r.path).parent().map(PathBuf::from),
+                Files::Comparison(_) => None,
+            };
+            let _ = self.filter.send(browser::Task::Parent(parent));
+        }
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
         if let Some(load) = &self.load {
@@ -453,7 +459,7 @@ impl Jobs {
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
         self.cancel_find();
-        self.filter_id += 1;
+        self.clear_filter();
         // A scope can close without ever requesting a replacement file.
         if let Some(load) = &self.load {
             let _ = load.send((self.file, None));
@@ -463,12 +469,12 @@ impl Jobs {
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
         let _ = self.highlight.send((self.file, t.clone(), language));
     }
-    pub fn prepare(&self, s: Arc<Snapshot>, path: String, syntax: Syntax) {
+    pub fn prepare(&self, s: PathBuf, path: String, syntax: Syntax) {
         let _ = self
             .language
             .send(Language::Prepare(self.file, s, path, syntax));
     }
-    pub fn hover(&self, s: Arc<Snapshot>, pos: Position) {
+    pub fn hover(&self, s: PathBuf, pos: Position) {
         let id = self.hover_id.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Hover(id, s, pos));
     }
@@ -476,11 +482,11 @@ impl Jobs {
         self.cancel_hover();
         self.query.fetch_add(1, Ordering::Relaxed);
     }
-    pub fn search(&self, s: Arc<Snapshot>, q: Query) {
+    pub fn search(&self, s: Files, q: Query) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.search.send((id, s, q));
     }
-    pub fn definition(&self, s: Arc<Snapshot>, pos: Position) {
+    pub fn definition(&self, s: Files, pos: Position) {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Definition(id, s, pos));
     }

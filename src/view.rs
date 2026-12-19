@@ -780,6 +780,7 @@ impl View {
                             selection.is_some_and(|s| s.single_line()),
                             symbol.is_some(),
                             !hex,
+                            !hex && !hit.disk,
                         ) {
                             Some(Action::Copy) => copy = true,
                             Some(Action::CopyLine) => {

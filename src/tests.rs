@@ -241,12 +241,16 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         (false, "same", 0),
         (true, ".bulk", 1),
     ] {
-        let tree = Filter {
+        let filter = Filter {
             all,
             query: q.into(),
             ..Default::default()
-        }
-        .build(&s, &Default::default());
+        };
+        let tree = if all {
+            filter.folder(root, &Default::default(), || false)
+        } else {
+            filter.build(&s, &Default::default())
+        };
         let rows = tree.rows(&Default::default(), all);
         assert_eq!(tree.total, count);
         assert_eq!(rows.iter().filter(|r| !r.folder).count(), count);
@@ -459,9 +463,8 @@ fn semantic_navigation() -> Result<()> {
         "#include \"sum.h\"\nint main(){return sum(3,4);}\n",
     )?;
     commit(root);
-    let s = git::index(root, &Compare::default_for(root))?;
     let jump = lsp::Session::new(std::sync::Arc::new(|_, _| {})).lookup(
-        &s,
+        root,
         &lsp::Position {
             language: crate::language::Language::detect("main.cpp", ""),
             path: "main.cpp".into(),
@@ -496,7 +499,6 @@ fn rust_definition_across_modules() -> Result<()> {
         "pub fn sum(a:i32,b:i32)->i32 { a+b }\n",
     )?;
     commit(root);
-    let s = git::index(root, &Compare::default_for(root))?;
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
         language: crate::language::Language::detect("src/lib.rs", ""),
@@ -507,20 +509,20 @@ fn rust_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(&s, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(&s, &pos, || false)?;
+    client.prepare(root, &pos.path, pos.language, || false)?;
+    let jump = client.lookup(root, &pos, || false)?;
     eprintln!("rust cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(&s, &pos, || false)?, jump);
+    assert_eq!(client.lookup(root, &pos, || false)?, jump);
     eprintln!("rust warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),
         column: 29,
         ..pos
     };
-    let hint = client.hover(&s, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?;
     assert!(hint.contains("i32"), "{hint}");
     assert!(!root.join("Cargo.lock").exists());
     Ok(())
@@ -541,7 +543,6 @@ fn ts_definition_across_modules() -> Result<()> {
         "export function sum(a:number,b:number) { return a+b; }\n",
     )?;
     commit(root);
-    let s = git::index(root, &Compare::default_for(root))?;
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
         language: crate::language::Language::detect("main.ts", ""),
@@ -552,20 +553,20 @@ fn ts_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(&s, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(&s, &pos, || false)?;
+    client.prepare(root, &pos.path, pos.language, || false)?;
+    let jump = client.lookup(root, &pos, || false)?;
     eprintln!("ts cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "math.ts");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(&s, &pos, || false)?, jump);
+    assert_eq!(client.lookup(root, &pos, || false)?, jump);
     eprintln!("ts warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),
         column: 6,
         ..pos
     };
-    let hint = client.hover(&s, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?;
     assert!(hint.contains("number"), "{hint}");
     let dependency = root.join("math.ts");
     fs::write(
@@ -576,14 +577,14 @@ fn ts_definition_across_modules() -> Result<()> {
         root,
         crate::watch::Changes::Paths([(dependency, false)].into()),
     )?;
-    let hint = client.hover(&s, &var, || false)?;
+    let hint = client.hover(root, &var, || false)?;
     assert!(hint.contains("string"), "{hint}");
     fs::write(
         root.join(&var.path),
         "import {sum} from './math';\nconst n = 'changed';\n",
     )?;
-    client.prepare(&s, &var.path, var.language, || false)?;
-    let hint = client.hover(&s, &var, || false)?;
+    client.prepare(root, &var.path, var.language, || false)?;
+    let hint = client.hover(root, &var, || false)?;
     assert!(
         hint.contains("changed") || hint.contains("string"),
         "{hint}"
@@ -1234,32 +1235,55 @@ fn listing_distinguishes_tag_like_names_and_missing_staged_files() -> Result<()>
 }
 
 #[test]
-fn sorted_tree_merges_unchanged_changed_and_deleted_paths() -> Result<()> {
-    let dir = init();
+fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<()> {
+    let dir = sample();
     let root = dir.path();
-    for folder in ["a", "a-b"] {
-        fs::create_dir(root.join(folder))?;
-    }
-    for path in ["a/same", "a/edit", "a/lost", "a-b/test", "z"] {
-        fs::write(root.join(path), path)?;
-    }
-    commit(root);
-    fs::remove_file(root.join("a/lost"))?;
-    fs::write(root.join("a/edit"), "new")?;
-    let s = git::index(root, &Compare::default_for(root))?;
-    let tree = Filter {
+    fs::create_dir_all(root.join("ignored/.empty"))?;
+    fs::create_dir_all(root.join("nested/.git"))?;
+    fs::write(root.join("nested/child"), "nested")?;
+    fs::write(root.join("ignored/.sample"), "first\nα🚲 diskonly\n")?;
+    fs::remove_file(root.join("src/lib.rs"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".", root.join("loop"))?;
+
+    let all = Filter {
         all: true,
         ..Default::default()
-    }
-    .build(&s, &Default::default());
-    let mut expansion = crate::tree::Expansion::default();
-    expansion.set_all(true);
-    let rows = tree.rows(&expansion, true);
-    assert_eq!(tree.total, 5);
+    };
+    let mut folds = crate::tree::Expansion::default();
+    let visible = |folds: &crate::tree::Expansion| {
+        let tree = all.folder(root, folds, || false);
+        assert!(tree.warning.is_none());
+        tree.rows(folds, true)
+            .into_iter()
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    let top = visible(&folds);
+    assert!(top.iter().any(|p| p == ".git"));
+    assert!(top.iter().all(|p| !p.contains('/')));
+    folds.expand_to("ignored/.sample");
+    folds.expand_to("nested/child");
+    folds.expand_to("src/same.rs");
+    let rows = visible(&folds);
+    let has = |path| rows.iter().any(|p| p == path);
+    assert!(has("ignored/.empty") && has("ignored/.sample") && has("nested/child"));
+    assert!(has("src/same.rs") && !has("src/lib.rs"));
+    assert!(!has("former.txt"));
+    #[cfg(unix)]
+    assert!(has("loop") && !has("loop/src"));
+    let paths = search::disk_files(root, "ignored/.sample:2", || false)?;
+    assert_eq!(paths[0].path, "ignored/.sample");
+    assert!(paths[0].disk);
+    let hits = search::disk_grep(root, "DISKONLY", Default::default(), || false)?;
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].disk);
     assert_eq!(
-        rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
-        ["a", "a/edit", "a/lost", "a/same", "a-b", "a-b/test", "z"]
+        (hits[0].path.as_str(), hits[0].line, hits[0].column),
+        ("ignored/.sample", Some(1), 4)
     );
-    assert_eq!((rows[0].changed, rows[0].count), (2, 3));
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert_eq!(s.changes["src/lib.rs"].kind, 'D');
+    assert!(!s.changes.contains_key("ignored/.sample"));
     Ok(())
 }

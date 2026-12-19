@@ -52,6 +52,7 @@ pub fn show(
     find: bool,
     definition: bool,
     location: bool,
+    origin: bool,
 ) -> Option<Action> {
     let frame = Frame::popup(&response.ctx.global_style())
         .fill(POPUP)
@@ -72,7 +73,7 @@ pub fn show(
         if location && Action::CopyLocation.item(ui) {
             action = Some(Action::CopyLocation);
         }
-        if location && Action::Origin.item(ui) {
+        if origin && Action::Origin.item(ui) {
             action = Some(Action::Origin);
         }
         if find || definition {

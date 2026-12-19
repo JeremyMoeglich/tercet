@@ -236,13 +236,33 @@ impl App {
             a.clear_review(&cc.egui_ctx);
         } else {
             a.jobs.worktrees(a.review.root.clone(), false);
-            a.refresh()
+            a.scan()
         }
         Ok(a)
     }
     fn refresh(&mut self) {
+        if self.review.filter.all {
+            self.reload_folder();
+        } else {
+            self.scan();
+        }
+    }
+    fn reload_folder(&mut self) {
+        if self.review.filter.all {
+            self.filter();
+        }
+        if self.review.disk() {
+            self.load(None);
+        }
+        if self.review.search.disk {
+            self.review.search.hits.clear();
+            self.review.search.active = None;
+        }
+    }
+    fn scan(&mut self) {
         self.busy = true;
         self.problem.clear();
+        self.reload_folder();
         self.jobs.scan(
             self.review.root.clone(),
             self.review.cmp.clone(),
@@ -250,8 +270,10 @@ impl App {
         );
     }
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
-        if let (Some(s), Some(hit)) = (&self.review.s, &self.review.current) {
-            let only = s.changes.get(&hit.path).and_then(|c| Mode::only(c.kind));
+        if let Some(hit) = &self.review.current
+            && let Some(files) = self.review.files(hit.disk)
+        {
+            let only = self.review.only();
             let mode = only.unwrap_or(self.review.file_mode);
             if self.review.view.mode != mode {
                 self.review.doc = None;
@@ -271,7 +293,7 @@ impl App {
             self.jobs.cancel_hover();
             self.loading = true;
             self.jobs.load(Request {
-                snapshot: s.clone(),
+                files,
                 path: hit.path.clone(),
                 position: self
                     .review
@@ -347,7 +369,9 @@ impl App {
         })
     }
     fn open(&mut self, mut hit: Hit, mode: Mode) {
-        let mode = if hit.base {
+        let mode = if hit.disk {
+            Mode::Current
+        } else if hit.base {
             // Search hits from the left revision use the pre-rename path.
             if let Some(s) = &self.review.s
                 && let Some((path, _)) = s
@@ -365,17 +389,10 @@ impl App {
         hit.preview = String::new();
         hit.mark = 0..0;
         if let Some(previous) = self.visit() {
-            let same = hit.line.is_none() && previous.hit.path == hit.path;
-            if same
-                && (self.review.view.mode == mode
-                    || self
-                        .review
-                        .s
-                        .as_ref()
-                        .and_then(|s| s.changes.get(&hit.path))
-                        .and_then(|c| Mode::only(c.kind))
-                        .is_some())
-            {
+            let same = hit.line.is_none()
+                && previous.hit.path == hit.path
+                && previous.hit.disk == hit.disk;
+            if same && (self.review.view.mode == mode || self.review.only().is_some()) {
                 self.close();
                 return;
             }
@@ -424,7 +441,11 @@ impl App {
         self.close();
         self.review.current = Some(visit.hit);
         self.review.reveal = true;
-        self.review.reveal_file();
+        if self.review.expand_disk_path() {
+            self.filter();
+        } else {
+            self.review.reveal_file();
+        }
         self.review.view.zoom = Default::default();
         self.review.doc = None;
         self.review.pending = visit.viewport.is_none();
@@ -558,7 +579,26 @@ impl App {
                     }
                     self.review.cmp = Some(cmp);
                 }
-                Event::Filtered(id, tree, rows) if id == self.jobs.filter_id => {
+                Event::Disk(changes) => {
+                    let r = &mut self.review;
+                    let update = r
+                        .current
+                        .as_ref()
+                        .is_some_and(|h| h.disk && changes.touches(&r.root.join(&h.path)));
+                    if r.search.disk {
+                        r.search.hits.clear();
+                        r.search.active = None;
+                    }
+                    if r.filter.all && changes.structural() && !r.filtering {
+                        self.filter();
+                    }
+                    if update {
+                        self.load(None);
+                    }
+                }
+                Event::Filtered(id, tree, rows)
+                    if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
+                {
                     self.review.tree = tree;
                     self.review.rows = rows;
                     self.review.filtering = false;
@@ -576,16 +616,19 @@ impl App {
                     self.problem.clear();
                     self.activate_scope(&s);
                     let reload = self.review.current.as_ref().is_some_and(|hit| {
-                        self.review
-                            .s
-                            .as_ref()
-                            .is_none_or(|old| changes.affects(old, &s, &hit.path))
+                        !hit.disk
+                            && self
+                                .review
+                                .s
+                                .as_ref()
+                                .is_none_or(|old| changes.affects(old, &s, &hit.path))
                     });
                     if let Some(old) = &self.review.s {
                         let search = &mut self.review.search;
-                        if (search.options.changed && tree_changed)
-                            || (search.base && old.left != s.left)
-                            || (!search.base && (s.right.is_none() || old.right != s.right))
+                        if !search.disk
+                            && ((search.options.changed && tree_changed)
+                                || (search.base && old.left != s.left)
+                                || (!search.base && (s.right.is_none() || old.right != s.right)))
                         {
                             search.hits.clear();
                             search.active = None;
@@ -593,10 +636,14 @@ impl App {
                     }
                     let marks_changed = self.review.update_marks(&s, &changes);
                     self.review.s = Some(s.clone());
-                    if tree_changed || (marks_changed && self.review.filter.unreviewed) {
+                    if !self.review.filter.all
+                        && (tree_changed || (marks_changed && self.review.filter.unreviewed))
+                    {
                         self.filter();
                     }
-                    if matches!(self.dialog, Some(Dialog::Paths | Dialog::Content)) {
+                    if !self.review.filter.all
+                        && matches!(self.dialog, Some(Dialog::Paths | Dialog::Content))
+                    {
                         self.search();
                     }
                     if let Some(hit) = self.inspection.as_mut().and_then(|i| i.focus.take())
@@ -604,7 +651,7 @@ impl App {
                             || s.files.binary_search(&hit.path).is_ok())
                     {
                         self.open(hit, Mode::Compare);
-                    } else if self.review.current.is_none() {
+                    } else if self.review.current.is_none() && !self.review.filter.all {
                         let first = s
                             .changes
                             .iter()
@@ -736,6 +783,7 @@ impl App {
                         // Keep the gutter with its document until the replacement
                         // arrives. Page turns above reuse the same whole-file map.
                         self.review.view.gutter = if self.review.view.mode == Mode::Current
+                            && !self.review.disk()
                             && let (Some(s), Some(hit), Ok(Document::Text(t))) =
                                 (&self.review.s, &self.review.current, &doc)
                         {
@@ -1046,7 +1094,9 @@ impl App {
                 } else {
                     ui.label(
                         RichText::new(
-                            if self.review.s.as_ref().is_some_and(|s| s.changes.is_empty()) {
+                            if !self.review.filter.all
+                                && self.review.s.as_ref().is_some_and(|s| s.changes.is_empty())
+                            {
                                 "No changes"
                             } else {
                                 "Select a file"
@@ -1062,12 +1112,8 @@ impl App {
             });
             return;
         };
-        let change = self
-            .review
-            .s
-            .as_ref()
-            .and_then(|s| s.changes.get(&hit.path));
-        let only = change.and_then(|c| Mode::only(c.kind));
+        let change = self.review.change();
+        let only = self.review.only();
         let old = change
             .and_then(|c| c.old.clone())
             .unwrap_or_else(|| hit.path.clone());
@@ -1093,7 +1139,11 @@ impl App {
         };
         let detected = info.1;
         let mut toggle = None;
-        let links = viewer::links(&self.review.moves, &hit.path, detected);
+        let links = if hit.disk {
+            &[][..]
+        } else {
+            viewer::links(&self.review.moves, &hit.path, detected)
+        };
         let mut follow = None;
         let mut history = false;
         let compact = ui.available_width() < 885.;
@@ -1120,7 +1170,7 @@ impl App {
                         });
                 } else {
                     for (choice, title) in [
-                        (Mode::Current, "Current"),
+                        (Mode::Current, if hit.disk { "On disk" } else { "Current" }),
                         (Mode::Compare, "Compare"),
                         (Mode::Previous, "Previous"),
                     ] {
@@ -1319,7 +1369,7 @@ impl App {
                 if ui.available_width() > 25. {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(7.);
-                        if ui.available_width() > reserve + 122. {
+                        if !hit.disk && ui.available_width() > reserve + 122. {
                             history = self
                                 .icons
                                 .button(ui, Icon::RotateCcwClock, "", false)
@@ -1415,9 +1465,13 @@ impl App {
                     t,
                     &hit,
                     &old,
-                    viewer::links(&self.review.moves, &hit.path, detected),
+                    if hit.disk {
+                        &[]
+                    } else {
+                        viewer::links(&self.review.moves, &hit.path, detected)
+                    },
                     self.dialog.is_none() && !self.transfer.modal(),
-                ) && let Some(s) = self.review.s.clone()
+                ) && let Some(s) = self.review.files(hit.disk)
                 {
                     self.close();
                     self.lookup = Some(Lookup {
@@ -1436,13 +1490,13 @@ impl App {
                         && !hover.requested
                         && !self.loading
                         && self.lookup.is_none()
-                        && let Some(s) = &self.review.s
-                        && s.right.is_none()
+                        && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
                     {
                         let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
                         if wait.is_zero() {
                             hover.requested = true;
-                            self.jobs.hover(s.clone(), hover.target.clone());
+                            self.jobs
+                                .hover(self.review.root.clone(), hover.target.clone());
                         } else {
                             ui.ctx().request_repaint_after(wait);
                         }
@@ -1462,6 +1516,7 @@ impl App {
                     self.open(
                         Hit {
                             line: Some(line),
+                            disk: hit.disk,
                             ..Hit::file(hit.path)
                         },
                         if base {

@@ -139,20 +139,26 @@ const COMMANDS: &[Command] = &[
         Some(keys::REOPEN_SCOPE),
         ReopenScope,
     ),
-    ("Refresh comparison", Some(keys::REFRESH), Refresh),
+    ("Refresh files and changes", Some(keys::REFRESH), Refresh),
 ];
 
 impl App {
     fn available(&self, action: Action) -> bool {
         let r = &self.review;
-        let change = || r.s.as_ref()?.changes.get(&r.current.as_ref()?.path);
+
         match action {
             Open(Scopes) | Sidebar => true,
             PreviousScope => self.has_previous(),
             ReopenScope => self.forgotten.is_some(),
-            Open(Viewer) | CopyPath(_) | Locate | Reveal | FileHistory => r.current.is_some(),
+            Open(Viewer) | CopyPath(_) | Locate | Reveal => r.current.is_some(),
+            FileHistory => r.current.is_some() && !r.disk(),
+            Filter | Fold(_) | List(_) | Open(Paths | Content) => {
+                !r.root.as_os_str().is_empty()
+                    && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
+            }
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
             EndInspection => self.inspection.is_some(),
+            LineOrigin if r.disk() => false,
             LineOrigin | CopyLocation => {
                 matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
             }
@@ -163,13 +169,10 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
-            Mark(_) => change().is_some() && !self.loading,
+            Mark(_) => r.change().is_some() && !self.loading,
+            StepFile(_) if r.filter.all => false,
             StepFile(_) | Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
-            SetMode(mode) => {
-                r.current.is_some()
-                    && r.view.mode != mode
-                    && change().and_then(|c| Mode::only(c.kind)).is_none()
-            }
+            SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
             StepMatch(_) => matches!(&r.doc, Some(Ok(Document::Text(_)))),
             Find => matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_)))),
             Wrap | Whitespace => {

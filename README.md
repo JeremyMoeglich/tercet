@@ -91,13 +91,17 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 ## Reviewing files
 
-Choose **Changes** or **All files**. Both keep deleted paths visible. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
+**Changes** lists the selected Git comparison, including deletions. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
 
-The filter menu narrows the tree by change type, hides generated files, expands or collapses folders and copies the listed paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. Right-click a row for file actions, history and path copying.
+**All files** browses the actual folder on disk, even when comparing two commits. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. Deleted paths stay in Changes. Switch between the two without altering the Git range.
+
+The browser reads directories as you expand them. A filter walks the whole folder. Expanded directories and the open file are watched independently of Git. Ctrl+R refreshes the current listing. There is no directory index on disk or in the inactive scope cache.
+
+In Changes the filter menu narrows the tree by change type and hides generated files. Both trees support expanding and collapsing folders and copying paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. Right-click a row for file actions, history and path copying.
 
 Use the checkmark on a changed file to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
-Ctrl+Shift+F searches the current or previous side, optionally limited to changed files. Select text first to seed the query. Match case, match whole words or choose fuzzy matching or a Git extended regular expression. The list shows up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope. Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
+In All files, Ctrl+P and Ctrl+Shift+F search the folder on disk including ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions. In Changes, Ctrl+Shift+F searches the current or previous side, optionally limited to changed files. Select text first to seed the query. Both searches support matching case, whole words and fuzzy queries. Regex in Changes uses Git extended regular expressions. The list shows up to 300 matching lines. F4 and Shift+F4 revisit results within the active scope. Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
 Click a file path in the header to copy it. Drag to select text or double-click a word. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 
@@ -111,7 +115,7 @@ Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ct
 
 ## File views
 
-Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with each open review for the session, while the review stays in memory.
+Click the language or viewer in the file header, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. The encoding control is independent. A language change keeps the cursor, selection and scroll position. Viewer overrides stay with a review while it stays in memory.
 
 JSON opens as highlighted source. The list button in the header toggles **Formatted JSON**. Tercet runs Oxc locally on each revision before comparing them. This preserves literal spelling and leaves files untouched. Both formatted JSON and the explorer accept line comments, block comments and trailing commas. The formatted view shows comments and omits trailing commas. Formatted line numbers refer to the displayed text. Move links use original line numbers, so they appear only in the source view.
 

@@ -54,36 +54,44 @@ impl Filter {
             filtered: !self.query.trim().is_empty(),
             ..Tree::default()
         };
-        let mut add = |path: &str, ch: Option<&Change>| {
-            if self
-                .kind
-                .is_some_and(|kind| ch.is_none_or(|c| c.status() != kind))
-                || (self.hide_deferred && ch.is_some_and(|c| c.deferred))
-                || (self.unreviewed && (ch.is_none() || reviewed.contains(path)))
-                || !matches(path, ch.and_then(|c| c.old.as_deref()))
+        for (path, ch) in &s.changes {
+            if self.kind.is_some_and(|kind| ch.status() != kind)
+                || (self.hide_deferred && ch.deferred)
+                || (self.unreviewed && reviewed.contains(path))
+                || !matches(path, ch.old.as_deref())
             {
-                return;
+                continue;
             }
-            tree.insert(path, ch);
-        };
-        let include_unchanged = self.all && !self.unreviewed && self.kind.is_none();
-        let mut files = if include_unchanged {
-            s.files.iter()
-        } else {
-            [].iter()
-        }
-        .peekable();
-        for (path, change) in &s.changes {
-            while let Some(file) = files.next_if(|p| *p < path) {
-                add(file, None);
-            }
-            files.next_if(|p| *p == path);
-            add(path, Some(change));
-        }
-        for file in files {
-            add(file, None);
+            tree.insert(path, Some(ch), false);
         }
         tree.sort_folders();
+        tree
+    }
+
+    pub fn folder(
+        &self,
+        root: &std::path::Path,
+        folds: &Expansion,
+        cancel: impl Fn() -> bool,
+    ) -> Tree {
+        use crate::files::{self, Walk};
+        let matches = self.matches();
+        let filtered = !self.query.trim().is_empty();
+        let mut tree = Tree {
+            filtered,
+            ..Default::default()
+        };
+        tree.warning = files::walk(root, cancel, |path, ty, _| {
+            let directory = ty.is_dir();
+            if matches(path, None) {
+                tree.insert(path, None, directory);
+            }
+            if directory && !filtered && !folds.is_open(path, false) {
+                Walk::Skip
+            } else {
+                Walk::Descend
+            }
+        });
         tree
     }
 }
@@ -98,6 +106,18 @@ impl Expansion {
     pub fn is_open(&self, path: &str, default: bool) -> bool {
         self.open.unwrap_or(default) ^ self.toggled.contains(path)
     }
+    pub fn expand_to(&mut self, path: &str) -> bool {
+        let mut changed = false;
+        for (end, _) in path.match_indices('/') {
+            let dir = &path[..end];
+            if !self.is_open(dir, false) {
+                self.toggle(dir.to_owned());
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn set_all(&mut self, open: bool) {
         self.open = Some(open);
         self.toggled.clear();
@@ -114,8 +134,8 @@ pub struct Tree {
     folders: Vec<(String, Tree)>,
     leaves: Vec<String>,
     pub total: usize,
+    pub warning: Option<String>,
     filtered: bool,
-    changed: usize,
     deferred: usize,
 }
 
@@ -127,20 +147,22 @@ pub struct Row {
     pub folder: bool,
     pub open: bool,
     pub count: usize,
-    pub changed: usize,
 }
 
 impl Tree {
-    fn insert(&mut self, path: &str, ch: Option<&Change>) {
+    fn insert(&mut self, path: &str, ch: Option<&Change>, directory: bool) {
         let mut node = self;
         let mut name = path;
         loop {
-            node.total += 1;
-            node.changed += usize::from(ch.is_some());
+            node.total += usize::from(!directory);
             node.deferred += usize::from(ch.is_some_and(|c| c.deferred));
-            let Some((dir, rest)) = name.split_once('/') else {
-                node.leaves.push(path.into());
-                break;
+            let (dir, rest) = match name.split_once('/') {
+                Some(parts) => parts,
+                None if directory => (name, ""),
+                None => {
+                    node.leaves.push(path.into());
+                    break;
+                }
             };
             // All paths under a directory are contiguous. Only the last
             // child can match, with one allocation per directory name.
@@ -154,6 +176,9 @@ impl Tree {
                 ));
             }
             node = &mut node.folders.last_mut().unwrap().1;
+            if rest.is_empty() {
+                break;
+            }
             name = rest;
         }
     }
@@ -226,7 +251,7 @@ impl Tree {
         for (dir, child) in &self.folders {
             let mut name = dir.clone();
             let mut child = child;
-            while child.leaves.is_empty() && child.folders.len() == 1 {
+            while !all && child.leaves.is_empty() && child.folders.len() == 1 {
                 let (sub, next) = child.folders.first().unwrap();
                 name.push('/');
                 name.push_str(sub);
@@ -241,7 +266,6 @@ impl Tree {
                 folder: true,
                 open,
                 count: child.total,
-                changed: child.changed,
             });
             if open {
                 child.flatten(&format!("{path}/"), indent + 1, expansion, all, rows);
@@ -255,7 +279,6 @@ impl Tree {
                 folder: false,
                 open: false,
                 count: 0,
-                changed: 0,
             });
         }
     }

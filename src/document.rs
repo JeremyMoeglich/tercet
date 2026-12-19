@@ -1,7 +1,7 @@
 pub mod svg;
 
 use crate::{
-    git::Snapshot,
+    files::Files,
     language::{Language, SYNTAX},
     pages::{Book, FileType, Format, Options, Source, is_svg},
 };
@@ -206,7 +206,7 @@ impl Textures {
 }
 
 pub struct Request {
-    pub snapshot: Arc<Snapshot>,
+    pub files: Files,
     pub path: String,
     pub position: Option<(usize, usize, usize)>, // side, source line, UTF-16 column
     pub block: usize,
@@ -325,7 +325,8 @@ impl Loader {
         options: Options,
         cancelled: impl Fn() -> bool,
     ) -> Result<Document> {
-        let s = &request.snapshot;
+        let root = request.files.root();
+        let s = request.files.comparison();
         let path = request.path.as_str();
         let mode = request.mode;
         let block = request.block;
@@ -337,24 +338,26 @@ impl Loader {
             return pair.page(block, |bytes| self.svgs.open(&self.textures.gpu, bytes));
         }
         self.clear_pdf();
-        let ch = s.changes.get(path);
+        let ch = s.and_then(|s| s.changes.get(path));
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
         let [read_old, read_new] = mode.sides(kind);
         let modes = ch.map_or([0; 2], |c| c.modes);
         let source = |side: usize, rev, name| {
-            if modes[side] == crate::git::GITLINK {
-                Source::gitlink(&s.root, rev, name)
+            if s.is_none() {
+                Source::disk(root, name)
+            } else if modes[side] == crate::git::GITLINK {
+                Source::gitlink(root, rev, name)
             } else {
-                Source::open(&s.root, rev, name)
+                Source::open(root, rev, name)
             }
         };
         let mut sources = [
             read_old
-                .then(|| source(0, Some(&s.left), old))
+                .then(|| source(0, s.map(|s| s.left.as_str()), old))
                 .transpose()?,
             read_new
-                .then(|| source(1, s.right.as_deref(), path))
+                .then(|| source(1, s.and_then(|s| s.right.as_deref()), path))
                 .transpose()?,
         ];
         let name = if mode == Mode::Previous { old } else { path };

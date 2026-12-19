@@ -17,6 +17,7 @@ pub struct Hit {
     pub preview: String,
     pub mark: std::ops::Range<usize>,
     pub base: bool,
+    pub disk: bool,
 }
 impl Hit {
     pub fn file(path: impl Into<String>) -> Self {
@@ -27,6 +28,7 @@ impl Hit {
             preview: String::new(),
             mark: 0..0,
             base: false,
+            disk: false,
         }
     }
 }
@@ -46,7 +48,14 @@ pub fn location(input: &str) -> (&str, Option<usize>, usize) {
     }
 }
 
-pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
+// Keep at most the best 200 paths, even when every file in a large
+// dependency tree matches. Empty queries stop at the first page.
+fn rank_paths(
+    query: &str,
+    base: bool,
+    disk: bool,
+    visit: impl FnOnce(&mut dyn FnMut(&str) -> bool),
+) -> Vec<Hit> {
     let (query, line, column) = location(query);
     let pattern = Pattern::new(
         query,
@@ -56,49 +65,93 @@ pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -
     );
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = vec![];
-    let mut scored = vec![];
-    let deleted = s
-        .changes
-        .iter()
-        .filter(|(_, c)| c.kind == 'D')
-        .map(|(p, _)| p);
-    let paths = s
-        .files
-        .iter()
-        .chain(base.then_some(deleted).into_iter().flatten());
-    for (i, p) in paths.enumerate() {
-        if i % 1024 == 0 && cancel() {
-            return vec![];
-        }
-        let p = if base && let Some(ch) = s.changes.get(p) {
-            if ch.kind == 'A' {
-                continue;
-            }
-            ch.old.as_ref().unwrap_or(p)
-        } else {
-            p
-        };
-        if let Some(score) = pattern.score(Utf32Str::new(p, &mut buf), &mut matcher) {
-            scored.push((std::cmp::Reverse(score), p.len(), p));
-            if query.is_empty() && scored.len() == 200 {
-                break;
+    let mut best = std::collections::BinaryHeap::<(std::cmp::Reverse<u32>, usize, String)>::new();
+    visit(&mut |path| {
+        if let Some(score) = pattern.score(Utf32Str::new(path, &mut buf), &mut matcher) {
+            let rank = std::cmp::Reverse(score);
+            if best.len() < 200
+                || best
+                    .peek()
+                    .is_some_and(|(r, n, p)| (rank, path.len(), path) < (*r, *n, p.as_str()))
+            {
+                best.push((rank, path.len(), path.to_owned()));
+                if best.len() > 200 {
+                    best.pop();
+                }
             }
         }
-    }
-    if scored.len() > 200 {
-        scored.select_nth_unstable(200);
-        scored.truncate(200);
-    }
-    scored.sort_unstable();
-    scored
+        !query.is_empty() || best.len() < 200
+    });
+    best.into_sorted_vec()
         .into_iter()
-        .map(|(_, _, p)| Hit {
+        .map(|(_, _, path)| Hit {
             line,
             column,
             base,
-            ..Hit::file(p)
+            disk,
+            ..Hit::file(path)
         })
         .collect()
+}
+
+pub fn files(s: &Snapshot, query: &str, base: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
+    rank_paths(query, base, false, |add| {
+        let deleted = s
+            .changes
+            .iter()
+            .filter(|(_, c)| c.kind == 'D')
+            .map(|(p, _)| p);
+        let paths = s
+            .files
+            .iter()
+            .chain(base.then_some(deleted).into_iter().flatten());
+        for (i, p) in paths.enumerate() {
+            if i % 1024 == 0 && cancel() {
+                break;
+            }
+            let p = if base && let Some(ch) = s.changes.get(p) {
+                if ch.kind == 'A' {
+                    continue;
+                }
+                ch.old.as_ref().unwrap_or(p)
+            } else {
+                p
+            };
+            if !add(p) {
+                break;
+            }
+        }
+    })
+}
+
+pub fn disk_files(
+    root: &std::path::Path,
+    query: &str,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<Hit>> {
+    use crate::files::{self, Walk};
+    let mut warning = None;
+    let hits = rank_paths(query, false, true, |add| {
+        warning = files::walk(root, cancel, |path, ty, _| {
+            if ty.is_dir() {
+                if query.is_empty() {
+                    Walk::Skip
+                } else {
+                    Walk::Descend
+                }
+            } else if add(path) {
+                Walk::Skip
+            } else {
+                Walk::Stop
+            }
+        });
+    });
+    if hits.is_empty()
+        && let Some(error) = warning
+    {
+        anyhow::bail!("{error}");
+    }
+    Ok(hits)
 }
 
 fn declaration(word: &str) -> String {
@@ -228,6 +281,37 @@ fn read_hits(
     Ok(hits)
 }
 
+fn expression(query: &str, kind: Kind) -> Result<String> {
+    Ok(match kind {
+        Kind::Literal | Kind::Regex => query.to_owned(),
+        Kind::Declaration => declaration(query),
+        Kind::Fuzzy => {
+            ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
+            query
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| regex::escape(&c.to_string()))
+                .collect::<Vec<_>>()
+                .join(".*")
+        }
+    })
+}
+
+impl crate::files::Files {
+    pub fn search(
+        &self,
+        query: &str,
+        base: bool,
+        options: Options,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Vec<Hit>> {
+        match self {
+            Self::Comparison(s) => grep(s, query, base, options, cancel),
+            Self::Folder(root) => disk_grep(root, query, options, cancel),
+        }
+    }
+}
+
 pub fn grep(
     s: &Snapshot,
     query: &str,
@@ -266,19 +350,7 @@ pub fn grep(
     if options.word {
         c.arg("-w");
     }
-    let expr = match options.kind {
-        Kind::Literal | Kind::Regex => query.to_owned(),
-        Kind::Declaration => declaration(query),
-        Kind::Fuzzy => {
-            ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
-            query
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .map(|c| regex::escape(&c.to_string()))
-                .collect::<Vec<_>>()
-                .join(".*")
-        }
-    };
+    let expr = expression(query, options.kind)?;
     c.arg(if options.kind == Kind::Literal {
         "-F"
     } else {
@@ -314,12 +386,16 @@ pub fn grep(
             paths = Some(changed);
         }
     }
-    let mut results = git::stream(&mut c, cancel, move |out| {
+    let results = git::stream(&mut c, cancel, move |out| {
         let hits = read_hits(out, rev.is_some(), base, paths.as_ref(), limit)?;
         let stop = hits.len() == limit;
         Ok((hits, stop))
     })?;
-    if fuzzy {
+    Ok(finish(results, query, options, expr))
+}
+
+fn finish(mut results: Vec<Hit>, query: &str, options: Options, expr: String) -> Vec<Hit> {
+    if options.kind == Kind::Fuzzy {
         let pattern = Pattern::new(
             query,
             if options.case {
@@ -365,5 +441,94 @@ pub fn grep(
                 .ceil_char_boundary((start + 1).min(hit.preview.len()));
         }
     }
-    Ok(results)
+    results
+}
+
+// A folder search works regardless of the index, ignore rules or the
+// selected revisions. Read regular files only and bound each line buffer.
+pub fn disk_grep(
+    root: &std::path::Path,
+    query: &str,
+    options: Options,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<Hit>> {
+    use crate::files::{self, Walk};
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    ensure!(query.len() <= 4096, "Search pattern is too long");
+    let limit = if options.kind == Kind::Fuzzy {
+        LIMIT * 10
+    } else {
+        LIMIT
+    };
+    let expr = expression(query, options.kind)?;
+    let mut pattern = match options.kind {
+        Kind::Literal => regex::escape(query),
+        Kind::Fuzzy => expr.replace(".*", ".*?"),
+        _ => expr.clone(),
+    };
+    if options.word {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    let re = regex::bytes::RegexBuilder::new(&pattern)
+        .case_insensitive(!options.case)
+        .build()?;
+    let mut hits = vec![];
+    let mut line = Vec::new();
+    let mut error = None;
+    let warning = files::walk(root, &cancel, |path, ty, file| {
+        if !ty.is_file() {
+            return Walk::Descend;
+        }
+        let mut read = || -> io::Result<Walk> {
+            let mut reader = BufReader::new(std::fs::File::open(file)?);
+            if reader.fill_buf()?.contains(&0) {
+                return Ok(Walk::Skip);
+            }
+            for n in 0.. {
+                if cancel() {
+                    return Ok(Walk::Stop);
+                }
+                line.clear();
+                const MAX: u64 = 16 << 20;
+                let count = reader.by_ref().take(MAX).read_until(b'\n', &mut line)?;
+                if count == 0 {
+                    break;
+                }
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                } else if count == MAX as usize {
+                    reader.skip_until(b'\n')?;
+                    continue;
+                }
+                if let Some(m) = re.find(&line) {
+                    let mut hit = Hit {
+                        disk: true,
+                        line: Some(n),
+                        ..Hit::file(path)
+                    };
+                    excerpt(&mut line.as_slice(), m.start(), &mut hit)?;
+                    hits.push(hit);
+                    if hits.len() == limit {
+                        return Ok(Walk::Stop);
+                    }
+                }
+            }
+            Ok(Walk::Skip)
+        };
+        read().unwrap_or_else(|e| {
+            error.get_or_insert_with(|| format!("{path} · {e}"));
+            Walk::Skip
+        })
+    });
+    if hits.is_empty()
+        && let Some(e) = warning.or(error)
+    {
+        anyhow::bail!("{e}");
+    }
+    Ok(finish(hits, query, options, expr))
 }

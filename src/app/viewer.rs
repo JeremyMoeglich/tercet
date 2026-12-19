@@ -221,10 +221,11 @@ impl App {
         if t.book.is_none()
             && self.review.view.mode != Mode::Previous
             && crate::lsp::primary(lang)
-            && let (Some(s), Some(hit)) = (&self.review.s, &self.review.current)
-            && s.right.is_none()
+            && let Some(hit) = &self.review.current
+            && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
         {
-            self.jobs.prepare(s.clone(), hit.path.clone(), lang);
+            self.jobs
+                .prepare(self.review.root.clone(), hit.path.clone(), lang);
         }
     }
 
@@ -608,8 +609,7 @@ pub(super) fn git_info(change: &crate::git::Change) -> Option<String> {
 }
 
 pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) {
-    let Some(hit) = &r.current else { return };
-    let change = r.s.as_ref().and_then(|s| s.changes.get(&hit.path));
+    let change = r.change();
     let conflict = change.is_some_and(|c| c.unmerged);
     let mut notes = Vec::new();
     if conflict {

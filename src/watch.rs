@@ -15,18 +15,25 @@ pub enum Changes {
 }
 
 impl Changes {
+    pub fn structural(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Paths(paths) => paths.values().any(|structural| *structural),
+        }
+    }
+
+    pub fn touches(&self, file: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Paths(paths) => file.ancestors().any(|p| paths.contains_key(p)),
+        }
+    }
+
     pub fn affects(&self, before: &Snapshot, after: &Snapshot, path: &str) -> bool {
-        let Self::Paths(paths) = self else {
-            return true;
-        };
         before.left != after.left
             || before.right != after.right
             || before.changes.get(path) != after.changes.get(path)
-            || after
-                .root
-                .join(path)
-                .ancestors()
-                .any(|p| paths.contains_key(p))
+            || self.touches(&after.root.join(path))
     }
 }
 
@@ -36,32 +43,17 @@ struct Batch {
     changes: Changes,
 }
 
-pub struct Watch {
+// Shared debounce and non-recursive subscription management. The Git
+// watcher decides which events affect a comparison. The browser has its
+// own subscriptions and never consults ignore rules.
+pub struct Observer {
     inner: RecommendedWatcher,
     dirs: HashSet<PathBuf>,
     changes: Arc<Mutex<Option<Batch>>>,
-    git_dir: PathBuf,
-    common: PathBuf,
-    base: String,
-    metadata: HashSet<PathBuf>,
-    ignored: HashSet<PathBuf>,
 }
 
-impl Watch {
-    pub fn sync(watch: &mut Option<Self>, s: &Snapshot, base: &str) -> Result<()> {
-        if s.right.is_some() {
-            return Ok(());
-        }
-        let watch = match watch {
-            Some(watch) => watch,
-            None => watch.insert(Self::new(&s.root, base)?),
-        };
-        watch.update(s)
-    }
-
-    fn new(root: &Path, base: &str) -> Result<Self> {
-        let dirs = git::line(root, &["rev-parse", "--git-dir", "--git-common-dir"])?;
-        let (git_dir, common) = dirs.split_once('\n').context("Missing Git directory")?;
+impl Observer {
+    pub fn new() -> Result<Self> {
         let changes = Arc::new(Mutex::new(None));
         let pending = changes.clone();
         let inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -86,7 +78,8 @@ impl Watch {
             if event.need_rescan() {
                 batch.changes = Changes::All;
             } else if let Changes::Paths(paths) = &mut batch.changes {
-                let created = event.kind.is_create()
+                let structural = event.kind.is_create()
+                    || event.kind.is_remove()
                     || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
                 for path in event.paths {
                     // A checkout can generate millions of events. In that case
@@ -95,7 +88,7 @@ impl Watch {
                         batch.changes = Changes::All;
                         break;
                     }
-                    *paths.entry(path).or_default() |= created;
+                    *paths.entry(path).or_default() |= structural;
                 }
             }
         })?;
@@ -103,6 +96,80 @@ impl Watch {
             inner,
             dirs: HashSet::new(),
             changes,
+        })
+    }
+
+    pub fn subscribe(&mut self, mut dirs: HashSet<PathBuf>) -> Result<()> {
+        let mut batch = self
+            .dirs
+            .difference(&dirs)
+            .map(PathOp::unwatch)
+            .chain(dirs.difference(&self.dirs).map(PathOp::watch_non_recursive))
+            .collect::<Vec<_>>();
+        let mut failure = None;
+        while !batch.is_empty() {
+            match self.inner.update_paths(batch) {
+                Ok(()) => break,
+                Err(err) => {
+                    // Keep the working subscriptions. Retry missing paths on
+                    // the next real change instead of polling the whole repo.
+                    match err.origin {
+                        Some(PathOp::Watch(path, _)) => {
+                            dirs.remove(&path);
+                            failure = Some(err.source);
+                        }
+                        Some(PathOp::Unwatch(_)) => {}
+                        _ => failure = Some(err.source),
+                    }
+                    batch = err.remaining;
+                }
+            }
+        }
+        self.dirs = dirs;
+        if let Some(error) = failure {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    pub fn due(&self) -> Option<Changes> {
+        let mut batch = self.changes.lock().unwrap();
+        let pending = batch.as_ref()?;
+        if pending.first.elapsed() < Duration::from_secs(2)
+            && pending.last.elapsed() < Duration::from_millis(240)
+        {
+            return None;
+        }
+        Some(batch.take()?.changes)
+    }
+}
+
+pub struct Watch {
+    observer: Observer,
+    git_dir: PathBuf,
+    common: PathBuf,
+    base: String,
+    metadata: HashSet<PathBuf>,
+    ignored: HashSet<PathBuf>,
+}
+
+impl Watch {
+    pub fn sync(watch: &mut Option<Self>, s: &Snapshot, base: &str) -> Result<()> {
+        if s.right.is_some() {
+            return Ok(());
+        }
+        let watch = match watch {
+            Some(watch) => watch,
+            None => watch.insert(Self::new(&s.root, base)?),
+        };
+        watch.update(s)
+    }
+
+    fn new(root: &Path, base: &str) -> Result<Self> {
+        let dirs = git::line(root, &["rev-parse", "--git-dir", "--git-common-dir"])?;
+        let (git_dir, common) = dirs.split_once('\n').context("Missing Git directory")?;
+        Ok(Self {
+            observer: Observer::new()?,
             git_dir: root.join(git_dir),
             common: root.join(common),
             base: base.to_owned(),
@@ -154,48 +221,11 @@ impl Watch {
                 dirs.insert(parent.to_owned());
             }
         }
-        let mut batch = self
-            .dirs
-            .difference(&dirs)
-            .map(PathOp::unwatch)
-            .chain(dirs.difference(&self.dirs).map(PathOp::watch_non_recursive))
-            .collect::<Vec<_>>();
-        let mut failure = None;
-        while !batch.is_empty() {
-            match self.inner.update_paths(batch) {
-                Ok(()) => break,
-                Err(err) => {
-                    // Keep the working subscriptions. Retry missing paths on
-                    // the next real change instead of polling the whole repo.
-                    match err.origin {
-                        Some(PathOp::Watch(path, _)) => {
-                            dirs.remove(&path);
-                            failure = Some(err.source);
-                        }
-                        Some(PathOp::Unwatch(_)) => {}
-                        _ => failure = Some(err.source),
-                    }
-                    batch = err.remaining;
-                }
-            }
-        }
-        self.dirs = dirs;
-        if let Some(error) = failure {
-            return Err(error.into());
-        }
-        Ok(())
+        self.observer.subscribe(dirs)
     }
 
     pub fn due(&mut self, s: &Snapshot) -> Option<Changes> {
-        let mut batch = self.changes.lock().unwrap();
-        let pending = batch.as_ref()?;
-        if pending.first.elapsed() < Duration::from_secs(2)
-            && pending.last.elapsed() < Duration::from_millis(240)
-        {
-            return None;
-        }
-        let changes = batch.take()?.changes;
-        drop(batch);
+        let changes = self.observer.due()?;
         self.relevant(s, changes)
     }
 

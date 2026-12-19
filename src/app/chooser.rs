@@ -8,6 +8,7 @@ pub(super) struct Search {
     pub chosen: usize,
     pub active: Option<usize>,
     pub base: bool,
+    pub disk: bool,
     pub options: search::Options,
 }
 
@@ -25,6 +26,11 @@ impl App {
             _ => None,
         };
         let saved = &mut r.search;
+        if saved.disk != r.filter.all {
+            saved.disk = r.filter.all;
+            saved.hits.clear();
+            saved.active = None;
+        }
         self.query = std::mem::take(&mut saved.query);
         self.hits = std::mem::take(&mut saved.hits);
         self.chosen = saved.chosen;
@@ -34,13 +40,15 @@ impl App {
             self.hits.clear();
         }
         if self.hits.is_empty() {
-            saved.base = r.view.mode == Mode::Previous;
+            saved.base = !saved.disk && r.view.mode == Mode::Previous;
             self.search();
         }
     }
 
     pub(super) fn search(&mut self) {
-        let Some(s) = &self.review.s else { return };
+        let Some(files) = self.review.files(self.review.filter.all) else {
+            return;
+        };
         self.chosen = 0;
         self.open_on_result = false;
         self.hits.clear();
@@ -48,14 +56,15 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
-            let base = self.review.view.mode == Mode::Previous;
+            let base = !self.review.filter.all && self.review.view.mode == Mode::Previous;
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
                 self.hits.push(Hit {
                     line: Some(line),
                     column,
-                    base,
+                    base: self.review.view.mode == Mode::Previous,
+                    disk: file.disk,
                     ..Hit::file(self.display_path(&file.path))
                 });
                 return;
@@ -70,7 +79,7 @@ impl App {
             Query::Content(self.query.clone(), search.options, search.base)
         };
         self.searching = true;
-        self.jobs.search(s.clone(), q);
+        self.jobs.search(files, q);
     }
 
     pub(super) fn open_result(&mut self, index: usize) {
@@ -127,8 +136,13 @@ impl App {
         let options = &mut state.options;
         let before = (*options, state.base);
         ui.add_space(6.);
-        ui.selectable_value(&mut state.base, true, "Previous");
-        ui.selectable_value(&mut state.base, false, "Current");
+        if state.disk {
+            ui.label(label("On disk", ACCENT))
+                .on_hover_text("Search this folder, including hidden and ignored files");
+        } else {
+            ui.selectable_value(&mut state.base, true, "Previous");
+            ui.selectable_value(&mut state.base, false, "Current");
+        }
         ui.separator();
         for (flag, icon, name) in [
             (&mut options.case, Icon::CaseSensitive, "Match case"),
@@ -146,7 +160,11 @@ impl App {
         if self
             .icons
             .button(ui, Icon::Regex, "", options.kind == Kind::Regex)
-            .on_hover_text("Git extended regular expression")
+            .on_hover_text(if state.disk {
+                "Regular expression"
+            } else {
+                "Git extended regular expression"
+            })
             .clicked()
         {
             options.kind = if options.kind == Kind::Regex {
@@ -162,7 +180,9 @@ impl App {
                 Kind::Fuzzy
             };
         }
-        ui.checkbox(&mut options.changed, "Changed files");
+        if !state.disk {
+            ui.checkbox(&mut options.changed, "Changed files");
+        }
         if before != (*options, state.base) {
             self.focus = true;
             self.search();
@@ -212,6 +232,7 @@ impl App {
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Switch worktree",
                 Dialog::Scopes | Dialog::Log => unreachable!(),
+                Dialog::Paths if self.review.filter.all => "Go to file on disk",
                 Dialog::Paths => "Go to file",
                 Dialog::Content => "Search in files",
                 Dialog::Definition => "Go to definition",
@@ -237,6 +258,9 @@ impl App {
                     Dialog::Paths => "File name or path, optionally :line or :line:column",
                     Dialog::Commands => "Type to filter actions",
                     Dialog::Trees => "Branch or path",
+                    _ if self.review.filter.all => {
+                        "Search this folder, including ignored and hidden files"
+                    }
                     _ => "Search this revision",
                 };
                 let mut field = TextEdit::singleline(&mut self.query)

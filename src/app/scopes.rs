@@ -219,10 +219,10 @@ impl App {
         self.tree_cursor = None;
         self.from_bottom = false;
         self.loading = false;
-        if self.review.filtering {
+        if self.review.filtering && !self.review.filter.all {
             self.filter();
         }
-        self.refresh();
+        self.scan();
         ctx.request_repaint();
     }
 

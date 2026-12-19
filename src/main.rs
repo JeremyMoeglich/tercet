@@ -2,6 +2,7 @@
 
 mod app;
 mod document;
+mod files;
 mod find;
 mod git;
 mod gutter;
@@ -111,9 +112,9 @@ fn main() -> Result<()> {
             all: true,
             ..Default::default()
         }
-        .build(&s, &Default::default());
+        .folder(&repo, &Default::default(), || false);
         println!(
-            "{} files, {} changes, {} changed rows / {} full rows in {:.2?}",
+            "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
             s.files.len(),
             s.changes.len(),
             t.rows(&Default::default(), false).len(),

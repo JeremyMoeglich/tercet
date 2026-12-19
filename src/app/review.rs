@@ -42,7 +42,7 @@ pub(super) struct Review {
     pub scroll_to: Option<usize>,
     pub filtering: bool,
     pub reset_scroll: bool,
-    pub expansions: [tree::Expansion; 2],
+    pub expansions: [tree::Expansion; 3],
     pub rows: Vec<tree::Row>,
 
     pub stats: Stats,
@@ -99,6 +99,32 @@ impl Review {
         }
     }
 
+    pub fn files(&self, disk: bool) -> Option<crate::files::Files> {
+        if disk {
+            (!self.root.as_os_str().is_empty())
+                .then(|| crate::files::Files::Folder(self.root.clone()))
+        } else {
+            self.s.clone().map(crate::files::Files::Comparison)
+        }
+    }
+
+    pub fn disk(&self) -> bool {
+        self.current.as_ref().is_some_and(|h| h.disk)
+    }
+
+    pub fn change(&self) -> Option<&crate::git::Change> {
+        let hit = self.current.as_ref().filter(|h| !h.disk)?;
+        self.s.as_ref()?.changes.get(&hit.path)
+    }
+
+    pub fn only(&self) -> Option<Mode> {
+        if self.disk() {
+            Some(Mode::Current)
+        } else {
+            self.change().and_then(|c| Mode::only(c.kind))
+        }
+    }
+
     pub fn remember(&mut self, visit: Visit) {
         if self.history.len() >= 256 {
             self.history.pop_front();
@@ -141,9 +167,18 @@ impl Review {
         if let Some(selection) = &mut self.view.selection {
             selection.dragging = false;
         }
+        // Disk results are rebuilt from the filesystem on return.
+        if self.filter.all {
+            self.tree = Default::default();
+            self.rows = vec![];
+        }
+        if self.search.disk {
+            self.search.hits.clear();
+            self.search.active = None;
+        }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
-        if !matches!(&self.doc, Some(Ok(Document::Text(t))) if t.cacheable()) {
+        if self.disk() || !matches!(&self.doc, Some(Ok(Document::Text(t))) if t.cacheable()) {
             self.doc = None;
             self.view.gutter = None;
             self.view.layouts = Default::default();
@@ -233,11 +268,16 @@ mod tests {
             right: None,
             branch: "topic".into(),
             files: vec!["src/main.rs".into()],
-            changes: Default::default(),
+            changes: BTreeMap::from([(
+                "src/main.rs".into(),
+                crate::git::Change {
+                    kind: 'M',
+                    ..Default::default()
+                },
+            )]),
             bulk: false,
             conflicts: 0,
         });
-        r.filter.all = true;
         r.filter.query = "main".into();
         r.tree = r.filter.build(&s, &Default::default());
         r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
