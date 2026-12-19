@@ -2,7 +2,7 @@
 
 # Tercet
 
-A native, read-only file and Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
+A native file viewer and Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
 
 - Switch between worktrees, filter the file tree or choose a comparison range in the commit graph without changing your checkout.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
@@ -95,7 +95,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+C | Copy the current path and line |
 | Ctrl+Shift+F / F4 / Shift+F4 | Search files / next result / previous result |
 | Ctrl+F / F3 / Shift+F3 | Find in this file / next occurrence / previous occurrence |
-| Arrows, Home, End, Page Up, Page Down | Move the read-only caret. Hold Shift to select or Ctrl with Left/Right to move by word |
+| Arrows, Home, End, Page Up, Page Down | Move the caret. Hold Shift to select or Ctrl with Left/Right to move by word |
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition. F12 in JSON switches between a source position and its field |
 | Shift+F12 | Find references to a symbol |
@@ -142,6 +142,12 @@ Right-click a changed source line for **Copy hunk as patch** or a changed file i
 Double-click to select a word, or triple-click to select a line. Keep the button down to extend by whole words or lines. Selection can cross blocks. Ctrl+Home and Ctrl+End reach the file boundaries. Ctrl+A stores a selection without reading the whole file or changing the clipboard. Ctrl+C copies decoded UTF-8 text or the displayed hex dump. Over 1 MiB, Tercet spools the transfer to temporary storage. Windows and macOS then load the text for the native clipboard. Linux streams it over X11 INCR or `wl-copy` on Wayland. Keep Tercet open until you paste on Linux. Over 64 MiB, Tercet asks first and offers to save directly to a file. Clipboard managers and paste targets may load the full selection into memory.
 
 **Previous** and **Current** show only the chosen revision. When a previous version exists, Current compares text in the background. Green bars mark additions, lavender bars mark edits and red triangles mark lines removed at that point. **Compare** supports unified and split views. Added files show Current and deleted files show Previous automatically. Returning to a two-sided file restores the chosen mode. Previous searches include deleted paths and the original names of renamed files.
+
+## Small edits
+
+Click or move the caret in a working file and type. Select text to replace it, cut or paste. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. Undo stays in memory for the last edited file in this scope.
+
+Editing works on writable, unpaged UTF-8 text. It preserves the byte-order mark and untouched line endings. Old revisions, staged files, links, Git metadata, formatted JSON and other previews are read-only. Tercet checks the displayed bytes before replacing the file. If it changed externally, edits stop and Ctrl+R reloads from disk. There are no draft files or recovery sessions.
 
 ## File views
 

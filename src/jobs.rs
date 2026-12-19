@@ -142,12 +142,19 @@ impl Jobs {
             // without keeping an inactive book or its backing files alive.
             let mut window = Vec::<std::sync::Weak<Text>>::new();
             while let Ok(job) = rx.recv() {
-                let (id, r) = rx.try_iter().last().unwrap_or(job);
+                let (id, r) = std::iter::once(job)
+                    .chain(rx.try_iter())
+                    .inspect(|(_, request)| {
+                        if request.is_none() {
+                            cache.clear();
+                        }
+                    })
+                    .last()
+                    .unwrap();
                 if current.load(Ordering::Relaxed) != id {
                     continue;
                 }
                 let Some(r) = r else {
-                    cache.clear();
                     loader.clear();
                     continue;
                 };
@@ -505,15 +512,18 @@ impl Jobs {
     pub fn cancel_hover(&self) {
         self.hover_id.fetch_add(1, Ordering::Relaxed);
     }
-    pub fn reset_review(&mut self) {
+    pub fn invalidate_file(&mut self) {
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
         self.cancel_find();
-        self.clear_filter();
-        // A scope can close without ever requesting a replacement file.
+        self.cancel_hover();
         if let Some(load) = &self.load {
             let _ = load.send((self.file, None));
         }
+    }
+    pub fn reset_review(&mut self) {
+        self.invalidate_file();
+        self.clear_filter();
         let _ = self.language.send(Language::Reset);
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {

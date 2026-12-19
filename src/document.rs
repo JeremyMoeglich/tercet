@@ -492,12 +492,22 @@ impl Loader {
             )?
             .page(0, cancelled)?
         } else {
+            let editable = format == Format::Text
+                && encoding == "UTF-8"
+                && sources[1]
+                    .as_ref()
+                    .is_some_and(|src| src.writable(&data[1]))
+                && !root
+                    .join(crate::files::relative(path, s.is_none()))
+                    .components()
+                    .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
             // Re-read both sources on a refresh. If their decoded contents
             // match exactly, keep the diff, syntax spans and view layout.
             if let Some(old) = request.reading.as_ref().map(|r| &r.text)
                 && old.cacheable()
                 && old.file_info == file_info
                 && old.encoding == encoding
+                && old.editable == editable
                 && old.comparison == comparison
                 && old.matches(&data, mode, comparison == Comparison::Same)
             {
@@ -505,6 +515,9 @@ impl Loader {
             }
             let mut text = Text::from_sides(&data, mode, comparison, file_info);
             text.encoding = encoding;
+            if editable {
+                text.allow_input(mode);
+            }
             text
         };
         Ok(Document::Text(Arc::new(t)))
@@ -655,6 +668,7 @@ impl Comparison {
 
 pub struct Text {
     pub comparison: Comparison,
+    pub editable: bool,
     pub lines: [Vec<Line>; 2],
     pub unified: Vec<Row>,
     pub split: Vec<Row>,
@@ -703,8 +717,32 @@ impl Text {
         });
     }
 
+    // Give the caret a place in an empty file or after the final LF.
+    // The insertion row contributes no bytes and isn't a diff token.
+    pub fn allow_input(&mut self, mode: Mode) {
+        self.editable = true;
+        if !self.missing_newline(1) {
+            let row = Row {
+                a: None,
+                b: Some(self.lines[1].len()),
+                changed: false,
+            };
+            self.lines[1].push(Line {
+                raw: String::new(),
+                ending: "",
+                highlights: Box::default(),
+            });
+            self.unified.push(row);
+            if mode == Mode::Compare {
+                self.split.push(row);
+            }
+        }
+    }
+
     pub fn missing_newline(&self, side: usize) -> bool {
-        self.lines[side].last().is_some_and(|l| l.ending.is_empty())
+        self.lines[side]
+            .last()
+            .is_some_and(|l| l.ending.is_empty() && !l.raw.is_empty())
             && self
                 .book
                 .as_ref()
@@ -745,6 +783,7 @@ impl Text {
         self.lines.iter().zip([a, b]).all(|(lines, data)| {
             lines
                 .iter()
+                .filter(|l| !l.raw.is_empty() || !l.ending.is_empty())
                 .map(|l| (l.raw.as_str(), l.ending))
                 .eq(data.split_inclusive('\n').map(split_ending))
         })
@@ -919,6 +958,7 @@ impl Text {
         let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
         let mut t = Self {
             comparison: Comparison::Exact,
+            editable: false,
             file_info,
             endings: ["", ""],
             can_color,

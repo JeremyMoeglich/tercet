@@ -1,5 +1,6 @@
 mod chooser;
 mod commands;
+mod edit;
 mod location;
 mod log;
 mod picker;
@@ -223,6 +224,7 @@ struct Lookup {
 pub struct App {
     review: Review,
     recent: Recent,
+    edits: edit::History,
     log: log::Log,
     inspection: Option<log::Inspection>,
     focus_after_scan: Option<Hit>,
@@ -284,6 +286,7 @@ impl App {
             scope_pending: Some(scopes::Scope::new(root.clone(), cmp.clone())),
             review: Review::new(root, cmp),
             recent: Default::default(),
+            edits: Default::default(),
             log: Default::default(),
             inspection: None,
             focus_after_scan: None,
@@ -337,6 +340,7 @@ impl App {
         self.jobs.changed(self.review.root.clone(), changes);
     }
     fn refresh(&mut self) {
+        self.edits.error = None;
         let r = &self.review;
         // The sidebar and the open document can have different sources.
         let disk_only = r.disk_list() && r.current.as_ref().is_none_or(|h| h.disk);
@@ -558,6 +562,8 @@ impl App {
         );
     }
     fn restore(&mut self, visit: Visit) {
+        self.edits.error = None;
+        self.edits.saved = None;
         self.close();
         self.review.current = Some(visit.hit);
         self.review.json = visit.json;
@@ -1524,7 +1530,18 @@ impl App {
                                         ui.label(sizes);
                                     }
                                     ui.weak("Click to copy path");
+                                    if matches!(&self.review.doc,Some(Ok(Document::Text(t))) if t.editable){
+                                        ui.label("Type at the working caret to edit · Auto-save · Ctrl+Z to undo");
+                                    }
                                 });
+                            if let Some(saved)=self.edits.saved {
+                                let wait=Duration::from_millis(1450).saturating_sub(saved.elapsed());
+                                if !wait.is_zero() && copied.rect.width()+54. < width {
+                                    ui.painter().text(copied.rect.right_center()+vec2(12.,0.),
+                                        Align2::LEFT_CENTER,"Saved",FontId::proportional(12.),PLUS);
+                                    ui.ctx().request_repaint_after(wait);
+                                }
+                            }
                             if copied.clicked() {
                                 ui.ctx().copy_text(path.clone());
                             }
@@ -1752,7 +1769,8 @@ impl App {
             }
             wait.is_zero()
         });
-        let error = !self.problem.is_empty() && !self.failed_comparison();
+        let message = self.edits.error.as_deref().unwrap_or(&self.problem);
+        let error = !message.is_empty() && !self.failed_comparison();
         if !error
             && !self.transfer.busy()
             && lookup.is_none()
@@ -1797,8 +1815,8 @@ impl App {
                             ));
                         }
                     } else if error {
-                        ui.add(Label::new(label(&self.problem, MINUS)).truncate())
-                            .on_hover_text(&self.problem);
+                        ui.add(Label::new(label(message, MINUS)).truncate())
+                            .on_hover_text(message);
                     }
                     if let Some((name, (_, stage))) = progress {
                         ui.add(Spinner::new().size(12.));
@@ -1895,6 +1913,9 @@ impl eframe::App for App {
             ctx.input_mut(|input| input.smooth_scroll_delta = std::mem::take(&mut self.wheel));
             ctx.request_repaint();
         }
+        // Interpret keystrokes against what the user saw, before accepting
+        // a queued reload that may have moved the selection.
+        self.edit_input(&ctx);
         self.receive(&ctx);
         if !self.transfer.modal()
             && let Some(path) = ctx.input_mut(|input| {

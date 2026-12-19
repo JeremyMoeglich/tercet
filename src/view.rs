@@ -56,6 +56,7 @@ pub struct View {
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
     pub clicks: crate::selection::Clicks,
+    pub reveal_caret: bool,
     pub occurrences: crate::selection::Occurrences,
 }
 impl View {
@@ -363,7 +364,7 @@ impl View {
             }
         }
         let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
-        let mut moved = false;
+        let mut moved = std::mem::take(&mut self.reveal_caret);
         let top = self.top();
         let initial = self
             .focus
@@ -423,6 +424,9 @@ impl View {
                 .flatten()
                 .find(|(text, _, _, _)| text.page == page)
         };
+        // An initial scroll target is not a user-placed caret. A stray
+        // keystroke after opening a file must never change the file.
+        let implicit = self.selection.is_none() && self.landing.is_none();
         let cursor = self.selection.get_or_insert_with(|| {
             Selection::caret(
                 t.page,
@@ -537,6 +541,9 @@ impl View {
                     .and_then(|n| symbol_at(t, side, n, col))
                     .map(|p| (p, target));
             }
+        }
+        if implicit && !moved && !(keys && ui.input(text_menu::select_all)) {
+            self.selection = None;
         }
         let mut offset = self.offset.take().unwrap_or(self.scroll);
         if let Some(position) = self.paging.landing.take() {

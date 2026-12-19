@@ -189,6 +189,12 @@ impl Drop for Input {
     }
 }
 
+pub fn fits_in_memory(text: &str) -> bool {
+    text.lines()
+        .enumerate()
+        .all(|(i, line)| i < 50000 && line.len() <= 16384)
+}
+
 pub struct Source {
     pub input: Input,
     pub size: u64,
@@ -251,14 +257,19 @@ impl Source {
             return Ok(None);
         }
         let text = enc.decode_with_bom_removal(&self.prefix).0;
-        if text
-            .lines()
-            .enumerate()
-            .any(|(i, line)| i >= 50000 || line.len() > 16384)
-        {
-            return Ok(None);
-        }
-        Ok(Some(text.into_owned()))
+        Ok(fits_in_memory(&text).then(|| text.into_owned()))
+    }
+
+    // small_text has retained the complete input. Only admit a lossless,
+    // regular file, never a link target, decoded preview or Git object.
+    pub fn writable(&self, decoded: &str) -> bool {
+        matches!(&self.input,Input::File(file,_) if file.metadata().is_ok_and(|m| !m.permissions().readonly()))
+            && !decoded.contains('\0')
+            && self
+                .prefix
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(&self.prefix)
+                == decoded.as_bytes()
     }
 
     pub fn all(&mut self) -> Result<Vec<u8>> {

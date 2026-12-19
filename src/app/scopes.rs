@@ -234,6 +234,7 @@ impl App {
         } else {
             Scope::new(root.clone(), cmp.clone())
         });
+        self.edits = Default::default();
         self.jobs.reset_review();
         self.progress.clear();
         if project {
@@ -353,6 +354,7 @@ impl App {
     pub(super) fn clear_review(&mut self, ctx: &Context) {
         self.close();
         self.jobs.stop_scan();
+        self.edits = Default::default();
         self.jobs.reset_review();
         self.progress.clear();
         self.review = Review::new(PathBuf::new(), None);
