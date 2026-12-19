@@ -115,8 +115,7 @@ impl Review {
     }
 
     pub fn change(&self) -> Option<&crate::git::Change> {
-        let hit = self.current.as_ref().filter(|h| !h.disk)?;
-        self.s.as_ref()?.changes.get(&hit.path)
+        self.current.as_ref()?.change(self.s.as_deref())
     }
 
     pub fn only(&self) -> Option<Mode> {

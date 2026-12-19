@@ -326,6 +326,12 @@ impl Change {
     pub fn status(&self) -> char {
         if self.unmerged { 'U' } else { self.kind }
     }
+
+    pub fn has_patch(&self, hunk: bool) -> bool {
+        // A type change is two patches (delete and create). Taking a
+        // hunk from just one of them can delete the file outright.
+        self.kind != 'U' && !(hunk && (self.kind == 'T' || self.modes.contains(&GITLINK)))
+    }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {

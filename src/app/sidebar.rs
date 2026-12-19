@@ -824,7 +824,7 @@ impl App {
                             }
                             action(ui, "Reveal in file explorer", Action::Reveal);
                             ui.separator();
-                            if ch.is_some() && !all && !row.folder {
+                            if !all && !row.folder && ch.is_some_and(|c| c.has_patch(false)) {
                                 action(ui, "Copy file patch", Action::Patch);
                             }
                             for (name, value) in [

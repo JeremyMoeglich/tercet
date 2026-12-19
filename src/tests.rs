@@ -271,6 +271,8 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
     let root = dir.path();
     let original = (0..35).map(|i| format!("item {i}\r\n")).collect::<String>() + "old";
     fs::write(root.join("old.txt"), &original)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("old.txt", root.join("link"))?;
     commit(root);
     let index = || fs::read(root.join(".git/index"));
     let before = index()?;
@@ -283,6 +285,11 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
     )?;
     fs::write(root.join("untracked"), "new")?;
     fs::write(root.join("binary"), [0, 1, 200, 3])?;
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join("link"))?;
+        fs::write(root.join("link"), "plain\ntext\n")?;
+    }
     let s = git::index(root, &Compare::default_for(root))?;
     let patch = |path, hunk| -> Result<_> {
         let mut data = vec![];
@@ -300,6 +307,13 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
     assert!(patch(RENAMED, Some((1, 18))).is_err());
     assert!(patch("untracked", Some((1, 0)))?.contains("+new"));
     assert!(patch("binary", None)?.contains("GIT binary patch"));
+    #[cfg(unix)]
+    {
+        assert!(patch("link", None)?.contains("deleted file mode 120000"));
+        let mut out = vec![];
+        assert!(git::patch::write(&s, "link", Some((0, 0)), &mut out, || false).is_err());
+        assert!(out.is_empty());
+    }
     assert_eq!(before, index()?);
     Ok(())
 }
@@ -1113,7 +1127,7 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
                 ..Default::default()
             };
             let output = Context::default().run_ui(input, |ui| {
-                view.show(ui, &t, &Hit::file("active.rs"), "active.rs", links, false);
+                view.show(ui, &t, &Hit::file("active.rs"), None, links, false);
             });
             let mut colors = vec![];
             let mut text = vec![];
@@ -1159,7 +1173,18 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
         };
         let mut jump = None;
         let output = ctx.run_ui(input, |ui| {
-            jump = view.show(ui, &text, &Hit::file("new.rs"), "old.rs", &[], true);
+            jump = view.show(
+                ui,
+                &text,
+                &Hit::file("new.rs"),
+                Some(&git::Change {
+                    kind: 'R',
+                    old: Some("old.rs".into()),
+                    ..Default::default()
+                }),
+                &[],
+                true,
+            );
         });
         assert!(
             !output
@@ -1232,14 +1257,7 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            view.show(
-                ui,
-                &text,
-                &Hit::file("example.txt"),
-                "example.txt",
-                &[],
-                true,
-            );
+            view.show(ui, &text, &Hit::file("example.txt"), None, &[], true);
         })
         .drop_without_applying_deltas();
     };
@@ -1290,7 +1308,7 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
                 ..Default::default()
             },
             |ui| {
-                view.show(ui, &text, &Hit::file("file.txt"), "file.txt", &[], true);
+                view.show(ui, &text, &Hit::file("file.txt"), None, &[], true);
             },
         )
         .drop_without_applying_deltas();

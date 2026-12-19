@@ -221,10 +221,11 @@ impl View {
         ui: &mut Ui,
         t: &std::sync::Arc<Text>,
         hit: &Hit,
-        old: &str,
+        change: Option<&crate::git::Change>,
         links: &[Link],
         active: bool,
     ) -> Option<Position> {
+        let old = change.and_then(|c| c.old.as_deref()).unwrap_or(&hit.path);
         let mut jump = None;
         let mut select_all = false;
         let mut copy = false;
@@ -840,6 +841,7 @@ impl View {
                             !hex && self.options.format != crate::pages::Format::JsonFormatted;
                         let git = source && !hit.disk;
                         let patch = git
+                            && change.is_some_and(|c| c.has_patch(true))
                             && t.comparison != crate::document::Comparison::Same
                             && (row.changed || self.mode != Mode::Compare);
                         match text_menu::show(

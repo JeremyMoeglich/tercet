@@ -1571,7 +1571,7 @@ impl App {
                     ui,
                     t,
                     &hit,
-                    &old,
+                    hit.change(self.review.s.as_deref()),
                     if hit.disk {
                         &[]
                     } else {

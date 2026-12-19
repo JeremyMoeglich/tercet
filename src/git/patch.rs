@@ -12,6 +12,10 @@ pub fn write(
     cancel: impl Fn() -> bool,
 ) -> Result<()> {
     let change = s.changes.get(path).context("No change for this file")?;
+    ensure!(
+        change.has_patch(hunk.is_some()),
+        "No separate patch for this change"
+    );
     let mut cmd = git(&s.root);
     cmd.args([
         "-c",

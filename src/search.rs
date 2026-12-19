@@ -23,6 +23,10 @@ pub struct Hit {
     pub disk: bool,
 }
 impl Hit {
+    pub fn change<'a>(&self, snapshot: Option<&'a Snapshot>) -> Option<&'a git::Change> {
+        snapshot.filter(|_| !self.disk)?.changes.get(&self.path)
+    }
+
     pub fn relative(&self) -> std::borrow::Cow<'_, std::path::Path> {
         crate::files::relative(&self.path, self.disk)
     }

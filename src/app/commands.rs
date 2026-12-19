@@ -205,8 +205,10 @@ impl App {
             Open(Symbols) => !self.loading && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
             EndInspection => self.inspection.is_some(),
-            CopyFilePatch => r.change().is_some(),
-            CopyHunk => r.change().is_some() && self.available(CopyLocation),
+            CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
+            CopyHunk => {
+                r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
+            }
             LineOrigin if r.disk() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
