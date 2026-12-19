@@ -419,7 +419,12 @@ fn with_untracked(
     let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
     let dst = dir.path().join("index");
     if src.is_file() {
-        fs::copy(src, &dst)?;
+        // Git rechecks same-size edits as new as the index. A fresh copy
+        // timestamp makes those entries look safely older than the index.
+        let mut original = fs::File::open(src)?;
+        let mut copy = fs::File::create(&dst)?;
+        std::io::copy(&mut original, &mut copy)?;
+        copy.set_modified(original.metadata()?.modified()?)?;
     }
     let mut add = git(root);
     add.env("GIT_INDEX_FILE", &dst).args([

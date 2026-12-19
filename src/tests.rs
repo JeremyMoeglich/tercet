@@ -108,6 +108,37 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     Ok(())
 }
 #[test]
+fn rename_index_preserves_gits_racy_timestamp_check() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    run(root, &["config", "core.checkStat", "minimal"]);
+    run(root, &["config", "core.trustctime", "false"]);
+    let tracked = root.join("tracked");
+    let index = root.join(".git/index");
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let touch = |path: &Path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_modified(time)
+    };
+    fs::write(&tracked, "old\n")?;
+    touch(&tracked)?;
+    commit(root);
+    fs::write(&tracked, "new\n")?;
+    touch(&tracked)?;
+    touch(&index)?;
+    fs::write(root.join("untracked"), "new file")?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert!(!s.bulk);
+    assert_eq!(s.changes["tracked"].kind, 'M');
+    let stats = git::stats(&s)?;
+    assert_eq!((stats["tracked"].plus, stats["tracked"].minus), (1, 1));
+    assert_eq!(index.metadata()?.modified()?, time);
+    Ok(())
+}
+
+#[test]
 fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let t = sample();
     let root = t.path();
