@@ -145,6 +145,27 @@ impl Project {
     pub fn url(&self) -> String {
         format!("{}/{}", self.instance, self.path)
     }
+    pub fn permalink(&self, commit: &str, path: &str, (first, last): (usize, usize)) -> String {
+        let marker = match self.provider {
+            GitHub => "blob",
+            GitLab => "-/blob",
+            Forgejo => "src/commit",
+        };
+        const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'/')
+            .remove(b'.')
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'~');
+        let path = percent_encoding::utf8_percent_encode(path, ESCAPE);
+        let mut link = format!("{}/{marker}/{commit}/{path}#L{}", self.url(), first + 1);
+        if last > first {
+            link.push_str(if self.provider == GitLab { "-" } else { "-L" });
+            link.push_str(&(last + 1).to_string());
+        }
+        link
+    }
+
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -422,6 +443,18 @@ fn review_links_keep_their_server_and_project() -> Result<()> {
         assert_eq!(link.project.provider, provider);
         assert_eq!(link.project.path, project);
         assert_eq!(link.url(), url);
+        let (route, lines) = match provider {
+            GitHub => ("blob", "L2-L4"),
+            GitLab => ("-/blob", "L2-4"),
+            Forgejo => ("src/commit", "L2-L4"),
+        };
+        let repo = url
+            .strip_suffix(&format!("{}42", provider.marker()))
+            .unwrap();
+        assert_eq!(
+            link.project.permalink("abc", "a b/x#?%.rs", (1, 3)),
+            format!("{repo}/{route}/abc/a%20b/x%23%3F%25.rs#{lines}")
+        );
     }
     let repo = clone_link("git@host.test:group/project.git")?;
     assert_eq!(repo.provider, None);

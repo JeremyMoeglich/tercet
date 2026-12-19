@@ -12,8 +12,14 @@ use std::{
 #[derive(Debug)]
 pub struct Fetched {
     // The last open snapshot releases its copy of the object store.
-    _repo: Arc<Repository>,
+    repo: Arc<Repository>,
     pub review: Option<api::Review>,
+}
+
+impl Fetched {
+    pub fn project(&self) -> &Project {
+        &self.repo.project
+    }
 }
 
 #[derive(Debug)]
@@ -295,10 +301,7 @@ impl Session {
         let mut index = git::index(root, &cmp)?;
         let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
         snapshot.branch = remote.label();
-        snapshot.remote = Some(Box::new(Fetched {
-            _repo: repo,
-            review,
-        }));
+        snapshot.remote = Some(Box::new(Fetched { repo, review }));
         Ok(Some(index))
     }
 }

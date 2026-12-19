@@ -473,6 +473,7 @@ pub struct Counts {
 }
 pub type Stats = HashMap<String, Counts>;
 #[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct Snapshot {
     pub remote: Option<Box<crate::remote::Fetched>>,
     pub root: PathBuf,

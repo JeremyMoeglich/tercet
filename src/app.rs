@@ -1699,7 +1699,7 @@ impl App {
                     ui,
                     t,
                     &hit,
-                    hit.change(self.review.s.as_deref()),
+                    self.review.s.as_deref(),
                     if hit.disk {
                         &[]
                     } else {

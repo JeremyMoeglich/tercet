@@ -332,6 +332,41 @@ impl Selection {
             self.anchor_page = t.page;
         }
     }
+    // A permalink points at one revision. A unified selection containing
+    // both added and deleted lines falls back to the clicked line.
+    pub fn source_lines(
+        self,
+        t: &Text,
+        rows: &[Row],
+        side: usize,
+        row: usize,
+    ) -> Option<(usize, usize)> {
+        if let Some(all) = self.whole {
+            let last = t.lines[side].len().checked_sub(1)?;
+            return (side == all && t.book.is_none()).then(|| (0, t.number(side, last)));
+        }
+        if self.pane.is_some_and(|p| p != side)
+            || self.head_page != t.page
+            || self.anchor_page != t.page
+        {
+            return None;
+        }
+        let ((lo, _), (hi, col)) = (self.anchor.min(self.head), self.anchor.max(self.head));
+        let hi = hi.saturating_sub(usize::from(col == 0 && hi > lo));
+        if !(lo..=hi).contains(&row) {
+            return None;
+        }
+        let selected = rows.get(lo..=hi)?;
+        let number = |r: &Row| [r.a, r.b][side].map(|n| t.number(side, n));
+        if self.pane.is_none() && selected.iter().any(|r| number(r).is_none()) {
+            return None;
+        }
+        Some((
+            selected.iter().find_map(number)?,
+            selected.iter().rev().find_map(number)?,
+        ))
+    }
+
     pub fn editable_range(self, t: &Text, rows: &[Row]) -> Option<Range<usize>> {
         let line_start = |n| {
             t.lines[1][..n]

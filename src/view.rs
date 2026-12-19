@@ -245,10 +245,11 @@ impl View {
         ui: &mut Ui,
         t: &std::sync::Arc<Text>,
         hit: &Hit,
-        change: Option<&crate::git::Change>,
+        snapshot: Option<&crate::git::Snapshot>,
         links: &[Link],
         active: bool,
     ) -> Option<(Position, Target)> {
+        let change = hit.change(snapshot);
         let old = change.and_then(|c| c.old.as_deref()).unwrap_or(&hit.path);
         let mut jump = None;
         let mut select_all = false;
@@ -863,6 +864,9 @@ impl View {
                         let source =
                             !hex && self.options.format != crate::pages::Format::JsonFormatted;
                         let git = source && !hit.disk;
+                        let hosted = snapshot.and_then(|s| {
+                            Some((s.remote.as_ref()?.project(), s.revision(side == 0)?))
+                        });
                         let writable = side == 1
                             && t.editable
                             && self
@@ -879,6 +883,7 @@ impl View {
                                 (writable && selection.is_some()).then_some(Action::Cut),
                                 writable.then_some(Action::Paste),
                                 source.then_some(Action::CopyLocation),
+                                (git && hosted.is_some()).then_some(Action::Permalink),
                                 self.json_source(t).then_some(Action::Explore),
                                 patch.then_some(Action::CopyHunk),
                                 git.then_some(Action::Origin),
@@ -909,10 +914,20 @@ impl View {
                             ) => {
                                 self.line_action = Some((action, side, t.number(side, n)));
                             }
-                            Some(Action::CopyLocation) => {
+                            Some(action @ (Action::CopyLocation | Action::Permalink)) => {
                                 let path = if side == 0 { old } else { &hit.path };
-                                ui.ctx()
-                                    .copy_text(format!("{path}:{}", t.number(side, n) + 1));
+                                let line = t.number(side, n);
+                                let text = if action == Action::Permalink
+                                    && let Some((project, id)) = hosted
+                                {
+                                    let lines = selection
+                                        .and_then(|sel| sel.source_lines(t, rows, side, i))
+                                        .unwrap_or((line, line));
+                                    project.permalink(id, path, lines)
+                                } else {
+                                    format!("{path}:{}", line + 1)
+                                };
+                                ui.ctx().copy_text(text);
                             }
                             Some(Action::SelectAll) => select_all = true,
                             Some(Action::Find) => self.open_find(Some(t)),

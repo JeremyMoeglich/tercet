@@ -1308,6 +1308,15 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
         Context, Event, OutputCommand, PointerButton, RawInput, Rect, Shape, pos2, vec2,
     };
     let text = std::sync::Arc::new(Text::new("sunshine(message)", "storm(message)", "rs"));
+    let mut snapshot = git::Snapshot::default();
+    snapshot.changes.insert(
+        "new.rs".into(),
+        git::Change {
+            kind: 'R',
+            old: Some("old.rs".into()),
+            ..Default::default()
+        },
+    );
     let ctx = Context::default();
     let mut view = View {
         mode: Mode::Compare,
@@ -1328,18 +1337,7 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
         };
         let mut jump = None;
         let output = ctx.run_ui(input, |ui| {
-            jump = view.show(
-                ui,
-                &text,
-                &Hit::file("new.rs"),
-                Some(&git::Change {
-                    kind: 'R',
-                    old: Some("old.rs".into()),
-                    ..Default::default()
-                }),
-                &[],
-                true,
-            );
+            jump = view.show(ui, &text, &Hit::file("new.rs"), Some(&snapshot), &[], true);
         });
         assert!(
             !output
