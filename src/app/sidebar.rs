@@ -376,6 +376,7 @@ impl App {
             |ui| {
                 ui.add_space(6.);
                 for (all, name) in [(false, "Changes"), (true, "All files")] {
+                    if !all && self.review.cmp.is_none() { continue; }
                     let tab = self.foil.tab(
                         ui,
                         Surface::TreeTab,
@@ -479,6 +480,7 @@ impl App {
         enum Action {
             Toggle,
             OnlyFolder,
+            FolderScope,
             Review,
             History,
             Open(Mode),
@@ -752,6 +754,7 @@ impl App {
                                 }
                             };
                             if row.folder {
+                                action(ui, "Open folder as scope", Action::FolderScope);
                                 action(ui, "Filter to folder", Action::OnlyFolder);
                             } else if !all {
                                 if let Some(ch) = ch {
@@ -836,6 +839,10 @@ impl App {
                 Action::History => self.file_history(p, false),
                 Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
                 Action::Reveal => self.jobs.reveal(self.review.root.clone(), p),
+                Action::FolderScope => {
+                    let root = self.review.root.join(p);
+                    self.select_scope(ui.ctx(), scopes::Scope::new(root, None));
+                }
                 Action::OnlyFolder => {
                     self.review.filter.query = format!("{p}/");
                     self.refilter();

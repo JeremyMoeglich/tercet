@@ -181,7 +181,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         root: PathBuf,
-        cmp: Compare,
+        cmp: Option<Compare>,
     ) -> anyhow::Result<Self> {
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
@@ -193,8 +193,8 @@ impl App {
         let icons = Icons::new(&mut vectors)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let mut a = Self {
-            scope_pending: Some(scopes::Scope::new(root.clone(), Some(cmp.clone()))),
-            review: Review::new(root, Some(cmp)),
+            scope_pending: Some(scopes::Scope::new(root.clone(), cmp.clone())),
+            review: Review::new(root, cmp),
             recent: Default::default(),
             log: Default::default(),
             inspection: None,
@@ -232,10 +232,12 @@ impl App {
             scope_button: Rect::NOTHING,
             hover_scopes: false,
         };
-        if crate::root(&a.review.root).is_err() {
+        if a.review.root.as_os_str().is_empty() {
             a.clear_review(&cc.egui_ctx);
         } else {
-            a.jobs.worktrees(a.review.root.clone(), false);
+            if a.review.cmp.is_some() {
+                a.jobs.worktrees(a.review.root.clone(), false);
+            }
             a.scan()
         }
         Ok(a)
@@ -260,14 +262,15 @@ impl App {
         }
     }
     fn scan(&mut self) {
-        self.busy = true;
         self.problem.clear();
         self.reload_folder();
-        self.jobs.scan(
-            self.review.root.clone(),
-            self.review.cmp.clone(),
-            self.review.s.clone(),
-        );
+        self.busy = self.review.cmp.is_some();
+        if let Some(cmp) = &self.review.cmp {
+            self.jobs
+                .scan(self.review.root.clone(), cmp.clone(), self.review.s.clone());
+        } else {
+            self.jobs.stop_scan();
+        }
     }
     fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
         if let Some(hit) = &self.review.current
@@ -536,15 +539,13 @@ impl App {
                         .find
                         .receive(result, self.review.view.top());
                 }
-                Event::Folder(id, result)
-                    if self.dialog == Some(Dialog::Scopes)
-                        && id == self.jobs.query.load(Ordering::Relaxed) =>
-                {
+                Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(Some(path)) => self.open_project(ctx, path),
+                        Ok(Some((path, cmp))) => self.switch(ctx, path, cmp, false),
                         Ok(None) => self.focus = true,
-                        Err(e) => self.search_error = e,
+                        Err(e) if self.dialog.is_some() => self.search_error = e,
+                        Err(e) => self.problem = e,
                     }
                 }
                 Event::Log(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
@@ -599,6 +600,9 @@ impl App {
                 Event::Filtered(id, tree, rows)
                     if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
                 {
+                    if self.review.cmp.is_none() && (tree.warning.is_none() || !rows.is_empty()) {
+                        self.activate_scope();
+                    }
                     self.review.tree = tree;
                     self.review.rows = rows;
                     self.review.filtering = false;
@@ -614,7 +618,7 @@ impl App {
                     tree_changed,
                 } if id == self.jobs.generation => {
                     self.problem.clear();
-                    self.activate_scope(&s);
+                    self.activate_scope();
                     let reload = self.review.current.as_ref().is_some_and(|hit| {
                         !hit.disk
                             && self
@@ -879,6 +883,97 @@ impl App {
             }
         }
     }
+    fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
+        let Some(cmp) = &self.review.cmp else {
+            if let Some(parent) = self.review.root.parent() {
+                ui.label(label(
+                    short(&parent.to_string_lossy(), if compact { 32 } else { 60 }),
+                    DIM,
+                ))
+                .on_hover_text(self.review.root.display().to_string());
+            }
+            return;
+        };
+        let branch = self.review.s.as_ref().map_or("Worktrees", |s| &s.branch);
+        let worktrees = self
+            .icons
+            .button(
+                ui,
+                Icon::GitBranch,
+                &short(branch, if compact { 14 } else { 28 }),
+                true,
+            )
+            .on_hover_text(hint(ui, "Switch worktree", keys::WORKTREES))
+            .clicked();
+        ui.separator();
+        let target = if cmp.live() {
+            "Working tree"
+        } else {
+            crate::git::ref_label(&cmp.target)
+        };
+        let from = crate::git::ref_label(&cmp.base);
+        let limit = if compact { 12 } else { 22 };
+        let base = self
+            .icons
+            .button(
+                ui,
+                Icon::GitCompare,
+                &short(from, limit),
+                self.dialog == Some(Dialog::Base),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(hint(ui, "Change source", keys::BASE));
+                ui.label(&cmp.base);
+                if let Some(s) = &self.review.s {
+                    let name = if crate::git::branch_ref(&cmp.base) {
+                        "Split point"
+                    } else {
+                        "Start"
+                    };
+                    ui.label(label(format!("{name}   {:.8}", s.left), DIM));
+                }
+            });
+        ui.label(label("to", DIM));
+        let target = self
+            .icons
+            .button(
+                ui,
+                Icon::GitCommitHorizontal,
+                &short(target, limit),
+                self.dialog == Some(Dialog::Target),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(hint(ui, "Change target", keys::TARGET));
+                ui.label(target);
+                if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_ref()) {
+                    ui.label(label(format!("{rev:.8}"), DIM));
+                }
+            });
+        if self.review.s.is_some()
+            && ui.available_width() > if compact { 248. } else { 450. }
+            && self
+                .icons
+                .button(ui, Icon::ListClock, "", false)
+                .on_hover_text(hint(ui, "Commits in comparison", keys::COMMITS))
+                .clicked()
+        {
+            self.open_log(crate::history::Request::Range);
+        }
+        if worktrees {
+            self.dialog(Dialog::Trees);
+        } else if base.clicked() {
+            self.dialog(Dialog::Base);
+        }
+        if target.clicked() {
+            self.dialog(Dialog::Target);
+        }
+        if self.dialog == Some(Dialog::Base) {
+            self.revision_button = base.rect;
+        }
+        if self.dialog == Some(Dialog::Target) {
+            self.revision_button = target.rect;
+        }
+    }
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let compact = ui.available_width() < 1150.;
@@ -923,90 +1018,7 @@ impl App {
             if self.review.root.as_os_str().is_empty() {
                 return;
             }
-            let branch = self.review.s.as_ref().map_or("Worktrees", |s| &s.branch);
-            if self
-                .icons
-                .button(
-                    ui,
-                    Icon::GitBranch,
-                    &short(branch, if compact { 14 } else { 28 }),
-                    true,
-                )
-                .on_hover_text(hint(ui, "Switch worktree", keys::WORKTREES))
-                .clicked()
-            {
-                self.dialog(Dialog::Trees)
-            }
-            ui.separator();
-            let Some(cmp) = &self.review.cmp else {
-                ui.spinner();
-                return;
-            };
-            let target = if cmp.live() {
-                "Working tree"
-            } else {
-                crate::git::ref_label(&cmp.target)
-            };
-            let from = crate::git::ref_label(&cmp.base);
-            let limit = if compact { 12 } else { 22 };
-            let base = self
-                .icons
-                .button(
-                    ui,
-                    Icon::GitCompare,
-                    &short(from, limit),
-                    self.dialog == Some(Dialog::Base),
-                )
-                .on_hover_ui(|ui| {
-                    ui.label(hint(ui, "Change source", keys::BASE));
-                    ui.label(&cmp.base);
-                    if let Some(s) = &self.review.s {
-                        let name = if crate::git::branch_ref(&cmp.base) {
-                            "Split point"
-                        } else {
-                            "Start"
-                        };
-                        ui.label(label(format!("{name}   {:.8}", s.left), DIM));
-                    }
-                });
-            ui.label(label("to", DIM));
-            let target = self
-                .icons
-                .button(
-                    ui,
-                    Icon::GitCommitHorizontal,
-                    &short(target, limit),
-                    self.dialog == Some(Dialog::Target),
-                )
-                .on_hover_ui(|ui| {
-                    ui.label(hint(ui, "Change target", keys::TARGET));
-                    ui.label(target);
-                    if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_ref()) {
-                        ui.label(label(format!("{rev:.8}"), DIM));
-                    }
-                });
-            if self.review.s.is_some()
-                && ui.available_width() > if compact { 248. } else { 450. }
-                && self
-                    .icons
-                    .button(ui, Icon::ListClock, "", false)
-                    .on_hover_text(hint(ui, "Commits in comparison", keys::COMMITS))
-                    .clicked()
-            {
-                self.open_log(crate::history::Request::Range);
-            }
-            if base.clicked() {
-                self.dialog(Dialog::Base);
-            }
-            if target.clicked() {
-                self.dialog(Dialog::Target);
-            }
-            if self.dialog == Some(Dialog::Base) {
-                self.revision_button = base.rect;
-            }
-            if self.dialog == Some(Dialog::Target) {
-                self.revision_button = target.rect;
-            }
+            self.comparison_toolbar(ui, compact);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self
                     .icons
@@ -1082,11 +1094,20 @@ impl App {
                     ui.label(label("Reading changes…", DIM));
                 } else if !self.problem.is_empty() {
                     ui.label(label(&self.problem, MINUS));
-                    if button(ui, "Edit comparison", true).clicked() {
+                    if self.review.cmp.is_some() && button(ui, "Edit comparison", true).clicked() {
                         self.dialog(Dialog::Base)
                     }
-                    if button(ui, "Use working tree", false).clicked() {
-                        self.switch(ui.ctx(), self.review.root.clone(), None, true);
+                    if self.review.cmp.is_some() && button(ui, "Use working tree", false).clicked()
+                    {
+                        self.switch(
+                            ui.ctx(),
+                            self.review.root.clone(),
+                            Some(Compare {
+                                base: "HEAD".into(),
+                                target: String::new(),
+                            }),
+                            true,
+                        );
                     }
                     if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
                         self.dialog(Dialog::Scopes);
@@ -1761,6 +1782,17 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.receive(&ctx);
+        if !self.transfer.modal()
+            && let Some(path) = ctx.input_mut(|input| {
+                std::mem::take(&mut input.raw.dropped_files)
+                    .into_iter()
+                    .map(|file| file.path().to_owned())
+                    .find(|path| path.is_dir())
+            })
+        {
+            self.close();
+            self.jobs.folder(path, false);
+        }
         self.transfer.receive(&ctx);
         if let Some(note) = &self.lookup
             && note.message.is_some()

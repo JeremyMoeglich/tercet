@@ -62,13 +62,17 @@ pub(super) struct Review {
 
 impl Review {
     pub fn new(root: PathBuf, cmp: Option<Compare>) -> Self {
+        let folder = cmp.is_none() && !root.as_os_str().is_empty();
         Self {
             root,
             cmp,
             s: None,
             tree: Default::default(),
             search: Default::default(),
-            filter: Default::default(),
+            filter: tree::Filter {
+                all: folder,
+                ..Default::default()
+            },
             reviewed: Default::default(),
             reveal: false,
             scroll_to: None,
@@ -218,7 +222,6 @@ impl Recent {
             .unwrap_or_else(|| {
                 // Cold scopes still share the window's reading preferences.
                 let mut next = Review::new(root, cmp);
-                next.filter.all = current.filter.all;
                 next.view.split = current.view.split;
                 next
             });
@@ -237,7 +240,11 @@ impl Recent {
         }
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
-        if keep && old.s.is_some() && old.paths() <= MAX_PATHS {
+        if keep
+            && !old.root.as_os_str().is_empty()
+            && (old.s.is_some() || old.current.is_some() || !old.rows.is_empty())
+            && old.paths() <= MAX_PATHS
+        {
             old.suspend();
             self.0.push_front(old);
             // Bound both the number of open documents and the combined

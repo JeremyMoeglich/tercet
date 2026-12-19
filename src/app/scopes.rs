@@ -1,4 +1,4 @@
-//! A scope is one comparison in one worktree. The list survives restarts.
+//! A scope is a folder or a comparison in one worktree. The list survives restarts.
 //! Review and Recent separately own the bounded, in-memory viewer state.
 use super::*;
 use anyhow::Result;
@@ -44,7 +44,7 @@ impl Scope {
 
     fn range(&self) -> String {
         let Some(cmp) = &self.comparison else {
-            return "Working tree".into();
+            return "Folder".into();
         };
         let target = if cmp.live() {
             "Working tree"
@@ -124,17 +124,17 @@ impl Scopes {
     }
 
     pub fn latest(&self, root: &Path) -> Option<Compare> {
-        self.0.iter().find(|s| s.root == root)?.comparison.clone()
+        self.0
+            .iter()
+            .filter(|s| s.root == root)
+            .find_map(|s| s.comparison.clone())
     }
 
     fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
         // A pending entry is either the scope being edited or the source
         // entry before Git resolved a default or a legacy short ref.
         list.retain(|entry| {
-            if entry.same(&scope)
-                || entry.same(previous)
-                || (entry.root == scope.root && entry.comparison.is_none())
-            {
+            if entry.same(&scope) || entry.same(previous) {
                 scope.pinned |= entry.pinned;
                 false
             } else {
@@ -168,12 +168,12 @@ pub fn remembered(root: &Path) -> Compare {
 }
 
 impl App {
-    // Commit the new scope only once Git has successfully opened it.
-    pub(super) fn activate_scope(&mut self, s: &Snapshot) {
+    // Save a scope only after the folder or comparison opened successfully.
+    pub(super) fn activate_scope(&mut self) {
         let Some(previous) = self.scope_pending.take() else {
             return;
         };
-        let scope = Scope::new(s.root.clone(), self.review.cmp.clone());
+        let scope = Scope::new(self.review.root.clone(), self.review.cmp.clone());
         if let Err(e) = self
             .scopes
             .update(|list| Scopes::activate(list, scope, &previous))
@@ -183,8 +183,12 @@ impl App {
     }
 
     pub(super) fn open_project(&mut self, ctx: &Context, root: PathBuf) {
-        let cmp = self.scopes.latest(&root);
-        self.switch(ctx, root, cmp, false);
+        if let Some(cmp) = self.scopes.latest(&root) {
+            self.switch(ctx, root, Some(cmp), false);
+        } else {
+            self.searching = true;
+            self.jobs.folder(root, false);
+        }
     }
 
     pub(super) fn switch(
@@ -196,7 +200,7 @@ impl App {
     ) {
         self.close();
         let project = self.review.root != root;
-        if !project && self.review.cmp == cmp && self.review.s.is_some() {
+        if !project && self.review.cmp == cmp && (self.review.s.is_some() || cmp.is_none()) {
             return;
         }
         let replace = edit && !self.scopes.pinned(&self.review);
@@ -207,8 +211,10 @@ impl App {
         });
         self.jobs.reset_review();
         self.progress.clear();
-        if project {
+        if cmp.is_some() && (project || self.review.cmp.is_none()) {
             self.jobs.worktrees(root.clone(), false);
+        }
+        if project {
             ctx.send_viewport_cmd(ViewportCommand::Title(project_name(&root).into_owned()));
         }
         let temporary = self.inspection.take().is_some();
@@ -236,7 +242,7 @@ impl App {
         }
     }
 
-    fn select_scope(&mut self, ctx: &Context, scope: Scope) {
+    pub(super) fn select_scope(&mut self, ctx: &Context, scope: Scope) {
         if !scope.root.is_dir() {
             if self.dialog != Some(Dialog::Scopes) {
                 self.dialog(Dialog::Scopes);
@@ -291,10 +297,9 @@ impl App {
         self.forgotten = Some(scope);
         if active {
             self.review.s = None;
-            if let Some(next) = self.scopes.0.first()
-                && next.root.is_dir()
-            {
-                self.switch(ctx, next.root.clone(), next.comparison.clone(), false);
+            self.review.root.clear();
+            if let Some(next) = self.scopes.0.iter().find(|s| s.root.is_dir()).cloned() {
+                self.select_scope(ctx, next);
             } else {
                 self.clear_review(ctx);
             }
@@ -349,7 +354,8 @@ impl App {
         self.searching = true;
         self.hover_scopes = false;
         let root = &self.review.root;
-        self.jobs.folder(root.parent().unwrap_or(root).to_owned());
+        self.jobs
+            .folder(root.parent().unwrap_or(root).to_owned(), true);
     }
 
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
@@ -449,7 +455,7 @@ impl App {
         }
         if items.is_empty() {
             let text = if self.query.is_empty() {
-                "Open a Git worktree to begin"
+                "Open a folder or Git worktree to begin"
             } else {
                 "No matching scopes"
             };
@@ -497,6 +503,8 @@ impl App {
                     &clip,
                     if active {
                         Icon::Check
+                    } else if scope.comparison.is_none() {
+                        Icon::FolderOpen
                     } else {
                         Icon::GitCompare
                     },
@@ -602,6 +610,12 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
         serde_json::to_string(&live)?,
         r#"{"root":"alpha","comparison":{"base":"refs/heads/main"}}"#
     );
+    let folder = Scope::new(live.root.clone(), None);
+    Scopes::activate(&mut list, folder.clone(), &folder);
+    assert_eq!(serde_json::to_string(&folder)?, r#"{"root":"alpha"}"#);
+    assert_eq!(list.len(), 4);
+    assert!(list[1].pinned);
+    assert_eq!(Scopes(list).latest(&live.root).unwrap().target, "HEAD");
     fs::write(dir.join("scopes.json"), "[]")?;
     assert!(Scopes::read(dir)?.0.is_empty());
     Ok(())

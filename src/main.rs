@@ -41,8 +41,17 @@ use std::{
     sync::Arc,
 };
 
-fn root(path: &Path) -> Result<PathBuf> {
-    Ok(git::line(path, &["rev-parse", "--show-toplevel"])?.into())
+// A folder is enough to browse files. Git is only needed for a range.
+fn project(path: &Path, folder: bool) -> Result<(PathBuf, Option<git::Compare>)> {
+    anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
+    if !folder && let Ok(top) = git::line(path, &["rev-parse", "--show-toplevel"]) {
+        let root = PathBuf::from(top);
+        let cmp = app::remembered(&root);
+        Ok((root, Some(cmp)))
+    } else {
+        std::fs::read_dir(path)?;
+        Ok((path.canonicalize()?, None))
+    }
 }
 
 // Prevent console windows from flashing for background Git and LSP commands.
@@ -58,7 +67,8 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 }
 
 fn main() -> Result<()> {
-    let mut repo = std::env::current_dir()?;
+    let mut directory = None;
+    let mut folder = false;
     let mut base = None;
     let mut target = String::new();
     let mut direct = false;
@@ -81,22 +91,33 @@ fn main() -> Result<()> {
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("Expected a target revision"))?
             }
+            "--folder" => folder = true,
             "--direct" => direct = true,
             "--inspect" => inspect = true,
             "-h" | "--help" => {
                 println!(
-                    "tercet [repository] [--base REF] [--target REF] [--direct] [--inspect] [--version]"
+                    "tercet [path] [--folder | --base REF --target REF --direct] [--inspect] [--version]\n  --folder  Browse this exact directory, even inside a Git worktree"
                 );
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
-            _ => repo = arg.into(),
+            _ if directory.is_some() => bail!("Expected one folder"),
+            _ => directory = Some(PathBuf::from(arg)),
         }
     }
-    let repo = root(&repo).unwrap_or(repo);
-    let mut cmp = app::remembered(&repo);
+    let explicit = directory.is_some() || folder;
+    let (mut repo, mut comparison) =
+        project(&directory.unwrap_or(std::env::current_dir()?), folder)?;
+    if !explicit && comparison.is_none() && !inspect {
+        repo.clear();
+    }
     if base.is_some() || !target.is_empty() || direct {
-        cmp.base = base.unwrap_or(cmp.base);
+        let Some(cmp) = &mut comparison else {
+            bail!("Git revisions require a repository")
+        };
+        if let Some(base) = base {
+            cmp.base = base;
+        }
         cmp.target = target;
         cmp.qualify(&repo);
         if direct && git::branch_ref(&cmp.base) {
@@ -104,21 +125,22 @@ fn main() -> Result<()> {
         }
     }
     if inspect {
-        cmp.qualify(&repo);
         let start = std::time::Instant::now();
+        let all = tree::Filter::default().folder(&repo, &Default::default(), || false);
+        let rows = all.rows(&Default::default(), true).len();
+        let Some(mut cmp) = comparison else {
+            println!("{rows} disk rows in {:.2?}", start.elapsed());
+            return Ok(());
+        };
+        cmp.qualify(&repo);
         let s = git::index(&repo, &cmp)?;
         let t = tree::Filter::default().build(&s, &Default::default());
-        let all = tree::Filter {
-            all: true,
-            ..Default::default()
-        }
-        .folder(&repo, &Default::default(), || false);
         println!(
             "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
             s.files.len(),
             s.changes.len(),
             t.rows(&Default::default(), false).len(),
-            all.rows(&Default::default(), true).len(),
+            rows,
             start.elapsed()
         );
         let stats = git::stats(&s)?;
@@ -160,7 +182,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         "Tercet",
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, repo, cmp)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, repo, comparison)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }

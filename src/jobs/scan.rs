@@ -4,7 +4,7 @@ use std::sync::Mutex;
 pub(super) struct Scan {
     pub id: u64,
     pub root: PathBuf,
-    pub cmp: Option<Compare>,
+    pub cmp: Compare,
     pub previous: Option<Arc<Snapshot>>,
 }
 
@@ -93,27 +93,20 @@ impl Worker {
         let Scan {
             id,
             root,
-            cmp,
+            mut cmp,
             mut previous,
         } = scan;
         if cancelled(&cancel) {
             return;
         }
         let emit = &self.emit;
-        let cmp = if let Some(mut cmp) = cmp {
-            if previous.is_none() {
-                let input = cmp.clone();
-                cmp.qualify(&root);
-                if cmp != input {
-                    emit(Event::Comparison(id, cmp.clone()));
-                }
+        if previous.is_none() {
+            let input = cmp.clone();
+            cmp.qualify(&root);
+            if cmp != input {
+                emit(Event::Comparison(id, cmp.clone()));
             }
-            cmp
-        } else {
-            let cmp = Compare::default_for(&root);
-            emit(Event::Comparison(id, cmp.clone()));
-            cmp
-        };
+        }
         let mut watch = None;
         let mut missed_edits = false;
         let mut changes = Changes::All;
@@ -226,7 +219,7 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     let request = |id| Scan {
         id,
         root: root.into(),
-        cmp: Some(cmp.clone()),
+        cmp: cmp.clone(),
         previous: Some(previous.clone()),
     };
     let timeout = Duration::from_secs(10);

@@ -28,7 +28,7 @@ pub enum Event {
     Log(u64, Result<Vec<crate::history::Commit>, String>),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
-    Folder(u64, Result<Option<PathBuf>, String>),
+    Folder(u64, Result<Option<(PathBuf, Option<Compare>)>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot {
         id: u64,
@@ -414,7 +414,7 @@ impl Jobs {
         self.generation += 1;
         self.scan.stop();
     }
-    pub fn scan(&mut self, root: PathBuf, cmp: Option<Compare>, previous: Option<Arc<Snapshot>>) {
+    pub fn scan(&mut self, root: PathBuf, cmp: Compare, previous: Option<Arc<Snapshot>>) {
         self.generation += 1;
         self.scan.submit(scan::Scan {
             id: self.generation,
@@ -528,15 +528,20 @@ impl Jobs {
             }
         });
     }
-    pub fn folder(&self, start: PathBuf) {
+    pub fn folder(&self, start: PathBuf, pick: bool) {
         let emit = self.send.clone();
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         thread::spawn(move || {
-            let result = rfd::FileDialog::new()
-                .set_title("Open project")
-                .set_directory(start)
-                .pick_folder()
-                .map(|dir| crate::root(&dir))
+            let dir = if pick {
+                rfd::FileDialog::new()
+                    .set_title("Open folder")
+                    .set_directory(start)
+                    .pick_folder()
+            } else {
+                Some(start)
+            };
+            let result = dir
+                .map(|dir| crate::project(&dir, false))
                 .transpose()
                 .map_err(|e| e.to_string());
             emit(Event::Folder(id, result));

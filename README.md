@@ -2,7 +2,7 @@
 
 # Tercet
 
-A native, read-only Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
+A native, read-only file and Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
 
 - Switch between worktrees, filter the file tree or choose a comparison range in the commit graph without changing your checkout.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
@@ -10,7 +10,7 @@ A native, read-only Git review window for Linux, Windows and macOS. See everythi
 
 ## Install
 
-Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet/releases). Install a recent Git on your PATH. Tercet uses wgpu and requires a hardware GPU. It runs locally without a webview, account or remote service.
+Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet/releases). For comparisons, install a recent Git on your PATH. Tercet uses wgpu and requires a hardware GPU. It runs locally without a webview, account or remote service.
 
 - **Windows x64** · Install Git for Windows, then run the per-user installer or extract the portable ZIP and open `tercet.exe`. The builds are unsigned. SmartScreen may show a warning or block them. Requires DirectX 12 or Vulkan.
 - **macOS** · Extract the universal ZIP and drag `tercet.app` to Applications. This Metal build supports Apple silicon and Intel. It is ad hoc signed and unnotarized, so Gatekeeper may block it. For the CLI, add `/Applications/tercet.app/Contents/MacOS` to PATH.
@@ -20,23 +20,24 @@ Download a build from [GitHub Releases](https://github.com/JeremyMoeglich/tercet
 
 ```sh
 tercet /path/to/project
+tercet --folder /path/to/project/assets
 tercet . --base main
 tercet . --base HEAD~5 --target HEAD
 tercet . --base HEAD --direct
 ```
 
-With no path, Tercet opens the current repository or shows the scope picker. **Open folder…** accepts a Git worktree.
+With no path, Tercet opens the current repository or shows the scope picker. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory without consulting Git.
 
 ## Scopes
 
-A scope is a comparison in one worktree. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Ctrl+Tab returns to the previous scope.
+A scope is a folder or a Git comparison. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Ctrl+Tab returns to the previous scope.
 
-- Opening files, following definitions and using Back or Forward stays in the current scope.
+- File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - Opening another worktree returns to its most recent comparison. Passing a range on the command line opens that comparison directly.
 - Editing the source or target updates this scope. Choose **Keep this review** first to pin it. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
-The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. It keeps 30 recent unpinned scopes plus any pins.
+The ordered list in `tercet/scopes.json` in the local configuration directory stores just paths, revision choices and pins. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
 
 Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, navigation history, filter, expanded folders and reading marks. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
 

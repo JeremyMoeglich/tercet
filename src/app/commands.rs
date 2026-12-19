@@ -10,6 +10,7 @@ pub(super) enum Action {
     EndInspection,
     PinScope,
     PreviousScope,
+    FolderScope,
     ReopenScope,
     Navigate(bool),
     Filter,
@@ -134,6 +135,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
     ("Pin or unpin this scope", None, PinScope),
+    ("Open this project as a folder scope", None, FolderScope),
     (
         "Reopen removed scope",
         Some(keys::REOPEN_SCOPE),
@@ -149,9 +151,11 @@ impl App {
         match action {
             Open(Scopes) | Sidebar => true,
             PreviousScope => self.has_previous(),
+            FolderScope => r.cmp.is_some(),
             ReopenScope => self.forgotten.is_some(),
             Open(Viewer) | CopyPath(_) | Locate | Reveal => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
+            List(false) if r.cmp.is_none() => false,
             Filter | Fold(_) | List(_) | Open(Paths | Content) => {
                 !r.root.as_os_str().is_empty()
                     && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
@@ -182,7 +186,8 @@ impl App {
             Split | StepChange(_) => {
                 r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_))))
             }
-            Open(Base | Target | Trees) | Refresh => r.cmp.is_some(),
+            Open(Base | Target | Trees) => r.cmp.is_some(),
+            Refresh | PinScope => !r.root.as_os_str().is_empty(),
             _ => r.s.is_some(),
         }
     }
@@ -221,6 +226,7 @@ impl App {
             }
             PinScope => self.toggle_pin(),
             PreviousScope => self.previous_scope(ctx),
+            FolderScope => self.switch(ctx, self.review.root.clone(), None, false),
             ReopenScope => self.undo_forget(ctx),
             Navigate(forward) => self.navigate(ctx, forward),
             Filter => {
