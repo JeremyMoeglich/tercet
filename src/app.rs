@@ -770,9 +770,7 @@ impl App {
                         self.review.moves.clear();
                     }
                     self.review.s = Some(s.clone());
-                    if !self.review.disk_list()
-                        && (tree_changed || (marks_changed && self.review.filter.unreviewed))
-                    {
+                    if tree_changed || (marks_changed && self.review.filter.unreviewed) {
                         self.filter();
                     }
                     if !self.review.disk_list()

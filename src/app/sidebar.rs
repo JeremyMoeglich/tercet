@@ -175,7 +175,7 @@ impl App {
         } else {
             folds.set_all(open);
         }
-        if r.filtering || (disk && !r.filter.active()) {
+        if r.filtering || disk {
             self.filter();
         } else {
             r.rows = r.tree.rows(folds, r.filter.all);
@@ -645,6 +645,7 @@ impl App {
                         });
                     let paint = ui.painter();
                     let ink = self.foil.row(paint, Surface::File, r, active, hover);
+                    let muted = row.ignored && !active && !hover;
                     if self.tree_cursor == Some(i) {
                         paint.rect_stroke(
                             r.shrink(1.),
@@ -661,7 +662,11 @@ impl App {
                             .color(ink.accent)
                             .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
                     } else if !row.folder {
-                        self.icons.file(paint, &row.path, at(x + 4.), ink.dim);
+                        let mut icon = paint.clone();
+                        if muted {
+                            icon.set_opacity(0.55);
+                        }
+                        self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
                     }
                     let mut end = r.right() - 12.;
                     if row.folder {
@@ -674,7 +679,7 @@ impl App {
                             },
                             at(x + 4.),
                             15.,
-                            ink.dim,
+                            if muted { GUTTER } else { ink.dim },
                         );
                     }
                     if hover {
@@ -775,7 +780,9 @@ impl App {
                         );
                         end -= 20.;
                     }
-                    let color = if all || active || row.folder || !reviewed {
+                    let color = if muted {
+                        GUTTER
+                    } else if all || active || row.folder || !reviewed {
                         ink.fg
                     } else {
                         ink.dim
@@ -923,6 +930,8 @@ impl App {
                             }
                         }
                         tip
+                    } else if row.ignored {
+                        format!("{}\nIgnored by Git", row.path)
                     } else {
                         row.path.to_string()
                     });

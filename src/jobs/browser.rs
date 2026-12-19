@@ -108,7 +108,10 @@ pub(super) fn start(
                             )
                         });
                     }
-                    let rows = tree.rows(&f.expansion, f.filter.all);
+                    let mut rows = tree.rows(&f.expansion, f.filter.all);
+                    if let Files::Folder(root) = &f.files {
+                        dim_ignored(root, &mut rows);
+                    }
                     dirs = visited;
                     listed = Some((f.id, tree, rows));
                 }
@@ -127,4 +130,25 @@ pub(super) fn start(
         }
     });
     send
+}
+
+// The filesystem decides membership. Check only listed paths in one
+// batch, after walking, so an unavailable Git can never hide a file.
+fn dim_ignored(root: &std::path::Path, rows: &mut [crate::tree::Row]) {
+    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
+        return;
+    }
+    let names = rows
+        .iter()
+        .map(|row| crate::files::relative(&row.path, true));
+    let ignored = git::ignored(root, names);
+    if !ignored.is_empty() {
+        for row in rows {
+            row.ignored = ignored.contains(
+                crate::files::relative(&row.path, true)
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            );
+        }
+    }
 }

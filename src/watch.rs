@@ -18,7 +18,9 @@ impl Changes {
     pub fn structural(&self) -> bool {
         match self {
             Self::All => true,
-            Self::Paths(paths) => paths.values().any(|structural| *structural),
+            Self::Paths(paths) => paths.iter().any(|(path, structural)| {
+                *structural || path.ends_with(".gitignore") || path.ends_with(".git/info/exclude")
+            }),
         }
     }
 
@@ -45,7 +47,7 @@ struct Batch {
 
 // Shared debounce and non-recursive subscription management. The Git
 // watcher decides which events affect a comparison. The browser has its
-// own subscriptions and never consults ignore rules.
+// own subscriptions and refreshes ignored files like any other file.
 pub struct Observer {
     inner: RecommendedWatcher,
     dirs: HashSet<PathBuf>,
@@ -289,11 +291,16 @@ impl Watch {
             if !*created && info.is_dir() {
                 return false;
             }
-            unknown.push(format!("./{name}"));
+            unknown.push(name.to_owned());
             true
         });
         if !unknown.is_empty() {
-            for path in git::ignored(&s.root, &unknown) {
+            let ignored = git::ignored(&s.root, unknown.iter().map(|path| Path::new(path).into()));
+            for name in unknown {
+                if !ignored.contains(name.as_bytes()) {
+                    continue;
+                }
+                let path = s.root.join(name);
                 paths.remove(&path);
                 // A constantly appended log should cost one ignore check.
                 if self.ignored.len() < 4096 {

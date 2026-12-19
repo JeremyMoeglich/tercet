@@ -520,15 +520,29 @@ fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
     paths.flat_map(|x| x.bytes().chain([0])).collect()
 }
 
-pub fn ignored(root: &Path, paths: &[String]) -> HashSet<PathBuf> {
-    // check-ignore rejects literal pathspecs. The ./ prefix keeps names
-    // starting with a colon from being interpreted as pathspec magic.
-    let data = run(
+// A single optional decoration pass. Prefix names with ./ because
+// check-ignore rejects --literal-pathspecs. Keep native filename bytes.
+pub fn ignored<'a>(
+    root: &Path,
+    paths: impl IntoIterator<Item = std::borrow::Cow<'a, Path>>,
+) -> HashSet<Vec<u8>> {
+    let mut names = Vec::new();
+    for path in paths {
+        names.extend_from_slice(b"./");
+        names.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        names.push(0);
+    }
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    run(
         git(root).args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]),
-        Some(nul(paths.iter().map(String::as_str))),
+        Some(names),
     )
-    .unwrap_or_default(); // No matches (exit 1) or an error: keep the events.
-    fields(&data).map(|p| root.join(p)).collect()
+    .unwrap_or_default()
+    .split(|&b| b == 0)
+    .filter_map(|s| s.strip_prefix(b"./").map(<[u8]>::to_vec))
+    .collect()
 }
 
 fn generated(
