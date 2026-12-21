@@ -61,7 +61,7 @@ pub fn write(
             }
             ensure!(prefix.len() <= 256 * 1024, "Path matched too many files");
         }
-        let files = raw(&prefix, None)?;
+        let files = raw(&prefix, None, None)?;
         ensure!(
             files.len() == 1
                 && files

@@ -653,9 +653,14 @@ impl Snapshot {
     }
 }
 
+const COUNT_LIMIT: usize = 5000;
+type BlobIds = HashMap<Box<str>, [Box<str>; 2]>;
+
 pub struct Index {
     pub snapshot: Arc<Snapshot>,
     temp: Option<tempfile::TempDir>,
+    // Only the scan owns these IDs. The UI keeps just the snapshot.
+    objects: BlobIds,
 }
 impl std::ops::Deref for Index {
     type Target = Snapshot;
@@ -664,7 +669,11 @@ impl std::ops::Deref for Index {
     }
 }
 
-fn raw(data: &[u8], index_side: Option<usize>) -> Result<BTreeMap<String, Change>> {
+fn raw(
+    data: &[u8],
+    index_side: Option<usize>,
+    mut objects: Option<&mut BlobIds>,
+) -> Result<BTreeMap<String, Change>> {
     let mut out = BTreeMap::new();
     let mut parts = std::str::from_utf8(data)
         .context("Non-UTF-8 Git path")?
@@ -676,6 +685,8 @@ fn raw(data: &[u8], index_side: Option<usize>) -> Result<BTreeMap<String, Change
                 .context("Invalid file mode")
         };
         let modes = [mode()?, mode()?];
+        let mut object = || fields.next().context("Missing diff object");
+        let ids = [object()?, object()?];
         let status = fields.next_back().context("Missing diff status")?;
         let kind = status.chars().next().context("Empty diff status")?;
         let mut path = parts.next().context("Missing diff path")?;
@@ -684,13 +695,18 @@ fn raw(data: &[u8], index_side: Option<usize>) -> Result<BTreeMap<String, Change
             old = Some(path.to_owned());
             path = parts.next().context("Missing rename path")?;
         }
+        if let Some(map) = &mut objects
+            && map.len() < COUNT_LIMIT
+        {
+            map.insert(Box::from(path), ids.map(Box::from));
+        }
         out.insert(
             path.to_owned(),
             Change {
                 kind,
                 old,
                 modes,
-                index_blob: index_side.and_then(|i| fields.nth(i)).map(Into::into),
+                index_blob: index_side.map(|i| ids[i].into()),
                 similarity: matches!(kind, 'R' | 'C')
                     .then(|| status[1..].parse().ok())
                     .flatten(),
@@ -724,11 +740,9 @@ fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
         "-z",
         "-M",
         "-l250",
+        "--no-abbrev",
         format,
     ]);
-    if left == INDEX || right == Some(INDEX) {
-        c.arg("--no-abbrev");
-    }
     diff_sides(&mut c, left, right);
     c
 }
@@ -956,10 +970,15 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         } else {
             None
         };
+        let mut objects = HashMap::new();
         let mut changes = if right.as_ref() == Some(&left) {
             BTreeMap::new()
         } else {
-            raw(&scan_output(cancel, &mut cmd, None)?, index_side)?
+            raw(
+                &scan_output(cancel, &mut cmd, None)?,
+                index_side,
+                Some(&mut objects),
+            )?
         };
 
         let bulk = right.is_none() && !files.is_empty() && temp.is_none();
@@ -996,7 +1015,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         files.dedup();
         // A whole generated extension can account for almost the entire
         // comparison. Don't pipe those paths through check-attr at all.
-        if changes.len() > 5000 {
+        if changes.len() > COUNT_LIMIT {
             let mut freq = HashMap::new();
             for p in changes.keys() {
                 *freq
@@ -1026,6 +1045,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 conflicts,
             }),
             temp,
+            objects,
         })
     })
 }
@@ -1147,7 +1167,7 @@ pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
 
 // Do not ask Git to decompress giant blobs just to fill in the sidebar.
 fn bounded<'a>(
-    s: &Snapshot,
+    s: &Index,
     paths: &[&'a str],
     left: bool,
     cancel: &dyn Fn() -> bool,
@@ -1164,13 +1184,20 @@ fn bounded<'a>(
             continue;
         }
         if let Some(rev) = rev {
-            let path = if left {
-                change.old.as_deref().unwrap_or(p)
-            } else {
-                p
-            };
             names.push(p);
-            queries.push(format!("{rev}:{path}"));
+            // Use the raw diff's object ID directly. Resolving each
+            // rev:path separately walks the same Git trees thousands of times.
+            if let Some(ids) = s.objects.get(p) {
+                queries.extend_from_slice(ids[usize::from(!left)].as_bytes());
+            } else {
+                let path = if left {
+                    change.old.as_deref().unwrap_or(p)
+                } else {
+                    p
+                };
+                write!(queries, "{rev}:{path}")?;
+            }
+            queries.push(0);
         } else if size(&s.root, None, p).is_ok_and(|n| n <= 4 * 1024 * 1024) {
             keep.insert(p);
         }
@@ -1179,7 +1206,7 @@ fn bounded<'a>(
         let data = scan_output(
             cancel,
             git(&s.root).args(["cat-file", "-Z", "--buffer", "--batch-check=%(objectsize)"]),
-            Some(nul(queries.iter().map(String::as_str))),
+            Some(queries),
         )?;
         for (p, n) in names.into_iter().zip(fields(&data)) {
             if n.parse::<u64>().is_ok_and(|n| n <= 4 * 1024 * 1024) {
@@ -1201,7 +1228,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         .filter(|(_, ch)| !ch.deferred && ch.kind != 'U')
         .map(|(p, _)| p.as_str())
         .collect();
-    if paths.len() > 5000 {
+    if paths.len() > COUNT_LIMIT {
         return Ok(Stats::new());
     }
     for left in [false, true] {
