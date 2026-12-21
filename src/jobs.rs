@@ -47,6 +47,7 @@ pub enum Event {
     Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
     Disk(Changes),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
+    Ignored(u64, Vec<(usize, Arc<str>)>),
     Stats(u64, Stats),
     Done(u64),
     Current(u64),
@@ -90,6 +91,7 @@ pub enum Query {
 }
 struct Filter {
     id: u64,
+    queued: Instant,
     files: Files,
     filter: crate::tree::Filter,
     expansion: crate::tree::Expansion,
@@ -498,6 +500,7 @@ impl Jobs {
         let id = self.filter_id.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.filter.send(browser::Task::List(Filter {
             id,
+            queued: Instant::now(),
             files,
             filter,
             stats,
@@ -546,6 +549,7 @@ impl Jobs {
         // The loader owns a GPU device handle. Drop it before eframe destroys
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
+        self.clear_filter();
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.shutdown();
         if let Some(worker) = self.checkout.take() {

@@ -72,8 +72,10 @@ pub(super) fn start(
                     if cancel() {
                         continue;
                     }
-                    if !f.filter.query.is_empty() {
-                        thread::sleep(Duration::from_millis(55));
+                    if !f.filter.query.is_empty() && matches!(f.files, Files::Folder(_)) {
+                        // Only filesystem walks need a typing delay. Count time
+                        // already spent cancelling the previous walk.
+                        thread::sleep(Duration::from_millis(38).saturating_sub(f.queued.elapsed()));
                         if cancel() {
                             continue;
                         }
@@ -108,22 +110,39 @@ pub(super) fn start(
                             )
                         });
                     }
-                    let mut rows = tree.rows(&f.expansion, f.filter.all);
-                    if let Files::Folder(root) = &f.files {
-                        dim_ignored(root, &mut rows);
-                    }
+                    let rows = tree.rows(&f.expansion, f.filter.all);
+                    let groups = match f.files {
+                        Files::Folder(root) => repositories(root, &rows),
+                        _ => vec![],
+                    };
                     dirs = visited;
-                    listed = Some((f.id, tree, rows));
+                    listed = Some((f.id, tree, rows, groups));
                 }
             }
             let result = subscribe(&mut observer, &dirs, &parent);
-            if let Some((id, mut tree, rows)) = listed {
+            if let Some((id, mut tree, rows, groups)) = listed {
                 if let Err(e) = result {
                     tree.warning.get_or_insert_with(|| {
                         format!("Live updates limited ({e}). Refresh with Ctrl+R.")
                     });
                 }
+                // Files and live updates should work even if Git stalls.
                 emit(Event::Filtered(id, tree, rows));
+                if !groups.is_empty() {
+                    let (current, emit) = (current.clone(), emit.clone());
+                    thread::spawn(move || {
+                        let cancel = || current.load(Ordering::Relaxed) != id;
+                        for group in groups {
+                            if cancel() {
+                                return;
+                            }
+                            let dim = group.ignored(cancel);
+                            if !dim.is_empty() {
+                                emit(Event::Ignored(id, dim));
+                            }
+                        }
+                    });
+                }
             } else if let Err(e) = result {
                 eprintln!("Folder updates limited ({e})");
             }
@@ -132,23 +151,62 @@ pub(super) fn start(
     send
 }
 
-// The filesystem decides membership. Check only listed paths in one
-// batch, after walking, so an unavailable Git can never hide a file.
-fn dim_ignored(root: &std::path::Path, rows: &mut [crate::tree::Row]) {
-    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
-        return;
-    }
-    let names = rows
-        .iter()
-        .map(|row| crate::files::relative(&row.path, true));
-    let ignored = git::ignored(root, names);
-    if !ignored.is_empty() {
-        for row in rows {
-            row.ignored = ignored.contains(
-                crate::files::relative(&row.path, true)
-                    .as_os_str()
-                    .as_encoded_bytes(),
-            );
+// A check-ignore batch containing a submodule's files aborts the whole
+// query. Keep the directory entry with its parent and check its contents
+// in the nested repository. Only the filesystem decides which rows exist.
+#[derive(Default)]
+struct Repository {
+    dir: PathBuf,
+    prefix: usize,
+    paths: Vec<(usize, Arc<str>)>,
+}
+
+impl Repository {
+    fn ignored(mut self, cancel: impl Fn() -> bool) -> Vec<(usize, Arc<str>)> {
+        let names = self
+            .paths
+            .iter()
+            .map(|(_, p)| crate::files::relative(&p[self.prefix..], true));
+        let ignored = git::ignored(&self.dir, names, cancel);
+        if ignored.is_empty() {
+            return vec![];
         }
+        self.paths.retain(|(_, p)| {
+            let name = crate::files::relative(&p[self.prefix..], true);
+            ignored.contains(name.as_os_str().as_encoded_bytes())
+        });
+        self.paths
     }
+}
+
+fn repositories(root: PathBuf, rows: &[crate::tree::Row]) -> Vec<Repository> {
+    let mut groups = vec![Repository {
+        dir: root.clone(),
+        ..Default::default()
+    }];
+    let mut parents = vec![0];
+    // All files has one row per directory, without compressed paths.
+    for (i, row) in rows.iter().enumerate() {
+        parents.truncate(row.indent + 1);
+        let parent = parents[row.indent];
+        if row.open {
+            let dir = root.join(crate::files::relative(&row.path, true));
+            if dir.join(".git").exists() {
+                parents.push(groups.len());
+                groups.push(Repository {
+                    dir,
+                    prefix: row.path.len() + 1,
+                    paths: vec![],
+                });
+            } else {
+                parents.push(parent);
+            }
+        }
+        groups[parent].paths.push((i, row.path.clone()));
+    }
+    if !root.ancestors().any(|p| p.join(".git").exists()) {
+        groups.swap_remove(0);
+    }
+    groups.retain(|g| !g.paths.is_empty());
+    groups
 }

@@ -799,6 +799,15 @@ impl App {
                         self.load(None);
                     }
                 }
+                Event::Ignored(id, paths) if id == self.jobs.filter_id.load(Ordering::Relaxed) => {
+                    for (i, path) in paths {
+                        if let Some(row) = self.review.rows.get_mut(i)
+                            && row.path == path
+                        {
+                            row.ignored = true;
+                        }
+                    }
+                }
                 Event::Filtered(id, tree, rows)
                     if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
                 {

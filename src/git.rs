@@ -722,6 +722,7 @@ fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
 pub fn ignored<'a>(
     root: &Path,
     paths: impl IntoIterator<Item = std::borrow::Cow<'a, Path>>,
+    cancel: impl Fn() -> bool,
 ) -> HashSet<Vec<u8>> {
     let mut names = Vec::new();
     for path in paths {
@@ -732,10 +733,14 @@ pub fn ignored<'a>(
     if names.is_empty() {
         return HashSet::new();
     }
-    run(
+    let limit = names.len() as u64;
+    capture(
         git(root).args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]),
         Some(names),
+        limit,
+        cancel,
     )
+    .map(|out| out.stdout)
     .unwrap_or_default()
     .split(|&b| b == 0)
     .filter_map(|s| s.strip_prefix(b"./").map(<[u8]>::to_vec))

@@ -296,7 +296,11 @@ impl Watch {
             true
         });
         if !unknown.is_empty() {
-            let ignored = git::ignored(&s.root, unknown.iter().map(|path| Path::new(path).into()));
+            let ignored = git::ignored(
+                &s.root,
+                unknown.iter().map(|path| Path::new(path).into()),
+                || false,
+            );
             for name in unknown {
                 if !ignored.contains(name.as_bytes()) {
                     continue;
