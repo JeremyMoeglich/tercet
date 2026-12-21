@@ -138,7 +138,9 @@ pub fn walk(
                     }
                 }
             }
-            pending[start..].sort_unstable_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
+            // Siblings share the same prefix. Compare native strings without
+            // parsing each path again on every comparison.
+            pending[start..].sort_unstable_by(|a, b| b.0.as_os_str().cmp(a.0.as_os_str()));
             Ok(())
         };
     if let Err(e) = children(root, &mut pending) {

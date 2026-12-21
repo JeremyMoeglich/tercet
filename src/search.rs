@@ -152,27 +152,49 @@ pub fn files(
     })
 }
 
+// One open file picker can reuse a complete listing between keystrokes.
+// NUL separates every possible name without an allocation per path.
+pub type DiskNames = std::sync::Arc<std::sync::OnceLock<Box<str>>>;
+
 pub fn disk_files(
     root: &std::path::Path,
     query: &str,
+    names: &DiskNames,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     use crate::files::{self, Walk};
     let mut warning = None;
+    let recursive = !location(query).0.is_empty();
     let hits = rank_paths(query, false, true, |add| {
-        warning = files::walk(root, cancel, |path, ty, _| {
-            if ty.is_dir() {
-                if query.is_empty() {
-                    Walk::Skip
-                } else {
-                    Walk::Descend
+        if recursive && let Some(list) = names.get() {
+            for path in list.split_terminator('\0') {
+                if cancel() || !add(path) {
+                    break;
                 }
-            } else if add(path) {
-                Walk::Skip
-            } else {
-                Walk::Stop
             }
+            return;
+        }
+        let mut list = recursive.then(String::new);
+        warning = files::walk(root, &cancel, |path, ty, _| {
+            if ty.is_dir() {
+                return if recursive { Walk::Descend } else { Walk::Skip };
+            }
+            if let Some(buf) = &mut list {
+                if buf.len() + path.len() < 8 << 20 {
+                    buf.push_str(path);
+                    buf.push('\0');
+                } else {
+                    list = None;
+                }
+            }
+            if add(path) { Walk::Skip } else { Walk::Stop }
         });
+        if let Some(list) = list
+            && warning.is_none()
+            && !cancel()
+        {
+            let _ = names.set(list.into_boxed_str());
+        }
     });
     if hits.is_empty()
         && let Some(error) = warning
@@ -357,9 +379,11 @@ impl crate::files::Files {
         query: &str,
         mode: crate::document::Mode,
         recent: Vec<String>,
+        names: &DiskNames,
         cancel: impl Fn() -> bool,
     ) -> Result<Vec<Hit>> {
         let path = std::path::Path::new(query);
+        let explicit = path.is_absolute() || path.starts_with(".");
         let relative = if path.is_absolute() {
             path.strip_prefix(self.root())
                 .map_err(|_| anyhow::anyhow!("Path is outside this scope"))?
@@ -373,7 +397,7 @@ impl crate::files::Files {
         // dependency tree just to open a known file.
         if let Self::Folder(root) = self
             && let (name, line, column) = location(&query)
-            && name.contains('/')
+            && (explicit || name.contains('/'))
             && crate::files::listed_file(root, name)
         {
             return Ok(vec![Hit {
@@ -385,7 +409,7 @@ impl crate::files::Files {
         }
         let mut hits = match self {
             Self::Comparison(s) => files(s, &query, mode, &cancel),
-            Self::Folder(root) => disk_files(root, &query, &cancel)?,
+            Self::Folder(root) => disk_files(root, &query, names, &cancel)?,
         };
         if recent.is_empty() || cancel() {
             return Ok(hits);

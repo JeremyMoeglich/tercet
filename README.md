@@ -142,7 +142,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. The folder icon beside Snapshot opens the checkout as a separate **On disk** scope, carrying the file across if it exists. Ctrl+Tab returns to the comparison.
 
-The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. The browser watches the open file and up to 2,048 directories it has read, including ones where the filter currently finds nothing. Ctrl+R refreshes the current listing. There is no directory index on disk or in the inactive scope cache.
+The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. The browser watches the open file and up to 2,048 directories it has read, including ones where the filter currently finds nothing. Ctrl+R refreshes the current listing. There is no directory index on disk.
 
 In Changes the filter menu lets you choose a folder tree, a flat list sorted by path or **Largest changes first**. Size is the sum of added and removed lines. Files without line counts come last. Hover over a folder for totals across its listed files, including collapsed descendants. The same menu filters by change type and hides generated files. Both trees support expanding and collapsing folders and copying paths. Comma-separated terms all have to match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. **Filter to folder** uses a literal prefix relative to the project root. For example, `./src/` matches only that directory, including names with commas. Right-click a row for file actions, history and path copying.
 
@@ -150,7 +150,7 @@ Hover over a changed file and click the checkmark to track your reading. Click t
 
 Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names and keyboard shortcuts.
 
-Ctrl+P lists up to 200 files with recent visits in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
+Ctrl+P lists up to 200 files with recent visits in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions. While Ctrl+P is open, it reuses up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 
 Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Choose plain text, regex or fuzzy matching. Case and whole-word options are beside the query. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
 

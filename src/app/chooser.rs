@@ -212,7 +212,7 @@ impl App {
                         .map(|v| v.hit.path.clone()),
                 );
             }
-            Query::Paths(self.query.clone(), mode, recent)
+            Query::Paths(self.query.clone(), mode, recent, self.disk_names.clone())
         } else {
             let search = &mut self.review.search;
             search.active = None;

@@ -80,7 +80,12 @@ pub enum Folder {
     Exact(PathBuf),
 }
 pub enum Query {
-    Paths(String, crate::document::Mode, Vec<String>),
+    Paths(
+        String,
+        crate::document::Mode,
+        Vec<String>,
+        search::DiskNames,
+    ),
     Content(String, search::Options, bool),
 }
 struct Filter {
@@ -307,20 +312,24 @@ impl Jobs {
         let current = query.clone();
         thread::spawn(move || {
             while let Ok(job) = rx.recv() {
-                let (id, s, q) = rx.try_iter().last().unwrap_or(job);
+                let mut job = rx.try_iter().last().unwrap_or(job);
+                // Debounce content searches, but immediately accept a file
+                // lookup and restart the timer after a new keystroke.
+                while matches!(job.2, Query::Content(..))
+                    && let Ok(next) = rx.recv_timeout(Duration::from_millis(90))
+                {
+                    job = rx.try_iter().last().unwrap_or(next);
+                }
+                let (id, s, q) = job;
                 let cancel = || current.load(Ordering::Relaxed) != id;
                 if cancel() {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(q, mode, recent) => s.paths(&q, mode, recent, cancel),
-                    Query::Content(p, options, base) => {
-                        thread::sleep(Duration::from_millis(130));
-                        if cancel() {
-                            continue;
-                        }
-                        s.search(&p, base, &options, cancel)
+                    Query::Paths(q, mode, recent, names) => {
+                        s.paths(&q, mode, recent, &names, cancel)
                     }
+                    Query::Content(p, options, base) => s.search(&p, base, &options, cancel),
                 };
                 if !cancel() {
                     emit(Event::Results(

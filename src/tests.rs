@@ -1565,7 +1565,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
     assert_eq!(tree.total, 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
-    let paths = search::disk_files(root, "ignored/.sample:2", || false)?;
+    let paths = search::disk_files(root, "ignored/.sample:2", &Default::default(), || false)?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
     let hits = search::disk_grep(root, "DISKONLY", &Default::default(), || false)?;

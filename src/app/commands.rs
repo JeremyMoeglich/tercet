@@ -506,6 +506,9 @@ impl App {
         }
         if pressed(keys::COMMANDS) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.dialog(Commands);
+        } else if self.dialog == Some(Paths) && self.review.disk_list() && pressed(keys::REFRESH) {
+            self.disk_names = Default::default();
+            self.search();
         } else if picker {
             let target = if pressed(keys::SEARCH) {
                 Content

@@ -268,6 +268,7 @@ pub struct App {
     focus: bool,
     query: String,
     hits: Vec<Hit>,
+    disk_names: crate::search::DiskNames,
     checkouts: crate::git::Checkouts,
     outline: crate::lsp::Outline,
     chosen: usize,
@@ -327,6 +328,7 @@ impl App {
             focus: false,
             query: String::new(),
             hits: vec![],
+            disk_names: Default::default(),
             checkouts: Default::default(),
             outline: Default::default(),
             chosen: 0,
@@ -619,6 +621,9 @@ impl App {
         }
     }
     fn close(&mut self) {
+        if self.dialog == Some(Dialog::Paths) {
+            self.disk_names = Default::default();
+        }
         if self.dialog == Some(Dialog::Log) {
             self.log = Default::default();
         }
@@ -750,9 +755,10 @@ impl App {
                         if changes.structural() && !r.filtering {
                             self.filter();
                         }
-                        if self.dialog == Some(Dialog::Content)
-                            || (changes.structural() && self.dialog == Some(Dialog::Paths))
-                        {
+                        if changes.structural() && self.dialog == Some(Dialog::Paths) {
+                            self.disk_names = Default::default();
+                            self.search();
+                        } else if self.dialog == Some(Dialog::Content) {
                             self.search();
                         }
                     }
