@@ -81,7 +81,7 @@ fn common_dir(root: &Path) -> Result<PathBuf> {
         .canonicalize()?)
 }
 
-fn check(tree: &Worktree, known: bool, common: &Path) -> Result<String> {
+fn check(tree: &Worktree, known: bool, common: &Path) -> Result<()> {
     let root = &tree.root;
     ensure!(!tree.locked, "Worktree is locked");
     ensure!(
@@ -106,22 +106,20 @@ fn check(tree: &Worktree, known: bool, common: &Path) -> Result<String> {
             "Git operation in progress · {marker}"
         );
     }
+    // Only staged and tracked edits disqualify the whole worktree. Git
+    // checks untracked and ignored paths for collisions at switch time.
     let status = git::run(
         git::git(root).args([
             "status",
             "--porcelain=v1",
             "-z",
             "--no-renames",
-            "--untracked-files=normal",
+            "--untracked-files=no",
             "--ignore-submodules=none",
         ]),
         None,
     )?;
-    let mut untracked = false;
-    for entry in status.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-        ensure!(entry.starts_with(b"?? "), "Staged or modified files");
-        untracked = true;
-    }
+    ensure!(status.is_empty(), "Staged or modified files");
     if !tree.attached && !known {
         let saved = git::line(
             root,
@@ -137,12 +135,7 @@ fn check(tree: &Worktree, known: bool, common: &Path) -> Result<String> {
         )?;
         ensure!(!saved.is_empty(), "Save detached commits on a branch first");
     }
-    Ok(if untracked {
-        "Untracked files kept"
-    } else {
-        "Clean"
-    }
-    .to_owned())
+    Ok(())
 }
 
 impl Plan {
@@ -159,19 +152,15 @@ impl Plan {
         let (choices, resolved) = std::thread::scope(|scope| -> Result<_> {
             let listing = scope.spawn(|| -> Result<Vec<Choice>> {
                 let mut choices = vec![];
-                for mut tree in git::worktrees(&repo)? {
+                for tree in git::worktrees(&repo)? {
                     ensure!(!cancel(), "Cancelled");
                     let previous_review = !tree.attached
                         && known
                             .iter()
                             .any(|(path, id)| path == &tree.root && id == &tree.head);
-                    let blocked = match check(&tree, previous_review, &common) {
-                        Ok(summary) => {
-                            tree.summary = summary;
-                            None
-                        }
-                        Err(e) => Some(e.to_string()),
-                    };
+                    let blocked = check(&tree, previous_review, &common)
+                        .err()
+                        .map(|e| e.to_string());
                     choices.push(Choice {
                         tree,
                         blocked,
