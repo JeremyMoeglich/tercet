@@ -10,6 +10,7 @@ use nucleo_matcher::{
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read},
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -610,15 +611,92 @@ fn finish(mut results: Vec<Hit>, query: &str, options: &Options, expr: String) -
     results
 }
 
+struct DiskSearch<'a> {
+    re: regex::bytes::Regex,
+    folder: &'a str,
+    limit: usize,
+    cancel: &'a (dyn Fn() -> bool + Sync),
+}
+
+impl DiskSearch<'_> {
+    fn file(
+        &self,
+        path: &str,
+        file: &Path,
+        line: &mut Vec<u8>,
+        hits: &mut Vec<Hit>,
+    ) -> io::Result<()> {
+        let mut reader = BufReader::new(std::fs::File::open(file)?);
+        if reader.fill_buf()?.contains(&0) {
+            return Ok(());
+        }
+        for n in 0.. {
+            if (self.cancel)() {
+                return Ok(());
+            }
+            line.clear();
+            const MAX: u64 = 16 << 20;
+            let count = reader.by_ref().take(MAX).read_until(b'\n', line)?;
+            if count == 0 {
+                break;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+            } else if count == MAX as usize {
+                // A minified or generated file can contain gigabytes without a newline.
+                while !(self.cancel)() {
+                    line.clear();
+                    let n = reader.by_ref().take(MAX).read_until(b'\n', line)?;
+                    if n < MAX as usize || line.ends_with(b"\n") {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if let Some(m) = self.re.find(line) {
+                let mut hit = Hit {
+                    disk: true,
+                    line: Some(n),
+                    ..Hit::file(format!("{}{path}", self.folder))
+                };
+                excerpt(&mut line.as_slice(), m.start(), &mut hit)?;
+                hits.push(hit);
+                if hits.len() == self.limit {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan(&self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
+        let mut line = Vec::new();
+        let mut hits = Vec::new();
+        let mut error = None;
+        for (path, file) in files {
+            if hits.len() == self.limit || (self.cancel)() {
+                break;
+            }
+            if let Err(e) = self.file(path, file, &mut line, &mut hits) {
+                error.get_or_insert_with(|| format!("{path} · {e}"));
+            }
+        }
+        (hits, error)
+    }
+}
+
 // A folder search works regardless of the index, ignore rules or the
 // selected revisions. Read regular files only and bound each line buffer.
 pub fn disk_grep(
-    root: &std::path::Path,
+    root: &Path,
     query: &str,
     options: &Options,
-    cancel: impl Fn() -> bool,
+    cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    use crate::files::{self, Walk};
+    use crate::files;
     if query.trim().is_empty() {
         return Ok(vec![]);
     }
@@ -640,9 +718,6 @@ pub fn disk_grep(
     let re = regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
         .build()?;
-    let mut hits = vec![];
-    let mut line = Vec::new();
-    let mut error = None;
     let folder = files::relative(&options.folder, true);
     if !folder.as_os_str().is_empty() {
         ensure!(
@@ -650,65 +725,99 @@ pub fn disk_grep(
             "Folder no longer available"
         );
     }
-    let warning = files::walk(&root.join(folder), &cancel, |path, ty, file| {
-        if !ty.is_file() {
-            return Walk::Descend;
-        }
-        let mut read = || -> io::Result<Walk> {
-            let mut reader = BufReader::new(std::fs::File::open(file)?);
-            if reader.fill_buf()?.contains(&0) {
-                return Ok(Walk::Skip);
+    let hits = disk_matches(&root.join(folder), re, &options.folder, limit, cancel)?;
+    Ok(finish(hits, query, options, expr))
+}
+
+fn disk_matches(
+    root: &Path,
+    re: regex::bytes::Regex,
+    folder: &str,
+    limit: usize,
+    cancel: impl Fn() -> bool + Sync,
+) -> Result<Vec<Hit>> {
+    use crate::files::{self, Walk};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    let mut hits = Vec::new();
+    let mut error = None;
+    // A fixed number of small batches may be in flight. Collect them in
+    // walk order so worker timing cannot change the top 300 results.
+    let stop = AtomicBool::new(false);
+    let stopped = || cancel() || stop.load(Ordering::Relaxed);
+    let warning = std::thread::scope(|scope| {
+        const READERS: usize = 4;
+        let mut readers = [(); READERS].map(|_| {
+            let (send, input) = mpsc::channel::<Vec<(String, PathBuf)>>();
+            let (reply, output) = mpsc::channel();
+            let reader = DiskSearch {
+                re: re.clone(),
+                limit,
+                folder,
+                cancel: &stopped,
+            };
+            scope.spawn(move || {
+                for files in input {
+                    if stopped() || reply.send(reader.scan(&files)).is_err() {
+                        break;
+                    }
+                }
+            });
+            (send, output, false)
+        });
+        let mut batch = Vec::new();
+        let mut n = 0;
+        // Each reader can start on the next batch before we collect its
+        // previous one. An empty batch only collects the pending result.
+        let mut advance = |files: Vec<(String, PathBuf)>| {
+            let (send, output, busy) = &mut readers[0];
+            let submit = !files.is_empty();
+            if submit && send.send(files).is_err() {
+                return Walk::Stop;
             }
-            for n in 0.. {
-                if cancel() {
-                    return Ok(Walk::Stop);
-                }
-                line.clear();
-                const MAX: u64 = 16 << 20;
-                let count = reader.by_ref().take(MAX).read_until(b'\n', &mut line)?;
-                if count == 0 {
-                    break;
-                }
-                if line.last() == Some(&b'\n') {
-                    line.pop();
-                    if line.last() == Some(&b'\r') {
-                        line.pop();
-                    }
-                } else if count == MAX as usize {
-                    // A minified or generated file can contain gigabytes without a newline.
-                    while !cancel() {
-                        line.clear();
-                        let n = reader.by_ref().take(MAX).read_until(b'\n', &mut line)?;
-                        if n < MAX as usize || line.ends_with(b"\n") {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if let Some(m) = re.find(&line) {
-                    let mut hit = Hit {
-                        disk: true,
-                        line: Some(n),
-                        ..Hit::file(format!("{}{path}", options.folder))
-                    };
-                    excerpt(&mut line.as_slice(), m.start(), &mut hit)?;
-                    hits.push(hit);
-                    if hits.len() == limit {
-                        return Ok(Walk::Stop);
-                    }
+            if std::mem::replace(busy, submit) {
+                let Ok((found, err)) = output.recv() else {
+                    return Walk::Stop;
+                };
+                hits.extend(found.into_iter().take(limit - hits.len()));
+                error = error.take().or(err);
+                if hits.len() == limit {
+                    stop.store(true, Ordering::Relaxed);
+                    return Walk::Stop;
                 }
             }
-            Ok(Walk::Skip)
-        };
-        read().unwrap_or_else(|e| {
-            error.get_or_insert_with(|| format!("{path} · {e}"));
+            readers.rotate_left(1);
             Walk::Skip
-        })
+        };
+        let warning = files::walk(root, stopped, |path, ty, file| {
+            if !ty.is_file() {
+                return Walk::Descend;
+            }
+            batch.push((path.to_owned(), file.to_owned()));
+            n += 1;
+            // Start with individual files for small folders or big logs.
+            if n > 16 && batch.len() < 96 {
+                return Walk::Skip;
+            }
+            advance(std::mem::take(&mut batch))
+        });
+        if !batch.is_empty() && !stopped() {
+            advance(batch);
+        }
+        for _ in 0..READERS {
+            if stopped() {
+                break;
+            }
+            advance(Vec::new());
+        }
+        warning
     });
     if hits.is_empty()
         && let Some(e) = warning.or(error)
     {
         anyhow::bail!("{e}");
     }
-    Ok(finish(hits, query, options, expr))
+    Ok(hits)
 }

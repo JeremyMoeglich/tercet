@@ -513,9 +513,12 @@ impl App {
         }
         if pressed(keys::COMMANDS) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
             self.dialog(Commands);
-        } else if self.dialog == Some(Paths) && self.review.disk_list() && pressed(keys::REFRESH) {
+        } else if (self.dialog == Some(Paths) && self.review.disk_list()
+            || self.dialog == Some(Content) && self.review.search.origin == Origin::Search)
+            && pressed(keys::REFRESH)
+        {
             self.disk_names = Default::default();
-            self.search();
+            self.search_after(Duration::ZERO);
         } else if picker {
             let target = if pressed(keys::SEARCH) {
                 Content

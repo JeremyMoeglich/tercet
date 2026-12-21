@@ -167,11 +167,15 @@ impl App {
             saved.base = !r.filter.all && r.view.mode == Mode::Previous;
         }
         if self.hits.is_empty() {
-            self.search();
+            self.search_after(Duration::ZERO);
         }
     }
 
     pub(super) fn search(&mut self) {
+        self.search_after(Duration::from_millis(65));
+    }
+
+    pub(super) fn search_after(&mut self, delay: Duration) {
         let disk = if self.dialog == Some(Dialog::Content) {
             self.review.search.origin = Origin::Search;
             self.review.search.disk
@@ -219,7 +223,12 @@ impl App {
             if self.query.trim().is_empty() {
                 return;
             }
-            Query::Content(self.query.clone(), search.options.clone(), search.base)
+            Query::Content(
+                self.query.clone(),
+                search.options.clone(),
+                search.base,
+                Instant::now() + delay,
+            )
         };
         self.searching = true;
         self.jobs.search(files, q);
@@ -432,6 +441,16 @@ impl App {
                 reset = true;
                 self.chosen = 0;
                 match d {
+                    Dialog::Content
+                        if changed
+                            || ui.input(|i| {
+                                i.events
+                                    .iter()
+                                    .any(|e| matches!(e, eframe::egui::Event::Paste(_)))
+                            }) =>
+                    {
+                        self.search_after(Duration::ZERO)
+                    }
                     Dialog::Paths | Dialog::Content => self.search(),
                     Dialog::Symbols => self.outline.filter(&self.query),
                     _ => {}

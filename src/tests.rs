@@ -1581,6 +1581,21 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     Ok(())
 }
 
+#[test]
+fn disk_search_caps_matches_in_path_then_line_order() -> Result<()> {
+    let dir = TempDir::new()?;
+    for n in (0..40).rev() {
+        fs::write(dir.path().join(format!("{n:02}")), "field\n".repeat(10))?;
+    }
+    let hits = search::disk_grep(dir.path(), "field", &Default::default(), || false)?;
+    assert_eq!(hits.len(), search::LIMIT);
+    for (i, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.path, format!("{:02}", i / 10));
+        assert_eq!(hit.line, Some(i % 10));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<()> {

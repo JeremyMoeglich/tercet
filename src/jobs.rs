@@ -22,7 +22,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub enum Event {
@@ -86,7 +86,7 @@ pub enum Query {
         Vec<String>,
         search::DiskNames,
     ),
-    Content(String, search::Options, bool),
+    Content(String, search::Options, bool, Instant),
 }
 struct Filter {
     id: u64,
@@ -334,10 +334,11 @@ impl Jobs {
         thread::spawn(move || {
             while let Ok(job) = rx.recv() {
                 let mut job = rx.try_iter().last().unwrap_or(job);
-                // Debounce content searches, but immediately accept a file
-                // lookup and restart the timer after a new keystroke.
-                while matches!(job.2, Query::Content(..))
-                    && let Ok(next) = rx.recv_timeout(Duration::from_millis(90))
+                // Only typing and watch updates need a pause. Time spent
+                // cancelling the previous scan counts towards that pause.
+                while let Query::Content(_, _, _, ready) = job.2
+                    && let Ok(next) =
+                        rx.recv_timeout(ready.saturating_duration_since(Instant::now()))
                 {
                     job = rx.try_iter().last().unwrap_or(next);
                 }
@@ -350,7 +351,7 @@ impl Jobs {
                     Query::Paths(q, mode, recent, names) => {
                         s.paths(&q, mode, recent, &names, cancel)
                     }
-                    Query::Content(p, options, base) => s.search(&p, base, &options, cancel),
+                    Query::Content(p, options, base, _) => s.search(&p, base, &options, cancel),
                 };
                 if !cancel() {
                     emit(Event::Results(
