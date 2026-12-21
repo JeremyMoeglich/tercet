@@ -488,11 +488,7 @@ impl App {
                     }
                     _ => "Search this revision",
                 };
-                let mut field = TextEdit::singleline(&mut self.query)
-                    .desired_width(width)
-                    .hint_text(hint)
-                    .margin(8)
-                    .show(ui);
+                let mut field = query_field(&mut self.query).hint_text(hint).show(ui);
                 if std::mem::take(&mut self.focus) {
                     field.response.request_focus();
                     field

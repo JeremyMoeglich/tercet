@@ -208,10 +208,8 @@ impl App {
             let mut reset = std::mem::take(&mut self.focus);
             if log.list {
                 let field = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .hint_text("Filter commits by message, author, date, path or ID")
-                        .desired_width(width)
-                        .margin(8),
+                    query_field(&mut self.query)
+                        .hint_text("Filter commits by message, author, date, path or ID"),
                 );
                 if reset {
                     field.request_focus();

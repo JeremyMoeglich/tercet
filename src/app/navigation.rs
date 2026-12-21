@@ -99,22 +99,19 @@ impl App {
             .clicked();
         let name = cmp.label();
         let space = ui.available_width() - reserve;
-        let title = if crate::git::branch_ref(&cmp.base) {
-            let arrow = if space > 285. {
-                " branch point → "
+        let title =
+            if !cmp.snapshot_only() && cmp.base != crate::git::PARENT && measure(ui, &name) > space
+            {
+                fit_pair(
+                    ui,
+                    crate::git::ref_label(&cmp.base),
+                    " → ",
+                    crate::git::ref_label(&cmp.target),
+                    space,
+                )
             } else {
-                " → "
+                fit(ui, &name, space)
             };
-            fit_pair(
-                ui,
-                crate::git::ref_label(&cmp.base),
-                arrow,
-                crate::git::ref_label(&cmp.target),
-                space,
-            )
-        } else {
-            fit(ui, &name, space)
-        };
         let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
         let chooser = self
             .icons

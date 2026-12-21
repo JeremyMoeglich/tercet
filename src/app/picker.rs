@@ -69,6 +69,29 @@ impl Picker {
                     || r.author.to_lowercase().contains(&q)
             }));
         }
+        let text = text.trim();
+        if text.is_empty()
+            || text.contains(['^', '~', ':'])
+            || text.contains("@{")
+            || text.starts_with("refs/")
+        {
+            return;
+        }
+        // Show exactly what Enter will use. A disabled exact match must not
+        // silently resolve to a different branch with a similar name.
+        let hex = q.len() >= 4 && q.bytes().all(|b| b.is_ascii_hexdigit());
+        self.selected = (0..self.matches.len()).min_by_key(|&i| {
+            let row = &rows[self.matches[i]];
+            if row.kind != Kind::Commit && row.title() == text {
+                0
+            } else if hex && row.kind == Kind::Commit && row.oid.starts_with(&q) {
+                1
+            } else if row.disabled.is_none() {
+                2
+            } else {
+                3
+            }
+        });
     }
 
     fn step(&mut self, down: bool) {
@@ -87,26 +110,11 @@ impl Picker {
 
     fn submit(&self, query: &str) -> Option<String> {
         if let Some(i) = self.selected {
-            return Some(self.history.rows[self.matches[i]].name.clone());
+            let row = &self.history.rows[self.matches[i]];
+            return row.disabled.is_none().then(|| row.name.clone());
         }
         let query = query.trim();
-        if query.is_empty() {
-            return None;
-        }
-        if query.contains(['^', '~', ':']) || query.contains("@{") || query.starts_with("refs/") {
-            return Some(query.into());
-        }
-        let rows = &self.history.rows;
-        let exact = self
-            .matches
-            .iter()
-            .map(|&i| &rows[i])
-            .find(|r| r.kind != Kind::Commit && r.title() == query);
-        Some(
-            exact
-                .or_else(|| self.matches.first().map(|&i| &rows[i]))
-                .map_or_else(|| query.to_owned(), |r| r.name.clone()),
-        )
+        (!query.is_empty()).then(|| query.to_owned())
     }
 
     fn hint(&self, pick: Pick, hover: Option<usize>, query: &str) -> (String, Color32) {
@@ -118,7 +126,7 @@ impl Picker {
         if let Some(reason) = row.and_then(|r| r.disabled) {
             return (reason.into(), DIM);
         }
-        if self.matches.is_empty() && self.loaded {
+        if (self.matches.is_empty() || row.is_none() && !query.trim().is_empty()) && self.loaded {
             return (
                 if query.trim().is_empty() {
                     "No matching revisions"
@@ -506,34 +514,50 @@ impl App {
         let mut picker_tab = self.revisions.tab;
         ui.horizontal(|ui| {
             if kind.range() {
-                let first = if crate::git::branch_ref(&cmp.base) { "Branch point with" } else { "After" };
+                let first = if crate::git::branch_ref(&cmp.base) {
+                    "Branch point with"
+                } else {
+                    "After"
+                };
                 for (pick, title, rev, shortcut) in [
                     (Pick::After, first, &cmp.base, keys::BASE),
                     (Pick::Through, "Through", &cmp.target, keys::TARGET),
                 ] {
                     let rev = crate::git::ref_label(rev);
-                    let response = button(ui, format!("{title}  {}",short(rev, 13)), pick == kind)
-                        .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut));
-                    if response.clicked() {next = pick;}
+                    let name = navigation::fit(ui, rev, 109.);
+                    if button(ui, format!("{title}  {name}"), pick == kind)
+                        .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut))
+                        .clicked()
+                    {
+                        next = pick;
+                    }
                 }
             } else {
-                let title = if kind == Pick::Commit {"Show one commit"}else{"Browse a snapshot"};
+                let title = if kind == Pick::Commit {
+                    "Show one commit"
+                } else {
+                    "Browse a snapshot"
+                };
                 ui.label(RichText::new(title).size(16.).strong());
             }
             if !self.revisions.loaded || self.revisions.checking {
                 ui.add(Spinner::new().size(14.));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (tab,name) in [
+                for (tab, name) in [
                     (Tab::Tags, "Tags"),
                     (Tab::Fetched, "Last fetched"),
                     (Tab::Branches, "Local branches"),
                     (Tab::Graph, "Graph"),
                 ] {
                     let response = button(ui, name, picker_tab == tab);
-                    if response.clicked(){picker_tab = tab;}
+                    if response.clicked() {
+                        picker_tab = tab;
+                    }
                     if tab == Tab::Fetched {
-                        response.on_hover_text("Remote-tracking branches stored in this repository. No server request.");
+                        response.on_hover_text(
+                            "Remote-tracking branches stored in this repository. No server request.",
+                        );
                     }
                 }
             });
@@ -549,17 +573,12 @@ impl App {
             picker.reset = true;
             self.focus = true;
         }
-        let field = ui.add(
-            TextEdit::singleline(&mut self.query)
-                .desired_width(ui.available_width())
-                .margin(7)
-                .hint_text(match picker.tab {
-                    Tab::Graph => "Search commits, authors or branches, or enter a revision",
-                    Tab::Branches => "Filter local branches",
-                    Tab::Fetched => "Filter last-fetched branches",
-                    Tab::Tags => "Filter tags",
-                }),
-        );
+        let field = ui.add(query_field(&mut self.query).hint_text(match picker.tab {
+            Tab::Graph => "Search commits, authors or branches, or enter a revision",
+            Tab::Branches => "Filter local branches",
+            Tab::Fetched => "Filter last-fetched branches",
+            Tab::Tags => "Filter tags",
+        }));
         if std::mem::take(&mut self.focus) {
             field.request_focus();
         }

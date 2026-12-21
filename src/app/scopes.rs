@@ -507,10 +507,8 @@ impl App {
             });
         });
         let field = ui.add(
-            TextEdit::singleline(&mut self.query)
-                .desired_width(ui.available_width())
-                .hint_text("Filter scopes, paste a folder path or a review URL")
-                .margin(7),
+            query_field(&mut self.query)
+                .hint_text("Filter scopes, paste a folder path or a review URL"),
         );
         let reset = std::mem::take(&mut self.focus);
         if reset {

@@ -117,16 +117,11 @@ impl App {
                 }
             });
             ui.add_space(6.);
-            let field = ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .desired_width(ui.available_width())
-                    .hint_text(if hex.is_some() {
-                        "Byte offset, e.g. 512 or 0x200"
-                    } else {
-                        "Line, line:column or relative distance (+10, -5)"
-                    })
-                    .margin(8),
-            );
+            let field = ui.add(query_field(&mut self.query).hint_text(if hex.is_some() {
+                "Byte offset, e.g. 512 or 0x200"
+            } else {
+                "Line, line:column or relative distance (+10, -5)"
+            }));
             if std::mem::take(&mut self.focus) || field.changed() {
                 field.request_focus();
             }

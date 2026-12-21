@@ -392,10 +392,8 @@ impl App {
             width,
             |ui| {
                 let edit = ui.add(
-                    TextEdit::singleline(&mut self.query)
+                    query_field(&mut self.query)
                         .id_salt("filter-viewers")
-                        .desired_width(width)
-                        .margin(7)
                         .hint_text("View, language or file extension"),
                 );
                 let first = std::mem::take(&mut self.focus);

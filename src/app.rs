@@ -166,6 +166,15 @@ fn anchored<T>(
         })
 }
 
+// Pickers handle Enter themselves. A failed or disabled choice should
+// leave the query editable without a mouse click.
+fn query_field(query: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(query)
+        .return_key(None)
+        .desired_width(f32::INFINITY)
+        .margin(7)
+}
+
 // Consume all repeats delivered in this frame, including a final arrow
 // immediately before Enter. Keep the action inside the open picker.
 fn list_step(ui: &Ui, page: usize) -> isize {
