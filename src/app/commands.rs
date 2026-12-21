@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Action {
     Open(Dialog),
     Working(Local),
+    BranchChanges,
     Refresh,
     Commits,
     FileHistory,
@@ -123,7 +124,7 @@ const COMMANDS: &[Command] = &[
         LineOrigin,
     ),
     (
-        "On server · Pull requests, merge requests and branches",
+        "Browse pull requests, merge requests and remote branches",
         Some(keys::SERVER),
         Open(Server),
     ),
@@ -179,7 +180,8 @@ const COMMANDS: &[Command] = &[
     ("Reveal in file explorer", None, Reveal),
     ("Staged changes", None, Working(Local::Staged)),
     ("Unstaged changes", None, Working(Local::Unstaged)),
-    ("All working changes", None, Working(Local::All)),
+    ("Uncommitted changes", None, Working(Local::All)),
+    ("Branch changes", None, BranchChanges),
     ("Show one commit", None, Open(Revisions(Pick::Commit))),
     (
         "Browse snapshot at branch, tag or commit",
@@ -287,6 +289,7 @@ impl App {
                     && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
+            BranchChanges => r.default_branch.is_some(),
             Working(_) | Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
@@ -337,6 +340,11 @@ impl App {
         match action {
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),
+            BranchChanges => {
+                if let Some(base) = self.review.default_branch {
+                    self.change_comparison(ctx, Compare::since(base));
+                }
+            }
             Refresh => self.refresh(),
             Commits => self.open_log(crate::history::Request::Range),
             EndInspection => self.end_inspection(ctx),

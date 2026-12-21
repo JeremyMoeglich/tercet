@@ -361,7 +361,7 @@ impl Loader {
             ensure!(
                 !((read_old && s.left == crate::git::INDEX)
                     || (read_new && s.right.as_deref() == Some(crate::git::INDEX))),
-                "Unresolved conflict · This path has no single staged version. Choose All working changes to compare it with HEAD."
+                "Unresolved conflict · This path has no single staged version. Choose Uncommitted changes to compare it with HEAD."
             );
         }
         let modes = ch.map_or([0; 2], |c| c.modes);

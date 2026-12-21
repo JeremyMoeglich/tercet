@@ -428,6 +428,7 @@ enum Choice {
     Forget(Scope),
     Folder(Folder),
     Link(crate::remote::Link),
+    Server,
     Undo,
 }
 
@@ -456,6 +457,7 @@ impl App {
         });
         match menu.inner {
             Some(Choice::Link(link)) => self.open_link(ctx, link),
+            Some(Choice::Server) => self.dialog(Dialog::Server),
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
@@ -494,6 +496,15 @@ impl App {
                     .clicked()
                 {
                     pick = Some(choose());
+                }
+                if !self.review.location.folder()
+                    && self
+                        .icons
+                        .button(ui, Icon::Cloud, "Pull requests & branches…", false)
+                        .on_hover_text(hint(ui, "Browse server branches and reviews", keys::SERVER))
+                        .clicked()
+                {
+                    pick = Some(Choice::Server);
                 }
                 if self.forgotten.is_some()
                     && self

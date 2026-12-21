@@ -364,7 +364,7 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        working = button(ui, "Working changes", false)
+                        working = button(ui, "Uncommitted changes", false)
                             .on_hover_text("View edits on disk in this worktree")
                             .clicked();
                     });

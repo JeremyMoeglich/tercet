@@ -106,12 +106,18 @@ impl Worker {
             return;
         }
         let emit = &self.emit;
-        if previous.is_none() && location.comparison().is_some() {
-            let input = location.clone();
-            location.qualify();
-            if input != location {
-                emit(Event::Qualified(id, location.clone()));
+        if let Location::Local {
+            comparison: Some(_),
+            ..
+        } = &location
+        {
+            if previous.is_none() {
+                location.qualify();
             }
+            // Resolve once when opening or manually refreshing the scope,
+            // never from the UI or on each edit.
+            let branch = location.root().and_then(git::default_branch);
+            emit(Event::Qualified(id, location.clone(), branch));
         }
         let mut watch = None;
         let mut missed_edits = false;

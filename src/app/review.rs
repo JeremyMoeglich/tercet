@@ -34,6 +34,7 @@ pub(super) struct Review {
     pub location: Location,
     // Optional return path only. This never supplies repository contents.
     pub checkout: Option<PathBuf>,
+    pub default_branch: Option<&'static str>,
     pub s: Option<Arc<Snapshot>>,
     pub tree: Tree,
     pub search: chooser::Search,
@@ -65,6 +66,7 @@ impl Review {
         Self {
             location,
             checkout: None,
+            default_branch: None,
             s: None,
             tree: Default::default(),
             search: Default::default(),

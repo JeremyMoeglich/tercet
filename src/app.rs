@@ -731,7 +731,11 @@ impl App {
                         }
                     }
                 }
-                Event::Qualified(id, location) if id == self.jobs.generation => {
+                Event::Qualified(id, location, branch) if id == self.jobs.generation => {
+                    self.review.default_branch = branch;
+                    if self.review.location == location {
+                        continue;
+                    }
                     if self.review.location.root() != location.root() {
                         self.review.checkout = self.review.location.root().map(Path::to_owned);
                         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));

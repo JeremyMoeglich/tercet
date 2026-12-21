@@ -78,8 +78,8 @@ impl App {
                 .map_or("Worktrees", |s| s.branch.as_str())
         };
         // The two dropdowns share the space between the project name and
-        // the navigation buttons. Reserve the chevrons, icons and server button.
-        let reserve = if compact { 118. } else { 182. };
+        // the navigation buttons. Reserve the chevrons and icons.
+        let reserve = 78.;
         let branch_width = (ui.available_width() - reserve - 70.) * 0.40;
         let worktrees = self
             .icons
@@ -143,23 +143,7 @@ impl App {
         let choice = Popup::menu(&chooser)
             .show(|ui| self.comparison_menu(ui, cmp))
             .and_then(|r| r.inner);
-        if self
-            .icons
-            .button(
-                ui,
-                Icon::Cloud,
-                if compact { "" } else { "On server" },
-                self.dialog == Some(Dialog::Server),
-            )
-            .on_hover_text(hint(
-                ui,
-                "Browse pull requests and live branches",
-                keys::SERVER,
-            ))
-            .clicked()
-        {
-            self.dialog(Dialog::Server);
-        } else if let Some(action) = choice {
+        if let Some(action) = choice {
             self.run(ui.ctx(), action);
         } else if worktrees {
             self.dialog(Dialog::Trees);
@@ -196,7 +180,7 @@ impl App {
             );
             self.scope_button = project.rect;
             if project
-                .on_hover_text(hint(ui, "Open folder or switch scope", keys::SCOPES))
+                .on_hover_text(hint(ui, "Open folder, review or saved scope", keys::SCOPES))
                 .clicked()
             {
                 if self.dialog == Some(Dialog::Scopes) {
@@ -278,6 +262,21 @@ impl App {
         ui.set_min_width(347.);
         let mut picked = None;
         let mut local = false;
+        if let Some(base) = self.review.default_branch {
+            local = cmp.live() && cmp.base == base;
+            let info = format!("Since {} · includes edits", crate::git::ref_label(base));
+            if ui
+                .add(
+                    Button::new("Branch changes")
+                        .right_text(label(info, DIM))
+                        .selected(local),
+                )
+                .on_hover_text("Commits since the branch point plus staged and unstaged changes")
+                .clicked()
+            {
+                picked = Some(BranchChanges);
+            }
+        }
         for layer in [Local::All, Local::Staged, Local::Unstaged] {
             let view = layer.comparison();
             let title = view.label();
@@ -312,7 +311,7 @@ impl App {
             (
                 Pick::After,
                 "Compare revisions…",
-                "After → Through",
+                "Choose start and end",
                 !local && !single && !snapshot,
             ),
             (

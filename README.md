@@ -57,9 +57,9 @@ Tercet checks again just before switching. It blocks staged and modified files, 
 
 ## Hosted reviews and branches
 
-Choose **On server** (Ctrl+Shift+R) in a checkout, then choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. **Refresh list** requests it again.
+In a checkout, click the project name and choose **Pull requests & branches…** or press Ctrl+Shift+R. Choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. **Refresh list** requests it again.
 
-- **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. **Working changes** carries the open file across when available. Type to edit it in that directory. The review still shows the committed version.
+- **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. **Uncommitted changes** carries the open file across when available. Type to edit it in that directory. The review still shows the committed version.
 - **Preview only** opens a read-only view. Command-line links and links without a matching remote in the active repository also open as previews. These use temporary bare repositories shared across recent previews of the same project. History is limited to the fetched commits, with a depth of 16 and a fresh store after 16 downloads.
 - **Changes** compares the merge base with the proposed head. **Snapshot** shows committed files at the head. Click the commit ID for details. Right-click a line or selection and choose **Copy permanent link** to share its exact revision and line numbers.
 - Active reviews and server branches check for updates once a minute. Ctrl+R checks immediately. Previews follow the server automatically. In a worktree, choose **Update** and confirm the destination to advance. A full commit ID stays fixed.
@@ -71,11 +71,12 @@ For private Forgejo projects, configure an HTTPS Git credential helper with a to
 
 ## Choosing a comparison
 
-Click the comparison beside the branch name. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. The three working views read the same checkout at different points.
+Click the comparison beside the branch name. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. **Branch changes** returns to the default branch comparison in one click. It appears when Git has a local `main`, `master` or last-fetched `origin/HEAD`.
 
 | View | Before | After | CLI |
 | --- | --- | --- | --- |
-| All working changes | HEAD | Working tree, including untracked files | `--working` |
+| Branch changes | Last shared commit with the default branch | Working tree, including uncommitted changes | `--base main` (for `main`) |
+| Uncommitted changes | HEAD | Working tree, including untracked files | `--working` |
 | Staged changes | HEAD | Git index | `--staged` |
 | Unstaged changes | Git index | Working tree, including untracked files | `--unstaged` |
 

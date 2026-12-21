@@ -114,9 +114,9 @@ impl App {
     pub(super) fn set_remotes(&mut self, list: Vec<(String, Link)>) {
         self.server.remotes = list;
         if self.server.remotes.is_empty() {
+            self.dialog(Dialog::Scopes);
             self.search_error =
-                "No hosted Git remote here. Paste a project or review URL in Open scope (Ctrl+O)."
-                    .into();
+                "No supported remote in this checkout. Paste a project or review URL.".into();
         } else {
             self.choose_remote(0);
         }

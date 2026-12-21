@@ -30,7 +30,7 @@ pub enum Event {
     CheckedOut(Result<crate::scope::Location, String>),
     CheckoutMatches(u64, bool),
     ServerTip(u64, Result<remote::Resolved, String>),
-    Qualified(u64, crate::scope::Location),
+    Qualified(u64, crate::scope::Location, Option<&'static str>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<Vec<crate::history::Commit>, String>),

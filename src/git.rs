@@ -166,6 +166,26 @@ impl Local {
     }
 }
 
+// Query the three candidates together. Prefer the local branch and fall
+// back to the remote-tracking default without contacting the server.
+pub fn default_branch(root: &Path) -> Option<&'static str> {
+    let names = [
+        "refs/heads/main",
+        "refs/heads/master",
+        "refs/remotes/origin/HEAD",
+    ];
+    let refs = run(
+        git(root)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .args(names),
+        None,
+    )
+    .ok()?;
+    names
+        .into_iter()
+        .find(|name| refs.split(|b| *b == b'\n').any(|r| r == name.as_bytes()))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
     // A target alone browses its tree. A base alone compares against disk.
@@ -176,19 +196,16 @@ pub struct Compare {
 }
 impl Compare {
     pub fn default_for(root: &Path) -> Self {
-        let base = [
-            "refs/heads/main",
-            "refs/heads/master",
-            "refs/remotes/origin/HEAD",
-        ]
-        .into_iter()
-        .find(|r| resolve(root, r).is_ok())
-        .unwrap_or("HEAD");
+        Self::since(default_branch(root).unwrap_or("HEAD"))
+    }
+
+    pub fn since(base: &str) -> Self {
         Self {
             base: base.into(),
             target: String::new(),
         }
     }
+
     pub fn snapshot(target: String) -> Self {
         Self {
             base: String::new(),
@@ -210,7 +227,7 @@ impl Compare {
         match (self.base.as_str(), self.target.as_str()) {
             ("HEAD", INDEX) => "Staged changes".into(),
             (INDEX, "") => "Unstaged changes".into(),
-            ("HEAD", "") => "All working changes".into(),
+            ("HEAD", "") => "Uncommitted changes".into(),
             ("", target) if target.starts_with("refs/remotes/") => {
                 format!("Last fetched · {}", ref_label(target))
             }
@@ -219,6 +236,7 @@ impl Compare {
             }
             ("", target) => format!("Snapshot · {}", ref_label(target)),
             (PARENT, target) => format!("Commit {}", ref_label(target)),
+            (base, "") if branch_ref(base) => format!("Branch changes since {}", ref_label(base)),
             (base, target) if branch_ref(base) => {
                 format!("{} branch point → {}", ref_label(base), ref_label(target))
             }
