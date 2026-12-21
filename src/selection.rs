@@ -159,11 +159,11 @@ impl Selection {
         preferred: &mut Option<usize>,
     ) -> i8 {
         self.whole = None;
-        let side_at = |row: usize| self.pane.unwrap_or(usize::from(rows[row].b.is_some()));
+        let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
         let line = |row: usize| {
             let r = rows.get(row)?;
             let side = side_at(row);
-            Some(t.lines[side][[r.a, r.b][side]?].raw.as_str())
+            Some(t.lines[side][r.line(side)?].raw.as_str())
         };
         let (row, col) = self.head;
         let raw = line(row).unwrap_or_default();
@@ -319,8 +319,8 @@ impl Selection {
             return;
         };
         let row = rows[i];
-        let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
-        let raw = &t.lines[side][[row.a, row.b][side].unwrap()].raw;
+        let side = self.pane.unwrap_or(row.side());
+        let raw = &t.lines[side][row.line(side).unwrap()].raw;
         let part = if bottom { flow.pieces(i, side) - 1 } else { 0 };
         let piece = flow.piece(i, side, part, raw.len());
         let target = piece.start.saturating_add(col).min(piece.end - 1);
@@ -357,7 +357,7 @@ impl Selection {
             return None;
         }
         let selected = rows.get(lo..=hi)?;
-        let number = |r: &Row| [r.a, r.b][side].map(|n| t.number(side, n));
+        let number = |r: &Row| r.line(side).map(|n| t.number(side, n));
         if self.pane.is_none() && selected.iter().any(|r| number(r).is_none()) {
             return None;
         }
@@ -459,8 +459,8 @@ impl Selection {
             rows.len()
         };
         for (i, row) in rows.iter().enumerate().take(end).skip(from) {
-            let side = self.pane.unwrap_or(usize::from(row.b.is_some()));
-            let Some(n) = [row.a, row.b][side] else {
+            let side = self.pane.unwrap_or(row.side());
+            let Some(n) = row.line(side) else {
                 continue;
             };
             let Some(range) = self.range(t.page, i, side) else {

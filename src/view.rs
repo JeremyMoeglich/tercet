@@ -73,17 +73,44 @@ impl View {
     pub fn change_split(&mut self, t: &Text, split: bool) {
         let before = self.rows(t);
         let after = if split { &t.split } else { &t.unified };
-        let remap = |i| {
-            let row: &crate::document::Row = before.get(i)?;
-            after.iter().position(|other| match row.b {
-                Some(n) => other.b == Some(n),
-                None => other.a == row.a,
-            })
+        let remap = |i: usize, pane: Option<usize>| {
+            let row = *before.get(i)?;
+            let side = pane.unwrap_or(row.side());
+            let n = row.line(side)?;
+            after.iter().position(|r| r.line(side) == Some(n))
         };
-        self.anchor.row = remap(self.top()).unwrap_or_default();
-        self.focus = self.focus.and_then(remap);
+        if self.reading_page == t.page {
+            self.anchor = self.reading;
+        }
+        self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
+            .or_else(|| remap(self.anchor.row, None))
+            .unwrap_or_default();
+        self.focus = self
+            .focus
+            .and_then(|i| remap(i, self.selection.and_then(|s| s.pane)));
+        self.selection = self.selection.and_then(|mut s| {
+            if s.head_page != t.page || s.anchor_page != t.page {
+                return None;
+            }
+            let side = s.pane.unwrap_or(before.get(s.head.0)?.side());
+            let original = s;
+            s.anchor.0 = remap(s.anchor.0, Some(side))?;
+            s.head.0 = remap(s.head.0, Some(side))?;
+            let unified = if split { original } else { s };
+            let (a, b) = (unified.anchor.0, unified.head.0);
+            // Never silently add deleted text to a selection or move an
+            // old-side selection onto the editable copy.
+            if s.whole.is_none()
+                && t.unified[a.min(b)..=a.max(b)]
+                    .iter()
+                    .any(|r| r.side() != side)
+            {
+                return None;
+            }
+            s.pane = split.then_some(side);
+            Some(s)
+        });
         self.find.invalidate();
-        self.selection = None;
         self.preferred_column = None;
         self.split = split;
     }
@@ -137,24 +164,20 @@ impl View {
             let (index, col) =
                 cursor.map_or_else(|| (self.focus.unwrap_or(self.top()), 0), |s| s.head);
             let row = self.rows(text).get(index)?;
-            let side = cursor
-                .and_then(|s| s.pane)
-                .unwrap_or(usize::from(row.b.is_some()));
+            let side = cursor.and_then(|s| s.pane).unwrap_or(row.side());
             (text, index, side, col)
         };
         let row = self.rows(text).get(row)?;
-        let n = [row.a, row.b][side]?;
-        let (line, start) = text.position(side, n);
-        let raw = &text.lines[side][n].raw;
-        let byte = crate::selection::byte_at(raw, column);
-        Some((side, line, start + raw[..byte].encode_utf16().count()))
+        let n = row.line(side)?;
+        let (line, column) = text.source_position(side, n, column);
+        Some((side, line, column))
     }
 
     pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
         let side = usize::from(self.mode != Mode::Previous && !base);
         let mut target = None;
         for (i, row) in self.rows(t).iter().enumerate() {
-            let Some(n) = [row.a, row.b][side] else {
+            let Some(n) = row.line(side) else {
                 continue;
             };
             target = Some((i, 0));
@@ -234,6 +257,27 @@ impl View {
         match jump {
             Jump::Start => self.jump(t, None, false, 0),
             Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
+            Jump::Version {
+                side,
+                line,
+                column,
+                caret,
+            } => {
+                self.place(t, line, side == 0, column);
+                self.offset = None;
+                self.anchor = self.reading;
+                self.anchor.side = side;
+                if let Some(s) = self.selection {
+                    (self.anchor.row, self.anchor.column) = s.head;
+                }
+                if !caret
+                    || self
+                        .selection
+                        .is_some_and(|s| s.pane.is_none() && self.rows(t)[s.head.0].side() != side)
+                {
+                    self.selection = None;
+                }
+            }
             Jump::Change { back } => {
                 self.step(t, back, true);
             }
@@ -429,11 +473,7 @@ impl View {
         // keystroke after opening a file must never change the file.
         let implicit = self.selection.is_none() && self.landing.is_none();
         let cursor = self.selection.get_or_insert_with(|| {
-            Selection::caret(
-                t.page,
-                split.then_some(usize::from(rows[initial].b.is_some())),
-                (initial, 0),
-            )
+            Selection::caret(t.page, split.then_some(rows[initial].side()), (initial, 0))
         });
         if let Some(position) = self.paging.landing
             && let Some((extend, col)) = self.landing.take()
@@ -514,7 +554,7 @@ impl View {
             if moved && let Some((_, lines, map, origin)) = page_at(cursor.head_page) {
                 let row = cursor.head.0;
                 self.focus = (cursor.head_page == t.page).then_some(row);
-                let side = cursor.pane.unwrap_or(usize::from(lines[row].b.is_some()));
+                let side = cursor.pane.unwrap_or(lines[row].side());
                 let y = origin + map.visual(row, side, cursor.head.1) as f32 * HEIGHT;
                 let top = self.scroll.y.clamp(y - (visible - 1) as f32 * HEIGHT, y);
                 if top != self.scroll.y {
@@ -527,8 +567,9 @@ impl View {
             {
                 let (i, col) = cursor.head;
                 let r = rows[i];
-                let side = cursor.pane.unwrap_or(usize::from(r.b.is_some()));
-                jump = [r.a, r.b][side]
+                let side = cursor.pane.unwrap_or(r.side());
+                jump = r
+                    .line(side)
                     .and_then(|n| symbol_at(t, side, n, col))
                     .map(|p| (p, target));
             }
@@ -1115,7 +1156,7 @@ impl View {
             let (_, lines, layout, origin) = page_at(s.head_page)?;
             let (row, column) = s.head;
             let r = lines.get(row)?;
-            let side = s.pane.unwrap_or(usize::from(r.b.is_some()));
+            let side = s.pane.unwrap_or(r.side());
             let top = self.scroll - vec2(0., origin);
             let point = layout.caret_anchor(top, viewport.height(), row, side, column)?;
             Some((s.head_page, point))

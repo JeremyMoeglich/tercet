@@ -351,7 +351,7 @@ impl Flow {
         let mut point = self.anchor(vec2(scroll.x, y));
         point.offset.y += scroll.y - y;
         let row = rows[point.row];
-        if [row.a, row.b][point.side].is_none() {
+        if row.line(point.side).is_none() {
             point.side = 1 - point.side;
         }
         point

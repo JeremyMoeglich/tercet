@@ -2,7 +2,7 @@
 //! file coordinate: the same lines occupy different rows in split and
 //! unified diffs, and wrapping can change their distances on screen.
 use crate::{
-    document::{Line, Row, Text},
+    document::{Jump, Line, Mode, Row, Text},
     selection::columns,
     view::View,
 };
@@ -23,10 +23,6 @@ pub struct Remap {
     moved: Option<(usize, Hunk)>,
 }
 
-fn source(row: Row, side: usize) -> Option<usize> {
-    [row.a, row.b][side]
-}
-
 impl View {
     pub fn capture_reading(&self, text: &Arc<Text>) -> Option<Reading> {
         let text = self
@@ -41,7 +37,45 @@ impl View {
         Some(Reading {
             text: text.clone(),
             point: self.reading,
-            line: source(row, side)?,
+            line: row.line(side)?,
+        })
+    }
+
+    // Keep the visible caret, or the center of the viewport when reading.
+    // The paired rows map lines across insertions in the other revision.
+    pub fn version_jump(&self, text: &Arc<Text>, mode: Mode) -> Option<Jump> {
+        let Reading { text, point, line } = self.capture_reading(text)?;
+        let side = match mode {
+            Mode::Previous => 0,
+            Mode::Current => 1,
+            Mode::Compare => point.side,
+        };
+        let caret = side == point.side
+            && self.selection.is_some_and(|s| {
+                s.whole.is_none() && s.head_page == text.page && s.head == (point.row, point.column)
+            });
+        let (line, column) = if side != point.side
+            && let Some(i) = text
+                .split
+                .iter()
+                .position(|r| r.line(point.side) == Some(line))
+        {
+            // A removal has no exact counterpart. Use the first surviving
+            // line after it, or the end of the other side at EOF.
+            let paired = |r: &Row| r.line(side);
+            let n = text.split[i..]
+                .iter()
+                .find_map(paired)
+                .or_else(|| text.split[..i].iter().rev().find_map(paired))?;
+            text.source_position(side, n, point.column)
+        } else {
+            text.source_position(point.side, line, point.column)
+        };
+        Some(Jump::Version {
+            side,
+            line,
+            column,
+            caret,
         })
     }
 
@@ -50,9 +84,9 @@ impl View {
         let old = self.rows(before);
         let new = self.rows(after);
         let locate = |row: usize, side: usize, column: usize| {
-            let from = source(*old.get(row)?, side)?;
+            let from = old.get(row)?.line(side)?;
             let (to, deleted) = map.line(side, from, after.lines[side].len())?;
-            let row = new.iter().position(|&r| source(r, side) == Some(to))?;
+            let row = new.iter().position(|&r| r.line(side) == Some(to))?;
             let a = &before.lines[side][from].raw;
             let b = &after.lines[side][to].raw;
             Some((
@@ -91,8 +125,7 @@ impl View {
             }
             let endpoint = |(row, col)| {
                 let r: &Row = old.get(row)?;
-                let (row, col, deleted) =
-                    locate(row, s.pane.unwrap_or(usize::from(r.b.is_some())), col)?;
+                let (row, col, deleted) = locate(row, s.pane.unwrap_or(r.side()), col)?;
                 (!deleted || s.empty() || s.whole.is_some()).then_some((row, col))
             };
             let (head, anchor) = (endpoint(s.head)?, endpoint(s.anchor)?);
@@ -114,7 +147,7 @@ impl View {
             {
                 return Some(b.head.0);
             }
-            let side = usize::from(old.get(row)?.b.is_some());
+            let side = old.get(row)?.side();
             locate(row, side, 0).map(|p| p.0)
         });
         self.selection = selection;
@@ -341,7 +374,6 @@ impl Reading {
 mod tests {
     use super::*;
     use crate::{
-        document::Mode,
         pages::{Book, Input, ROWS, Source},
         selection::Selection,
         view::HEIGHT,
@@ -442,10 +474,7 @@ mod tests {
                     ..Default::default()
                 };
                 let rows = view.rows(&old);
-                let row = rows
-                    .iter()
-                    .position(|&r| source(r, side) == Some(3))
-                    .unwrap();
+                let row = rows.iter().position(|&r| r.line(side) == Some(3)).unwrap();
                 view.reading = Flow::default()
                     .caret_anchor(vec2(0., HEIGHT), 160., row, side, 2)
                     .unwrap();
@@ -454,7 +483,7 @@ mod tests {
                 let expected = row + if split { 1 } else { 2 };
                 assert_eq!(view.anchor.row, expected);
                 assert_eq!(view.selection.unwrap().head, (expected, 2));
-                assert_eq!(source(view.rows(&new)[expected], side), Some(3 + side));
+                assert_eq!(view.rows(&new)[expected].line(side), Some(3 + side));
             }
         }
     }

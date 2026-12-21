@@ -421,8 +421,8 @@ impl Find {
         }
         let hit = m.active(self.current)?;
         let row = rows[hit.row];
-        let side = hit.side.unwrap_or(usize::from(row.b.is_some()));
-        let raw = &t.lines[side][[row.a, row.b][side]?].raw;
+        let side = hit.side.unwrap_or(row.side());
+        let raw = &t.lines[side][row.line(side)?].raw;
         let i = self.current - hit.first;
         let pos = if let Some(part) = &hit.segment {
             part.hits.get(i)?.start as usize

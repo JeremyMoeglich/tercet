@@ -212,6 +212,12 @@ pub enum Jump {
         line: usize,
         column: usize,
     },
+    Version {
+        side: usize,
+        line: usize,
+        column: usize,
+        caret: bool,
+    },
     Change {
         back: bool,
     },
@@ -537,6 +543,16 @@ pub struct Row {
     pub b: Option<usize>,
     pub changed: bool,
 }
+impl Row {
+    pub fn line(self, side: usize) -> Option<usize> {
+        [self.a, self.b][side]
+    }
+
+    // Unified rows display the newer line except for deletions.
+    pub fn side(self) -> usize {
+        usize::from(self.b.is_some())
+    }
+}
 type Highlights = Box<[std::ops::Range<usize>]>;
 
 // Keep common runs intact within a changed pair. Trim the ends first so
@@ -764,6 +780,13 @@ impl Text {
             self.positions[side].get(n).copied().unwrap_or((n, 0))
         }
     }
+    pub fn source_position(&self, side: usize, n: usize, column: usize) -> (usize, usize) {
+        let (line, start) = self.position(side, n);
+        let raw = &self.lines[side][n].raw;
+        let byte = crate::selection::byte_at(raw, column);
+        (line, start + raw[..byte].encode_utf16().count())
+    }
+
     pub fn number(&self, side: usize, n: usize) -> usize {
         self.position(side, n).0
     }

@@ -198,9 +198,12 @@ impl Jobs {
                 };
                 let jump = r.jump;
                 let seek = |book: &crate::pages::Book, page| match jump {
-                    Some(Jump::Line { side, line, column }) => {
-                        book.page_for(side, (line, column), cancel)
-                    }
+                    Some(
+                        Jump::Line { side, line, column }
+                        | Jump::Version {
+                            side, line, column, ..
+                        },
+                    ) => book.page_for(side, (line, column), cancel),
                     Some(Jump::Change { back }) => book.change_page(page, back, cancel),
                     _ => Ok(page),
                 };

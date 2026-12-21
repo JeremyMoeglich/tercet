@@ -460,28 +460,13 @@ impl App {
     }
     fn change_mode(&mut self, mode: Mode) {
         self.close();
-        // Anchor the new view to a nearby source line instead of jumping
-        // back to the first change every time the mode changes.
-        if let Some(Ok(Document::Text(t))) = &self.review.doc
-            && let Some(file) = &mut self.review.current
-        {
-            let rows = self.review.view.rows(t);
-            let top = self.review.view.top();
-            file.base = false;
-            file.column = 0;
-            file.line = rows
-                .get((top + 6).min(rows.len().saturating_sub(1)))
-                .and_then(|row| {
-                    if mode == Mode::Previous {
-                        row.a
-                            .map(|n| t.number(0, n))
-                            .or_else(|| row.b.map(|n| t.number(1, n)))
-                    } else {
-                        row.b
-                            .map(|n| t.number(1, n))
-                            .or_else(|| row.a.map(|n| t.number(0, n)))
-                    }
-                });
+        let jump = match &self.review.doc {
+            Some(Ok(Document::Text(t))) => self.review.view.version_jump(t, mode),
+            _ => None,
+        };
+        if let Some(file) = &mut self.review.current {
+            file.base = mode == Mode::Previous;
+            file.line = None;
         }
         self.review.file_mode = mode;
         self.review.view.preferred_column = None;
@@ -489,16 +474,19 @@ impl App {
         self.review.pending =
             !matches!(&self.review.doc,Some(Ok(Document::Images(pics))) if pics.pdf.is_some());
         self.review.doc = None;
-        self.load(None);
+        self.load_at(None, jump);
     }
     fn visit(&self) -> Option<Visit> {
         let mut hit = self.review.current.clone()?;
-        if let Some(Ok(Document::Text(t))) = &self.review.doc
-            && let Some((side, line, column)) = self.review.view.source_position(t)
-        {
-            hit.line = Some(line);
-            hit.column = column;
-            hit.base = side == 0;
+        if let Some(Ok(Document::Text(t))) = &self.review.doc {
+            // A scroll position isn't an editing caret. Back and Forward
+            // must not turn a line we merely read into a typing target.
+            hit.line = None;
+            if let Some((side, line, column)) = self.review.view.source_position(t) {
+                hit.line = self.review.view.selection.map(|_| line);
+                hit.column = column;
+                hit.base = side == 0;
+            }
         }
         Some(Visit {
             hit,

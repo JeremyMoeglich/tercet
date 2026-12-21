@@ -147,7 +147,7 @@ impl Overview {
                     let r = rows[row];
                     let side =
                         usize::from(r.b.is_some() && (r.a.is_none() || flow.pieces(row, 1) > part));
-                    let index = [r.a, r.b][side].unwrap();
+                    let index = r.line(side).unwrap();
                     let line = &text.lines[side][index];
                     let piece = flow.piece(row, side, part, line.raw.len());
                     let start = piece.bytes.start;
