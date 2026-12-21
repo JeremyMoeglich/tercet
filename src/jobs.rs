@@ -30,7 +30,8 @@ pub enum Event {
     CheckedOut(Result<crate::scope::Location, String>),
     CheckoutMatches(u64, bool),
     ServerTip(u64, Result<remote::Resolved, String>),
-    Qualified(u64, crate::scope::Location, Option<&'static str>),
+    Qualified(u64, crate::scope::Location),
+    DefaultBranch(u64, Option<&'static str>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<crate::history::Page, String>),
@@ -519,7 +520,17 @@ impl Jobs {
         self.scan.stop();
     }
     pub fn scan(&mut self, location: crate::scope::Location, previous: Option<Arc<Snapshot>>) {
+        // The shortcut to the default branch should never hold up a diff.
+        let local = match &location {
+            crate::scope::Location::Local { root, .. } => Some(root.clone()),
+            _ => None,
+        };
         self.scan.submit(location, previous);
+        if let Some(root) = local {
+            self.background(&self.scan.generation, move |id, stale| {
+                Event::DefaultBranch(id, git::default_branch(&root, stale))
+            });
+        }
     }
     pub fn load(&mut self, r: Request) {
         if r.page.is_none() {
@@ -616,11 +627,23 @@ impl Jobs {
         let _ = self.language.send(Language::Navigate(id, s, pos, target));
     }
     fn lookup(&self, task: impl FnOnce(u64, &(dyn Fn() -> bool + Sync)) -> Event + Send + 'static) {
+        self.query.fetch_add(1, Ordering::Relaxed);
+        self.background(&self.query, task);
+    }
+
+    fn background(
+        &self,
+        current: &Arc<AtomicU64>,
+        task: impl FnOnce(u64, &(dyn Fn() -> bool + Sync)) -> Event + Send + 'static,
+    ) {
         let emit = self.send.clone();
-        let current = self.query.clone();
-        let id = current.fetch_add(1, Ordering::Relaxed) + 1;
+        let current = current.clone();
+        let id = current.load(Ordering::Relaxed);
         thread::spawn(move || {
             let stale = || current.load(Ordering::Relaxed) != id;
+            if stale() {
+                return;
+            }
             let event = task(id, &stale);
             if !stale() {
                 emit(event);
@@ -659,17 +682,12 @@ impl Jobs {
     }
 
     pub fn check_server(&self, remote: remote::Remote, previous: Option<remote::Resolved>) {
-        let current = self.scan.generation.clone();
-        let id = self.generation();
-        let send = self.send.clone();
-        thread::spawn(move || {
+        self.background(&self.scan.generation, move |id, stale| {
             let review = previous.as_ref().and_then(|r| r.review.as_ref());
-            send(Event::ServerTip(
+            Event::ServerTip(
                 id,
-                remote
-                    .resolve(review, || current.load(Ordering::Relaxed) != id)
-                    .map_err(|e| format!("{e:#}")),
-            ));
+                remote.resolve(review, stale).map_err(|e| format!("{e:#}")),
+            )
         });
     }
 
@@ -709,9 +727,7 @@ impl Jobs {
         });
     }
     pub fn check_range(&self, root: PathBuf, mut cmp: Compare) {
-        let emit = self.send.clone();
-        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        thread::spawn(move || {
+        self.lookup(move |id, _| {
             let result = if cmp.base == git::PARENT {
                 git::resolve(&root, &cmp.target).map(Compare::commit)
             } else {
@@ -719,7 +735,7 @@ impl Jobs {
                 cmp.check(&root).map(|_| cmp)
             }
             .map_err(|e| e.to_string());
-            emit(Event::Range(id, result));
+            Event::Range(id, result)
         });
     }
     pub fn reveal(&self, root: PathBuf, path: PathBuf) {
@@ -735,9 +751,7 @@ impl Jobs {
         });
     }
     pub fn folder(&self, request: Folder) {
-        let emit = self.send.clone();
-        let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        thread::spawn(move || {
+        self.lookup(move |id, _| {
             let exact = matches!(request, Folder::Exact(_));
             let dir = match request {
                 Folder::Choose(start) => rfd::FileDialog::new()
@@ -750,7 +764,7 @@ impl Jobs {
                 .map(|dir| crate::project(&dir, exact))
                 .transpose()
                 .map_err(|e| e.to_string());
-            emit(Event::Folder(id, result));
+            Event::Folder(id, result)
         });
     }
     pub fn worktrees(&self, root: PathBuf) {

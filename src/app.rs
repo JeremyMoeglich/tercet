@@ -626,8 +626,10 @@ impl App {
                         }
                     }
                 }
-                Event::Qualified(id, location, branch) if id == self.jobs.generation() => {
+                Event::DefaultBranch(id, branch) if id == self.jobs.generation() => {
                     self.review.default_branch = branch;
+                }
+                Event::Qualified(id, location) if id == self.jobs.generation() => {
                     if self.review.location == location {
                         continue;
                     }
