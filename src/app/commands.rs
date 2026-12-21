@@ -539,10 +539,10 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(ctx, true);
-        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.searching())
+        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.handles_escape())
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
-            // Let the JSON search field handle Escape before the file filter.
+            // Clear a JSON selection or search before the file filter.
         } else if pressed(keys::ESCAPE) {
             if self.review.view.find.open {
                 self.review.view.find.hide();

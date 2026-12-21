@@ -120,6 +120,46 @@ pub fn syntax() -> syntect::highlighting::Theme {
     theme
 }
 
+pub fn measure(ui: &Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(13.), FG)
+        .size()
+        .x
+}
+
+// Keep both ends of a name, clipping at grapheme boundaries.
+pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if measure(ui, text) <= width {
+        return text.to_owned();
+    }
+    let mut parts = text.grapheme_indices(true);
+    let (mut start, mut end) = (0, text.len());
+    ui.fonts_mut(|fonts| {
+        let font = FontId::proportional(13.);
+        let mut room = width - fonts.glyph_width(&font, '…');
+        while let Some((pos, grapheme)) = if start <= text.len() - end {
+            parts.next()
+        } else {
+            parts.next_back()
+        } {
+            room -= grapheme
+                .chars()
+                .map(|c| fonts.glyph_width(&font, c))
+                .sum::<f32>();
+            if room < 0. {
+                break;
+            }
+            if pos == start {
+                start += grapheme.len();
+            } else {
+                end = pos;
+            }
+        }
+    });
+    format!("{}…{}", &text[..start], &text[end..])
+}
+
 pub fn label(t: impl Into<String>, c: Color32) -> RichText {
     RichText::new(t).color(c).size(13.)
 }

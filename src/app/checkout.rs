@@ -256,15 +256,11 @@ impl App {
                     } else {
                         "Tracked files clean"
                     });
-                    let room = ui.available_width() - navigation::measure(ui, status) - 66.;
+                    let room = ui.available_width() - measure(ui, status) - 66.;
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(c.blocked.is_none(), |ui| {
-                            ui.radio_value(
-                                &mut picker.selected,
-                                Some(i),
-                                navigation::fit(ui, &title, room),
-                            )
-                            .on_hover_text(&title);
+                            ui.radio_value(&mut picker.selected, Some(i), fit(ui, &title, room))
+                                .on_hover_text(&title);
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add(
@@ -278,11 +274,8 @@ impl App {
                         });
                     });
                     ui.indent(i, |ui| {
-                        ui.label(label(
-                            navigation::fit(ui, &path, ui.available_width() - 15.),
-                            DIM,
-                        ))
-                        .on_hover_text(path);
+                        ui.label(label(fit(ui, &path, ui.available_width() - 15.), DIM))
+                            .on_hover_text(path);
                     });
                 }
             });

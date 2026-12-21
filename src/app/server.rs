@@ -341,7 +341,7 @@ impl App {
         };
         let room = ui.available_width() - 170.;
         let name = if matches!(remote.target, Target::Commit(_)) {
-            navigation::fit(ui, &project, room)
+            fit(ui, &project, room)
         } else {
             let target = if !compact && let Some(pr) = pr {
                 format!("{} → {}", remote.label(), short(&pr.branch, 22))
@@ -399,11 +399,8 @@ impl App {
                     || "Choose a server".into(),
                     |project| project.url().trim_start_matches("https://").to_owned(),
                 );
-                ui.label(
-                    RichText::new(navigation::fit(ui, &title, ui.available_width() - 120.))
-                        .strong(),
-                )
-                .on_hover_text(title);
+                ui.label(RichText::new(fit(ui, &title, ui.available_width() - 120.)).strong())
+                    .on_hover_text(title);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = self
                         .icons
@@ -627,7 +624,7 @@ impl App {
                 };
                 let p = ui.painter().with_clip_rect(rect);
                 let show = |y, text: &str, color| {
-                    let display = navigation::fit(ui, text, rect.width());
+                    let display = fit(ui, text, rect.width());
                     p.text(
                         rect.left_top() + vec2(0., y),
                         Align2::LEFT_CENTER,

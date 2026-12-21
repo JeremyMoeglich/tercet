@@ -2,52 +2,11 @@
 //! checkout can change files, and it always has its own confirmation.
 use super::*;
 
-pub(super) fn measure(ui: &Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(13.), FG)
-        .size()
-        .x
-}
-
 // Leave both revision names visible, letting a short name donate its space.
 pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32) -> String {
     let room = width - measure(ui, join);
     let r = measure(ui, right).min((room - measure(ui, left)).max(room * 0.62));
     format!("{}{}{}", fit(ui, left, room - r), join, fit(ui, right, r))
-}
-
-// Keep the branch prefix and its distinguishing suffix. Clip at grapheme
-// boundaries so a long or non-ASCII ref can't cover the navigation controls.
-pub(super) fn fit(ui: &Ui, text: &str, width: f32) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-    if measure(ui, text) <= width {
-        return text.to_owned();
-    }
-    let mut parts = text.grapheme_indices(true);
-    let (mut start, mut end) = (0, text.len());
-    ui.fonts_mut(|fonts| {
-        let font = FontId::proportional(13.);
-        let mut room = width - fonts.glyph_width(&font, '…');
-        while let Some((pos, grapheme)) = if start <= text.len() - end {
-            parts.next()
-        } else {
-            parts.next_back()
-        } {
-            room -= grapheme
-                .chars()
-                .map(|c| fonts.glyph_width(&font, c))
-                .sum::<f32>();
-            if room < 0. {
-                break;
-            }
-            if pos == start {
-                start += grapheme.len();
-            } else {
-                end = pos;
-            }
-        }
-    });
-    format!("{}…{}", &text[..start], &text[end..])
 }
 
 impl App {

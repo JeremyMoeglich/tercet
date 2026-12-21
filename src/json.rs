@@ -62,7 +62,7 @@ pub struct Explorer {
     changes_only: bool,
     reveal: bool,
     pub focus_search: bool,
-    search: Search,
+    search: Option<Search>,
     preview: preview::Preview,
 }
 struct Column {
@@ -192,16 +192,20 @@ impl Search {
         data: &Arc<Index>,
         changes: bool,
     ) -> Option<usize> {
-        let reserve = if data.compare { 374. } else { 190. };
-        let edit = ui.add(
-            TextEdit::singleline(&mut self.query)
-                .id_salt("json-find")
-                .desired_width((ui.available_width() - reserve).clamp(90., 245.))
-                .margin(6)
-                .hint_text("Find key, value or /path"),
-        );
+        let mut field = TextEdit::singleline(&mut self.query)
+            .id_salt("json-find")
+            .desired_width((ui.available_width() - 266.).clamp(90., 390.))
+            .margin(6)
+            .hint_text("Find key, value or /path")
+            .show(ui);
+        let edit = field.response;
         if focus {
             edit.request_focus();
+            field
+                .state
+                .cursor
+                .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
+            field.state.store(ui.ctx(), edit.id);
         }
         if edit.changed() {
             self.start(ui.ctx(), data, changes);
@@ -236,14 +240,19 @@ impl Search {
         } else {
             ui.spinner();
         }
-        if icons
-            .button(ui, Icon::X, "", false)
-            .on_hover_text("Clear search")
-            .clicked()
-        {
-            *self = Self::default();
-        }
         select
+    }
+}
+
+fn change(node: &index::Node) -> Option<(&'static str, Color32)> {
+    if !node.changed() {
+        None
+    } else if node.span[0].is_empty() {
+        Some(("Added", PLUS))
+    } else if node.span[1].is_empty() {
+        Some(("Deleted", MINUS))
+    } else {
+        Some(("Modified", ACCENT))
     }
 }
 
@@ -317,7 +326,7 @@ impl Explorer {
             changes_only: false,
             reveal: false,
             focus_search: false,
-            search: Search::default(),
+            search: None,
             preview: Default::default(),
         };
         viewer.select(first);
@@ -328,8 +337,8 @@ impl Explorer {
         (self.data.file_info, self.data.encoding)
     }
 
-    pub fn searching(&self) -> bool {
-        !self.search.query.is_empty()
+    pub fn handles_escape(&self) -> bool {
+        self.search.is_some() || self.preview.has_selection()
     }
 
     pub fn take_location(&mut self) -> Option<Location> {
@@ -356,7 +365,7 @@ impl Explorer {
     }
 
     pub fn restore(&mut self, location: &Location) {
-        self.changes_only = location.changes_only && self.data.compare;
+        self.changes_only = location.changes_only && self.changes() != 0;
         self.columns.clear();
         let mut id = 0;
         for key in &location.path {
@@ -410,9 +419,11 @@ impl Explorer {
     }
 
     pub fn step_match(&mut self, back: bool) {
-        if self.search.query.is_empty() {
+        let Some(search) = self.search.as_mut().filter(|s| !s.query.is_empty()) else {
             self.focus_search = true;
-        } else if let Some(id) = self.search.step(back) {
+            return;
+        };
+        if let Some(id) = search.step(back) {
             self.select(id);
         }
     }
@@ -474,7 +485,9 @@ impl Explorer {
             id = self.data.nodes[id].parent;
         }
         self.select(id);
-        self.search.start(ctx, &self.data, self.changes_only);
+        if let Some(search) = &mut self.search {
+            search.start(ctx, &self.data, self.changes_only);
+        }
     }
 
     fn navigate(&self, key: Key, alt: bool) -> Option<usize> {
@@ -522,6 +535,116 @@ impl Explorer {
             .rposition(|pair| self.data.nodes[pair[1]].key.is_none())
     }
 
+    fn controls(&mut self, ui: &mut Ui, icons: &Icons) {
+        let compact = ui.available_width() < 630.;
+        let searching = self.search.is_some();
+        if icons
+            .button(
+                ui,
+                Icon::Search,
+                if compact { "" } else { "Find" },
+                searching,
+            )
+            .on_hover_text("Find key, value or JSON pointer   Ctrl+F")
+            .clicked()
+        {
+            self.focus_search = !searching;
+            self.search = None;
+        }
+        if !self.data.compare {
+            return;
+        }
+        let count = self.changes();
+        if count == 0 {
+            ui.label(label("No field changes", DIM));
+            return;
+        }
+        let node = &self.data.nodes[self.selected];
+        let text = if node.changed() && !self.data.shared_container(self.selected) {
+            format!("{} / {count}", node.changes.start + 1)
+        } else if count == 1 {
+            "1 change".to_owned()
+        } else {
+            format!("{count} changes")
+        };
+        for (back, icon, name) in [
+            (false, Icon::ChevronDown, "Next changed field   Ctrl+Down"),
+            (true, Icon::ChevronUp, "Previous changed field   Ctrl+Up"),
+        ] {
+            if icons
+                .button(ui, icon, "", false)
+                .on_hover_text(format!("{name}\n{text}"))
+                .clicked()
+            {
+                self.step_change(back);
+            }
+        }
+        let width = measure(ui, &format!("{count} changes"))
+            .max(measure(ui, &format!("{count} / {count}")))
+            + 4.;
+        if ui.available_width() > 340. + width {
+            ui.add_sized([width, 27.], Label::new(label(text, DIM)).truncate());
+            ui.separator();
+        }
+        let mut only = self.changes_only;
+        if ui.checkbox(&mut only, label("Changes only", FG)).changed() {
+            self.toggle_changes(ui.ctx());
+        }
+    }
+
+    fn breadcrumbs(&self, ui: &mut Ui, icons: &Icons, path: &[usize]) -> Option<usize> {
+        let data = &self.data;
+        let mut pick = None;
+        let mut budget = ui.available_width() - 88.;
+        let mut start = path.len();
+        // Keep the selected key, collapsing older parents into one menu.
+        while start > 1 {
+            let key = short(&data.key(path[start - 1]), 64);
+            let room = measure(ui, &key).min(202.) + 43.;
+            if budget < room + if start > 2 { 42. } else { 0. } && start < path.len() {
+                break;
+            }
+            budget -= room;
+            start -= 1;
+        }
+        if button(ui, "$", self.selected == 0)
+            .on_hover_text("Root")
+            .clicked()
+        {
+            pick = Some(0);
+        }
+        if start > 1 {
+            ui.menu_button("…", |ui| {
+                for &id in &path[1..start] {
+                    if ui.button(short(&data.key(id), 36)).clicked() {
+                        pick = Some(id);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        for &id in &path[start..] {
+            let (r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
+            icons.paint(ui.painter(), Icon::ChevronRight, r.center(), 13., DIM);
+            let name = short(&data.key(id), 64);
+            let title = fit(ui, &name, (ui.available_width() - 62.).min(202.));
+            if button(ui, title, id == self.selected)
+                .on_hover_text(name)
+                .clicked()
+            {
+                pick = Some(id);
+            }
+        }
+        if icons
+            .button(ui, Icon::Copy, "", false)
+            .on_hover_text("Copy JSON pointer   Ctrl+Shift+C")
+            .clicked()
+        {
+            ui.ctx().copy_text(data.pointer(self.selected));
+        }
+        pick
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -530,138 +653,83 @@ impl Explorer {
         transfer: &mut Transfer,
         active: bool,
     ) {
-        if active && !Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input() {
+        let active = active && !Popup::is_any_open(ui.ctx());
+        if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
                 for event in &input.events {
-                    if let Event::Key {
+                    let Event::Key {
                         key,
                         pressed: true,
                         modifiers,
                         ..
                     } = event
-                    {
-                        match key {
-                            Key::ArrowUp
+                    else {
+                        continue;
+                    };
+                    if matches!(
+                        key,
+                        Key::ArrowUp
                             | Key::ArrowDown
                             | Key::ArrowLeft
                             | Key::ArrowRight
                             | Key::Home
-                            | Key::End => {
-                                if let Some(n) = self.navigate(*key, modifiers.alt) {
-                                    self.select(n);
-                                } else {
-                                    // Even at the first or last item the wheel may
-                                    // have scrolled the selection out of view.
-                                    self.reveal = true;
-                                }
-                            }
-                            _ => {}
+                            | Key::End
+                    ) {
+                        if let Some(n) = self.navigate(*key, modifiers.alt) {
+                            self.select(n);
                         }
+                        // A wheel scroll can hide even the first or last item.
+                        self.reveal = true;
                     }
                 }
             });
         }
-        if active && !Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.search = Default::default();
+        if active && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.search = None;
         }
         let mut pick = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            ui.add_space(6.);
-            icons.paint(
-                ui.painter(),
-                Icon::Search,
-                ui.cursor().min + vec2(8., 14.),
-                15.,
-                DIM,
-            );
-            ui.add_space(18.);
-            pick = self.search.bar(
-                ui,
-                icons,
-                std::mem::take(&mut self.focus_search),
-                &self.data,
-                self.changes_only,
-            );
-            if self.data.compare {
-                if button(ui, "Changes only", self.changes_only).clicked() {
-                    self.toggle_changes(ui.ctx());
-                }
-                let count = self.changes();
-                let node = &self.data.nodes[self.selected];
-                let text = if node.changed() && !self.data.shared_container(self.selected) {
-                    format!("{} / {count}", node.changes.start + 1)
-                } else if count == 1 {
-                    "1 change".to_owned()
-                } else {
-                    format!("{count} changes")
-                };
-                ui.separator();
-                ui.label(label(text, DIM));
-                if count > 0 {
-                    for (back, icon, name) in [
-                        (true, Icon::ChevronUp, "Previous changed field   Ctrl+Up"),
-                        (false, Icon::ChevronDown, "Next changed field   Ctrl+Down"),
-                    ] {
-                        if icons
-                            .button(ui, icon, "", false)
-                            .on_hover_text(name)
-                            .clicked()
-                        {
-                            self.step_change(back);
-                        }
-                    }
-                }
-            }
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.);
+                self.controls(ui, icons);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(6.);
+                    pick = self.breadcrumbs(ui, icons, &self.data.path(self.selected));
+                });
+            });
         });
+        if self.focus_search {
+            self.search.get_or_insert_default();
+        }
+        if let Some(search) = &mut self.search {
+            let close = ui
+                .horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    pick = search
+                        .bar(
+                            ui,
+                            icons,
+                            std::mem::take(&mut self.focus_search),
+                            &self.data,
+                            self.changes_only,
+                        )
+                        .or(pick);
+                    icons
+                        .button(ui, Icon::X, "", false)
+                        .on_hover_text("Close find   Esc")
+                        .clicked()
+                })
+                .inner;
+            if close {
+                self.search = None;
+            }
+        }
         if let Some(n) = pick.take() {
             self.select(n);
         }
         let path = self.data.path(self.selected);
-        let data = &self.data;
-        ui.horizontal(|ui| {
-            ui.add_space(4.);
-            let mut budget = ui.available_width() - 134.;
-            let mut start = path.len();
-            while start > 1 {
-                let size = short(&data.key(path[start - 1]), 24).chars().count() as f32 * 8. + 42.;
-                if budget < size && start < path.len() {
-                    break;
-                }
-                budget -= size;
-                start -= 1;
-            }
-            if button(ui, "$", self.selected == 0)
-                .on_hover_text("Root")
-                .clicked()
-            {
-                pick = Some(0);
-            }
-            if start > 1 {
-                ui.menu_button("…", |ui| {
-                    for &id in &path[1..start] {
-                        if ui.button(short(&data.key(id), 36)).clicked() {
-                            pick = Some(id);
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            for &id in &path[start..] {
-                let (r, _) = ui.allocate_exact_size(vec2(12., 16.), Sense::hover());
-                icons.paint(ui.painter(), Icon::ChevronRight, r.center(), 13., DIM);
-                if button(ui, short(&data.key(id), 24), id == self.selected).clicked() {
-                    pick = Some(id);
-                }
-            }
-            if icons
-                .button(ui, Icon::Copy, "", false)
-                .on_hover_text("Copy JSON pointer   Ctrl+Shift+C")
-                .clicked()
-            {
-                ui.ctx().copy_text(data.pointer(self.selected));
-            }
-        });
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         if !area.is_positive() {
             return;
@@ -708,6 +776,13 @@ impl Explorer {
         if let Some(hit) = self.inspector(&mut child, icons, foil, transfer, &path) {
             pick = Some(hit);
         }
+        if active
+            && !self.preview.has_selection()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.events.contains(&Event::Copy))
+        {
+            self.copy_value(ui.ctx(), transfer);
+        }
         self.reveal = false;
         if let Some(n) = pick {
             self.select(n);
@@ -732,9 +807,10 @@ impl Explorer {
         let title = if column.parent == 0 {
             title.into()
         } else {
-            short(
-                &data.key(column.parent),
-                ((bar.width() - 126.) / 7.) as usize,
+            fit(
+                ui,
+                &short(&data.key(column.parent), 128),
+                (bar.width() - 113.) * 0.9,
             )
         };
         p.text(
@@ -778,19 +854,13 @@ impl Explorer {
                 );
                 let (_, icon, color) = kind(data, id);
                 let center = r.left_center();
-                let status = if n.span[0].is_empty() {
-                    PLUS
-                } else if n.span[1].is_empty() {
-                    MINUS
-                } else {
-                    ACCENT
-                };
-                if n.changed() {
-                    p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, status);
-                }
+                let status = change(n).map_or(ink.dim, |(_, color)| {
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, color);
+                    color
+                });
                 icons.paint(&p, icon, center + vec2(17., 0.), 14., color);
                 let key = data.key(id);
-                let title = short(&key, ((r.width() * 0.46) / 7.5) as usize);
+                let title = fit(ui, &short(&key, 128), r.width() * 0.46);
                 let end = p
                     .text(
                         center + vec2(32., 0.),
@@ -807,7 +877,7 @@ impl Explorer {
                     Align2::RIGHT_CENTER,
                     short(&summary, ((right.x - end - 12.) / 7.6).max(1.) as usize),
                     FontId::monospace(12.),
-                    if n.changed() { status } else { ink.dim },
+                    status,
                 );
                 if !n.children.is_empty() {
                     icons.paint(
@@ -850,14 +920,7 @@ impl Explorer {
         ui.horizontal(|ui| {
             ui.add(icons.image(icon, color));
             ui.label(label(ty, color));
-            if node.changed() {
-                let (name, c) = if node.span[0].is_empty() {
-                    ("Added", PLUS)
-                } else if node.span[1].is_empty() {
-                    ("Deleted", MINUS)
-                } else {
-                    ("Modified", ACCENT)
-                };
+            if let Some((name, c)) = change(node) {
                 ui.label(label(name, c));
             }
         });
@@ -908,6 +971,9 @@ impl Explorer {
                     false,
                     path[level + 1] == item || response.hovered(),
                 );
+                if let Some((_, color)) = field.and_then(|n| change(&data.nodes[n])) {
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, color);
+                }
                 let value = field
                     .map(|n| data.summary(n))
                     .unwrap_or_else(|| "Missing".into());

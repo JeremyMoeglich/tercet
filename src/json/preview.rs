@@ -276,6 +276,15 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub fn has_selection(&self) -> bool {
+        self.selection.all
+            || self
+                .selection
+                .cursor
+                .char_range()
+                .is_some_and(|r| !r.is_empty())
+    }
+
     fn prepare(&mut self, ctx: &Context, data: &Index, id: usize) -> Range<usize> {
         let node = &data.nodes[id];
         let sides = match (node.span[0].is_empty(), node.span[1].is_empty()) {

@@ -542,7 +542,7 @@ impl App {
                 let reviewed = r.reviewed.len();
                 let total = s.changes.len();
                 let count = format!("{reviewed}/{total}");
-                if navigation::measure(ui, &count) <= ui.available_width() {
+                if measure(ui, &count) <= ui.available_width() {
                     let progress = ui.add(Label::new(label(count, PLUS)).sense(Sense::click()));
                     let tip = format!(
                         "{reviewed} of {total} files reviewed\n{listed} files listed\n\
@@ -559,7 +559,7 @@ impl App {
                 }
             } else if listed > 0
                 && (!r.filter.all || r.filter.active())
-                && navigation::measure(ui, &listed.to_string()) <= ui.available_width()
+                && measure(ui, &listed.to_string()) <= ui.available_width()
             {
                 ui.label(label(listed.to_string(), DIM))
                     .on_hover_text("Files listed");
@@ -805,7 +805,7 @@ impl App {
                 }
             }
             end = body.right() - 2.;
-            let limit = at(x + 18.).x + navigation::measure(ui, name).min(146.) + 6.;
+            let limit = at(x + 18.).x + measure(ui, name).min(146.) + 6.;
             if let Some(counts) = self.review.stats.get(row.path.as_ref()) {
                 end = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
             } else if ch.deferred && end > limit + 22. {
@@ -842,7 +842,7 @@ impl App {
         let label = text.text(
             at(x + 18.),
             Align2::LEFT_CENTER,
-            navigation::fit(ui, name, end - at(x + 18.).x),
+            fit(ui, name, end - at(x + 18.).x),
             FontId::proportional(13.),
             color,
         );

@@ -472,7 +472,7 @@ impl App {
         let name = p.text(
             start,
             Align2::LEFT_CENTER,
-            navigation::fit(ui, name, end - start.x),
+            fit(ui, name, end - start.x),
             FontId::proportional(13.),
             ink.fg,
         );
@@ -481,12 +481,12 @@ impl App {
             p.text(
                 name.right_center() + vec2(12., 0.),
                 Align2::LEFT_CENTER,
-                navigation::fit(ui, dir, room),
+                fit(ui, dir, room),
                 FontId::proportional(13.),
                 ink.dim,
             );
         }
-        if response.hovered() && navigation::measure(ui, path) + 10. > end - start.x {
+        if response.hovered() && measure(ui, path) + 10. > end - start.x {
             response.clone().on_hover_text(path);
         }
     }
@@ -598,7 +598,7 @@ impl App {
             if d == Dialog::Content && !self.review.search.options.folder.is_empty() {
                 ui.horizontal(|ui| {
                     let folder = &mut self.review.search.options.folder;
-                    let name = navigation::fit(ui, folder, width - 58.);
+                    let name = fit(ui, folder, width - 58.);
                     if self
                         .icons
                         .button(ui, Icon::X, &name, true)

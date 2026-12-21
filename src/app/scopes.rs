@@ -704,7 +704,7 @@ impl App {
                 let address = scope.location.address();
                 let width = body.width() - 38.;
                 let title = navigation::fit_pair(ui, &name, "    ", &label, width);
-                let path = navigation::fit(ui, &address, width);
+                let path = fit(ui, &address, width);
                 for (line, y, color) in [(&title, 16., ink.fg), (&path, 36., ink.dim)] {
                     clip.text(
                         row.left_top() + vec2(32., y),

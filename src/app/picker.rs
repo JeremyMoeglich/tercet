@@ -524,7 +524,7 @@ impl App {
                     (Pick::Through, "Through", &cmp.target, keys::TARGET),
                 ] {
                     let rev = crate::git::ref_label(rev);
-                    let name = navigation::fit(ui, rev, 109.);
+                    let name = fit(ui, rev, 109.);
                     if button(ui, format!("{title}  {name}"), pick == kind)
                         .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut))
                         .clicked()
