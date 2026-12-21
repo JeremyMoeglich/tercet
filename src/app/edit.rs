@@ -434,14 +434,14 @@ impl App {
         let Some(Ok(Document::Text(t))) = &r.doc else {
             return;
         };
-        if r.view.selection.is_some_and(|s| s.dragging) || r.view.find.open || r.pending {
+        if r.pending || r.view.selection.is_some_and(|s| s.dragging) {
             return;
         }
         let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
         let Some(first) = actions.first() else { return };
         let range = match r.view.selection {
             // Esc clears the caret, but undo still belongs to this file.
-            None if matches!(first, Action::Undo(_)) => Some(0..0),
+            None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
             None => return,
             Some(sel) => sel.editable_range(t, r.view.rows(t)),
         };
@@ -479,7 +479,7 @@ impl App {
                 let view = &mut r.view;
                 let after = Arc::new(text.edited(&saved.data, view.mode, saved.bom));
                 view.hover = None;
-                view.find.invalidate();
+                view.find.refresh();
                 view.occurrences = Default::default();
                 view.place(&after, saved.line, false, saved.col);
                 view.anchor.row = view

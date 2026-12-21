@@ -157,7 +157,7 @@ Ctrl+Shift+F searches across files. Select text first to seed the query. Right-c
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
 - **Changes** lets you choose either version. **Project files** searches tracked and non-ignored untracked files in the working tree. **Entire revision** searches a snapshot. Restrict results to **Changed files**, **Added lines** or **Removed lines** using the menu beside the version. Line filtering uses the exact comparison, including whitespace. Regex mode uses Git extended regular expressions.
 
-Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
+Ctrl+F starts at the selection or caret. It supports literal text and Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences. Click in the working file to edit while Find stays open.
 
 Click a file path in the header to copy it, or right-click for history, location and copy actions. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** or **Find references** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
 

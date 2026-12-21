@@ -1,9 +1,9 @@
 use crate::icons::Icon;
 use crate::{
-    document::Text,
+    document::{Row, Text},
     icons::Icons,
     jobs::Jobs,
-    selection::columns,
+    selection::{Selection, byte_at, columns},
     theme::{DIM, MINUS, label},
 };
 use eframe::egui::{self, *};
@@ -291,6 +291,50 @@ impl Matches {
             .partition_point(|&start| start <= index)
             .saturating_sub(1)
     }
+    // Start with the occurrence at the selection, including a later one
+    // on the same line. Without a caret, use the top of the viewport.
+    fn first_from(&self, t: &Text, rows: &[Row], origin: Option<Selection>, top: usize) -> usize {
+        let ((row, col), side) = origin
+            .filter(|s| s.head_page == self.page && s.anchor_page == self.page)
+            .and_then(|s| {
+                let p = s.anchor.min(s.head);
+                Some((p, s.pane.unwrap_or(rows.get(p.0)?.side())))
+            })
+            .unwrap_or(((top, 0), 0));
+        let next = self
+            .lines
+            .partition_point(|h| (h.row, h.side.unwrap_or(side)) < (row, side));
+        let Some(hit) = self.lines.get(next) else {
+            return self
+                .index
+                .starts
+                .get(self.page + 1)
+                .copied()
+                .filter(|&n| n < self.count)
+                .unwrap_or(0);
+        };
+        let mut i = hit.first;
+        if col > 0
+            && hit.row == row
+            && hit.side.is_none_or(|s| s == side)
+            && let Some(n) = rows[row].line(side)
+        {
+            let raw = &t.lines[side][n].raw;
+            let at = byte_at(raw, col);
+            let before = |start, end| start < at && end <= at;
+            i += if let Some(part) = &hit.segment {
+                part.hits
+                    .partition_point(|r| before(r.start as usize, r.end as usize))
+            } else {
+                self.expression
+                    .find_iter(raw)
+                    .take_while(|r| before(r.start(), r.end()))
+                    .count()
+            };
+        }
+        if i < self.count { i } else { 0 }
+    }
+
     fn active(&self, index: usize) -> Option<&LineHits> {
         let n = self.lines.partition_point(|l| l.first <= index);
         self.lines.get(n.checked_sub(1)?)
@@ -317,9 +361,14 @@ pub struct Find {
     pub reveal: bool,
     refreshing: bool,
     requested: Option<usize>,
+    origin: Option<Selection>,
 }
 impl Find {
-    pub fn show(&mut self, seed: Option<String>) {
+    pub fn show(&mut self, seed: Option<String>, origin: Option<Selection>) {
+        if self.open && origin.is_none() {
+            self.focus = true;
+            return;
+        }
         if let Some(seed) = seed {
             self.pattern.query = seed;
             self.pattern.regex = false;
@@ -327,6 +376,7 @@ impl Find {
         self.open = true;
         self.focus = true;
         self.invalidate();
+        self.origin = origin;
     }
     pub fn close(&mut self) {
         self.open = false;
@@ -339,11 +389,12 @@ impl Find {
     pub fn step(&mut self, back: bool) {
         let Some(m) = self.results.as_ref() else {
             if !self.open {
-                self.show(None);
+                self.show(None, None);
             }
             return;
         };
         self.open = true;
+        self.origin = None;
         if m.count > 0 {
             self.current = if back {
                 (self.current + m.count - 1) % m.count
@@ -354,6 +405,10 @@ impl Find {
         }
     }
     pub fn invalidate(&mut self) {
+        self.origin = None;
+        self.reset_query();
+    }
+    fn reset_query(&mut self) {
         self.refreshing = false;
         self.pattern.index = None;
         self.requested = None;
@@ -367,6 +422,7 @@ impl Find {
         self.refreshing = true;
     }
     pub fn turn_page(&mut self, page: usize) {
+        self.origin = None;
         if let Some(matches) = self.results.take() {
             if matches.page_for(self.current) == page {
                 self.requested = Some(self.current);
@@ -382,7 +438,7 @@ impl Find {
         let page = m.page_for(self.current);
         (self.reveal && m.page != page).then_some(page)
     }
-    pub fn receive(&mut self, result: Result<Matches, String>, top: usize) {
+    pub fn receive(&mut self, result: Result<Matches, String>, t: &Text, rows: &[Row], top: usize) {
         if self.dirty || !self.open {
             return;
         }
@@ -393,28 +449,16 @@ impl Find {
                     && m.count != 0
                     && (self.pattern.index.is_none() || self.requested.is_some());
                 self.refreshing = false;
-                self.current = self.requested.take().unwrap_or_else(|| {
-                    m.lines
-                        .iter()
-                        .find(|l| l.row >= top && l.first < m.count)
-                        .map_or_else(
-                            || {
-                                m.index
-                                    .starts
-                                    .get(m.page + 1)
-                                    .copied()
-                                    .filter(|&n| n < m.count)
-                                    .unwrap_or(0)
-                            },
-                            |l| l.first,
-                        )
-                });
+                self.current = self
+                    .requested
+                    .take()
+                    .unwrap_or_else(|| m.first_from(t, rows, self.origin, top));
                 self.results = Some(m);
             }
             Err(e) => self.error = Some(e),
         }
     }
-    pub fn active(&self, t: &Text, rows: &[crate::document::Row]) -> Option<(usize, usize, usize)> {
+    pub fn active(&self, t: &Text, rows: &[Row]) -> Option<(usize, usize, usize)> {
         let m = self.results.as_ref()?;
         if m.page != t.page || m.page_for(self.current) != t.page {
             return None;
@@ -520,6 +564,7 @@ impl Find {
             let mut field = TextEdit::singleline(&mut self.pattern.query)
                 .desired_width(width)
                 .hint_text("Find in file")
+                .return_key(None)
                 .margin(Margin::symmetric(8, 5))
                 .show(ui);
             let res = &field.response;
@@ -549,7 +594,7 @@ impl Find {
                 }
             }
             if changed {
-                self.invalidate();
+                self.reset_query();
             }
             if self.dirty {
                 self.pending = !self.pattern.query.is_empty();
@@ -579,7 +624,7 @@ impl Find {
             if let Some(error) = &self.error {
                 info.on_hover_text(error);
             }
-            let enter = enter.filter(|_| res.lost_focus());
+            let enter = enter.filter(|_| res.has_focus());
             let prev = icons
                 .button(ui, Icon::ArrowUp, "", false)
                 .on_hover_text("Previous match   Shift+Enter or Shift+F3")
@@ -620,6 +665,12 @@ fn occurrences_context_and_unicode_columns() {
     );
     assert_eq!(m.on_line(1, 0).map(|l| l.first), Some(2));
     assert_eq!(m.on_line(1, 1).map(|l| l.first), Some(3));
+    let at = |row, side, col| {
+        let origin = Selection::caret(0, Some(side), (row, col));
+        m.first_from(&t, &t.split, Some(origin), 0)
+    };
+    assert_eq!(at(0, 0, 10), 1);
+    assert_eq!(at(1, 1, 0), 3);
     let mut f = Find {
         open: true,
         results: Some(m),
@@ -686,7 +737,7 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
 fn refreshing_matches_does_not_scroll_to_a_distant_result() {
     let t = Text::single("match\nsecond\nthird", "txt", 1);
     let mut find = Find::default();
-    find.show(Some("match".into()));
+    find.show(Some("match".into()), None);
     for reveal in [true, false, true] {
         if reveal {
             find.invalidate();
@@ -694,7 +745,7 @@ fn refreshing_matches_does_not_scroll_to_a_distant_result() {
             find.refresh();
         }
         find.dirty = false;
-        find.receive(find.pattern.scan(&t, false, || false), 2);
+        find.receive(find.pattern.scan(&t, false, || false), &t, &t.unified, 2);
         assert_eq!(find.reveal, reveal);
         assert_eq!(find.active(&t, &t.unified), Some((0, 1, 0)));
     }

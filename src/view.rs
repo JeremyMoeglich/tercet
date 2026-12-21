@@ -127,12 +127,12 @@ impl View {
         }
     }
 
-    pub fn open_find(&mut self, text: Option<&Text>) {
-        let seed = self.selection.take().and_then(|s| {
-            let t = text?;
-            (s.single_line() && s.head_page == t.page).then(|| s.text(t, self.rows(t)))
-        });
-        self.find.show(seed);
+    pub fn open_find(&mut self, t: &Text) {
+        let origin = self.selection.take().filter(|s| s.whole.is_none());
+        let seed = origin
+            .filter(|s| s.single_line() && s.head_page == t.page)
+            .map(|s| s.text(t, self.rows(t)));
+        self.find.show(seed, origin);
     }
     pub fn json_source(&self, t: &Text) -> bool {
         self.options.format != crate::pages::Format::JsonFormatted
@@ -147,6 +147,7 @@ impl View {
 
     pub fn source_position(&self, t: &Text) -> Option<(usize, usize, usize)> {
         let (text, row, side, column) = if self.find.open
+            && self.selection.is_none()
             && let Some((row, side, col)) = self.find.active(t, self.rows(t))
         {
             (t, row, side, col)
@@ -402,7 +403,10 @@ impl View {
             .saturating_sub(1)
             .max(1);
         if let Some((row, side, column)) = found {
-            self.focus = None;
+            // Moving to a match must not leave the previous typing target
+            // active behind it. A click in the document sets a new one.
+            self.selection = None;
+            self.focus = Some(row);
             let y = flow.visual(row, side, column) as f32 * HEIGHT;
             if y < self.scroll.y || y + HEIGHT > self.scroll.y + viewport.height() {
                 self.offset = Some(vec2(self.scroll.x, (y - 6. * HEIGHT).max(0.)));
@@ -971,7 +975,7 @@ impl View {
                                 ui.ctx().copy_text(text);
                             }
                             Some(Action::SelectAll) => select_all = true,
-                            Some(Action::Find) => self.open_find(Some(t)),
+                            Some(Action::Find) => self.open_find(t),
                             Some(Action::Navigate(target)) => jump = symbol.map(|p| (p, target)),
                             _ => {}
                         }

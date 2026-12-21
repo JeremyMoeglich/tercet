@@ -421,7 +421,7 @@ impl App {
             }
             Find => match &mut self.review.doc {
                 Some(Ok(Document::Json(explorer))) => explorer.focus_search = true,
-                Some(Ok(Document::Text(t))) => self.review.view.open_find(Some(t)),
+                Some(Ok(Document::Text(t))) => self.review.view.open_find(t),
                 _ => {}
             },
             Wrap => self.review.view.wrap ^= true,

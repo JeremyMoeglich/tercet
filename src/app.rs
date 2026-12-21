@@ -682,10 +682,10 @@ impl App {
         while let Ok(event) = self.jobs.events.try_recv() {
             match event {
                 Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
-                    self.review
-                        .view
-                        .find
-                        .receive(result, self.review.view.top());
+                    if let Some(Ok(Document::Text(t))) = &self.review.doc {
+                        let view = &mut self.review.view;
+                        view.find.receive(result, t, view.rows(t), view.top());
+                    }
                 }
                 Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
@@ -1511,7 +1511,7 @@ impl eframe::App for App {
         if !self.sidebar_hidden && !self.review.location.empty() {
             Panel::left("sidebar")
                 .default_size(314.)
-                .size_range(220.0..=560.)
+                .size_range(220.0..=(ui.available_width() * 0.5).clamp(220., 560.))
                 .frame(Frame::new().fill(PANEL))
                 .show(ui, |ui| self.sidebar(ui));
         }
