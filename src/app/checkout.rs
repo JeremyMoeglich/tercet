@@ -341,9 +341,7 @@ impl App {
 
     pub(super) fn checkout_bar(&mut self, ui: &mut Ui) {
         let Location::Checkout {
-            root,
-            remote,
-            comparison,
+            remote, comparison, ..
         } = &self.review.location
         else {
             return;
@@ -361,9 +359,34 @@ impl App {
                     .request_repaint_after(next.saturating_duration_since(Instant::now()));
             }
         }
-        let mut update = false;
-        let mut working = false;
-        let mut trees = false;
+        // A matched, up-to-date checkout needs no second toolbar.
+        let (notice, action, error) = match (tracking.matches, &tracking.tip) {
+            (Some(false), _) => (
+                "Checkout changed · viewing saved revision",
+                "Check out again…".into(),
+                None,
+            ),
+            (_, Some(Err(e))) => (
+                "Server unavailable · viewing saved revision",
+                "Retry".into(),
+                Some(e),
+            ),
+            (_, Some(Ok(tip))) if tip.comparison.target != comparison.target => {
+                let next = crate::git::ref_label(&tip.comparison.target);
+                (
+                    "Server revision changed",
+                    format!("Update to {next}…"),
+                    None,
+                )
+            }
+            (_, Some(Ok(tip))) if tip.comparison.base != comparison.base => (
+                "The comparison base changed.",
+                "Update comparison…".into(),
+                None,
+            ),
+            _ => return,
+        };
+        let mut clicked = false;
         Panel::top("checkout-state")
             .exact_size(36.)
             .frame(
@@ -373,59 +396,22 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    trees = self
-                        .icons
-                        .dropdown(ui, Icon::GitBranch, "Worktree", false)
-                        .on_hover_text(root.display().to_string())
-                        .clicked();
-                    if tracking.matches == Some(false) {
-                        ui.label(label("Checkout changed · viewing saved revision", MINUS));
-                        update = button(ui, "Check out again…", true).clicked();
-                    } else {
-                        ui.label(label(
-                            if tracking.matches.is_some() {
-                                "Checked out · committed files"
-                            } else {
-                                "Checking worktree…"
-                            },
-                            DIM,
-                        ));
-                        match &tracking.tip {
-                            Some(Ok(c)) if c.comparison != *comparison => {
-                                update = button(
-                                    ui,
-                                    if c.comparison.target == comparison.target {
-                                        "Update comparison base…".to_owned()
-                                    } else {
-                                        format!(
-                                            "Update to {}…",
-                                            crate::git::ref_label(&c.comparison.target)
-                                        )
-                                    },
-                                    true,
-                                )
-                                .clicked();
-                            }
-                            Some(Err(e)) => {
-                                ui.label(label("Server unavailable", MINUS))
-                                    .on_hover_text(e);
-                            }
-                            _ => {}
-                        }
+                    let warning = tracking.matches == Some(false) || error.is_some();
+                    let message = ui.label(label(notice, if warning { MINUS } else { FG }));
+                    if let Some(e) = error {
+                        message.on_hover_text(e);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        working = button(ui, "Uncommitted changes", false)
-                            .on_hover_text("View edits on disk in this worktree")
-                            .clicked();
-                    });
+                    clicked = button(ui, action, true).clicked();
                 });
             });
-        if update {
-            self.start_checkout(Goal::Hosted(remote.clone()));
-        } else if trees {
-            self.dialog(Dialog::Trees);
-        } else if working {
-            self.change_comparison(ui.ctx(), Local::All.comparison());
+        if clicked {
+            if error.is_some() {
+                tracking.next = Some(Instant::now());
+                tracking.tip = None;
+                ui.ctx().request_repaint();
+            } else {
+                self.start_checkout(Goal::Hosted(remote.clone()));
+            }
         }
     }
 }

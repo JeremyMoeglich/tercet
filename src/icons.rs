@@ -41,7 +41,6 @@ controls! {
     FileSearch,
     FileText,
     File,
-    ListClock,
     RotateCcwClock,
     Search,
     CaseSensitive,

@@ -304,6 +304,16 @@ impl App {
         ctx.request_repaint();
     }
 
+    pub(super) fn previous_checkout(&self) -> Option<&crate::remote::Remote> {
+        let previous = &self.scopes.previous(&self.review)?.location;
+        if let Location::Checkout { root, remote, .. } = previous
+            && self.review.worktree() == Some(root)
+        {
+            return Some(remote);
+        }
+        None
+    }
+
     pub(super) fn has_previous(&self) -> bool {
         self.scopes.previous(&self.review).is_some()
     }

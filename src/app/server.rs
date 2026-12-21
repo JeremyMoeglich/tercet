@@ -254,19 +254,15 @@ impl App {
                 (self.review.location.comparison() == Some(&tip.comparison))
                     .then_some(tip.review.as_ref()?)
             });
-        let project = if self.review.location.root().is_some() {
-            remote
-                .project
-                .url()
-                .trim_start_matches("https://")
-                .to_owned()
+        let instance = remote.project.instance.trim_start_matches("https://");
+        let project = if self.review.location.root().is_none() {
+            format!("Preview · {instance}")
+        } else if compact {
+            remote.project.path.clone()
         } else {
-            format!(
-                "Preview · {}",
-                remote.project.instance.trim_start_matches("https://")
-            )
+            format!("{instance}/{}", remote.project.path)
         };
-        let room = ui.available_width() - 270.;
+        let room = ui.available_width() - 170.;
         let name = if matches!(remote.target, Target::Commit(_)) {
             navigation::fit(ui, &project, room)
         } else {
@@ -300,10 +296,8 @@ impl App {
                 }
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
             });
-        self.revision_button = browse.rect;
-        let mut details = false;
-        if let Some(head) = head {
-            details = self
+        if let Some(head) = head
+            && self
                 .icons
                 .button(
                     ui,
@@ -312,29 +306,11 @@ impl App {
                     false,
                 )
                 .on_hover_text(format!("{head}\nCommit details"))
-                .clicked();
-        }
-        if self
-            .icons
-            .button(ui, Icon::Copy, "", false)
-            .on_hover_text("Copy server link")
-            .clicked()
-        {
-            ui.ctx().copy_text(remote.url());
-        }
-        if browse.clicked() {
-            self.dialog(Dialog::Server);
-        } else if details && let Some(id) = head {
-            self.open_log(crate::history::Request::Commit(id.into()));
-        } else if snapshot.is_some()
-            && self
-                .icons
-                .button(ui, Icon::ListClock, "", false)
-                .on_hover_text(hint(ui, self.review.history_title(), keys::COMMITS))
                 .clicked()
         {
-            self.open_log(crate::history::Request::Range);
+            self.open_log(crate::history::Request::Commit(head.into()));
         }
+        self.comparison_popup(ui, &browse);
     }
 
     pub(super) fn server_picker(&mut self, ctx: &Context) {

@@ -52,15 +52,14 @@ pub(super) fn fit(ui: &Ui, text: &str, width: f32) -> String {
 
 impl App {
     fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
-        if self.review.location.remote().is_some() {
-            self.server_toolbar(ui, compact);
-            return;
-        }
-        let Some(root) = self.review.location.root() else {
-            return;
-        };
-        let Some(cmp) = self.review.location.comparison() else {
-            if let Some(parent) = root.parent() {
+        let location = &self.review.location;
+        let hosted = location.remote().is_some();
+        let Some(cmp) = location.comparison() else {
+            if hosted {
+                self.server_toolbar(ui, compact);
+            } else if let Some(root) = location.root()
+                && let Some(parent) = root.parent()
+            {
                 ui.label(label(
                     fit(ui, &parent.to_string_lossy(), ui.available_width() - 12.),
                     DIM,
@@ -69,7 +68,13 @@ impl App {
             }
             return;
         };
-        let branch = if cmp.shared() {
+        let branch = if hosted {
+            if self.tracking.matches == Some(true) {
+                "Checked out"
+            } else {
+                "Worktrees"
+            }
+        } else if cmp.shared() {
             "Worktrees"
         } else {
             self.review
@@ -90,13 +95,27 @@ impl App {
                 self.dialog == Some(Dialog::Trees),
             )
             .on_hover_ui(|ui| {
-                if cmp.shared() {
-                    ui.label(label(format!("Local history in {}", root.display()), DIM));
+                if hosted {
+                    ui.label("Reviewing committed files");
+                    ui.label(label(location.address(), DIM));
+                } else if cmp.shared() {
+                    ui.label(label(
+                        format!("Local history in {}", location.address()),
+                        DIM,
+                    ));
+                } else {
+                    ui.label(branch);
                 }
-                ui.label(branch);
                 ui.label(hint(ui, "Worktrees and local branches", keys::WORKTREES));
             })
             .clicked();
+        if hosted {
+            if worktrees {
+                self.dialog(Dialog::Trees);
+            }
+            self.server_toolbar(ui, compact);
+            return;
+        }
         let name = cmp.label();
         let space = ui.available_width() - reserve;
         let title =
@@ -139,15 +158,20 @@ impl App {
                 ui.label(hint(ui, "Change start", keys::BASE));
                 ui.label(hint(ui, "Change end", keys::TARGET));
             });
-        self.revision_button = chooser.rect;
-        let choice = Popup::menu(&chooser)
-            .show(|ui| self.comparison_menu(ui, cmp))
-            .and_then(|r| r.inner);
-        if let Some(action) = choice {
-            self.run(ui.ctx(), action);
-        } else if worktrees {
+        if worktrees {
             self.dialog(Dialog::Trees);
-        } else if chooser.clicked() && popup {
+        }
+        self.comparison_popup(ui, &chooser);
+    }
+
+    pub(super) fn comparison_popup(&mut self, ui: &Ui, chooser: &Response) {
+        self.revision_button = chooser.rect;
+        if let Some(action) = Popup::menu(chooser)
+            .show(|ui| self.comparison_menu(ui))
+            .and_then(|r| r.inner)
+        {
+            self.run(ui.ctx(), action);
+        } else if chooser.clicked() && matches!(self.dialog, Some(Dialog::Revisions(_))) {
             self.close();
         }
     }
@@ -255,11 +279,60 @@ impl App {
             });
         });
     }
-    fn comparison_menu(&self, ui: &mut Ui, cmp: &Compare) -> Option<commands::Action> {
+    fn comparison_menu(&self, ui: &mut Ui) -> Option<commands::Action> {
         use commands::Action::*;
         ui.spacing_mut().interact_size.y = 28.;
         ui.spacing_mut().button_padding = vec2(9., 4.);
         ui.set_min_width(347.);
+        let mut picked = None;
+        let location = &self.review.location;
+        if let Some(remote) = location.remote() {
+            let title = format!("{} & branches…", remote.project.provider.review_name());
+            if ui
+                .add(Button::new(title).shortcut_text(ui.ctx().format_shortcut(&keys::SERVER)))
+                .clicked()
+            {
+                picked = Some(Open(Dialog::Server));
+            }
+            if ui.button("Copy server link").clicked() {
+                ui.ctx().copy_text(remote.url());
+            }
+            if location.comparison().is_some() {
+                ui.separator();
+            }
+        } else if let Some(remote) = self.previous_checkout() {
+            let title = format!("Back to {} · {}", remote.project.name(), remote.label());
+            if ui
+                .add(
+                    Button::new(fit(ui, &title, 246.))
+                        .shortcut_text(ui.ctx().format_shortcut(&keys::PREVIOUS_SCOPE)),
+                )
+                .clicked()
+            {
+                picked = Some(PreviousScope);
+            }
+            ui.separator();
+        }
+        if let Some(cmp) = location.comparison() {
+            picked = self.local_options(ui, cmp).or(picked);
+        }
+        if self.review.s.is_some() {
+            ui.separator();
+            if ui
+                .add(
+                    Button::new(self.review.history_title())
+                        .shortcut_text(ui.ctx().format_shortcut(&keys::COMMITS)),
+                )
+                .clicked()
+            {
+                picked = Some(Commits);
+            }
+        }
+        picked
+    }
+
+    fn local_options(&self, ui: &mut Ui, cmp: &Compare) -> Option<commands::Action> {
+        use commands::Action::*;
         let mut picked = None;
         let mut local = false;
         if let Some(base) = self.review.default_branch {
@@ -291,7 +364,7 @@ impl App {
                 .add(
                     Button::new(title)
                         .right_text(label(detail, DIM))
-                        .selected(selected),
+                        .selected(selected && self.review.location.remote().is_none()),
                 )
                 .clicked()
             {
@@ -325,23 +398,11 @@ impl App {
                 .add(
                     Button::new(title)
                         .right_text(label(detail, DIM))
-                        .selected(selected),
+                        .selected(selected && self.review.location.remote().is_none()),
                 )
                 .clicked()
             {
                 picked = Some(Open(Dialog::Revisions(mode)));
-            }
-        }
-        if self.review.s.is_some() {
-            ui.separator();
-            if ui
-                .add(
-                    Button::new(self.review.history_title())
-                        .shortcut_text(ui.ctx().format_shortcut(&keys::COMMITS)),
-                )
-                .clicked()
-            {
-                picked = Some(Commits);
             }
         }
         picked
