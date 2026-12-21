@@ -53,6 +53,8 @@ Click the branch name or press Ctrl+W to find a worktree or local branch. **Open
 
 For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Forgetting a scope leaves the directory in place. Use `git worktree list` to see them and `git worktree remove <path>` when finished.
 
+When the selected worktree is already detached at the requested commit, **Open review** reads the committed files without switching, even if you have local edits.
+
 Tercet checks again just before switching. It blocks staged and modified files, locks, unfinished Git operations and detached work that needs saving on a branch. Untracked files can stay if Git can switch without overwriting them. Ignored files get the same protection. Tercet never stashes or discards edits for you.
 
 ## Hosted reviews and branches

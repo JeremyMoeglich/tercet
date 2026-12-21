@@ -92,7 +92,7 @@ impl App {
                                     Goal::Branch(_) => c.tree.root == plan.repo,
                                 }
                         })
-                        .min_by_key(|(_, c)| c.tree.root != plan.repo)
+                        .min_by_key(|(_, c)| (!plan.in_place(&c.tree), c.tree.root != plan.repo))
                         .map(|(i, _)| i);
                 }
                 picker.plan = Some(plan);
@@ -236,7 +236,12 @@ impl App {
             }
             let sha = crate::git::ref_label(&plan.resolved.comparison.target);
             ui.label(label(
-                if hosted {
+                if picker
+                    .selected
+                    .is_some_and(|i| plan.in_place(&plan.choices[i].tree))
+                {
+                    format!("View committed files at {sha}. Local edits stay in place.")
+                } else if hosted {
                     format!("Check out {sha} with detached HEAD. Local branches won’t move.")
                 } else {
                     format!("At {sha}   ·   Choose a worktree to switch.")
@@ -256,7 +261,11 @@ impl App {
                         ""
                     };
                     let title = format!("{name}   ·   {}{current}", tree.branch);
-                    let status = c.blocked.as_deref().unwrap_or("Tracked files clean");
+                    let status = c.blocked.as_deref().unwrap_or(if plan.in_place(tree) {
+                        "Already checked out"
+                    } else {
+                        "Tracked files clean"
+                    });
                     let room = ui.available_width() - navigation::measure(ui, status) - 66.;
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(c.blocked.is_none(), |ui| {
@@ -308,12 +317,11 @@ impl App {
                         .clicked();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let title = if picker.selected.is_none() {
-                        "Create worktree"
-                    } else if hosted {
-                        "Check out here"
-                    } else {
-                        "Switch branch"
+                    let title = match picker.selected {
+                        None => "Create worktree",
+                        Some(i) if plan.in_place(&plan.choices[i].tree) => "Open review",
+                        Some(_) if hosted => "Check out here",
+                        Some(_) => "Switch branch",
                     };
                     if button(ui, title, true).clicked() || enter {
                         let dest = picker.selected.map_or_else(

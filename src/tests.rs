@@ -1715,6 +1715,13 @@ fn checkout_uses_the_clone_without_moving_its_branch_and_protects_detached_commi
     assert_eq!(fs::read(root.join("file"))?, b"wip");
     assert_eq!(fs::read(review.join("file"))?, b"first");
     fs::write(review.join("file"), "private work")?;
+    let same = prepare()?;
+    let choice = &same.choices[1];
+    assert!(choice.blocked.is_none() && same.in_place(&choice.tree));
+    let before = git::line(&review, &["reflog"])?;
+    same.apply(&Destination::Existing(choice.tree.clone()))?;
+    assert_eq!(git::line(&review, &["reflog"])?, before);
+    assert_eq!(fs::read(review.join("file"))?, b"private work");
     commit(&review);
     let plan = prepare()?;
     let choice = &plan.choices[1];

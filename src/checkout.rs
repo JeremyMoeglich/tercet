@@ -81,7 +81,7 @@ fn common_dir(root: &Path) -> Result<PathBuf> {
         .canonicalize()?)
 }
 
-fn check(tree: &Worktree, known: bool, common: &Path) -> Result<()> {
+fn available(tree: &Worktree, common: &Path) -> Result<()> {
     let root = &tree.root;
     ensure!(!tree.locked, "Worktree is locked");
     ensure!(
@@ -106,6 +106,11 @@ fn check(tree: &Worktree, known: bool, common: &Path) -> Result<()> {
             "Git operation in progress · {marker}"
         );
     }
+    Ok(())
+}
+
+fn can_switch(tree: &Worktree, known: bool) -> Result<()> {
+    let root = &tree.root;
     // Only staged and tracked edits disqualify the whole worktree. Git
     // checks untracked and ignored paths for collisions at switch time.
     let status = git::run(
@@ -138,6 +143,10 @@ fn check(tree: &Worktree, known: bool, common: &Path) -> Result<()> {
     Ok(())
 }
 
+fn at_target(goal: &Goal, comparison: &Compare, tree: &Worktree) -> bool {
+    matches!(goal, Goal::Hosted(_)) && !tree.attached && tree.head == comparison.target
+}
+
 impl Plan {
     pub fn prepare(
         repo: PathBuf,
@@ -150,7 +159,7 @@ impl Plan {
         let common = common_dir(&repo)?;
         // Hide status latency behind the network request. No fetch, checkout
         // or other write is allowed while the destination is being chosen.
-        let (choices, resolved) = std::thread::scope(|scope| -> Result<_> {
+        let (mut choices, resolved) = std::thread::scope(|scope| -> Result<_> {
             let listing = scope.spawn(|| -> Result<Vec<Choice>> {
                 let mut choices = vec![];
                 for tree in git::worktrees(&repo)? {
@@ -159,7 +168,8 @@ impl Plan {
                         && known
                             .iter()
                             .any(|(path, id)| path == &tree.root && id == &tree.head);
-                    let blocked = check(&tree, previous_review, &common)
+                    let blocked = available(&tree, &common)
+                        .and_then(|_| can_switch(&tree, previous_review))
                         .err()
                         .map(|e| e.to_string());
                     choices.push(Choice {
@@ -184,6 +194,16 @@ impl Plan {
             };
             Ok((listing.join().unwrap()?, resolved))
         })?;
+        let comparison = &resolved.comparison;
+        for choice in &mut choices {
+            // A review can be retargeted while the user is editing. If
+            // HEAD already matches, no switch (or clean index) is needed.
+            if choice.blocked.is_some() && at_target(&goal, comparison, &choice.tree) {
+                choice.blocked = available(&choice.tree, &common)
+                    .err()
+                    .map(|e| e.to_string());
+            }
+        }
         Ok(Self {
             repo,
             common,
@@ -191,6 +211,10 @@ impl Plan {
             resolved,
             choices,
         })
+    }
+
+    pub fn in_place(&self, tree: &Worktree) -> bool {
+        at_target(&self.goal, &self.resolved.comparison, tree)
     }
 
     pub fn existing_branch(&self) -> Option<&Path> {
@@ -269,24 +293,27 @@ impl Plan {
                     .iter()
                     .find(|t| same(t, expected))
                     .context("Worktree changed · reopen the picker")?;
-                let known = self
-                    .choices
-                    .iter()
-                    .any(|c| same(&c.tree, tree) && c.previous_review);
-                check(tree, known, &self.common)?;
-                let mut cmd = command(&tree.root);
-                cmd.args([
-                    "switch",
-                    "--no-guess",
-                    "--no-overwrite-ignore",
-                    "--no-recurse-submodules",
-                ]);
-                if let Some(name) = branch {
-                    cmd.arg("--").arg(name);
-                } else {
-                    cmd.arg("--detach").arg(head);
+                available(tree, &self.common)?;
+                if !self.in_place(tree) {
+                    let known = self
+                        .choices
+                        .iter()
+                        .any(|c| same(&c.tree, tree) && c.previous_review);
+                    can_switch(tree, known)?;
+                    let mut cmd = command(&tree.root);
+                    cmd.args([
+                        "switch",
+                        "--no-guess",
+                        "--no-overwrite-ignore",
+                        "--no-recurse-submodules",
+                    ]);
+                    if let Some(name) = branch {
+                        cmd.arg("--").arg(name);
+                    } else {
+                        cmd.arg("--detach").arg(head);
+                    }
+                    git::run(&mut cmd, None)?;
                 }
-                git::run(&mut cmd, None)?;
                 tree.root.clone()
             }
             Destination::New(path) => {
