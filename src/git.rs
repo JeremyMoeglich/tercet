@@ -1146,12 +1146,12 @@ pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
 }
 
 // Do not ask Git to decompress giant blobs just to fill in the sidebar.
-fn bounded(
+fn bounded<'a>(
     s: &Snapshot,
-    paths: &[&str],
+    paths: &[&'a str],
     left: bool,
     cancel: &dyn Fn() -> bool,
-) -> Result<HashSet<String>> {
+) -> Result<HashSet<&'a str>> {
     let mut keep = HashSet::new();
     let rev = s.revision(left);
     let mut names = vec![];
@@ -1160,7 +1160,7 @@ fn bounded(
         ensure!(!cancel(), "Cancelled");
         let change = &s.changes[p];
         if (left && change.kind == 'A') || (!left && change.kind == 'D') {
-            keep.insert(p.to_owned());
+            keep.insert(p);
             continue;
         }
         if let Some(rev) = rev {
@@ -1172,18 +1172,18 @@ fn bounded(
             names.push(p);
             queries.push(format!("{rev}:{path}"));
         } else if size(&s.root, None, p).is_ok_and(|n| n <= 4 * 1024 * 1024) {
-            keep.insert(p.to_owned());
+            keep.insert(p);
         }
     }
     if !names.is_empty() {
         let data = scan_output(
             cancel,
-            git(&s.root).args(["cat-file", "-Z", "--batch-check=%(objectsize)"]),
+            git(&s.root).args(["cat-file", "-Z", "--buffer", "--batch-check=%(objectsize)"]),
             Some(nul(queries.iter().map(String::as_str))),
         )?;
         for (p, n) in names.into_iter().zip(fields(&data)) {
             if n.parse::<u64>().is_ok_and(|n| n <= 4 * 1024 * 1024) {
-                keep.insert(p.to_owned());
+                keep.insert(p);
             }
         }
     }
@@ -1209,29 +1209,35 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         paths.retain(|p| keep.contains(*p));
     }
     let mut stats = Stats::new();
-    // Bound the command by bytes as well as file count. Long rename pairs
-    // can otherwise overflow the command line, particularly on Windows.
+    // Passing hundreds of pathspecs makes Git test each index entry
+    // against each path. Omit them when every change passed the limits.
+    // For a small working diff, named paths avoid a second full stat walk.
+    let all = paths.len() == s.changes.len() && (s.right.is_some() || paths.len() >= 128);
     let mut remaining = paths.as_slice();
     while !remaining.is_empty() {
-        let mut bytes = 0;
-        let count = remaining
-            .iter()
-            .take(512)
-            .take_while(|&&p| {
-                bytes += p.len() + s.changes[p].old.as_ref().map_or(0, String::len) + 6;
-                bytes <= 24000
-            })
-            .count()
-            .max(1);
-        let (chunk, rest) = remaining.split_at(count);
-        remaining = rest;
         let mut c = diff(&s.root, &s.left, s.right.as_deref(), "--numstat");
         if let Some(dir) = &s.temp {
             c.env("GIT_INDEX_FILE", dir.path().join("index"));
         }
-        for &p in chunk {
-            c.arg(p).args(&s.changes[p].old);
-        }
+        let count = if all {
+            remaining.len()
+        } else {
+            // Bound Windows command lines as well as the number of paths.
+            let mut bytes = 0;
+            let mut count = 0;
+            for &p in remaining.iter().take(512) {
+                let old = &s.changes[p].old;
+                bytes += p.len() + old.as_ref().map_or(0, String::len) + 6;
+                if count > 0 && bytes > 24000 {
+                    break;
+                }
+                c.arg(p).args(old);
+                count += 1;
+            }
+            count
+        };
+        let (chunk, rest) = remaining.split_at(count);
+        remaining = rest;
         let data = scan_output(cancel, &mut c, None)?;
         let mut it = fields(&data);
         while let Some(record) = it.next() {
@@ -1243,7 +1249,10 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
                 it.next();
                 path = it.next().context("Missing rename target")?;
             }
-            if let (Ok(plus), Ok(minus)) = (a.parse(), b.parse()) {
+            // The checkout might have gained new changes since the scan.
+            if let (Ok(plus), Ok(minus)) = (a.parse(), b.parse())
+                && paths.binary_search(&path).is_ok()
+            {
                 stats.insert(path.into(), Counts { plus, minus });
             }
         }
