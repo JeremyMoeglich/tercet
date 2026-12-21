@@ -315,8 +315,9 @@ impl App {
         let mut vectors = loader.vectors()?;
         let icons = Icons::new(&mut vectors, &cc.egui_ctx)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
+        let scopes = scopes::Scopes::load();
         let mut a = Self {
-            scope_pending: Some(scopes::Scope::new(location.clone())),
+            scope_pending: Some(scopes.pending(&location)),
             review: Review::new(location),
             recent: Default::default(),
             edits: Default::default(),
@@ -356,7 +357,7 @@ impl App {
             open_on_result: false,
             searching: false,
             search_error: String::new(),
-            scopes: scopes::Scopes::load(),
+            scopes,
             server: Default::default(),
             destination: Default::default(),
             forgotten: None,

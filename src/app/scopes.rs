@@ -99,12 +99,20 @@ impl Scopes {
     // whole list we loaded at startup. Never overwrite unreadable settings.
     fn update(&mut self, f: impl FnOnce(&mut Vec<Scope>)) -> Result<()> {
         let dir = config();
+        fs::create_dir_all(&dir)?;
+        // The atomic rename changes the file itself. Lock a stable, empty
+        // neighbor for the full read/modify/write across windows.
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("scopes.lock"))?;
+        lock.lock()?;
         let mut latest = Self::read(&dir)?;
         let before = latest.0.clone();
         f(&mut latest.0);
         let path = dir.join("scopes.json");
         if latest.0 != before || !path.exists() {
-            fs::create_dir_all(&dir)?;
             let file = tempfile::NamedTempFile::new_in(&dir)?;
             std::io::Write::write_all(&mut file.as_file(), &serde_json::to_vec_pretty(&latest)?)?;
             file.persist(path)?;
@@ -120,11 +128,19 @@ impl Scopes {
             .filter_map(|s| s.location.comparison())
     }
 
+    pub fn pending(&self, location: &Location) -> Scope {
+        self.0
+            .iter()
+            .find(|s| &s.location == location)
+            .cloned()
+            .unwrap_or_else(|| Scope::new(location.clone()))
+    }
+
     fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
-        // A pending entry is either the scope being edited or the source
-        // entry before Git resolved a default or a legacy short ref.
+        // Replace the previous scope only if it still matches what this
+        // window saw. Another window may have pinned it during the scan.
         list.retain(|entry| {
-            if entry.same(&scope) || entry.same(previous) {
+            if entry.same(&scope) || entry == previous {
                 scope.pinned |= entry.pinned;
                 false
             } else {
@@ -280,11 +296,11 @@ impl App {
             && self.review.location.remote().is_none()
             && self.review.location.repository() == location.repository()
             && !self.scopes.pinned(&self.review);
-        self.scope_pending = Some(if replace {
-            Scope::new(self.review.location.clone())
+        self.scope_pending = Some(self.scopes.pending(if replace {
+            &self.review.location
         } else {
-            Scope::new(location.clone())
-        });
+            &location
+        }));
         self.edits.leave_file();
         self.jobs.reset_review();
         self.progress.clear();
@@ -808,6 +824,7 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     Scopes::activate(&mut list, exact.clone(), &old);
     assert_eq!(list.len(), 3);
     assert_eq!(list[0], exact);
+    let stale = list[0].clone();
     list[0].pinned = true;
     let mut live = exact.clone();
     if let Location::Local {
@@ -817,8 +834,9 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     {
         c.target.clear();
     }
-    Scopes::activate(&mut list, live.clone(), &live);
+    Scopes::activate(&mut list, live.clone(), &stale);
     assert_eq!(list.len(), 4);
+    assert!(!list[0].pinned && list[1].pinned);
     Scopes::activate(&mut list, exact, &live);
     assert_eq!(list.len(), 3);
     assert!(list[0].pinned);
