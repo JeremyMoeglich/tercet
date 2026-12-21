@@ -351,7 +351,7 @@ impl App {
             }
             _ => return None,
         };
-        let previous = self.visit()?;
+        let previous = self.review.visit()?;
         let mut visit = previous.clone();
         visit.options = options;
         visit.viewport = None;

@@ -407,7 +407,7 @@ impl App {
             PreviousScope => self.previous_scope(ctx),
             FolderScope => self.on_disk(ctx),
             ReopenScope => self.undo_forget(ctx),
-            Navigate(forward) => self.navigate(ctx, forward),
+            Navigate(forward) => self.navigate(ctx, forward, 1),
             Filter => {
                 self.sidebar_hidden = false;
                 self.focus_filter = true;
@@ -564,11 +564,11 @@ impl App {
         } else if pressed(keys::BROWSER_BACK)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
         {
-            self.navigate(ctx, false);
+            self.navigate(ctx, false, 1);
         } else if pressed(keys::BROWSER_FORWARD)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
-            self.navigate(ctx, true);
+            self.navigate(ctx, true, 1);
         } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.handles_escape())
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {

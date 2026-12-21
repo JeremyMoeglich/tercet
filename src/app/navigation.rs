@@ -206,35 +206,15 @@ impl App {
                         self.dialog(d);
                     }
                 }
-                for (forward, icon, hint, enabled) in [
-                    (
-                        true,
-                        Icon::ArrowRight,
-                        hint(ui, "Forward", keys::FORWARD),
-                        !self.review.forward.is_empty(),
-                    ),
-                    (
-                        false,
-                        Icon::ArrowLeft,
-                        hint(ui, "Back", keys::BACK),
-                        !self.review.history.is_empty() || self.inspection.is_some(),
-                    ),
-                ] {
-                    if ui
-                        .add_enabled_ui(enabled, |ui| self.icons.button(ui, icon, "", false))
-                        .inner
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
-                        self.navigate(ui.ctx(), forward);
-                    }
-                }
+                self.history_button(ui, true);
+                self.history_button(ui, false);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     self.comparison_toolbar(ui, compact)
                 });
             });
         });
     }
+
     fn comparison_menu(&self, ui: &mut Ui) -> Option<commands::Action> {
         use commands::Action::*;
         ui.spacing_mut().interact_size.y = 28.;

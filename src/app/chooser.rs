@@ -243,7 +243,7 @@ impl App {
                 .cloned();
             if let Some(mut visit) = recent {
                 visit.hit.line = None;
-                if let Some(current) = self.visit() {
+                if let Some(current) = self.review.visit() {
                     self.review.remember(current);
                 }
                 self.restore(visit);

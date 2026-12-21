@@ -201,7 +201,9 @@ impl App {
 
     pub(super) fn seek(&mut self, base: bool, line: usize, column: usize) {
         self.close();
-        let Some(previous) = self.visit() else { return };
+        let Some(previous) = self.review.visit() else {
+            return;
+        };
         let r = &mut self.review;
         r.remember(previous);
         let (Some(hit), Some(Ok(Document::Text(t)))) = (&mut r.current, &r.doc) else {

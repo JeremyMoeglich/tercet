@@ -132,7 +132,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (Current in unified Compare) |
 | Ctrl+click or F12 | Jump to a symbol definition. F12 in JSON switches between a source position and its field |
 | Shift+F12 | Find references to a symbol |
-| Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward |
+| Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward. Right-click either arrow to jump through history |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
 | Alt+Up / Alt+Down | Previous or next change in Compare or Current |
 | Ctrl+R | Refresh the comparison |

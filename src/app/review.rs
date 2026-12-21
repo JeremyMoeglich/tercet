@@ -174,23 +174,16 @@ impl Review {
     }
 
     pub fn only(&self) -> Option<Mode> {
-        if self.disk() || self.location.snapshot_only() {
+        self.only_for(self.current.as_ref()?)
+    }
+
+    pub fn only_for(&self, hit: &Hit) -> Option<Mode> {
+        if hit.disk || self.location.snapshot_only() {
             Some(Mode::Current)
         } else {
-            self.change().and_then(|c| Mode::only(c.kind))
+            hit.change(self.s.as_deref())
+                .and_then(|c| Mode::only(c.kind))
         }
-    }
-
-    pub fn visits(&self) -> impl Iterator<Item = &Visit> {
-        self.history.iter().rev().chain(self.forward.iter().rev())
-    }
-
-    pub fn remember(&mut self, visit: Visit) {
-        if self.history.len() >= 256 {
-            self.history.pop_front();
-        }
-        self.history.push_back(visit);
-        self.forward.clear();
     }
 
     pub fn mark(&mut self, path: &str, advance: bool) -> std::io::Result<()> {
