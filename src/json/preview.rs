@@ -194,7 +194,7 @@ impl FragmentSelection {
                 .as_ref()
                 .filter(|_| !self.all)
                 .map(|r| r.slice_str(galley.text()))
-                .filter(|s| s.len() <= crate::selection::HIGHLIGHT_LIMIT)
+                .filter(|s| s.len() <= crate::selection::SMALL_TEXT_LIMIT)
                 .unwrap_or_default();
             if query != self.query {
                 query.clone_into(&mut self.query);

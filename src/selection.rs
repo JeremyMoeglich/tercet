@@ -504,6 +504,25 @@ impl Selection {
         }
         Ok(())
     }
+    // Never load another block or allocate for the full selection just
+    // to highlight it or to put a short selection on the clipboard.
+    pub fn small_text<'a, 'b>(
+        &self,
+        page: impl Fn(usize) -> Option<(&'a Text, &'a [Row])>,
+        buf: &'b mut [u8],
+    ) -> Option<&'b str> {
+        let mut out = &mut *buf;
+        for p in self.anchor_page.min(self.head_page)..=self.anchor_page.max(self.head_page) {
+            let (text, rows) = page(p)?;
+            if self.whole.is_some() && text.book.is_some() {
+                return None;
+            }
+            self.write_page(text, rows, &mut out).ok()?;
+        }
+        let left = out.len();
+        std::str::from_utf8(&buf[..buf.len() - left]).ok()
+    }
+
     pub fn text(&self, t: &Text, rows: &[Row]) -> String {
         let mut buf = vec![];
         self.write_page(t, rows, &mut buf).unwrap();
@@ -511,7 +530,7 @@ impl Selection {
     }
 }
 
-pub const HIGHLIGHT_LIMIT: usize = 16 * 1024;
+pub const SMALL_TEXT_LIMIT: usize = 16 * 1024;
 
 // Keep only the selected literal when scrolling its page out of memory.
 // Copy and Select all remain independent of this bounded, visual aid.
@@ -533,20 +552,11 @@ impl Occurrences {
         }
         self.selection = selection;
         self.query.clear();
-        let Some(s) = selection else { return true };
-        let mut buf = [0; HIGHLIGHT_LIMIT];
-        let mut out = buf.as_mut_slice();
-        for p in s.anchor_page.min(s.head_page)..=s.anchor_page.max(s.head_page) {
-            let Some((text, rows)) = page(p) else {
-                return true;
-            };
-            if s.write_page(text, rows, &mut out).is_err() {
-                return true;
-            }
+        if let Some(s) = selection
+            && let Some(text) = s.small_text(page, &mut [0; SMALL_TEXT_LIMIT])
+        {
+            self.query.push_str(text);
         }
-        let count = HIGHLIGHT_LIMIT - out.len();
-        self.query
-            .push_str(std::str::from_utf8(&buf[..count]).unwrap());
         true
     }
 

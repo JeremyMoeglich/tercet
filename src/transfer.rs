@@ -3,7 +3,7 @@
 use crate::{
     document::Text,
     pages,
-    selection::Selection,
+    selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -181,7 +181,19 @@ impl Transfer {
             ctx.request_repaint();
         });
     }
+    fn copy_now(&mut self, ctx: &Context, value: String) {
+        self.task = None;
+        if !value.is_empty() {
+            ctx.copy_text(value);
+        }
+    }
+
     pub fn start(&mut self, ctx: &Context, text: Arc<Text>, selection: Selection, split: bool) {
+        let rows = if split { &text.split } else { &text.unified };
+        let resident = |page| (page == text.page).then_some((text.as_ref(), rows.as_slice()));
+        if let Some(value) = selection.small_text(resident, &mut [0; SMALL_TEXT_LIMIT]) {
+            return self.copy_now(ctx, value.to_owned());
+        }
         let request = Request::Text {
             text,
             selection,
@@ -203,11 +215,19 @@ impl Transfer {
         });
     }
     pub fn raw(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
+        if range.len() <= SMALL_TEXT_LIMIT {
+            return self.copy_now(ctx, data[range].to_owned());
+        }
         self.spawn(ctx, move |stop| {
             Request::Raw(data, range).prepare(|| stop.load(Ordering::Relaxed))
         });
     }
     pub fn json_string(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
+        if range.len() <= SMALL_TEXT_LIMIT
+            && let Ok(value) = serde_json::from_str(&data[range.clone()])
+        {
+            return self.copy_now(ctx, value);
+        }
         self.spawn(ctx, move |stop| {
             let raw = &data[range.clone()];
             let request = if raw.contains('\\') {
@@ -254,11 +274,7 @@ impl Transfer {
         };
         self.task = None;
         match result {
-            Ok(Prepared::Small(text)) => {
-                if !text.is_empty() {
-                    ctx.copy_text(text);
-                }
-            }
+            Ok(Prepared::Small(text)) => self.copy_now(ctx, text),
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
             #[cfg(not(target_os = "linux"))]
             Ok(Prepared::Large(file)) => {
