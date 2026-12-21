@@ -177,7 +177,7 @@ impl App {
 
     pub(super) fn refilter(&mut self) {
         self.tree_cursor = None;
-        self.open_filtered = false;
+        self.tree_keys = ListKeys::default();
         self.review.expansions[1] = Default::default();
         self.review.reset_scroll = true;
         self.review.reveal = !self.review.filter.active();
@@ -339,9 +339,28 @@ impl App {
         }
     }
 
-    pub(super) fn choose_row(&mut self) {
-        if self.review.filtering {
-            self.open_filtered = true;
+    fn tree_input(&mut self, field: &Response, step: isize) {
+        if !field.has_focus() {
+            self.tree_cursor = None;
+            self.tree_keys = ListKeys::default();
+            return;
+        }
+        let enter = field
+            .ctx
+            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let keys = self.tree_keys.read(self.review.filtering, step, enter);
+        if keys.step != 0
+            && let Some(last) = self.review.rows.len().checked_sub(1)
+        {
+            let row = match self.tree_cursor {
+                Some(i) => i.saturating_add_signed(keys.step).min(last),
+                None if keys.step > 0 => (keys.step as usize - 1).min(last),
+                None => (last + 1).saturating_add_signed(keys.step),
+            };
+            self.tree_cursor = Some(row);
+            self.review.scroll_to = Some(row);
+        }
+        if !keys.enter {
             return;
         }
         let rows = &self.review.rows;
@@ -356,7 +375,10 @@ impl App {
                 self.fold(Some(row.path.to_string()), false);
                 self.focus_filter = true;
             }
-            Some(row) => self.open(self.review.tree_hit(&row.path), self.list_mode()),
+            Some(row) => {
+                field.surrender_focus();
+                self.open(self.review.tree_hit(&row.path), self.list_mode());
+            }
             None => self.focus_filter = true,
         }
     }
@@ -408,26 +430,9 @@ impl App {
                             }
                         };
                         let id = Id::unique("filter");
-                        if !ui.memory(|m| m.has_focus(id)) {
-                            self.tree_cursor = None;
-                        } else if let Some(last) = self.review.rows.len().checked_sub(1) {
-                            let step = list_step(ui, 10);
-                            if step != 0 {
-                                let row = self.tree_cursor.map_or_else(
-                                    || {
-                                        if step > 0 {
-                                            (step as usize - 1).min(last)
-                                        } else {
-                                            (last + 1).saturating_add_signed(step)
-                                        }
-                                    },
-                                    |n| n.saturating_add_signed(step).min(last),
-                                );
-                                self.tree_cursor = Some(row);
-                                self.review.scroll_to = Some(row);
-                            }
-                        }
-                        let edit = TextEdit::singleline(&mut f.query)
+                        let step = if ui.memory(|m| m.has_focus(id)) { list_step(ui,10) } else {0};
+                        let edit = query_field(&mut f.query)
+                            .margin(0)
                             .frame(Frame::NONE)
                             .id(id)
                             .hint_text(hint_text)
@@ -448,9 +453,7 @@ impl App {
                         if clear || response.changed() {
                             self.refilter();
                         }
-                        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            self.choose_row();
-                        }
+                        self.tree_input(&response,step);
                     });
                 });
         });

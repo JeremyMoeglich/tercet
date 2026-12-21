@@ -295,7 +295,7 @@ impl App {
         };
         if reset {
             self.chosen = 0;
-            self.open_on_result = false;
+            self.picker_keys = ListKeys::default();
             self.focus = true;
             s.rows.clear();
             s.filter(&self.query);
@@ -449,15 +449,15 @@ impl App {
             }
             picked
         });
-        if let Some(remote) = modal.inner {
+        if close || modal.should_close() {
+            self.close();
+        } else if let Some(remote) = modal.inner {
             let source = self
                 .server
                 .remotes
                 .get_mut(self.server.index)
                 .and_then(|(_, link)| link.source.take());
             self.open_hosted(ctx, remote, source);
-        } else if close || modal.should_close() {
-            self.close();
         }
     }
 
@@ -569,27 +569,27 @@ impl App {
         if field.changed() {
             s.filter(&self.query);
             self.chosen = 0;
-            self.open_on_result = false;
+            self.picker_keys = ListKeys::default();
         }
         let count = s.matches.len() + usize::from(s.direct.is_some());
-        let enter = ui.input(|i| i.key_pressed(Key::Enter))
-            || (!self.searching && std::mem::take(&mut self.open_on_result));
-        if count == 0 {
-            self.open_on_result = enter && self.searching;
-            if !self.searching && self.search_error.is_empty() {
-                let message = if !self.query.is_empty() {
-                    "No matches in loaded results"
-                } else if reviews {
-                    "No open reviews"
-                } else {
-                    "No branches"
-                };
-                ui.label(label(message, DIM));
-            }
+        if count == 0 && !self.searching && self.search_error.is_empty() {
+            let message = if !self.query.is_empty() {
+                "No matches in loaded results"
+            } else if reviews {
+                "No open reviews"
+            } else {
+                "No branches"
+            };
+            ui.label(label(message, DIM));
         }
         ui.add_space(6.);
         const ROW: f32 = 48.;
         let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 78.).clamp(ROW, 480.);
+        let keys = self.picker_keys.read(
+            self.searching && count == 0,
+            list_step(ui, (room / ROW) as usize),
+            ui.input(|i| i.key_pressed(Key::Enter)),
+        );
         let height = ROW * (room / ROW).floor().min(count as f32);
         let mut target = None;
         let list = picker_list(
@@ -598,7 +598,8 @@ impl App {
             ROW,
             count,
             &mut self.chosen,
-            reset || field.changed() || enter,
+            reset || field.changed() || keys.enter,
+            keys.step,
         )
         .auto_shrink([false, false]);
         list.show_rows(ui, ROW, count, |ui, range| {
@@ -606,7 +607,7 @@ impl App {
                 let row = s.row(i);
                 let (rect, hit) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                if hit.clicked() || (enter && i == self.chosen) {
+                if hit.clicked() || (keys.enter && i == self.chosen) {
                     target = Some(row.target.clone());
                 }
                 let ink = self.foil.row(

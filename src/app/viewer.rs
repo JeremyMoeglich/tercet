@@ -469,6 +469,7 @@ impl App {
                     self.chosen = 0;
                 }
                 ui.add_space(3.);
+                let step = list_step(ui, (height / 27.) as usize);
                 let scroll = picker_list(
                     ui,
                     height,
@@ -476,6 +477,7 @@ impl App {
                     choices.len(),
                     &mut self.chosen,
                     first || edit.changed(),
+                    step,
                 )
                 .id_salt("views");
                 if key(Key::Enter) {

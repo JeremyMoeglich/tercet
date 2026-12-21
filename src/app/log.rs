@@ -337,7 +337,8 @@ fn commits(
 ) -> bool {
     let mut inspect = false;
     let count = log.matches.len();
-    let list = picker_list(ui, height, ROW_HEIGHT, count, chosen, reset)
+    let step = list_step(ui, (height / ROW_HEIGHT) as usize);
+    let list = picker_list(ui, height, ROW_HEIGHT, count, chosen, reset, step)
         .id_salt("commits")
         .auto_shrink([false, false]);
     list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {

@@ -189,6 +189,25 @@ fn query_field(query: &mut String) -> TextEdit<'_> {
         .margin(7)
 }
 
+// Keep arrows and Enter together when a filter or search hasn't returned
+// yet. Editing the query or leaving the picker drops the pending input.
+#[derive(Default)]
+struct ListKeys {
+    step: isize,
+    enter: bool,
+}
+impl ListKeys {
+    fn read(&mut self, waiting: bool, step: isize, enter: bool) -> Self {
+        self.step += step;
+        self.enter |= enter;
+        if waiting {
+            Self::default()
+        } else {
+            std::mem::take(self)
+        }
+    }
+}
+
 // Consume all repeats delivered in this frame, including a final arrow
 // immediately before Enter. Keep the action inside the open picker.
 fn list_step(ui: &Ui, page: usize) -> isize {
@@ -221,8 +240,8 @@ fn picker_list(
     count: usize,
     chosen: &mut usize,
     reset: bool,
+    step: isize,
 ) -> ScrollArea {
-    let step = list_step(ui, (height / row) as usize);
     *chosen = chosen
         .saturating_add_signed(step)
         .min(count.saturating_sub(1));
@@ -269,7 +288,7 @@ pub struct App {
     go_base: bool,
     focus_filter: bool,
     tree_cursor: Option<usize>,
-    open_filtered: bool,
+    tree_keys: ListKeys,
     sidebar_hidden: bool,
     busy: bool,
     problem: String,
@@ -291,7 +310,7 @@ pub struct App {
     checkouts: crate::git::Checkouts,
     outline: crate::lsp::Outline,
     chosen: usize,
-    open_on_result: bool,
+    picker_keys: ListKeys,
     searching: bool,
     search_error: String,
     scopes: scopes::Scopes,
@@ -335,7 +354,7 @@ impl App {
             go_base: false,
             focus_filter: false,
             tree_cursor: None,
-            open_filtered: false,
+            tree_keys: ListKeys::default(),
             sidebar_hidden: false,
             busy: false,
             problem: String::new(),
@@ -355,7 +374,7 @@ impl App {
             checkouts: Default::default(),
             outline: Default::default(),
             chosen: 0,
-            open_on_result: false,
+            picker_keys: ListKeys::default(),
             searching: false,
             search_error: String::new(),
             scopes,
@@ -514,7 +533,7 @@ impl App {
             search.hits = std::mem::take(&mut self.hits);
             search.chosen = self.chosen;
         }
-        self.open_on_result = false;
+        self.picker_keys = ListKeys::default();
         if matches!(self.dialog, Some(Dialog::Revisions(_))) {
             self.revisions = Default::default();
         }
@@ -526,7 +545,7 @@ impl App {
         self.destination = Default::default();
         self.outline = Default::default();
         self.dialog = None;
-        self.open_filtered = false;
+        self.tree_keys = ListKeys::default();
         self.lookup = None;
         self.review.view.hover = None;
         self.jobs.cancel();
@@ -670,9 +689,6 @@ impl App {
                     self.review.rows = rows;
                     self.review.filtering = false;
                     self.review.reveal_file();
-                    if std::mem::take(&mut self.open_filtered) {
-                        self.choose_row();
-                    }
                 }
                 Event::Snapshot {
                     id,
@@ -1317,7 +1333,12 @@ impl eframe::App for App {
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
-        edit::order(&mut raw.events, &mut self.pending_input);
+        // A delayed Enter belongs to the last interaction. Continuing to
+        // use the picker (even selecting its query) cancels that open.
+        if edit::order(&mut raw.events, &mut self.pending_input) {
+            self.picker_keys.enter = false;
+            self.tree_keys.enter = false;
+        }
         // Feed wheel notches directly to scroll areas, bypassing egui's
         // exponential smoothing. Leave zoom and pixel-precise input intact.
         raw.events.retain(|e| {

@@ -182,7 +182,7 @@ impl App {
             return;
         };
         self.chosen = 0;
-        self.open_on_result = false;
+        self.picker_keys = ListKeys::default();
         self.hits.clear();
         self.search_error.clear();
         self.jobs.cancel();
@@ -427,6 +427,7 @@ impl App {
                 field.request_focus();
             }
             if field.changed() || changed {
+                self.picker_keys = ListKeys::default();
                 reset = true;
                 self.chosen = 0;
                 match d {
@@ -540,9 +541,6 @@ impl App {
         let mut switch = None;
         let mut branch = None;
         let mut command = None;
-        let deferred = !self.searching && std::mem::take(&mut self.open_on_result);
-        let enter =
-            (!Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Enter))) || deferred;
         let id = Id::unique("chooser").with(d);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
@@ -648,7 +646,7 @@ impl App {
                 .iter()
                 .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
                 .collect();
-            if d == Dialog::Trees && (reset || deferred) {
+            if d == Dialog::Trees && (reset || self.picker_keys.enter) {
                 self.chosen = matching
                     .iter()
                     .position(|w| w.branch == self.query)
@@ -674,9 +672,6 @@ impl App {
             } else {
                 self.hits.len()
             };
-            if self.searching && enter {
-                self.open_on_result = true;
-            }
             let height = if palette || d == Dialog::Paths {
                 30.
             } else {
@@ -684,6 +679,11 @@ impl App {
             };
             let room = (ctx.content_rect().height() - list_top(ctx) - 186.)
                 .clamp(0., if definitions { 240. } else { 480. });
+            let keys = self.picker_keys.read(
+                self.searching,
+                list_step(ui, (room / height) as usize),
+                !Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Enter)),
+            );
             let list_height = height * (room / height).floor().min(count as f32);
             let message = if !self.search_error.is_empty() {
                 Some(label(&self.search_error, MINUS))
@@ -701,7 +701,8 @@ impl App {
                 height,
                 count,
                 &mut self.chosen,
-                reset || enter,
+                reset || keys.enter,
+                keys.step,
             )
             .auto_shrink([false, false])
             .id_salt(("hits", d));
@@ -719,7 +720,7 @@ impl App {
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                    let chosen = response.clicked() || (enter && i == self.chosen);
+                    let chosen = response.clicked() || (keys.enter && i == self.chosen);
                     if palette {
                         let (name, shortcut, action) = commands[i];
                         if chosen {
@@ -894,7 +895,9 @@ impl App {
             list_modal(ctx, id)
         };
         let close = modal.show(ctx, contents).should_close();
-        if let Some(action) = command {
+        if close {
+            self.close();
+        } else if let Some(action) = command {
             self.close();
             self.run(ctx, action);
         } else if let Some(name) = branch {
@@ -911,8 +914,6 @@ impl App {
             } else {
                 self.open_result(i)
             }
-        } else if close {
-            self.close();
         }
     }
 }

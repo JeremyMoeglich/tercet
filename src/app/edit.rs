@@ -15,7 +15,8 @@ use std::{
 // The app routes edits, shortcuts and selection movement in different
 // parts of a frame. Finish the preceding gesture before routing text, even
 // if e.g. Ctrl+P and the first letters of a filename arrived together.
-pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
+// Returns whether this frame carries a user action.
+pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
     if !pending.is_empty() {
         pending.append(events);
         std::mem::swap(events, pending);
@@ -45,6 +46,16 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
                 modifiers,
                 ..
             } => match key {
+                // Modifier presses are part of the shortcut, never separate
+                // actions to delay by one frame apiece.
+                Key::ControlLeft
+                | Key::ControlRight
+                | Key::ShiftLeft
+                | Key::ShiftRight
+                | Key::AltLeft
+                | Key::AltRight
+                | Key::SuperLeft
+                | Key::SuperRight => continue,
                 _ if crate::selection::motion(*key) && !modifiers.alt => Navigation,
                 Key::Delete | Key::Backspace if !modifiers.alt => Text,
                 Key::Enter
@@ -67,6 +78,7 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) {
         }
         previous = Some(batch);
     }
+    previous.is_some()
 }
 
 enum Action {

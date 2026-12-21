@@ -309,7 +309,6 @@ impl App {
         self.recent
             .switch(&mut self.review, location, !replace && !temporary);
         self.focus_filter = false;
-        self.open_filtered = false;
         self.tree_cursor = None;
         self.from_bottom = false;
         self.loading = false;
