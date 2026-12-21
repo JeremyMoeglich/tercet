@@ -4,14 +4,18 @@ use crate::history::{Commit, LIMIT, Request};
 #[derive(Default)]
 pub(super) struct Log {
     title: String,
-    list: bool,
+    request: Request,
+    preview: Option<Arc<Snapshot>>,
     rows: Vec<Commit>,
+    shallow: bool,
     matches: Vec<usize>,
 }
 
 impl Log {
-    pub fn loaded(&mut self, commits: Vec<Commit>, query: &str) {
-        self.rows = commits;
+    pub fn loaded(&mut self, page: crate::history::Page, query: &str) {
+        self.rows = page.rows;
+        self.shallow =
+            page.shallow && self.rows.len() < LIMIT && !matches!(self.request, Request::Commit(_));
         self.filter(query);
     }
 
@@ -54,10 +58,6 @@ impl App {
         } else {
             request
         };
-        self.log.list = matches!(
-            request,
-            Request::Range | Request::Snapshot | Request::File(..)
-        );
         self.log.title = match &request {
             Request::Range | Request::Snapshot => self.review.history_title().into(),
             Request::File(path, base) => {
@@ -77,11 +77,13 @@ impl App {
             }
             Request::Commit(_) => "Commit details".into(),
         };
-        if self.review.location.root().is_none() && self.log.list {
-            self.log.title.push_str("   ·   Fetched history");
-        }
         self.searching = true;
-        self.jobs.log(s.clone(), request);
+        self.jobs.log(s.clone(), &request, false);
+        self.log.request = request;
+        // A server refresh can advance the active review while this log is open.
+        if self.review.location.root().is_none() {
+            self.log.preview = Some(s.clone());
+        }
     }
 
     fn inspect(&mut self, ctx: &Context, entry: Commit) {
@@ -179,34 +181,49 @@ impl App {
     pub(super) fn log_picker(&mut self, ctx: &Context) {
         let mut open = None;
         let mut dismiss = false;
-        let modal = picker_modal(Id::unique("log")).show(ctx, |ui| {
+        let modal = list_modal(ctx, Id::unique("log")).show(ctx, |ui| {
             let log = &mut self.log;
-            let width = (ctx.content_rect().width() - 92.).min(if log.list { 880. } else { 575. });
-            let height = (ctx.content_rect().height() - 220.).clamp(
-                200.,
-                if log.list && log.rows.len() <= 5 {
-                    260.
-                } else {
-                    410.
-                },
+            let list = matches!(
+                log.request,
+                Request::Range | Request::Snapshot | Request::File(..)
             );
+            let width = (ctx.content_rect().width() - 92.).min(if list { 880. } else { 575. });
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&log.title).size(17.).strong());
-                if self.searching {
-                    ui.spinner();
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     dismiss = self
                         .icons
                         .button(ui, Icon::X, "", false)
                         .on_hover_text("Close   Esc")
                         .clicked();
+                    if self.searching {
+                        ui.spinner();
+                    } else if log.shallow {
+                        if let Some(s) = &log.preview {
+                            if button(ui, "Load older history", true)
+                                .on_hover_text("Fetch more history into this temporary preview")
+                                .clicked()
+                            {
+                                self.search_error.clear();
+                                self.searching = true;
+                                self.focus = list;
+                                self.jobs.log(s.clone(), &log.request, true);
+                            }
+                        } else {
+                            ui.label(label("Shallow history", DIM)).on_hover_text(
+                                "Fetch older history in the local repository to see more commits",
+                            );
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(RichText::new(&log.title).size(17.).strong()).truncate())
+                            .on_hover_text(&log.title);
+                    });
                 });
             });
             ui.add_space(6.);
             let mut reset = std::mem::take(&mut self.focus);
-            if log.list {
+            if list {
                 let field = ui.add(
                     query_field(&mut self.query)
                         .hint_text("Filter commits by message, author, date, path or ID"),
@@ -222,16 +239,18 @@ impl App {
                 ui.add_space(7.);
             }
             if !self.search_error.is_empty() {
-                ui.add(Label::new(label(&self.search_error, DIM)).wrap());
-                return;
+                ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
             }
             let count = log.matches.len();
             if count == 0 {
-                if log.list {
-                    ui.set_min_height(height + 135.);
-                }
-                if !self.searching {
-                    let message = if log.rows.is_empty() {
+                if !self.searching && self.search_error.is_empty() {
+                    let message = if log.shallow && !list {
+                        "This line may be older than the available history"
+                    } else if log.shallow && log.rows.is_empty() {
+                        "No changes in the available history"
+                    } else if log.shallow {
+                        "No matches in the available history"
+                    } else if log.rows.is_empty() {
                         "No commits found"
                     } else {
                         "No matching commits"
@@ -240,8 +259,14 @@ impl App {
                 }
                 return;
             }
+            let available = (ctx.content_rect().height() - list_top(ctx) - 190.).min(410.);
+            let height = if list {
+                available.min((ROW_HEIGHT * count as f32).max(155.))
+            } else {
+                available
+            };
             let mut inspect = ctx.input(|i| i.key_pressed(Key::Enter));
-            if log.list {
+            if list {
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
                     ui.allocate_ui_with_layout(
@@ -262,9 +287,11 @@ impl App {
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
-                if log.list {
+                if list {
                     let limit = if log.rows.len() == LIMIT {
                         "  ·  latest 500"
+                    } else if log.shallow && log.preview.is_some() {
+                        "  ·  partial history"
                     } else {
                         ""
                     };
@@ -298,6 +325,8 @@ impl App {
     }
 }
 
+const ROW_HEIGHT: f32 = 52.;
+
 fn commits(
     ui: &mut Ui,
     log: &Log,
@@ -306,17 +335,16 @@ fn commits(
     chosen: &mut usize,
     reset: bool,
 ) -> bool {
-    const HEIGHT: f32 = 52.;
     let mut inspect = false;
     let count = log.matches.len();
-    let list = picker_list(ui, height, HEIGHT, count, chosen, reset)
+    let list = picker_list(ui, height, ROW_HEIGHT, count, chosen, reset)
         .id_salt("commits")
         .auto_shrink([false, false]);
-    list.show_rows(ui, HEIGHT, count, |ui, range| {
+    list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
         for i in range {
             let row = &log.rows[log.matches[i]];
             let (rect, hit) =
-                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+                ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
             if hit.clicked() {
                 *chosen = i;
                 inspect |= hit.double_clicked();

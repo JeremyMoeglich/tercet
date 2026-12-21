@@ -9,7 +9,9 @@ use std::{
 
 pub const LIMIT: usize = 500;
 
+#[derive(Default, Clone)]
 pub enum Request {
+    #[default]
     Range,
     Snapshot,
     File(String, bool),
@@ -19,6 +21,20 @@ pub enum Request {
         line: usize,
     },
     Commit(String),
+}
+
+impl Request {
+    pub fn deepen(&self, s: &Snapshot, cancel: impl Fn() -> bool) -> Result<()> {
+        let base = matches!(self, Self::File(_, true) | Self::Line { base: true, .. });
+        let preview = s.remote.as_ref().context("No remote preview")?;
+        preview.deepen(s.revision(base).context("No preview commit")?, cancel)
+    }
+}
+
+#[derive(Default)]
+pub struct Page {
+    pub rows: Vec<Commit>,
+    pub shallow: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +160,7 @@ fn blame(
     Ok((id.into(), path, original))
 }
 
-pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
+pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result<Page> {
     let mut command = git::git(&s.root);
     command.args([
         "log",
@@ -180,7 +196,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
                 .unwrap_or("HEAD");
             if s.left == git::INDEX || (target == "HEAD" && git::resolve(&s.root, "HEAD").is_err())
             {
-                return Ok(vec![]);
+                return Ok(Page::default());
             }
             command.arg(format!("-{LIMIT}")).arg(target);
             if s.left != git::empty_tree(&s.root)? {
@@ -194,7 +210,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
                 .filter(|r| *r != git::INDEX)
                 .unwrap_or("HEAD");
             if rev == "HEAD" && git::resolve(&s.root, rev).is_err() {
-                return Ok(vec![]);
+                return Ok(Page::default());
             }
             let name = path_on_side(s, &path, base);
             command
@@ -205,7 +221,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
     }
     let log = capture(&mut command, &cancel)?;
     let mut fields = log.split_terminator('\0').peekable();
-    let mut result = vec![];
+    let mut result = Page::default();
     while let Some(id) = fields.next() {
         let mut field = || fields.next().context("Incomplete Git log record");
         let parents = field()?;
@@ -218,8 +234,11 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             parents
         };
         let shallow = boundary && !parents.is_empty();
+        result.shallow |= shallow;
         if shallow && origin.is_some() {
-            bail!("Line origin may predate the available history");
+            // Blame reports the oldest available commit as the author.
+            // It need not be the commit that actually wrote this line.
+            break;
         }
         let mut entry = Commit {
             id: id.into(),
@@ -254,7 +273,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         }
         // Every file at the shallow boundary looks newly added to --follow.
         if !shallow || file.is_none() {
-            result.push(entry);
+            result.rows.push(entry);
         }
     }
     Ok(result)

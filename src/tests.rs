@@ -204,7 +204,7 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
                 || false,
             )
         };
-        assert_eq!(blame(0)?[0].id, git::resolve(root, "HEAD")?);
+        assert_eq!(blame(0)?.rows[0].id, git::resolve(root, "HEAD")?);
         assert!(blame(1).is_err());
     }
     assert_eq!(index()?, before);
@@ -415,20 +415,25 @@ fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
     fs::write(root.join(".git/shallow"), format!("{id}\n"))?;
     let s = git::index(root, &Compare::commit(id.clone()))?;
     assert!(!s.changes.contains_key("old"));
-    assert_eq!(load(&s, Request::Commit(id), || false)?[0].parent_count, 1);
-    assert!(load(&s, Request::File("old".into(), false), || false)?.is_empty());
-    assert!(
-        load(
-            &s,
-            Request::Line {
-                path: "old".into(),
-                base: false,
-                line: 0
-            },
-            || false
-        )
-        .is_err()
+    assert_eq!(
+        load(&s, Request::Commit(id), || false)?.rows[0].parent_count,
+        1
     );
+    let file = load(&s, Request::File("old".into(), false), || false)?;
+    assert!(file.shallow && file.rows.is_empty());
+    let log = load(&s, Request::Snapshot, || false)?;
+    assert!(log.shallow && log.rows.len() == 1);
+    assert!(Request::Snapshot.deepen(&s, || false).is_err());
+    let incomplete = load(
+        &s,
+        Request::Line {
+            path: "old".into(),
+            base: false,
+            line: 0,
+        },
+        || false,
+    )?;
+    assert!(incomplete.shallow && incomplete.rows.is_empty());
     Ok(())
 }
 
@@ -444,7 +449,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
         line: 0,
         base: false,
     };
-    let original = load(&s, line(), || false)?;
+    let original = load(&s, line(), || false)?.rows;
     assert_eq!(original[0].path.as_deref(), Some("former.txt"));
     assert_eq!(original[0].line, Some(0));
     assert_eq!(original[0].parent_count, 0);
@@ -452,12 +457,12 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     assert_eq!(root_diff.changes["former.txt"].kind, 'A');
     commit(root);
     let s = git::index(root, &cmp)?;
-    let history = load(&s, Request::File(RENAMED.into(), false), || false)?;
+    let history = load(&s, Request::File(RENAMED.into(), false), || false)?.rows;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].path.as_deref(), Some(RENAMED));
     assert_eq!(history[1].id, original[0].id);
-    assert_eq!(load(&s, line(), || false)?[0].id, original[0].id);
-    let range = load(&s, Request::Range, || false)?;
+    assert_eq!(load(&s, line(), || false)?.rows[0].id, original[0].id);
+    let range = load(&s, Request::Range, || false)?.rows;
     assert_eq!(range.len(), 2);
     assert_eq!(range[0].base, range[1].id);
     assert_eq!(range[1].base, s.left);

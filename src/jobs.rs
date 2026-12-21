@@ -33,7 +33,7 @@ pub enum Event {
     Qualified(u64, crate::scope::Location, Option<&'static str>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
-    Log(u64, Result<Vec<crate::history::Commit>, String>),
+    Log(u64, Result<crate::history::Page, String>),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
     Folder(u64, Result<Option<crate::scope::Location>, String>),
@@ -692,12 +692,16 @@ impl Jobs {
             )
         });
     }
-    pub fn log(&self, snapshot: Arc<Snapshot>, request: crate::history::Request) {
+    pub fn log(&self, snapshot: Arc<Snapshot>, request: &crate::history::Request, older: bool) {
+        let request = request.clone();
         self.lookup(move |id, stale| {
-            Event::Log(
-                id,
-                crate::history::load(&snapshot, request, stale).map_err(|e| e.to_string()),
-            )
+            let load = || {
+                if older {
+                    request.deepen(&snapshot, stale)?;
+                }
+                crate::history::load(&snapshot, request, stale)
+            };
+            Event::Log(id, load().map_err(|e| e.to_string()))
         });
     }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: crate::revisions::Pick) {

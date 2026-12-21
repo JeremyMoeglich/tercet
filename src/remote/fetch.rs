@@ -12,7 +12,7 @@ use std::{
 #[derive(Debug)]
 pub struct Fetched {
     // The last open snapshot releases its copy of the object store.
-    _repo: Option<Arc<Repository>>,
+    repo: Option<Arc<Repository>>,
     pub project: Project,
     pub review: Option<api::Review>,
 }
@@ -222,18 +222,7 @@ impl Project {
             ids.iter().all(|id| git::oid(id)),
             "Expected full commit IDs"
         );
-        let mut cmd = self.git(root);
-        cmd.args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--no-auto-maintenance",
-            "--no-prune",
-        ]);
+        let mut cmd = self.fetch_command(root);
         // Never impose a shallow boundary on an existing clone.
         match store {
             Store::Preview => {
@@ -249,7 +238,39 @@ impl Project {
             }
             _ => {}
         }
-        cmd.arg(format!("{}.git", self.url())).args(&ids);
+        self.download(cmd, &ids, cancel)?;
+        for hash in ids {
+            ensure!(git::resolve(root, hash)? == hash, "Expected commit {hash}");
+            if matches!(store, Store::Preview) {
+                // A fetch by SHA alone leaves no tips to advertise as "have"
+                // on the next fetch. Anchor each in this disposable store.
+                git::run(
+                    git::git(root).args(["update-ref", &format!("refs/tercet/{hash}"), hash]),
+                    None,
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn fetch_command(&self, root: &Path) -> Command {
+        let mut cmd = self.git(root);
+        cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            "--no-prune",
+        ]);
+        cmd
+    }
+
+    fn download(&self, mut cmd: Command, ids: &[&str], cancel: impl Fn() -> bool) -> Result<()> {
+        cmd.arg(format!("{}.git", self.url())).args(ids);
         let start = Instant::now();
         git::stream(
             &mut cmd,
@@ -265,18 +286,39 @@ impl Project {
                 self.url()
             )
         })?;
-        for hash in ids {
-            ensure!(git::resolve(root, hash)? == hash, "Expected commit {hash}");
-            if matches!(store, Store::Preview) {
-                // A fetch by SHA alone leaves no tips to advertise as "have"
-                // on the next fetch. Anchor each in this disposable store.
-                git::run(
-                    git::git(root).args(["update-ref", &format!("refs/tercet/{hash}"), hash]),
-                    None,
-                )?;
-            }
-        }
-        Ok(true)
+        Ok(())
+    }
+}
+
+impl Fetched {
+    // Deeper history is an explicit operation on the disposable preview.
+    // Never pass a checkout directory to a shallow fetch.
+    pub fn deepen(&self, tip: &str, cancel: impl Fn() -> bool) -> Result<()> {
+        let repo = self
+            .repo
+            .as_ref()
+            .context("Fetch older history in your local repository")?;
+        ensure!(git::oid(tip), "Expected a preview commit");
+        let mut count = repo
+            .fetches
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Another fetch is in progress"))?;
+        let root = repo.dir.path();
+        let boundary = root.join("shallow");
+        let before = match std::fs::read(&boundary) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut cmd = repo.project.fetch_command(root);
+        cmd.arg("--deepen=64");
+        repo.project.download(cmd, &[tip], cancel)?;
+        *count += 1;
+        ensure!(
+            Some(before) != std::fs::read(&boundary).ok(),
+            "The server supplied no older history"
+        );
+        Ok(())
     }
 }
 
@@ -332,7 +374,7 @@ impl Remote {
         snapshot.branch = self.label();
         snapshot.remote = Some(Box::new(Fetched {
             project: self.project.clone(),
-            _repo: repo,
+            repo,
             review,
         }));
         Ok(index)
