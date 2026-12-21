@@ -216,7 +216,7 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
             && fresh.len() == meta.len()
             && fresh.modified()? == meta.modified()?
             && bytes.strip_prefix(prefix.as_bytes()) == Some(old.as_bytes()),
-        "File changed on disk. Your edit was stopped"
+        "File changed on disk"
     );
     #[cfg(windows)]
     crate::windows_file::replace(&path, current, temp)?;
@@ -299,17 +299,12 @@ impl History {
         let path = root.join(&relative);
         let old = t.contents(1);
         let bom = t.file_info.bytes[1] == Some(old.len() as u64 + 3);
-        if self.path != path || self.version != version(&old) {
-            *self = Self {
-                path,
-                ..Default::default()
-            };
-        }
+        let same = self.path == path && self.version == version(&old);
         let mut value = old.clone();
         let mut cut = None;
         let mut next = self.next;
         let (caret, record) = if let Action::Undo(redo) = actions[0] {
-            if (redo && next == self.changes.len()) || (!redo && next == 0) {
+            if !same || (redo && next == self.changes.len()) || (!redo && next == 0) {
                 return Ok(None);
             }
             let index = if redo { next } else { next - 1 };
@@ -394,6 +389,12 @@ impl History {
             ctx.copy_text(cut);
         }
         if let Some(change) = record {
+            if !same {
+                *self = Self {
+                    path,
+                    ..Default::default()
+                };
+            }
             self.record(change);
         } else {
             self.next = next;
@@ -430,23 +431,39 @@ impl App {
             return;
         }
         let r = &self.review;
-        let (Some(Ok(Document::Text(t))), Some(sel)) = (&r.doc, r.view.selection) else {
+        let Some(Ok(Document::Text(t))) = &r.doc else {
             return;
         };
-        if sel.dragging || r.view.find.open || r.pending {
+        if r.view.selection.is_some_and(|s| s.dragging) || r.view.find.open || r.pending {
             return;
         }
         let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
-        if actions.is_empty() {
-            return;
-        }
-        let range = (t.editable && !r.snapshot() && r.view.mode != Mode::Previous)
-            .then(|| sel.editable_range(t, r.view.rows(t)))
-            .flatten();
-        let Some(range) = range else {
+        let Some(first) = actions.first() else { return };
+        let range = match r.view.selection {
+            // Esc clears the caret, but undo still belongs to this file.
+            None if matches!(first, Action::Undo(_)) => Some(0..0),
+            None => return,
+            Some(sel) => sel.editable_range(t, r.view.rows(t)),
+        };
+        let Some(range) =
+            range.filter(|_| t.editable && !r.snapshot() && r.view.mode != Mode::Previous)
+        else {
+            let reason = if r.snapshot() {
+                "This revision is read-only · Edit files in a working tree"
+            } else if t.book.is_some() {
+                "Paged files are read-only"
+            } else if r.view.options.format == Format::JsonFormatted {
+                "Formatted preview is read-only · Switch to JSON source to edit"
+            } else if r.view.mode == Mode::Previous || t.editable {
+                "Select only text in the working tree to edit"
+            } else if t.encoding != "UTF-8" {
+                "Only UTF-8 files can be edited"
+            } else {
+                "This file is read-only"
+            };
             self.lookup = Some(Lookup {
                 word: String::new(),
-                message: Some("Read-only selection · Select only text in the working file".into()),
+                message: Some(reason.into()),
                 since: Instant::now(),
             });
             return;
@@ -479,7 +496,10 @@ impl App {
                 self.lookup = None;
             }
             Ok(None) => {}
-            Err(e) => self.edits.error = Some(format!("Could not save · {e:#} · Ctrl+R to reload")),
+            Err(e) => {
+                self.edits.saved = None;
+                self.edits.error = Some(format!("Could not save · {e:#}"));
+            }
         }
     }
 }

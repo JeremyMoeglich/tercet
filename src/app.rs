@@ -399,10 +399,12 @@ impl App {
         if let Some(hit) = &self.review.current
             && let Some(files) = self.review.files(hit.disk)
         {
-            // An unchanged result has no diff. Keep the chosen side if the
-            // first keystroke turns it into a changed file during refresh.
+            // Open unchanged results on a single side. Once open, preserve
+            // the layout and caret even if an edit removes the last hunk.
             if self.review.file_mode == Mode::Compare && self.review.change().is_none() {
-                self.review.file_mode = if hit.base {
+                self.review.file_mode = if self.review.doc.is_some() {
+                    self.review.view.mode
+                } else if hit.base {
                     Mode::Previous
                 } else {
                     Mode::Current
@@ -1315,9 +1317,10 @@ impl App {
             }
             wait.is_zero()
         });
-        let message = self.edits.error.as_deref().unwrap_or(&self.problem);
+        let message = &self.problem;
         let error = !message.is_empty() && !self.failed_comparison();
-        if !error
+        if self.edits.error.is_none()
+            && !error
             && !self.transfer.busy()
             && lookup.is_none()
             && indexing.is_none()
@@ -1326,6 +1329,7 @@ impl App {
             return;
         }
 
+        let mut reload = false;
         Panel::bottom("status")
             .exact_size(28.)
             .frame(
@@ -1335,6 +1339,15 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if let Some(error) = &self.edits.error {
+                        reload = ui
+                            .button("Reload")
+                            .on_hover_text(hint(ui, "Reload from disk", keys::REFRESH))
+                            .clicked();
+                        ui.add(Label::new(label(error, MINUS)).truncate())
+                            .on_hover_text(error);
+                        return;
+                    }
                     if let Some(result) = indexing {
                         match result {
                             Ok(_) => {
@@ -1372,6 +1385,9 @@ impl App {
                     }
                 });
             });
+        if reload {
+            self.refresh();
+        }
     }
 }
 fn line_summary(files: usize, known: usize, counts: crate::git::Counts) -> String {
