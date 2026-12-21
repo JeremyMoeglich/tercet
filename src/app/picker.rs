@@ -130,6 +130,7 @@ impl Picker {
             );
         }
         let hint = match pick {
+            Pick::Switch => "Select a local branch, then choose which worktree to change.",
             Pick::Snapshot if row.is_some_and(|r| r.name.starts_with("refs/remotes/")) => {
                 "Browse the version from the last local fetch. No server request."
             }
@@ -454,6 +455,9 @@ impl App {
     }
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
+        if pick == Pick::Switch {
+            self.revisions.tab = Tab::Branches;
+        }
         if let Some(cmp) = self.range_input()
             && let Some(root) = self.review.worktree()
         {
@@ -484,6 +488,14 @@ impl App {
         } else if let Some(cmp) = menu.inner
             && let Some(root) = self.review.worktree()
         {
+            if pick == Pick::Switch && cmp.snapshot_only() {
+                let name = cmp
+                    .target
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(&cmp.target);
+                self.start_checkout(crate::checkout::Goal::Branch(name.to_owned()));
+                return;
+            }
             self.revisions.checking = true;
             self.revisions.error.clear();
             self.jobs.check_range(root.into(), cmp);
@@ -495,12 +507,12 @@ impl App {
         let mut cmp = self.range_input()?;
         let mut toggle = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Choose revision").size(16.).strong());
+            ui.label(RichText::new(if kind==Pick::Switch{"Switch local branch"}else{"Choose revision"}).size(16.).strong());
             if !self.revisions.loaded || self.revisions.checking {
                 ui.add(Spinner::new().size(14.));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.icons.button(ui,Icon::Cloud,"On server",false).on_hover_text("Browse live branches without fetching into this checkout").clicked(){
+                if self.icons.button(ui,Icon::Cloud,"On server",false).on_hover_text("Browse live branches and choose where to check out or preview").clicked(){
                     self.server_branches();
                 }
                 toggle = self.icons.button(ui, Icon::Pin, if pinned { "Scope pinned" } else { "Pin current scope" }, pinned)
@@ -577,12 +589,15 @@ impl App {
                 "After"
             };
             for (action, name) in [
+                (Pick::Switch,"Switch…".to_owned()),
                 (Pick::Commit, "One commit".to_owned()),
                 (Pick::Snapshot, "Snapshot".to_owned()),
                 (Pick::After, endpoint(from, &cmp.base)),
                 (Pick::Through, endpoint("Through", &cmp.target)),
             ] {
+                if action==Pick::Switch && kind.range(){continue;}
                 let help = match action {
+                    Pick::Switch=>"Switch a worktree to a local branch",
                     Pick::Commit => "See only what one commit changed",
                     Pick::Snapshot => "Browse all files at a branch, tag or commit",
                     Pick::After => "Choose where the comparison starts. Exclude this commit.",
@@ -599,6 +614,7 @@ impl App {
                     (Tab::Branches, "Local"),
                     (Tab::Graph, "Graph"),
                 ] {
+                    if kind==Pick::Switch && tab!=Tab::Branches {continue;}
                     let response=button(ui, name, picker_tab == tab);
                     if response.clicked() {
                         picker_tab = tab;
@@ -609,7 +625,11 @@ impl App {
         });
         if kind != next {
             self.dialog(Dialog::Revisions(next));
-            self.revisions.tab = picker_tab;
+            self.revisions.tab = if next == Pick::Switch {
+                Tab::Branches
+            } else {
+                picker_tab
+            };
             return None;
         }
         let picker = &mut self.revisions;
@@ -622,7 +642,11 @@ impl App {
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
                 .margin(7)
-                .hint_text("Search branches, tags, commits and authors or enter a revision"),
+                .hint_text(if kind == Pick::Switch {
+                    "Filter local branches"
+                } else {
+                    "Search branches, tags, commits and authors or enter a revision"
+                }),
         );
         if std::mem::take(&mut self.focus) {
             field.request_focus();
@@ -700,7 +724,7 @@ impl App {
             let name = pick?;
             match kind {
                 Pick::Commit => return Some(Compare::commit(name)),
-                Pick::Snapshot => return Some(Compare::snapshot(name)),
+                Pick::Switch | Pick::Snapshot => return Some(Compare::snapshot(name)),
                 Pick::After => cmp.base = name,
                 Pick::Through => cmp.target = name,
             }

@@ -1,3 +1,4 @@
+mod checkout;
 mod chooser;
 mod commands;
 mod edit;
@@ -114,6 +115,7 @@ enum Dialog {
     Definition,
     Revisions(Pick),
     Trees,
+    Checkout,
     Scopes,
     Server,
 }
@@ -263,6 +265,8 @@ pub struct App {
     search_error: String,
     scopes: scopes::Scopes,
     server: server::Server,
+    destination: checkout::Picker,
+    tracking: checkout::Tracking,
     forgotten: Option<scopes::Scope>,
     scope_button: Rect,
     hover_scopes: bool,
@@ -321,6 +325,8 @@ impl App {
             search_error: String::new(),
             scopes: scopes::Scopes::load(),
             server: Default::default(),
+            destination: Default::default(),
+            tracking: Default::default(),
             forgotten: None,
             scope_button: Rect::NOTHING,
             hover_scopes: false,
@@ -367,6 +373,7 @@ impl App {
     }
     fn scan(&mut self) {
         self.problem.clear();
+        self.tracking = Default::default();
         self.reload_folder();
         self.busy = !self.review.location.folder();
         if self.busy {
@@ -622,7 +629,8 @@ impl App {
         self.hits.clear();
         self.search_error.clear();
         self.worktrees.clear();
-        self.server = Default::default();
+        self.server.clear();
+        self.destination = Default::default();
         self.outline = Default::default();
         self.dialog = None;
         self.open_filtered = false;
@@ -676,9 +684,7 @@ impl App {
                 Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(Some((path, cmp))) => {
-                            self.switch(ctx, Location::local(path, cmp), false)
-                        }
+                        Ok(Some(location)) => self.switch(ctx, location, false),
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
                             self.search_error = e;
@@ -798,12 +804,26 @@ impl App {
                     {
                         self.search();
                     }
+                    // A fresh review worktree has no changes yet. Carry the
+                    // selected file across so the first edit can start there.
                     if let Some(hit) = self.focus_after_scan.take()
+                        && !self
+                            .review
+                            .current
+                            .as_ref()
+                            .is_some_and(|h| !h.disk && h.path == hit.path)
                         && (s.changes.contains_key(&hit.path)
-                            || (self.inspection.is_some() || self.review.location.snapshot_only())
+                            || (s.right.is_none()
+                                || self.inspection.is_some()
+                                || self.review.location.snapshot_only())
                                 && s.files.binary_search(&hit.path).is_ok())
                     {
-                        self.open(hit, Mode::Compare);
+                        let mode = if s.changes.contains_key(&hit.path) {
+                            Mode::Compare
+                        } else {
+                            Mode::Current
+                        };
+                        self.open(hit, mode);
                     } else if self.review.current.is_none() && !self.review.filter.all {
                         let first = s
                             .changes
@@ -1042,6 +1062,16 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
+                Event::Prepared(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                    self.checkout_ready(ctx, result)
+                }
+                Event::CheckedOut(result) => self.checkout_finished(ctx, result),
+                Event::CheckoutMatches(id, matches) if id == self.jobs.generation => {
+                    self.tracking.matches = Some(matches)
+                }
+                Event::ServerTip(id, tip) if id == self.jobs.generation => {
+                    self.tracking.checked(tip)
+                }
                 Event::Remotes(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
@@ -1052,7 +1082,7 @@ impl App {
                 Event::Listing(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(list) => self.server.extend(list, &self.query),
+                        Ok(list) => self.server.received(list, &self.query),
                         Err(e) => self.search_error = e,
                     }
                 }
@@ -1075,8 +1105,12 @@ impl App {
         }
     }
     fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
-        let Some(root) = self.review.location.root() else {
+        if self.review.location.remote().is_some() {
+            self.revision_button = ui.min_rect();
             self.server_toolbar(ui, compact);
+            return;
+        }
+        let Some(root) = self.review.location.root() else {
             return;
         };
         let Some(cmp) = self.review.location.comparison() else {
@@ -2009,6 +2043,7 @@ impl eframe::App for App {
         self.edit_input(&ctx);
         self.receive(&ctx);
         if !self.transfer.modal()
+            && !self.destination.applying
             && let Some(path) = ctx.input_mut(|input| {
                 std::mem::take(&mut input.raw.dropped_files)
                     .into_iter()
@@ -2041,6 +2076,8 @@ impl eframe::App for App {
             .show(ui, |ui| self.toolbar(ui));
         if self.inspection.is_some() {
             self.inspection_bar(ui);
+        } else if matches!(self.review.location, Location::Checkout { .. }) {
+            self.checkout_bar(ui);
         }
         if !self.sidebar_hidden && !self.review.location.empty() {
             Panel::left("sidebar")

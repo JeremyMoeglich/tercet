@@ -1,5 +1,5 @@
-//! Only a local location has a filesystem root. Remote Git storage is a
-//! disposable implementation detail and must never become a user's path.
+//! A checked-out review remembers exactly what was put on disk. Restoring
+//! a scope reads those commits and never runs a checkout.
 use crate::{
     git::Compare,
     remote::{Remote, Target},
@@ -13,6 +13,11 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Location {
+    Checkout {
+        root: PathBuf,
+        remote: Remote,
+        comparison: Compare,
+    },
     Local {
         root: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,18 +34,19 @@ impl Location {
     }
     pub fn root(&self) -> Option<&Path> {
         match self {
-            Self::Local { root, .. } => Some(root),
+            Self::Local { root, .. } | Self::Checkout { root, .. } => Some(root),
             _ => None,
         }
     }
     pub fn comparison(&self) -> Option<&Compare> {
         match self {
             Self::Local { comparison, .. } => comparison.as_ref(),
+            Self::Checkout { comparison, .. } => Some(comparison),
             _ => None,
         }
     }
     pub fn repository(&self) -> bool {
-        self.comparison().is_some_and(Compare::shared)
+        matches!(self, Self::Local{comparison:Some(c),..} if c.shared())
     }
 
     pub fn qualify(&mut self) {
@@ -64,7 +70,7 @@ impl Location {
 
     pub fn remote(&self) -> Option<&Remote> {
         match self {
-            Self::Remote { remote } => Some(remote),
+            Self::Remote { remote } | Self::Checkout { remote, .. } => Some(remote),
             _ => None,
         }
     }
@@ -88,7 +94,7 @@ impl Location {
     }
     pub fn name(&self) -> Cow<'_, str> {
         match self {
-            Self::Local { root, .. } => root
+            Self::Local { root, .. } | Self::Checkout { root, .. } => root
                 .file_name()
                 .unwrap_or(root.as_os_str())
                 .to_string_lossy(),
@@ -97,15 +103,25 @@ impl Location {
     }
     pub fn address(&self) -> Cow<'_, str> {
         match self {
-            Self::Local { root, .. } => root.to_string_lossy(),
+            Self::Local { root, .. } | Self::Checkout { root, .. } => root.to_string_lossy(),
             Self::Remote { remote } => remote.project.url().into(),
         }
     }
     pub fn label(&self) -> String {
         match self {
-            Self::Remote { remote } => {
-                format!("{} · {}", remote.project.provider.name(), remote.label())
-            }
+            Self::Remote { remote } => format!(
+                "Preview · {} · {}",
+                remote.project.provider.name(),
+                remote.label()
+            ),
+            Self::Checkout {
+                remote, comparison, ..
+            } => format!(
+                "{} · {} · {}",
+                remote.project.name(),
+                remote.label(),
+                crate::git::ref_label(&comparison.target)
+            ),
             Self::Local {
                 comparison: Some(c),
                 ..

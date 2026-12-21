@@ -119,6 +119,11 @@ impl Worker {
         while !cancelled(&cancel) {
             let start = std::time::Instant::now();
             let result = match &location {
+                Location::Checkout {
+                    root,
+                    remote,
+                    comparison,
+                } => remote.index(root, comparison).map(Some),
                 Location::Remote { remote } => {
                     self.session
                         .load(remote, previous.as_deref(), || cancelled(&cancel))
@@ -152,7 +157,17 @@ impl Worker {
                     });
                     previous = Some(s.snapshot.clone());
                     missed_edits = false;
-                    if let Some(cmp) = location.comparison()
+                    let head = Compare::snapshot("HEAD".into());
+                    let watched = if let Location::Checkout { comparison, .. } = &location {
+                        emit(Event::CheckoutMatches(
+                            id,
+                            git::detached_head(&s.root).as_ref() == Some(&comparison.target),
+                        ));
+                        Some(&head)
+                    } else {
+                        location.comparison()
+                    };
+                    if let Some(cmp) = watched
                         && let Err(e) = Watch::sync(&mut watch, &s, cmp)
                     {
                         emit(Event::Error(
@@ -186,7 +201,7 @@ impl Worker {
                 }
             }
             emit(Event::Done(id));
-            if let Some(remote) = location.remote() {
+            if let Location::Remote { remote } = &location {
                 if matches!(remote.target, remote::Target::Commit(_))
                     || !matches!(
                         cancel.recv_timeout(Duration::from_secs(60)),

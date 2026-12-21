@@ -1,9 +1,9 @@
-//! A remote scope identifies a project and a target on its server. The
-//! checkout that suggested the URL has no role in reopening the scope.
+//! A hosted target identifies the same revision for preview and checkout.
+//! Only the checkout scope binds it to a particular directory.
 mod api;
 mod fetch;
 pub use api::{Listing, Page, Row};
-pub use fetch::{Fetched, Session};
+pub use fetch::{Fetched, Resolved, Session, Store};
 
 use crate::git::oid;
 use anyhow::{Context, Result, bail, ensure};

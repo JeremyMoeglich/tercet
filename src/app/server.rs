@@ -3,8 +3,16 @@
 use super::*;
 use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Target};
 
+struct CachedPage {
+    at: Instant,
+    project: Project,
+    page: Page,
+    listing: Listing,
+}
+
 #[derive(Default)]
 pub(super) struct Server {
+    cache: Option<CachedPage>,
     remotes: Vec<(String, Link)>,
     index: usize,
     provider: Option<Provider>,
@@ -18,7 +26,30 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub fn extend(&mut self, listing: Listing, query: &str) {
+    pub fn clear(&mut self) {
+        *self = Self {
+            cache: self.cache.take(),
+            ..Default::default()
+        };
+    }
+
+    pub fn received(&mut self, listing: Listing, query: &str) {
+        // Only the most recent first page, never a large ref namespace.
+        if self.loaded == 0
+            && listing.rows.len() <= 1024
+            && let Some(project) = &self.project
+        {
+            self.cache = Some(CachedPage {
+                at: Instant::now(),
+                project: project.clone(),
+                page: self.page,
+                listing: listing.clone(),
+            });
+        }
+        self.extend(listing, query);
+    }
+
+    fn extend(&mut self, listing: Listing, query: &str) {
         self.rows.extend(listing.rows);
         self.more = listing.more;
         self.loaded += 1;
@@ -75,7 +106,7 @@ impl App {
             && (provider != Provider::GitLab || link.url.starts_with("https://gitlab.com/"))
         {
             match link.remote("") {
-                Ok(remote) => self.switch(ctx, Location::Remote { remote }, false),
+                Ok(remote) => self.open_hosted(ctx, remote),
                 Err(e) => self.search_error = e.to_string(),
             }
         } else {
@@ -133,8 +164,19 @@ impl App {
             s.more = false;
             s.loaded = 0;
         }
-        self.searching = true;
         self.search_error.clear();
+        if reset
+            && let Some(page) = &s.cache
+            && page.page == s.page
+            && page.project == project
+            && page.at.elapsed() < Duration::from_secs(30)
+        {
+            self.jobs.cancel();
+            self.searching = false;
+            s.extend(page.listing.clone(), &self.query);
+            return;
+        }
+        self.searching = true;
         self.jobs.listing(project, s.page, s.loaded + 1);
     }
 
@@ -144,9 +186,26 @@ impl App {
         };
         let snapshot = self.review.s.as_ref();
         let head = snapshot.and_then(|s| s.right.as_deref());
-        let pr = snapshot.and_then(|s| s.remote.as_ref()?.review.as_ref());
-        let host = remote.project.instance.trim_start_matches("https://");
-        let host = short(host, if compact { 12 } else { 27 });
+        let pr = snapshot
+            .and_then(|s| s.remote.as_ref()?.review.as_ref())
+            .or_else(|| {
+                let tip = self.tracking.tip.as_ref()?.as_ref().ok()?;
+                (self.review.location.comparison() == Some(&tip.comparison))
+                    .then_some(tip.review.as_ref()?)
+            });
+        let project = if self.review.location.root().is_some() {
+            remote
+                .project
+                .url()
+                .trim_start_matches("https://")
+                .to_owned()
+        } else {
+            format!(
+                "Preview · {}",
+                remote.project.instance.trim_start_matches("https://")
+            )
+        };
+        let host = short(&project, if compact { 16 } else { 34 });
         let mut name = if matches!(remote.target, Target::Commit(_)) {
             host.to_string()
         } else {
@@ -242,6 +301,7 @@ impl App {
                             .on_hover_text("Refresh list")
                             .clicked()
                     {
+                        self.server.cache = None;
                         self.fetch_listing(true);
                     }
                 });
@@ -275,7 +335,7 @@ impl App {
             }
         });
         if let Some(remote) = modal.inner {
-            self.switch(ctx, Location::Remote { remote }, false);
+            self.open_hosted(ctx, remote);
         } else if close || modal.should_close() {
             self.close();
         }
@@ -466,8 +526,13 @@ impl App {
             }
             ui.label(label(
                 format!(
-                    "{} loaded   ·   Follows changes on the server",
-                    s.rows.len()
+                    "{} loaded   ·   {}",
+                    s.rows.len(),
+                    if self.review.worktree().is_some() {
+                        "Choose a worktree or preview after selecting"
+                    } else {
+                        "Read-only preview"
+                    }
                 ),
                 DIM,
             ));

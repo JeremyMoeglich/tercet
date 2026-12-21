@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod checkout;
 mod document;
 mod files;
 mod find;
@@ -44,15 +45,13 @@ use std::{
 };
 
 // A folder is enough to browse files. Git is only needed for a range.
-fn project(path: &Path, folder: bool) -> Result<(PathBuf, Option<git::Compare>)> {
+fn project(path: &Path, folder: bool) -> Result<scope::Location> {
     anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
     if !folder && let Ok(top) = git::line(path, &["rev-parse", "--show-toplevel"]) {
-        let root = PathBuf::from(top);
-        let cmp = app::remembered(&root);
-        Ok((root, Some(cmp)))
+        Ok(app::remembered(top.into()))
     } else {
         std::fs::read_dir(path)?;
-        Ok((path.canonicalize()?, None))
+        Ok(scope::Location::local(path.canonicalize()?, None))
     }
 }
 
@@ -166,8 +165,21 @@ fn main() -> Result<()> {
     }
     anyhow::ensure!(prefix.is_empty(), "--instance-path requires a remote URL");
     let explicit = directory.is_some() || folder;
-    let (mut repo, mut comparison) =
-        project(&directory.unwrap_or(std::env::current_dir()?), folder)?;
+    let location = project(&directory.unwrap_or(std::env::current_dir()?), folder)?;
+    let selection = local.is_some() || base.is_some() || !target.is_empty() || direct;
+    if !inspect
+        && single.is_none()
+        && !selection
+        && matches!(location, scope::Location::Checkout { .. })
+    {
+        return run(location);
+    }
+    let mut repo = location.root().unwrap().to_owned();
+    let mut comparison = if selection && location.remote().is_some() {
+        Some(git::Local::All.comparison())
+    } else {
+        location.comparison().cloned()
+    };
     if !explicit && comparison.is_none() && !inspect {
         repo.clear();
     }
@@ -185,7 +197,7 @@ fn main() -> Result<()> {
         } else {
             git::Compare::commit(git::resolve(&repo, &rev)?)
         });
-    } else if local.is_some() || base.is_some() || !target.is_empty() || direct {
+    } else if selection {
         let Some(cmp) = &mut comparison else {
             bail!("Git revisions require a repository")
         };

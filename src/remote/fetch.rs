@@ -1,5 +1,5 @@
-//! Read server refs into short-lived, checkout-free object stores. All
-//! downstream readers use the same validated pair of Git objects.
+//! Resolve hosted revisions once. Checkouts fetch into the user's repository,
+//! while standalone previews use a shallow, temporary object store.
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
 use std::{
@@ -12,14 +12,9 @@ use std::{
 #[derive(Debug)]
 pub struct Fetched {
     // The last open snapshot releases its copy of the object store.
-    repo: Arc<Repository>,
+    _repo: Option<Arc<Repository>>,
+    pub project: Project,
     pub review: Option<api::Review>,
-}
-
-impl Fetched {
-    pub fn project(&self) -> &Project {
-        &self.repo.project
-    }
 }
 
 #[derive(Debug)]
@@ -36,6 +31,17 @@ pub struct Session(Mutex<Option<Pool>>);
 struct Pool {
     root: tempfile::TempDir,
     repos: Vec<Weak<Repository>>,
+}
+
+pub enum Store<'a> {
+    Preview,
+    Checkout(&'a [&'a str]),
+}
+
+#[derive(Clone)]
+pub struct Resolved {
+    pub comparison: Compare,
+    pub review: Option<api::Review>,
 }
 
 impl Session {
@@ -96,14 +102,7 @@ impl Session {
 impl Project {
     pub(super) fn git(&self, dir: &Path) -> Command {
         let mut cmd = git::git(dir);
-        for var in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        ] {
+        for var in git::REPOSITORY_ENV {
             cmd.env_remove(var);
         }
         cmd.env("GCM_INTERACTIVE", "never")
@@ -194,19 +193,63 @@ impl Project {
         Ok(Listing { rows, more: false })
     }
 
-    fn fetch(&self, root: &Path, ids: &[&str], cancel: impl Fn() -> bool) -> Result<()> {
+    pub fn fetch(
+        &self,
+        root: &Path,
+        cmp: &Compare,
+        store: Store<'_>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let head = cmp.target.as_str();
+        let mut ids = vec![head];
+        if git::oid(&cmp.base) && cmp.base != head {
+            ids.push(&cmp.base);
+        }
+        ids.retain(|hash| git::resolve(root, hash).is_err());
+        if ids.is_empty()
+            && cmp.base == git::PARENT
+            && git::parents(root, head)?
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|p| git::resolve(root, p).is_err())
+        {
+            ids.push(head);
+        }
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        ensure!(
+            ids.iter().all(|id| git::oid(id)),
+            "Expected full commit IDs"
+        );
         let mut cmd = self.git(root);
         cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-recurse-submodules",
             "--no-write-fetch-head",
             "--no-auto-maintenance",
-            "--depth=16",
-            &format!("{}.git", self.url()),
-        ])
-        .args(ids);
+            "--no-prune",
+        ]);
+        // Never impose a shallow boundary on an existing clone.
+        match store {
+            Store::Preview => {
+                cmd.arg("--depth=16");
+            }
+            Store::Checkout(tips) if !tips.is_empty() => {
+                // Git skips detached worktree HEADs when negotiating. Retain the
+                // normal branch/tag tips and include previously checked out reviews.
+                cmd.arg("--negotiation-tip=refs/*");
+                for id in tips {
+                    cmd.arg(format!("--negotiation-tip={id}"));
+                }
+            }
+            _ => {}
+        }
+        cmd.arg(format!("{}.git", self.url())).args(&ids);
         let start = Instant::now();
         git::stream(
             &mut cmd,
@@ -223,9 +266,76 @@ impl Project {
             )
         })?;
         for hash in ids {
-            ensure!(git::resolve(root, hash)? == *hash, "Expected commit {hash}");
+            ensure!(git::resolve(root, hash)? == hash, "Expected commit {hash}");
+            if matches!(store, Store::Preview) {
+                // A fetch by SHA alone leaves no tips to advertise as "have"
+                // on the next fetch. Anchor each in this disposable store.
+                git::run(
+                    git::git(root).args(["update-ref", &format!("refs/tercet/{hash}"), hash]),
+                    None,
+                )?;
+            }
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+impl Remote {
+    pub fn resolve(
+        &self,
+        previous: Option<&api::Review>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Resolved> {
+        self.validate()?;
+        ensure!(!cancel(), "Cancelled");
+        let (comparison, review) = match &self.target {
+            Target::Review(n) => {
+                let review = self.project.review(*n, previous)?;
+                (
+                    Compare {
+                        base: review.base.clone(),
+                        target: review.head.clone(),
+                    },
+                    Some(review),
+                )
+            }
+            Target::Branch(branch) => {
+                let head = self
+                    .project
+                    .refs(Some(branch), cancel)?
+                    .into_iter()
+                    .find(|(name, _)| name == branch)
+                    .with_context(|| {
+                        format!("Branch {branch} is no longer available on the server")
+                    })?
+                    .1;
+                (Compare::snapshot(head), None)
+            }
+            Target::Commit(sha) => (Compare::commit(sha.clone()), None),
+        };
+        Ok(Resolved { comparison, review })
+    }
+
+    pub fn index(&self, root: &Path, cmp: &Compare) -> Result<Index> {
+        self.hosted_index(root, cmp, None, None)
+    }
+
+    fn hosted_index(
+        &self,
+        root: &Path,
+        cmp: &Compare,
+        repo: Option<Arc<Repository>>,
+        review: Option<api::Review>,
+    ) -> Result<Index> {
+        let mut index = git::index(root, cmp)?;
+        let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
+        snapshot.branch = self.label();
+        snapshot.remote = Some(Box::new(Fetched {
+            project: self.project.clone(),
+            _repo: repo,
+            review,
+        }));
+        Ok(index)
     }
 }
 
@@ -236,72 +346,27 @@ impl Session {
         previous: Option<&Snapshot>,
         cancel: impl Fn() -> bool,
     ) -> Result<Option<Index>> {
-        remote.validate()?;
-        let project = &remote.project;
         let old = previous.and_then(|s| s.remote.as_deref());
-        let review = if let Target::Review(n) = remote.target {
-            Some(project.review(n, old.and_then(|s| s.review.as_ref()))?)
-        } else {
-            None
-        };
-        ensure!(!cancel(), "Cancelled");
-        let head = match &remote.target {
-            Target::Review(_) => review.as_ref().unwrap().head.clone(),
-            Target::Branch(branch) => {
-                project
-                    .refs(Some(branch), &cancel)?
-                    .into_iter()
-                    .find(|(name, _)| name == branch)
-                    .with_context(|| {
-                        format!("Branch {branch} is no longer available on the server")
-                    })?
-                    .1
-            }
-            Target::Commit(sha) => sha.clone(),
-        };
-        if previous.is_some_and(|s| s.right.as_ref() == Some(&head))
+        let Resolved {
+            comparison: cmp,
+            review,
+        } = remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?;
+        if previous.is_some_and(|s| s.right.as_ref() == Some(&cmp.target))
             && old.is_some_and(|s| s.review == review)
         {
             return Ok(None);
         }
-
-        let repo = self.repository(project, &head, &cancel)?;
-        let root = repo.dir.path();
+        let repo = self.repository(&remote.project, &cmp.target, &cancel)?;
         let mut fetches = repo.fetches.lock().unwrap();
-        let mut ids = vec![head.as_str()];
-        if let Some(pr) = &review
-            && pr.base != head
+        if remote
+            .project
+            .fetch(repo.dir.path(), &cmp, Store::Preview, &cancel)?
         {
-            ids.push(&pr.base);
-        }
-        ids.retain(|hash| git::resolve(root, hash).is_err());
-        if ids.is_empty()
-            && matches!(remote.target, Target::Commit(_))
-            && git::parents(root, &head)?
-                .split_ascii_whitespace()
-                .next()
-                .is_some_and(|p| git::resolve(root, p).is_err())
-        {
-            ids.push(&head);
-        }
-        if !ids.is_empty() {
             *fetches += 1;
-            project.fetch(root, &ids, &cancel)?;
         }
         drop(fetches);
         ensure!(!cancel(), "Cancelled");
-        let cmp = match &remote.target {
-            Target::Commit(_) => Compare::commit(head),
-            Target::Review(_) => Compare {
-                base: review.as_ref().unwrap().base.clone(),
-                target: head,
-            },
-            Target::Branch(_) => Compare::snapshot(head),
-        };
-        let mut index = git::index(root, &cmp)?;
-        let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
-        snapshot.branch = remote.label();
-        snapshot.remote = Some(Box::new(Fetched { repo, review }));
+        let index = remote.hosted_index(repo.dir.path(), &cmp, Some(repo.clone()), review)?;
         Ok(Some(index))
     }
 }

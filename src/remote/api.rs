@@ -9,18 +9,20 @@ pub enum Page {
     Branches,
 }
 
+#[derive(Clone)]
 pub struct Row {
     pub target: Target,
     pub title: String,
     pub detail: String,
 }
 
+#[derive(Clone)]
 pub struct Listing {
     pub rows: Vec<Row>,
     pub more: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Review {
     pub title: String,
     pub branch: String,

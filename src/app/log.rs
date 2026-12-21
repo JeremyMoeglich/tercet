@@ -77,7 +77,7 @@ impl App {
             }
             Request::Commit(_) => "Commit details".into(),
         };
-        if s.remote.is_some() && self.log.list {
+        if self.review.location.root().is_none() && self.log.list {
             self.log.title.push_str("   ·   Fetched history");
         }
         self.searching = true;
@@ -92,7 +92,9 @@ impl App {
         });
         self.close();
         let location = match &self.review.location {
-            Location::Local { root, .. } => Location::local(root.clone(), Some(cmp)),
+            Location::Local { root, .. } | Location::Checkout { root, .. } => {
+                Location::local(root.clone(), Some(cmp))
+            }
             Location::Remote { remote } => Location::Remote {
                 remote: crate::remote::Remote {
                     project: remote.project.clone(),

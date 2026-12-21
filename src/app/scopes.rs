@@ -31,7 +31,17 @@ impl Scope {
         self.location == review.location
     }
     fn same(&self, other: &Self) -> bool {
-        self.location == other.location
+        match (&self.location, &other.location) {
+            (
+                Location::Checkout {
+                    root: a, remote: x, ..
+                },
+                Location::Checkout {
+                    root: b, remote: y, ..
+                },
+            ) => a == b && x == y,
+            _ => self.location == other.location,
+        }
     }
 
     fn contains(&self, query: &str) -> bool {
@@ -106,7 +116,7 @@ impl Scopes {
     fn comparisons<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Compare> {
         self.0
             .iter()
-            .filter(move |s| s.location.root() == Some(root))
+            .filter(move |s| s.location.root() == Some(root) && s.location.remote().is_none())
             .filter_map(|s| s.location.comparison())
     }
 
@@ -140,17 +150,52 @@ impl Scopes {
         self.0.iter().find(|s| !s.matches(review))
     }
 
+    pub fn checked_out(&self, tree: &Worktree) -> Option<&Location> {
+        if tree.attached {
+            return None;
+        }
+        self.0.iter().map(|s| &s.location).find(|loc| {
+            matches!(loc, Location::Checkout{root,comparison,..}
+            if root==&tree.root && comparison.target==tree.head)
+        })
+    }
+
+    pub fn checkouts(&self) -> Vec<(PathBuf, String)> {
+        self.0
+            .iter()
+            .filter_map(|s| match &s.location {
+                Location::Checkout {
+                    root, comparison, ..
+                } => Some((root.clone(), comparison.target.clone())),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn pinned(&self, review: &Review) -> bool {
         self.0.iter().any(|s| s.matches(review) && s.pinned)
     }
 }
 
-pub fn remembered(root: &Path) -> Compare {
-    Scopes::load()
-        .comparisons(root)
+pub fn remembered(root: PathBuf) -> Location {
+    let scopes = Scopes::load();
+    // Opening a directory follows Git. Opening a saved review explicitly
+    // can still inspect its original commits after the checkout has moved.
+    if let Some(loc @ Location::Checkout { comparison, .. }) = scopes
+        .0
+        .iter()
+        .map(|s| &s.location)
+        .find(|l| l.root() == Some(&root) && l.comparison().is_some())
+        && let Some(head) = crate::git::detached_head(&root)
+        && head == comparison.target
+    {
+        return loc.clone();
+    }
+    let comparison = scopes
+        .comparisons(&root)
         .next()
         .cloned()
-        .unwrap_or_else(|| Compare::default_for(root))
+        .unwrap_or_else(|| Compare::default_for(&root));
+    Location::local(root, Some(comparison))
 }
 
 impl App {
@@ -191,6 +236,13 @@ impl App {
     }
 
     pub(super) fn open_worktree(&mut self, ctx: &Context, root: PathBuf) {
+        if let Some(w) = self.worktrees.iter().find(|w| w.root == root)
+            && let Some(location) = self.scopes.checked_out(w)
+            && location != &self.review.location
+        {
+            self.switch(ctx, location.clone(), false);
+            return;
+        }
         let cmp = self
             .scopes
             .comparisons(&root)
@@ -219,6 +271,7 @@ impl App {
             .filter(|h| edit && !project && !h.disk)
             .map(|h| Hit::file(&h.path));
         let replace = edit
+            && self.review.location.remote().is_none()
             && self.review.location.repository() == location.repository()
             && !self.scopes.pinned(&self.review);
         self.scope_pending = Some(if replace {
@@ -257,6 +310,10 @@ impl App {
 
     pub(super) fn select_scope(&mut self, ctx: &Context, scope: Scope) {
         if scope.location.root().is_some_and(|p| !p.is_dir()) {
+            if let Location::Checkout { remote, .. } = scope.location {
+                self.switch(ctx, Location::Remote { remote }, false);
+                return;
+            }
             if self.dialog != Some(Dialog::Scopes) {
                 self.dialog(Dialog::Scopes);
             }

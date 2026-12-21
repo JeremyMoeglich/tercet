@@ -374,6 +374,9 @@ impl App {
     }
 
     pub(super) fn modal(&mut self, ctx: &Context, d: Dialog) {
+        if d == Dialog::Checkout {
+            return self.checkout_picker(ctx);
+        }
         if d == Dialog::Server {
             return self.server_picker(ctx);
         }
@@ -415,7 +418,7 @@ impl App {
                 Dialog::Revisions(_) => unreachable!(),
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Switch worktree",
-                Dialog::Scopes | Dialog::Log | Dialog::Server => unreachable!(),
+                Dialog::Scopes | Dialog::Log | Dialog::Server | Dialog::Checkout => unreachable!(),
                 Dialog::Paths if self.review.disk_list() => "Go to file on disk",
                 Dialog::Paths => "Go to file",
                 Dialog::Content => match self.review.search.origin {
@@ -432,6 +435,16 @@ impl App {
 
                 if d == Dialog::Content {
                     self.search_controls(ui);
+                }
+                if d == Dialog::Trees
+                    && self
+                        .icons
+                        .button(ui, Icon::GitBranch, "Switch branch…", false)
+                        .clicked()
+                {
+                    command = Some(super::commands::Action::Open(Dialog::Revisions(
+                        Pick::Switch,
+                    )));
                 }
                 if symbols {
                     if self.review.view.mode == Mode::Compare {
@@ -629,8 +642,12 @@ impl App {
                         } else {
                             ""
                         };
+                        let name = self
+                            .scopes
+                            .checked_out(w)
+                            .map_or_else(|| w.branch.clone(), Location::label);
                         (
-                            format!("{}{current}     {}", w.branch, w.summary),
+                            format!("{name}{current}     {}", w.summary),
                             w.root.display().to_string(),
                         )
                     } else {

@@ -1618,3 +1618,97 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -> Result<()> {
+    use crate::checkout::{Destination, Goal, Plan};
+    let t = init();
+    let root = t.path();
+    fs::write(root.join("file"), "main")?;
+    fs::write(root.join(".gitignore"), "build\n")?;
+    commit(root);
+    run(root, &["switch", "-c", "feature"]);
+    fs::write(root.join("file"), "feature")?;
+    fs::write(root.join("build"), "from feature")?;
+    run(root, &["add", "-f", "build"]);
+    commit(root);
+    run(root, &["switch", "main"]);
+    let prepare = || {
+        Plan::prepare(root.into(), Goal::Branch("feature".into()), vec![], || {
+            false
+        })
+    };
+    let plan = prepare()?;
+    let dest = Destination::Existing(plan.choices[0].tree.clone());
+    fs::write(root.join("file"), "local")?;
+    assert!(plan.apply(&dest).is_err());
+    run(root, &["add", "file"]);
+    assert!(plan.apply(&dest).is_err());
+    assert_eq!(git::line(root, &["show", ":file"])?, "local");
+    run(
+        root,
+        &["restore", "--source=HEAD", "--staged", "--worktree", "file"],
+    );
+    fs::write(root.join("build"), "ignored")?;
+    assert!(plan.apply(&dest).is_err());
+    assert_eq!(fs::read(root.join("build"))?, b"ignored");
+    assert_eq!(git::line(root, &["branch", "--show-current"])?, "main");
+    fs::remove_file(root.join("build"))?;
+    fs::write(root.join("extra"), "untracked")?;
+    plan.apply(&dest)?;
+    assert_eq!(fs::read(root.join("extra"))?, b"untracked");
+    assert_eq!(fs::read(root.join("file"))?, b"feature");
+    assert!(prepare()?.existing_branch().is_some());
+    assert!(plan.apply(&dest).is_err());
+    Ok(())
+}
+
+#[test]
+fn checkout_uses_the_clone_without_moving_its_branch_and_protects_detached_commits() -> Result<()> {
+    use crate::checkout::{Destination, Goal, Plan};
+    use crate::remote::Link;
+    let t = init();
+    let root = t.path();
+    fs::write(root.join("file"), "first")?;
+    commit(root);
+    let first = git::resolve(root, "HEAD")?;
+    fs::write(root.join("file"), "second")?;
+    commit(root);
+    run(
+        root,
+        &["remote", "add", "origin", "git@github.com:team/project.git"],
+    );
+    fs::write(root.join("file"), "wip")?;
+    let remote =
+        Link::parse(&format!("https://github.com/team/project/commit/{first}"))?.remote("")?;
+    let prepare = || Plan::prepare(root.into(), Goal::Hosted(remote.clone()), vec![], || false);
+    let plan = prepare()?;
+    assert!(plan.choices[0].blocked.is_some());
+    let parent = tempfile::tempdir()?;
+    let review = parent.path().join("my review");
+    let location = plan.apply(&Destination::New(review.clone()))?;
+    assert_eq!(git::resolve(&review, "HEAD")?, first);
+    assert_eq!(git::line(&review, &["branch", "--show-current"])?, "");
+    assert_eq!(git::line(root, &["branch", "--show-current"])?, "main");
+    assert_eq!(fs::read(root.join("file"))?, b"wip");
+    assert_eq!(fs::read(review.join("file"))?, b"first");
+    fs::write(review.join("file"), "private work")?;
+    commit(&review);
+    let plan = prepare()?;
+    let choice = &plan.choices[1];
+    assert!(
+        choice
+            .blocked
+            .as_deref()
+            .is_some_and(|s| s.contains("detached"))
+    );
+    assert!(
+        plan.apply(&Destination::Existing(choice.tree.clone()))
+            .is_err()
+    );
+    let cmp = location.comparison().unwrap();
+    let old = remote.index(&review, cmp)?;
+    assert_eq!(old.right.as_ref(), Some(&first));
+    assert_ne!(git::resolve(&review, "HEAD")?, first);
+    Ok(())
+}

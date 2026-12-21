@@ -1,6 +1,7 @@
 mod browser;
 mod scan;
 use crate::{
+    checkout::{self, Destination, Goal, Plan},
     document::{Document, Jump, Loader, Request, Text},
     files::Files,
     find::{Matches, Pattern},
@@ -25,13 +26,17 @@ use std::{
 };
 
 pub enum Event {
+    Prepared(u64, Result<Option<Arc<Plan>>, String>),
+    CheckedOut(Result<crate::scope::Location, String>),
+    CheckoutMatches(u64, bool),
+    ServerTip(u64, Result<remote::Resolved, String>),
     Qualified(u64, crate::scope::Location),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<Vec<crate::history::Commit>, String>),
     Revisions(u64, Result<crate::revisions::History, String>),
     Range(u64, Result<Compare, String>),
-    Folder(u64, Result<Option<(PathBuf, Option<Compare>)>, String>),
+    Folder(u64, Result<Option<crate::scope::Location>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot {
         id: u64,
@@ -100,6 +105,7 @@ pub struct Jobs {
     language: Sender<Language>,
     highlight: Sender<(u64, Arc<Text>, Syntax)>,
     language_worker: Option<thread::JoinHandle<()>>,
+    checkout: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
     pub generation: u64,
     pub file: u64,
@@ -429,6 +435,7 @@ impl Jobs {
             language,
             highlight,
             language_worker: Some(language_worker),
+            checkout: None,
             hover_id,
             generation: 0,
             file: 0,
@@ -502,6 +509,9 @@ impl Jobs {
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
         self.scan.shutdown();
+        if let Some(worker) = self.checkout.take() {
+            let _ = worker.join();
+        }
         self.active_file.store(u64::MAX, Ordering::Relaxed);
         self.load.take();
         let _ = self.language.send(Language::Shutdown);
@@ -570,7 +580,7 @@ impl Jobs {
         let id = self.query.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.language.send(Language::Navigate(id, s, pos, target));
     }
-    fn lookup(&self, task: impl FnOnce(u64, &dyn Fn() -> bool) -> Event + Send + 'static) {
+    fn lookup(&self, task: impl FnOnce(u64, &(dyn Fn() -> bool + Sync)) -> Event + Send + 'static) {
         let emit = self.send.clone();
         let current = self.query.clone();
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
@@ -582,6 +592,45 @@ impl Jobs {
             }
         });
     }
+    pub fn prepare_checkout(&self, repo: PathBuf, goal: Goal, known: Vec<(PathBuf, String)>) {
+        self.lookup(move |id, cancel| {
+            let prepare = || {
+                if let Goal::Hosted(remote) = &goal
+                    && !checkout::matches_project(&repo, remote)?
+                {
+                    return Ok(None);
+                }
+                Plan::prepare(repo, goal, known, cancel).map(|p| Some(Arc::new(p)))
+            };
+            Event::Prepared(id, prepare().map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    pub fn apply_checkout(&mut self, plan: Arc<Plan>, dest: Destination) {
+        let send = self.send.clone();
+        // Once confirmed a checkout owns its result, independent of a
+        // cancellable search. Shutdown waits for Git to finish.
+        self.checkout = Some(thread::spawn(move || {
+            send(Event::CheckedOut(
+                plan.apply(&dest).map_err(|e| format!("{e:#}")),
+            ));
+        }));
+    }
+
+    pub fn check_server(&self, remote: remote::Remote, previous: Option<remote::Resolved>) {
+        let id = self.generation;
+        let send = self.send.clone();
+        thread::spawn(move || {
+            let review = previous.as_ref().and_then(|r| r.review.as_ref());
+            send(Event::ServerTip(
+                id,
+                remote
+                    .resolve(review, || false)
+                    .map_err(|e| format!("{e:#}")),
+            ));
+        });
+    }
+
     pub fn remotes(&self, root: PathBuf) {
         self.lookup(move |id, _| {
             Event::Remotes(id, remote::remotes(&root).map_err(|e| e.to_string()))

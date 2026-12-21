@@ -865,7 +865,7 @@ impl View {
                             !hex && self.options.format != crate::pages::Format::JsonFormatted;
                         let git = source && !hit.disk;
                         let hosted = snapshot.and_then(|s| {
-                            Some((s.remote.as_ref()?.project(), s.revision(side == 0)?))
+                            Some((&s.remote.as_ref()?.project, s.revision(side == 0)?))
                         });
                         let writable = side == 1
                             && t.editable

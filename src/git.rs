@@ -12,6 +12,16 @@ use std::{
     time::Duration,
 };
 
+// These can redirect Git away from the worktree named in a dialog.
+pub const REPOSITORY_ENV: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
 pub fn git(root: &Path) -> Command {
     let mut c = crate::command("git");
     c.current_dir(root)
@@ -383,9 +393,20 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
     .with_context(|| format!("Can't resolve {rev:?} to a commit"))
 }
 
+// A named branch at the same commit is still a different checkout.
+pub fn detached_head(root: &Path) -> Option<String> {
+    let info = line(root, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).ok()?;
+    info.strip_suffix("\nHEAD")
+        .filter(|s| oid(s))
+        .map(str::to_owned)
+}
+
 #[derive(Debug, Clone)]
 pub struct Worktree {
     pub root: PathBuf,
+    pub head: String,
+    pub attached: bool,
+    pub locked: bool,
     pub branch: String,
     pub summary: String,
 }
@@ -400,15 +421,23 @@ pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
         if let Some(dir) = field.strip_prefix("worktree ") {
             result.push(Worktree {
                 root: dir.into(),
+                head: String::new(),
+                attached: false,
+                locked: false,
                 branch: String::new(),
                 summary: String::new(),
             });
         } else if let Some(w) = result.last_mut() {
             if let Some(b) = field.strip_prefix("branch refs/heads/") {
+                w.attached = true;
                 w.branch = b.into()
             }
             if let Some(hash) = field.strip_prefix("HEAD ") {
+                w.head = hash.into();
                 w.branch = format!("detached · {}", &hash[..8])
+            }
+            if field == "locked" || field.starts_with("locked ") {
+                w.locked = true;
             }
         }
     }

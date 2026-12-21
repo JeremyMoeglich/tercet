@@ -198,6 +198,11 @@ const COMMANDS: &[Command] = &[
     ),
     ("Switch worktree", Some(keys::WORKTREES), Open(Trees)),
     (
+        "Switch local branch or create worktree",
+        None,
+        Open(Revisions(Pick::Switch)),
+    ),
+    (
         "Switch scope or open project",
         Some(keys::SCOPES),
         Open(Scopes),
@@ -281,7 +286,7 @@ impl App {
             Working(_) | Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
-            Open(Log | Definition) => false,
+            Open(Log | Definition | Checkout) => false,
         }
     }
 

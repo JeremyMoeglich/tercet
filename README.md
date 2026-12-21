@@ -4,7 +4,7 @@
 
 A native file viewer and Git review window for Linux, Windows and macOS. See everything your branch has changed since it split from the base branch, including uncommitted edits. Commit as often as you like and keep the whole change in view.
 
-- Switch worktrees, inspect staged or unstaged changes, or choose a range from the commit graph. Open a GitHub, GitLab or Forgejo review without changing your checkout.
+- Switch worktrees, inspect staged or unstaged changes, or choose a range from the commit graph. Preview a GitHub, GitLab or Forgejo review or check it out in a separate worktree.
 - Read one file at a time in unified, split, previous or current view. Follow moved code between files and jump to definitions.
 - Search a project, explore JSON by field, inspect bytes in hex or compare images, SVGs and PDF pages with linked zoom and a wipe divider.
 
@@ -38,23 +38,32 @@ With no path, Tercet opens the current repository or shows the scope picker. Use
 A scope can be a folder, a local snapshot or comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
-- **Switch worktree** returns to the checkout’s most recent working or staged comparison. Choosing a scope restores its exact range. If a revision disappears, switch worktrees, browse files on disk or compare HEAD with the working tree.
+- **Switch worktree** opens the selected directory. Tercet recognizes a saved review when its detached commit still matches. Choosing a scope restores its comparison without switching branches. If a revision disappears, switch worktrees, browse files on disk or compare HEAD with the working tree.
 - **Repository** marks a local comparison using only shared refs or full commit IDs. It uses the primary checkout to find the repository so you can remove a linked worktree without losing the comparison. A comparison involving HEAD, staged files or working files remains tied to its checkout.
 - Changing an endpoint updates the current scope. Going between checkout changes and shared repository history creates separate entries. Choose **Pin or unpin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
-The ordered list in `tercet/scopes.json` in the local configuration directory stores paths and revision choices for local scopes, or the provider, instance URL, project path and target for remote ones. A pin adds a single flag. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
+The ordered list in `tercet/scopes.json` in the local configuration directory stores paths and revision choices for local scopes, or the provider, instance URL, project path and target for remote ones. A checked-out review records both the directory and hosted target along with the exact comparison. A pin adds a single flag. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
 
 Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, navigation history, filter, expanded folders and reading marks. Small text diffs stay ready to display. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
 
+## Worktrees and branches
+
+Use Ctrl+W to open another worktree. Choose **Switch branch…** to change a checkout. Select a local branch, check the destination path and confirm. If that branch is already checked out, open its worktree directly. Choosing a comparison or inspecting a commit leaves files on disk alone.
+
+For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Forgetting a scope leaves the directory in place. Use `git worktree list` to see them and `git worktree remove <path>` when finished.
+
+Tercet checks again just before switching. It blocks staged and modified files, locks, unfinished Git operations and detached work that needs saving on a branch. Untracked files can stay if Git can switch without overwriting them. Ignored files get the same protection. Tercet never stashes or discards edits for you.
+
 ## Hosted reviews and branches
 
-Choose **On server** (Ctrl+Shift+R) in a checkout, then choose a remote and a pull request, merge request or branch. The filter searches loaded results. Enter a review number to go directly to it, including a closed review, or paste a full commit ID for a fixed commit. Ctrl+O also accepts HTTPS project, review, branch and commit links. The command line accepts links to reviews, branches and commits.
+Choose **On server** (Ctrl+Shift+R) in a checkout, then choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. **Refresh list** requests it again.
 
-- **Local branches** and **Last fetched** are refs in the local repository. **On server** reads the live project. Once open, a remote scope is independent of the checkout that supplied its URL.
-- **Changes** in a review compares the merge base with the proposed head. **Snapshot** browses that head, or the selected branch tip. A remote scope is read-only. The commit ID beside its name opens commit details. Right-click a source line or selection and choose **Copy permanent link** to share the exact revision and line numbers. For selections spanning both revisions or multiple loaded blocks, the link points to the clicked line.
-- A live branch or review checks for updates once a minute while active and whenever you return to it. Ctrl+R checks immediately. A failed refresh leaves the previous view visible with a warning. A full commit ID stays fixed.
-- Tercet fetches 16 levels of history at a time into temporary bare Git repositories. Active and recently viewed scopes for one project share the Git objects, and a long-running scope starts a fresh store after 16 fetches. The commit and file history lists are limited to fetched history. It leaves local branches, remote-tracking refs, the index and working files alone. A host must allow fetching the selected commits over HTTPS.
+- **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. **Working changes** carries the open file across when available. Type to edit it in that directory. The review still shows the committed version.
+- **Preview only** opens a read-only view. Command-line links and links without a matching remote in the active repository also open as previews. These use temporary bare repositories shared across recent previews of the same project. History is limited to the fetched commits, with a depth of 16 and a fresh store after 16 downloads.
+- **Changes** compares the merge base with the proposed head. **Snapshot** shows committed files at the head. Click the commit ID for details. Right-click a line or selection and choose **Copy permanent link** to share its exact revision and line numbers.
+- Active reviews and server branches check for updates once a minute. Ctrl+R checks immediately. Previews follow the server automatically. In a worktree, choose **Update** and confirm the destination to advance. A full commit ID stays fixed.
+- If another checkout replaces the review, **Checkout changed** marks the saved comparison. **Check out again…** lets you choose where to put the current server version. Reopening the scope never switches the directory back. If the directory is gone, opening the saved review uses a preview.
 
 Public projects on github.com, gitlab.com and codeberg.org work without a vendor CLI. Tercet uses an existing `gh` or `glab` login for the selected instance when available. For a self-hosted GitHub or GitLab server, sign in with `gh auth login --hostname HOST` or `glab auth login --hostname HOST`. For an ambiguous clone URL, choose the provider. Tercet does not try several APIs to identify it.
 
@@ -100,7 +109,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
 | Ctrl+Shift+T | Reopen the last removed scope |
 | Ctrl+Shift+R | Browse hosted reviews and live branches |
-| Ctrl+W | Switch between existing worktrees without changing their checkouts |
+| Ctrl+W | Open a worktree or choose Switch branch… |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
 | Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
