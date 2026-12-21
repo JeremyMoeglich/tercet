@@ -220,7 +220,7 @@ impl Compare {
             ("", target) => format!("Snapshot · {}", ref_label(target)),
             (PARENT, target) => format!("Commit {}", ref_label(target)),
             (base, target) if branch_ref(base) => {
-                format!("Split with {} → {}", ref_label(base), ref_label(target))
+                format!("{} branch point → {}", ref_label(base), ref_label(target))
             }
             (base, target) => format!("After {} → {}", ref_label(base), ref_label(target)),
         }
@@ -443,6 +443,47 @@ pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
     }
     result.retain(|w| !w.branch.is_empty() && w.root.exists());
     Ok(result)
+}
+
+#[derive(Default)]
+pub struct Checkouts {
+    pub trees: Vec<Worktree>,
+    pub branches: Vec<(String, String)>,
+}
+
+// A checked-out branch has one destination. Only the remaining local
+// branches need a switch, and listing them doesn't need a history graph.
+pub fn checkouts(root: &Path) -> Result<Checkouts> {
+    let mut trees = worktrees(root)?;
+    trees.sort_by_key(|w| w.root == root);
+    let open: HashSet<_> = trees
+        .iter()
+        .filter(|w| w.attached)
+        .map(|w| w.branch.as_str())
+        .collect();
+    let refs = run(
+        git(root).args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:lstrip=2)%09%(subject)",
+            "refs/heads",
+        ]),
+        None,
+    )?;
+    let branches = refs
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let i = line.iter().position(|b| *b == b'\t')?;
+            let name = std::str::from_utf8(&line[..i]).ok()?;
+            (!open.contains(name)).then(|| {
+                (
+                    name.to_owned(),
+                    String::from_utf8_lossy(&line[i + 1..]).into_owned(),
+                )
+            })
+        })
+        .collect();
+    Ok(Checkouts { trees, branches })
 }
 
 pub fn summary(root: &Path) -> Result<String> {

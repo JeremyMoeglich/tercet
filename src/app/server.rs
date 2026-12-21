@@ -95,11 +95,6 @@ impl App {
         }
     }
 
-    pub(super) fn server_branches(&mut self) {
-        self.dialog(Dialog::Server);
-        self.server.page = Page::Branches;
-    }
-
     pub(super) fn open_link(&mut self, ctx: &Context, link: Link) {
         if link.target.is_some()
             && let Some(provider) = link.provider
@@ -205,20 +200,17 @@ impl App {
                 remote.project.instance.trim_start_matches("https://")
             )
         };
-        let host = short(&project, if compact { 16 } else { 34 });
-        let mut name = if matches!(remote.target, Target::Commit(_)) {
-            host.to_string()
+        let room = ui.available_width() - 270.;
+        let name = if matches!(remote.target, Target::Commit(_)) {
+            navigation::fit(ui, &project, room)
         } else {
-            format!(
-                "{host}   ·   {}",
-                short(&remote.label(), if compact { 14 } else { 32 })
-            )
+            let target = if !compact && let Some(pr) = pr {
+                format!("{} → {}", remote.label(), short(&pr.branch, 22))
+            } else {
+                remote.label()
+            };
+            navigation::fit_pair(ui, &project, "   ·   ", &target, room)
         };
-        if let Some(pr) = pr
-            && !compact
-        {
-            name.push_str(&format!(" → {}", short(&pr.branch, 22)));
-        }
         let icon = if matches!(remote.target, Target::Review(_)) {
             Icon::GitPullRequest
         } else {
@@ -226,7 +218,7 @@ impl App {
         };
         let browse = self
             .icons
-            .button(ui, icon, &name, true)
+            .dropdown(ui, icon, &name, true)
             .on_hover_ui(|ui| {
                 if let Some(pr) = pr {
                     ui.strong(&pr.title);
@@ -241,8 +233,8 @@ impl App {
                     ui.label(label(format!("Head   {head}"), DIM));
                 }
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
-            })
-            .clicked();
+            });
+        self.revision_button = browse.rect;
         let mut details = false;
         if let Some(head) = head {
             details = self
@@ -264,7 +256,7 @@ impl App {
         {
             ui.ctx().copy_text(remote.url());
         }
-        if browse {
+        if browse.clicked() {
             self.dialog(Dialog::Server);
         } else if details && let Some(id) = head {
             self.open_log(crate::history::Request::Commit(id.into()));

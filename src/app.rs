@@ -5,6 +5,7 @@ mod edit;
 mod header;
 mod location;
 mod log;
+mod navigation;
 mod picker;
 mod review;
 mod scopes;
@@ -258,7 +259,7 @@ pub struct App {
     focus: bool,
     query: String,
     hits: Vec<Hit>,
-    worktrees: Vec<Worktree>,
+    checkouts: crate::git::Checkouts,
     outline: crate::lsp::Outline,
     chosen: usize,
     open_on_result: bool,
@@ -270,7 +271,6 @@ pub struct App {
     tracking: checkout::Tracking,
     forgotten: Option<scopes::Scope>,
     scope_button: Rect,
-    hover_scopes: bool,
     scope_pending: Option<scopes::Scope>,
 }
 impl App {
@@ -318,7 +318,7 @@ impl App {
             focus: false,
             query: String::new(),
             hits: vec![],
-            worktrees: vec![],
+            checkouts: Default::default(),
             outline: Default::default(),
             chosen: 0,
             open_on_result: false,
@@ -330,7 +330,6 @@ impl App {
             tracking: Default::default(),
             forgotten: None,
             scope_button: Rect::NOTHING,
-            hover_scopes: false,
         };
         if a.review.location.empty() {
             a.clear_review(&cc.egui_ctx);
@@ -629,13 +628,12 @@ impl App {
         self.query.clear();
         self.hits.clear();
         self.search_error.clear();
-        self.worktrees.clear();
+        self.checkouts = Default::default();
         self.server.clear();
         self.destination = Default::default();
         self.outline = Default::default();
         self.dialog = None;
         self.open_filtered = false;
-        self.hover_scopes = false;
         self.lookup = None;
         self.review.view.hover = None;
         self.jobs.cancel();
@@ -654,7 +652,7 @@ impl App {
             Dialog::Server => self.begin_server(),
             Dialog::Trees => {
                 self.searching = true;
-                if let Some(root) = self.review.location.root() {
+                if let Some(root) = self.review.worktree() {
                     self.jobs.worktrees(root.into());
                 }
             }
@@ -1090,253 +1088,20 @@ impl App {
                 Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(list) => self.worktrees = list,
+                        Ok(list) => self.checkouts = list,
                         Err(e) => self.search_error = e,
                     }
                 }
                 Event::Summary(id, root, status)
                     if id == self.jobs.query.load(Ordering::Relaxed) =>
                 {
-                    if let Some(w) = self.worktrees.iter_mut().find(|w| w.root == root) {
+                    if let Some(w) = self.checkouts.trees.iter_mut().find(|w| w.root == root) {
                         w.summary = status
                     }
                 }
                 _ => {}
             }
         }
-    }
-    fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
-        if self.review.location.remote().is_some() {
-            self.revision_button = ui.min_rect();
-            self.server_toolbar(ui, compact);
-            return;
-        }
-        let Some(root) = self.review.location.root() else {
-            return;
-        };
-        let Some(cmp) = self.review.location.comparison() else {
-            if let Some(parent) = root.parent() {
-                ui.label(label(
-                    short(&parent.to_string_lossy(), if compact { 32 } else { 60 }),
-                    DIM,
-                ))
-                .on_hover_text(root.display().to_string());
-            }
-            return;
-        };
-        let branch = if cmp.shared() {
-            "Repository"
-        } else {
-            self.review
-                .s
-                .as_ref()
-                .map_or("Worktrees", |s| s.branch.as_str())
-        };
-        let worktrees = self
-            .icons
-            .button(
-                ui,
-                Icon::GitBranch,
-                &short(branch, if compact { 14 } else { 28 }),
-                true,
-            )
-            .on_hover_ui(|ui| {
-                if cmp.shared() {
-                    ui.label(label(format!("Local history in {}", root.display()), DIM));
-                }
-                ui.label(hint(ui, "Switch worktree", keys::WORKTREES));
-            })
-            .clicked();
-        ui.separator();
-        let name = cmp.label();
-        let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
-        let chooser = self
-            .icons
-            .button(
-                ui,
-                if cmp.snapshot_only() {
-                    Icon::ListTree
-                } else {
-                    Icon::GitCompare
-                },
-                &short(&name, if compact { 29 } else { 54 }),
-                popup,
-            )
-            .on_hover_ui(|ui| {
-                ui.label(&name);
-                if let Some(s) = &self.review.s {
-                    let before = crate::git::ref_label(&s.left);
-                    let after = crate::git::ref_label(s.right.as_deref().unwrap_or_default());
-                    if cmp.snapshot_only() {
-                        ui.label(label(after, DIM));
-                    } else {
-                        ui.label(label(format!("{before}  →  {after}"), DIM));
-                    }
-                }
-                ui.label(hint(ui, "Change start", keys::BASE));
-                ui.label(hint(ui, "Change end", keys::TARGET));
-            });
-        self.revision_button = chooser.rect;
-        if cmp.snapshot_only()
-            && !crate::git::oid(&cmp.target)
-            && ui.available_width() > if compact { 360. } else { 560. }
-            && let Some(id) = self.review.s.as_ref().and_then(|s| s.right.as_ref())
-            && self
-                .icons
-                .button(
-                    ui,
-                    Icon::GitCommitHorizontal,
-                    crate::git::ref_label(id),
-                    false,
-                )
-                .on_hover_text(format!("{id}\nCommit details"))
-                .clicked()
-        {
-            self.open_log(crate::history::Request::Commit(id.clone()));
-        }
-        if self.review.s.is_some()
-            && ui.available_width() > if compact { 248. } else { 450. }
-            && self
-                .icons
-                .button(ui, Icon::ListClock, "", false)
-                .on_hover_text(hint(ui, self.review.history_title(), keys::COMMITS))
-                .clicked()
-        {
-            self.open_log(crate::history::Request::Range);
-        }
-        if self
-            .icons
-            .button(
-                ui,
-                Icon::Cloud,
-                if compact { "" } else { "On server" },
-                self.dialog == Some(Dialog::Server),
-            )
-            .on_hover_text(hint(
-                ui,
-                "Browse pull requests and live branches",
-                keys::SERVER,
-            ))
-            .clicked()
-        {
-            self.dialog(Dialog::Server);
-        } else if worktrees {
-            self.dialog(Dialog::Trees);
-        } else if chooser.clicked() {
-            if popup {
-                self.close();
-            } else {
-                let pick = if self.review.location.snapshot_only() {
-                    Pick::Snapshot
-                } else {
-                    Pick::Commit
-                };
-                self.dialog(Dialog::Revisions(pick));
-            }
-        }
-    }
-    fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            let compact = ui.available_width() < 1150.;
-            if self
-                .icons
-                .button(ui, Icon::PanelLeft, "", self.sidebar_hidden)
-                .on_hover_text(hint(ui, "Toggle sidebar", keys::SIDEBAR))
-                .clicked()
-            {
-                self.sidebar_hidden ^= true;
-            }
-            let repo = short(&self.review.location.name(), if compact { 12 } else { 20 });
-            let project = self.icons.button(
-                ui,
-                if self.scopes.pinned(&self.review) {
-                    Icon::Pin
-                } else {
-                    Icon::FolderOpen
-                },
-                if repo.is_empty() { "Scopes" } else { &repo },
-                self.dialog == Some(Dialog::Scopes),
-            );
-            self.scope_button = project.rect;
-            if project.clicked() {
-                if self.dialog == Some(Dialog::Scopes) && !self.hover_scopes {
-                    self.close();
-                } else {
-                    self.dialog(Dialog::Scopes);
-                }
-            } else if project.hovered()
-                && self.dialog.is_none()
-                && !self.transfer.modal()
-                && !ui.input(|i| i.pointer.any_down())
-            {
-                self.dialog(Dialog::Scopes);
-                self.focus = false;
-                self.hover_scopes = true;
-            }
-            if self.review.location.empty() {
-                return;
-            }
-            self.comparison_toolbar(ui, compact);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self
-                    .icons
-                    .button(
-                        ui,
-                        Icon::Keyboard,
-                        "",
-                        self.dialog == Some(Dialog::Commands),
-                    )
-                    .on_hover_text(hint(ui, "Commands and shortcuts", keys::COMMANDS))
-                    .clicked()
-                {
-                    self.dialog(Dialog::Commands);
-                }
-                if self
-                    .icons
-                    .button(ui, Icon::Search, if compact { "" } else { "Search" }, false)
-                    .on_hover_text(hint(ui, "Search in files", keys::SEARCH))
-                    .clicked()
-                {
-                    self.dialog(Dialog::Content)
-                }
-                let files = if compact {
-                    String::new()
-                } else {
-                    hint(ui, "Files", keys::FILES)
-                };
-                if self
-                    .icons
-                    .button(ui, Icon::FileSearch, &files, false)
-                    .on_hover_text(hint(ui, "Go to file", keys::FILES))
-                    .clicked()
-                {
-                    self.dialog(Dialog::Paths)
-                }
-                for (forward, icon, hint, enabled) in [
-                    (
-                        true,
-                        Icon::ArrowRight,
-                        hint(ui, "Forward", keys::FORWARD),
-                        !self.review.forward.is_empty(),
-                    ),
-                    (
-                        false,
-                        Icon::ArrowLeft,
-                        hint(ui, "Back", keys::BACK),
-                        !self.review.history.is_empty() || self.inspection.is_some(),
-                    ),
-                ] {
-                    if ui
-                        .add_enabled_ui(enabled, |ui| self.icons.button(ui, icon, "", false))
-                        .inner
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
-                        self.navigate(ui.ctx(), forward);
-                    }
-                }
-            });
-        });
     }
     fn viewer(&mut self, ui: &mut Ui) {
         let Some(hit) = self.review.current.clone() else {

@@ -5,7 +5,7 @@ use crate::{
     document::{Document, Jump, Loader, Request, Text},
     files::Files,
     find::{Matches, Pattern},
-    git::{self, Compare, Snapshot, Stats, Worktree},
+    git::{self, Compare, Snapshot, Stats},
     language::Language as Syntax,
     lsp::{self, Position, Target},
     remote,
@@ -62,7 +62,7 @@ pub enum Event {
     Hover(u64, Arc<egui::text::LayoutJob>),
     Outline(u64, Result<lsp::Outline, String>),
     Progress(String, Option<String>),
-    Worktrees(u64, Result<Vec<Worktree>, String>),
+    Worktrees(u64, Result<git::Checkouts, String>),
     Summary(u64, PathBuf, String),
 }
 enum Language {
@@ -712,12 +712,12 @@ impl Jobs {
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
         let emit = self.send.clone();
         thread::spawn(move || {
-            let mut list = git::worktrees(&root).map_err(|e| e.to_string());
-            if let Ok(trees) = &mut list {
-                // Offer another checkout first. Enter should switch when it can.
-                trees.sort_by_key(|w| w.root == root);
-            }
-            let paths: Vec<_> = list.iter().flatten().map(|w| w.root.clone()).collect();
+            let list = git::checkouts(&root).map_err(|e| e.to_string());
+            let paths: Vec<_> = list
+                .iter()
+                .flat_map(|l| &l.trees)
+                .map(|w| w.root.clone())
+                .collect();
             emit(Event::Worktrees(id, list));
             for path in paths {
                 if current.load(Ordering::Relaxed) != id {

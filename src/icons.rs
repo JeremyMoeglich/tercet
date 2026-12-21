@@ -208,6 +208,21 @@ impl Icons {
             .clicked()
     }
     pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
+        self.control(ui, icon, title, active, false)
+    }
+
+    pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
+        self.control(ui, icon, title, active, true)
+    }
+
+    fn control(
+        &self,
+        ui: &mut Ui,
+        icon: Icon,
+        title: &str,
+        active: bool,
+        dropdown: bool,
+    ) -> Response {
         let color = if active { ACCENT } else { FG };
         let image = self.image(icon, color);
         let mut btn = if title.is_empty() {
@@ -215,10 +230,7 @@ impl Icons {
         } else {
             Button::new((image, label(title, color)))
         };
-        if matches!(
-            icon,
-            Icon::GitBranch | Icon::GitCompare | Icon::GitCommitHorizontal
-        ) {
+        if dropdown {
             btn = btn.right_text(self.image(Icon::ChevronDown, color));
         }
         ui.add(

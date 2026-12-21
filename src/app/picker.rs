@@ -130,7 +130,6 @@ impl Picker {
             );
         }
         let hint = match pick {
-            Pick::Switch => "Select a local branch, then choose which worktree to change.",
             Pick::Snapshot if row.is_some_and(|r| r.name.starts_with("refs/remotes/")) => {
                 "Browse the version from the last local fetch. No server request."
             }
@@ -455,9 +454,6 @@ impl App {
     }
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
-        if pick == Pick::Switch {
-            self.revisions.tab = Tab::Branches;
-        }
         if let Some(cmp) = self.range_input()
             && let Some(root) = self.review.worktree()
         {
@@ -468,11 +464,12 @@ impl App {
     pub(super) fn revision_picker(&mut self, ctx: &Context, pick: Pick) {
         let anchor = self.revision_button;
         let width = (ctx.content_rect().width() - 60.).clamp(310., 860.);
-        let height = (ctx.content_rect().bottom() - anchor.bottom() - 242.).max(60.);
+        let height = (ctx.content_rect().bottom() - anchor.bottom() - 155.).max(60.);
+        let opening = self.focus;
         let menu = anchored(
             ctx,
             Id::unique("range-picker"),
-            anchor,
+            anchor.with_min_x(anchor.left().min(ctx.content_rect().right() - width - 40.)),
             false,
             width,
             |ui| self.revision_list(ui, pick, height),
@@ -483,19 +480,11 @@ impl App {
                     !anchor.expand(4.).contains(p) && !menu.response.rect.expand(4.).contains(p)
                 })
         });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) || outside {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) || (!opening && outside) {
             self.close();
         } else if let Some(cmp) = menu.inner
             && let Some(root) = self.review.worktree()
         {
-            if pick == Pick::Switch && cmp.snapshot_only() {
-                let name = cmp
-                    .target
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(&cmp.target);
-                self.start_checkout(crate::checkout::Goal::Branch(name.to_owned()));
-                return;
-            }
             self.revisions.checking = true;
             self.revisions.error.clear();
             self.jobs.check_range(root.into(), cmp);
@@ -503,133 +492,55 @@ impl App {
     }
 
     fn revision_list(&mut self, ui: &mut Ui, kind: Pick, height: f32) -> Option<Compare> {
-        let pinned = self.scopes.pinned(&self.review);
         let mut cmp = self.range_input()?;
-        let mut toggle = false;
+        let mut next = ui.input_mut(|i| {
+            // egui's logical shortcut matching allows extra Shift.
+            if i.consume_shortcut(&keys::TARGET) {
+                Pick::Through
+            } else if i.consume_shortcut(&keys::BASE) {
+                Pick::After
+            } else {
+                kind
+            }
+        });
+        let mut picker_tab = self.revisions.tab;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if kind==Pick::Switch{"Switch local branch"}else{"Choose revision"}).size(16.).strong());
+            if kind.range() {
+                let first = if crate::git::branch_ref(&cmp.base) { "Branch point with" } else { "After" };
+                for (pick, title, rev, shortcut) in [
+                    (Pick::After, first, &cmp.base, keys::BASE),
+                    (Pick::Through, "Through", &cmp.target, keys::TARGET),
+                ] {
+                    let rev = crate::git::ref_label(rev);
+                    let response = button(ui, format!("{title}  {}",short(rev, 13)), pick == kind)
+                        .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut));
+                    if response.clicked() {next = pick;}
+                }
+            } else {
+                let title = if kind == Pick::Commit {"Show one commit"}else{"Browse a snapshot"};
+                ui.label(RichText::new(title).size(16.).strong());
+            }
             if !self.revisions.loaded || self.revisions.checking {
                 ui.add(Spinner::new().size(14.));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.icons.button(ui,Icon::Cloud,"On server",false).on_hover_text("Browse live branches and choose where to check out or preview").clicked(){
-                    self.server_branches();
-                }
-                toggle = self.icons.button(ui, Icon::Pin, if pinned { "Scope pinned" } else { "Pin current scope" }, pinned)
-                    .on_hover_text("Keep the current comparison in Pinned when you choose another. Live revisions still update.")
-                    .clicked();
-            });
-        });
-        if toggle {
-            self.toggle_pin();
-            self.focus = true;
-        }
-        let mut choice = None;
-        ui.columns(3, |columns| {
-            for (ui, which) in columns
-                .iter_mut()
-                .zip([Local::All, Local::Staged, Local::Unstaged])
-            {
-                let local = which.comparison();
-                let selected = local == cmp;
-                let title = local.label();
-                let detail = format!(
-                    "{}  →  {}",
-                    crate::git::ref_label(&local.base),
-                    crate::git::ref_label(&local.target)
-                );
-                let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::click());
-                let ink = self.foil.row(
-                    ui.painter(),
-                    Surface::Picker,
-                    r,
-                    selected,
-                    response.hovered(),
-                );
-                let p = ui.painter().with_clip_rect(r);
-                for (y, text, font, color) in
-                    [(15., title, 13.5, ink.fg), (34., detail, 12., ink.dim)]
-                {
-                    p.text(
-                        pos2(r.center().x, r.top() + y),
-                        Align2::CENTER_CENTER,
-                        text,
-                        FontId::proportional(font),
-                        color,
-                    );
-                }
-                let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                let clicked = response.clicked();
-                if let Some(root) = self.review.worktree() {
-                    response.on_hover_ui(|ui| {
-                        ui.label(root.display().to_string());
-                    });
-                }
-                if clicked {
-                    choice = Some(local);
-                }
-            }
-        });
-        ui.separator();
-        let mut next = kind;
-        let mut picker_tab = self.revisions.tab;
-        ui.horizontal(|ui| {
-            let limit = if ui.available_width() < 820. { 10 } else { 14 };
-            let endpoint = |title: &str, rev: &str| {
-                if kind.range() {
-                    format!("{title}  {}", short(crate::git::ref_label(rev), limit))
-                } else {
-                    title.to_owned()
-                }
-            };
-            let from = if kind.range() && crate::git::branch_ref(&cmp.base) {
-                "Split with"
-            } else {
-                "After"
-            };
-            for (action, name) in [
-                (Pick::Switch,"Switch…".to_owned()),
-                (Pick::Commit, "One commit".to_owned()),
-                (Pick::Snapshot, "Snapshot".to_owned()),
-                (Pick::After, endpoint(from, &cmp.base)),
-                (Pick::Through, endpoint("Through", &cmp.target)),
-            ] {
-                if action==Pick::Switch && kind.range(){continue;}
-                let help = match action {
-                    Pick::Switch=>"Switch a worktree to a local branch",
-                    Pick::Commit => "See only what one commit changed",
-                    Pick::Snapshot => "Browse all files at a branch, tag or commit",
-                    Pick::After => "Choose where the comparison starts. Exclude this commit.",
-                    Pick::Through => "Choose where the comparison ends. Include this commit.",
-                };
-                if button(ui, name, kind == action).on_hover_text(help).clicked() {
-                    next = action;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (tab, name) in [
+                for (tab,name) in [
                     (Tab::Tags, "Tags"),
                     (Tab::Fetched, "Last fetched"),
-                    (Tab::Branches, "Local"),
+                    (Tab::Branches, "Local branches"),
                     (Tab::Graph, "Graph"),
                 ] {
-                    if kind==Pick::Switch && tab!=Tab::Branches {continue;}
-                    let response=button(ui, name, picker_tab == tab);
-                    if response.clicked() {
-                        picker_tab = tab;
+                    let response = button(ui, name, picker_tab == tab);
+                    if response.clicked(){picker_tab = tab;}
+                    if tab == Tab::Fetched {
+                        response.on_hover_text("Remote-tracking branches stored in this repository. No server request.");
                     }
-                    if tab==Tab::Fetched {response.on_hover_text("Remote-tracking branches stored in this repository. No network request.");}
                 }
             });
         });
         if kind != next {
             self.dialog(Dialog::Revisions(next));
-            self.revisions.tab = if next == Pick::Switch {
-                Tab::Branches
-            } else {
-                picker_tab
-            };
+            self.revisions.tab = picker_tab;
             return None;
         }
         let picker = &mut self.revisions;
@@ -642,10 +553,11 @@ impl App {
             TextEdit::singleline(&mut self.query)
                 .desired_width(ui.available_width())
                 .margin(7)
-                .hint_text(if kind == Pick::Switch {
-                    "Filter local branches"
-                } else {
-                    "Search branches, tags, commits and authors or enter a revision"
+                .hint_text(match picker.tab {
+                    Tab::Graph => "Search commits, authors or branches, or enter a revision",
+                    Tab::Branches => "Filter local branches",
+                    Tab::Fetched => "Filter last-fetched branches",
+                    Tab::Tags => "Filter tags",
                 }),
         );
         if std::mem::take(&mut self.focus) {
@@ -720,15 +632,13 @@ impl App {
             self.open_log(crate::history::Request::Commit(id));
             return None;
         }
-        choice.or_else(|| {
-            let name = pick?;
-            match kind {
-                Pick::Commit => return Some(Compare::commit(name)),
-                Pick::Switch | Pick::Snapshot => return Some(Compare::snapshot(name)),
-                Pick::After => cmp.base = name,
-                Pick::Through => cmp.target = name,
-            }
-            Some(cmp)
-        })
+        let name = pick?;
+        match kind {
+            Pick::Commit => return Some(Compare::commit(name)),
+            Pick::Snapshot => return Some(Compare::snapshot(name)),
+            Pick::After => cmp.base = name,
+            Pick::Through => cmp.target = name,
+        }
+        Some(cmp)
     }
 }

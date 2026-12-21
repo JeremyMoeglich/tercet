@@ -1639,6 +1639,16 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
         })
     };
     let plan = prepare()?;
+    let choices = git::checkouts(root)?;
+    assert_eq!(choices.trees[0].branch, "main");
+    assert_eq!(
+        choices
+            .branches
+            .iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["feature"]
+    );
     let dest = Destination::Existing(plan.choices[0].tree.clone());
     fs::write(root.join("file"), "local")?;
     assert!(plan.apply(&dest).is_err());

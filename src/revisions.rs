@@ -6,7 +6,6 @@ use std::{collections::HashMap, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Pick {
-    Switch,
     Commit,
     Snapshot,
     After,

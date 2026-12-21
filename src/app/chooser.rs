@@ -402,9 +402,10 @@ impl App {
         }
         let mut pick = None;
         let mut switch = None;
+        let mut branch = None;
         let mut command = None;
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter))
-            || (!self.searching && std::mem::take(&mut self.open_on_result));
+        let deferred = !self.searching && std::mem::take(&mut self.open_on_result);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter)) || deferred;
         let id = Id::unique("chooser").with(d);
         let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
@@ -417,7 +418,7 @@ impl App {
             let title = match d {
                 Dialog::Revisions(_) => unreachable!(),
                 Dialog::Commands => "Commands and shortcuts",
-                Dialog::Trees => "Switch worktree",
+                Dialog::Trees => "Worktrees and local branches",
                 Dialog::Scopes | Dialog::Log | Dialog::Server | Dialog::Checkout => unreachable!(),
                 Dialog::Paths if self.review.disk_list() => "Go to file on disk",
                 Dialog::Paths => "Go to file",
@@ -435,16 +436,6 @@ impl App {
 
                 if d == Dialog::Content {
                     self.search_controls(ui);
-                }
-                if d == Dialog::Trees
-                    && self
-                        .icons
-                        .button(ui, Icon::GitBranch, "Switch branch…", false)
-                        .clicked()
-                {
-                    command = Some(super::commands::Action::Open(Dialog::Revisions(
-                        Pick::Switch,
-                    )));
                 }
                 if symbols {
                     if self.review.view.mode == Mode::Compare {
@@ -490,7 +481,7 @@ impl App {
                 let hint = match d {
                     Dialog::Paths => "File name or path, optionally :line or :line:column",
                     Dialog::Commands => "Type to filter actions",
-                    Dialog::Trees => "Branch or path",
+                    Dialog::Trees => "Filter by local branch or worktree path",
                     Dialog::Symbols => "Symbol name, kind or container",
                     _ if self.review.disk_list() => {
                         "Search this folder, including ignored and hidden files"
@@ -522,7 +513,8 @@ impl App {
             }
             let query = self.query.to_lowercase();
             let matching: Vec<_> = self
-                .worktrees
+                .checkouts
+                .trees
                 .iter()
                 .filter(|w| {
                     query.is_empty()
@@ -531,6 +523,18 @@ impl App {
                             .contains(&query)
                 })
                 .collect();
+            let branches: Vec<_> = self
+                .checkouts
+                .branches
+                .iter()
+                .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
+                .collect();
+            if d == Dialog::Trees
+                && (reset || deferred)
+                && let Some(i) = branches.iter().position(|(name, _)| *name == self.query)
+            {
+                self.chosen = matching.len() + i;
+            }
             let commands = if palette {
                 self.commands(&query)
             } else {
@@ -541,7 +545,7 @@ impl App {
             } else if symbols {
                 self.outline.len()
             } else if d == Dialog::Trees {
-                matching.len()
+                matching.len() + branches.len()
             } else {
                 self.hits.len()
             };
@@ -629,27 +633,72 @@ impl App {
                             format!("Line {}    ·    {}", sym.line + 1, sym.detail),
                         )
                     } else if d == Dialog::Trees {
-                        let w = matching[i];
-                        if chosen {
-                            switch = Some(w.root.clone());
-                        }
-                        let current = if Some(w.root.as_path()) == self.review.worktree() {
-                            if self.review.location.repository() {
-                                "  ·  On disk"
-                            } else {
-                                "  ·  Current"
+                        let (icon, verb, top, detail) = if let Some(w) = matching.get(i) {
+                            if chosen {
+                                switch = Some(w.root.clone());
                             }
+                            let current = if Some(w.root.as_path()) == self.review.worktree() {
+                                if self.review.location.repository() {
+                                    "On disk"
+                                } else {
+                                    "Current"
+                                }
+                            } else {
+                                "Open"
+                            };
+                            let name = self
+                                .scopes
+                                .checked_out(w)
+                                .map_or_else(|| w.branch.clone(), Location::label);
+                            (
+                                Icon::FolderOpen,
+                                current,
+                                format!("{name}    {}", w.summary),
+                                w.root.display().to_string(),
+                            )
                         } else {
-                            ""
+                            let (name, subject) = branches[i - matching.len()];
+                            if chosen {
+                                branch = Some(name.clone());
+                            }
+                            (Icon::GitBranch, "Switch…", name.clone(), subject.clone())
                         };
-                        let name = self
-                            .scopes
-                            .checked_out(w)
-                            .map_or_else(|| w.branch.clone(), Location::label);
-                        (
-                            format!("{name}{current}     {}", w.summary),
-                            w.root.display().to_string(),
-                        )
+                        self.icons.paint(
+                            &painter,
+                            icon,
+                            rect.left_center() + vec2(20., 0.),
+                            16.,
+                            ink.dim,
+                        );
+                        painter.text(
+                            rect.right_center() - vec2(12., 0.),
+                            Align2::RIGHT_CENTER,
+                            verb,
+                            FontId::proportional(12.),
+                            ink.dim,
+                        );
+                        let text = painter.with_clip_rect(rect.with_max_x(rect.right() - 76.));
+                        let name_rect = text.text(
+                            rect.left_top() + vec2(40., 14.),
+                            Align2::LEFT_CENTER,
+                            &top,
+                            FontId::proportional(14.),
+                            ink.fg,
+                        );
+                        let detail_rect = text.text(
+                            rect.left_top() + vec2(40., 34.),
+                            Align2::LEFT_CENTER,
+                            short(&detail, 84),
+                            FontId::proportional(12.),
+                            ink.dim,
+                        );
+                        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                        if detail.chars().count() > 84
+                            || name_rect.right().max(detail_rect.right()) > text.clip_rect().right()
+                        {
+                            response.on_hover_text(format!("{top}\n{detail}"));
+                        }
+                        continue;
                     } else {
                         let h = &self.hits[i];
                         if chosen {
@@ -717,7 +766,16 @@ impl App {
             });
             if search || symbols || palette || count > 0 {
                 ui.add_space(7.);
-                let status = if count > 0 {
+                let status = if d == Dialog::Trees && count > 0 {
+                    label(
+                        if self.chosen < matching.len() {
+                            "Enter   Open worktree without changing any files"
+                        } else {
+                            "Enter   Choose a worktree before switching branches"
+                        },
+                        DIM,
+                    )
+                } else if count > 0 {
                     label(
                         format!(
                             "{} of {}{}      Up / Down   Navigate       Enter   Open       Esc   Close{}",
@@ -755,6 +813,8 @@ impl App {
         if let Some(action) = command {
             self.close();
             self.run(ctx, action);
+        } else if let Some(name) = branch {
+            self.start_checkout(crate::checkout::Goal::Branch(name));
         } else if let Some(path) = switch {
             self.open_worktree(ctx, path);
             // The picker runs after the viewer. Present the selected review

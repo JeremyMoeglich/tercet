@@ -196,11 +196,10 @@ const COMMANDS: &[Command] = &[
         Some(keys::TARGET),
         Open(Revisions(Pick::Through)),
     ),
-    ("Switch worktree", Some(keys::WORKTREES), Open(Trees)),
     (
-        "Switch local branch or create worktree",
-        None,
-        Open(Revisions(Pick::Switch)),
+        "Switch worktree or switch local branch",
+        Some(keys::WORKTREES),
+        Open(Trees),
     ),
     (
         "Switch scope or open project",
@@ -469,7 +468,7 @@ impl App {
                 return;
             }
         }
-        if self.dialog.is_some() && !self.hover_scopes {
+        if self.dialog.is_some() {
             return;
         }
         if self.lookup.is_some() && pressed(keys::ESCAPE) {

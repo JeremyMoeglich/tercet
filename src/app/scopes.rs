@@ -236,7 +236,7 @@ impl App {
     }
 
     pub(super) fn open_worktree(&mut self, ctx: &Context, root: PathBuf) {
-        if let Some(w) = self.worktrees.iter().find(|w| w.root == root)
+        if let Some(w) = self.checkouts.trees.iter().find(|w| w.root == root)
             && let Some(location) = self.scopes.checked_out(w)
             && location != &self.review.location
         {
@@ -454,9 +454,6 @@ impl App {
         let inside = pointer.is_some_and(|p| {
             anchor.expand(4.).contains(p) || menu.response.rect.expand(4.).contains(p)
         });
-        if menu.response.contains_pointer() && pressed {
-            self.hover_scopes = false;
-        }
         match menu.inner {
             Some(Choice::Link(link)) => self.open_link(ctx, link),
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
@@ -465,13 +462,10 @@ impl App {
             Some(Choice::Folder(request)) => {
                 self.search_error.clear();
                 self.searching = true;
-                self.hover_scopes = false;
                 self.jobs.folder(request);
             }
             Some(Choice::Undo) => self.undo_forget(ctx),
-            None if ctx.input(|i| i.key_pressed(Key::Escape))
-                || (!inside && (self.hover_scopes || pressed)) =>
-            {
+            None if ctx.input(|i| i.key_pressed(Key::Escape)) || (!inside && pressed) => {
                 self.close()
             }
             None => {}
@@ -521,9 +515,6 @@ impl App {
         let reset = std::mem::take(&mut self.focus);
         if reset {
             field.request_focus();
-        }
-        if field.has_focus() {
-            self.hover_scopes = false;
         }
         if field.changed() {
             if self.searching {
@@ -638,9 +629,6 @@ impl App {
                         ui.label(
                             label(if scope.pinned { "Pinned" } else { "Recent" }, DIM).strong(),
                         );
-                        if !scope.pinned {
-                            ui.label(label(format!("Last {RECENT}"), DIM).size(12.));
-                        }
                     });
                     ui.add_space(3.);
                 }
@@ -658,7 +646,7 @@ impl App {
                     ui.painter(),
                     Surface::Picker,
                     row,
-                    !self.hover_scopes && self.chosen == i,
+                    self.chosen == i,
                     hit.hovered(),
                 );
                 let clip = ui.painter().with_clip_rect(body);

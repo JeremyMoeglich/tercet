@@ -325,7 +325,7 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     trees = self
                         .icons
-                        .button(ui, Icon::GitBranch, "Worktree", false)
+                        .dropdown(ui, Icon::GitBranch, "Worktree", false)
                         .on_hover_text(root.display().to_string())
                         .clicked();
                     if tracking.matches == Some(false) {

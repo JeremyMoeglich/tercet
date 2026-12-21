@@ -35,7 +35,7 @@ With no path, Tercet opens the current repository or shows the scope picker. Use
 
 ## Scopes
 
-A scope can be a folder, a local snapshot or comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Hover over the project name to switch, or press Ctrl+O to filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
+A scope can be a folder, a local snapshot or comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Click the project name or press Ctrl+O to switch scopes and filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. Enter opens the selected scope or a new path. Shift+Enter browses the exact directory as a folder. Ctrl+Tab returns to the previous scope.
 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - **Switch worktree** opens the selected directory. Tercet recognizes a saved review when its detached commit still matches. Choosing a scope restores its comparison without switching branches. If a revision disappears, switch worktrees, browse files on disk or compare HEAD with the working tree.
@@ -49,7 +49,7 @@ Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and
 
 ## Worktrees and branches
 
-Use Ctrl+W to open another worktree. Choose **Switch branch…** to change a checkout. Select a local branch, check the destination path and confirm. If that branch is already checked out, open its worktree directly. Choosing a comparison or inspecting a commit leaves files on disk alone.
+Click the branch name or press Ctrl+W to find a worktree or local branch. **Open** goes to an existing worktree. **Switch…** lets you choose a destination for a local branch. Check the path and confirm before files change. Choosing a comparison or inspecting a commit leaves files on disk alone.
 
 For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Forgetting a scope leaves the directory in place. Use `git worktree list` to see them and `git worktree remove <path>` when finished.
 
@@ -71,7 +71,7 @@ For private Forgejo projects, configure an HTTPS Git credential helper with a to
 
 ## Choosing a comparison
 
-Click the comparison beside the branch name. The three working views read the same checkout at different points. Switching keeps the selected file if it also changed in the new comparison.
+Click the comparison beside the branch name. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. The three working views read the same checkout at different points.
 
 | View | Before | After | CLI |
 | --- | --- | --- | --- |
@@ -85,11 +85,11 @@ A partially staged file can appear in both layers. The staged view ignores subse
 
 **One commit** shows only what that commit introduced. Click a commit in the graph or use `--commit REF`. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch in this mode resolves its current commit once.
 
-For a custom comparison, choose **After** to exclude a starting commit and **Through** to include the final one. For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
+In **Compare revisions**, choose **After** to exclude a starting commit and **Through** to include the final one. For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
 
-**Local** lists branches in the repository. **Last fetched** lists the remote-tracking refs that Git has stored here. Neither contacts a server. The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
+**Local branches** lists branches in the repository. **Last fetched** lists the remote-tracking refs that Git has stored here. Neither contacts a server. The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
 
-- **Split with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. If none exists it uses HEAD.
+- **Branch point with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. If none exists it uses HEAD.
 - A branch selected as the end follows its latest commit. Live branch comparisons refresh when either reference moves. To freeze an endpoint, choose a commit ID.
 - On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
 
@@ -109,7 +109,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
 | Ctrl+Shift+T | Reopen the last removed scope |
 | Ctrl+Shift+R | Browse hosted reviews and live branches |
-| Ctrl+W | Open a worktree or choose Switch branch… |
+| Ctrl+W | Find a worktree or switch local branches |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
 | Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
