@@ -579,19 +579,29 @@ impl App {
                 .root()
                 .unwrap_or_else(|| Path::new(".")),
         );
-        let mut room = ui.ctx().content_rect().height() - 205.;
+        // Treat an explicit path as the first choice. A saved scope at a
+        // longer path (or a pinned sibling) must not intercept Enter.
+        const ROW: f32 = 52.;
+        let first = usize::from(path.is_some());
+        let room = ui.ctx().content_rect().height() - 205. - first as f32 * 34.;
+        let height = room.clamp(ROW, ROW * 9.);
+        let step = list_step(ui, (height / ROW) as usize);
+        self.chosen = self
+            .chosen
+            .saturating_add_signed(step)
+            .min((items.len() + first).saturating_sub(1));
         if let Some(path) = path {
-            room -= 34.;
             ui.horizontal(|ui| {
-                let label = if items.is_empty() {
+                let open = self.chosen == 0;
+                let label = if open {
                     "Open path   Enter"
                 } else {
                     "Open path"
                 };
-                if button(ui, label, items.is_empty())
+                if button(ui, label, open)
                     .on_hover_text("Open the containing Git worktree when available")
                     .clicked()
-                    || (enter && items.is_empty())
+                    || (enter && open)
                 {
                     pick = Some(Choice::Folder(Folder::Open(path.clone())));
                 }
@@ -618,16 +628,12 @@ impl App {
             return pick;
         }
 
-        const ROW: f32 = 52.;
-        let height = room.clamp(ROW, ROW * 9.);
-        let step = list_step(ui, (height / ROW) as usize);
-        self.chosen = self.chosen.saturating_add_signed(step).min(items.len() - 1);
         let reveal = reset || field.changed() || step != 0;
         let list = picker_scroll(ui, height, ROW, None)
             .id_salt("scope-list")
             .auto_shrink([false, true]);
         if enter {
-            return Some(Choice::Open(items[self.chosen].clone()));
+            return Some(Choice::Open(items[self.chosen - first].clone()));
         }
         list.show(ui, |ui| {
             for (i, scope) in items.iter().copied().enumerate() {
@@ -643,7 +649,8 @@ impl App {
                 }
                 let active = scope.matches(&self.review);
                 let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
-                if reveal && self.chosen == i {
+                let selected = self.chosen == i + first;
+                if reveal && selected {
                     ui.scroll_to_rect(row, Some(Align::Center));
                 }
                 if !ui.is_rect_visible(row) {
@@ -655,8 +662,8 @@ impl App {
                     ui.painter(),
                     Surface::Picker,
                     row,
-                    self.chosen == i,
-                    hit.hovered(),
+                    selected,
+                    ui.rect_contains_pointer(row),
                 );
                 let clip = ui.painter().with_clip_rect(body);
                 self.icons.paint(
@@ -674,36 +681,30 @@ impl App {
                     16.,
                     if active { ACCENT } else { ink.dim },
                 );
-                let title = format!(
-                    "{}     {}",
-                    short(&scope.location.name(), 24),
-                    scope.location.label()
-                );
-                clip.text(
-                    row.left_top() + vec2(32., 16.),
-                    Align2::LEFT_CENTER,
-                    title,
-                    FontId::proportional(14.),
-                    ink.fg,
-                );
-                clip.text(
-                    row.left_top() + vec2(32., 36.),
-                    Align2::LEFT_CENTER,
-                    short(&scope.location.address(), 54),
-                    FontId::proportional(12.),
-                    ink.dim,
-                );
+                let name = scope.location.name();
+                let label = scope.location.label();
+                let address = scope.location.address();
+                let width = body.width() - 38.;
+                let title = navigation::fit_pair(ui, &name, "    ", &label, width);
+                let path = navigation::fit(ui, &address, width);
+                for (line, y, color) in [(&title, 16., ink.fg), (&path, 36., ink.dim)] {
+                    clip.text(
+                        row.left_top() + vec2(32., y),
+                        Align2::LEFT_CENTER,
+                        line,
+                        FontId::proportional(13.),
+                        color,
+                    );
+                }
                 if hit.clicked() {
                     pick = Some(Choice::Open(scope.clone()));
                 } else if hit.middle_clicked() {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
-                hit.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!(
-                        "{}\n{}",
-                        scope.location.label(),
-                        scope.location.address()
-                    ));
+                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                if path != address || title.contains('…') {
+                    hit.on_hover_text(format!("{label}\n{address}"));
+                }
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(
                         row.right_center() - vec2(offset as f32, 0.),
@@ -716,22 +717,19 @@ impl App {
                             .paint(ui.painter(), Icon::Pin, rect.center(), 16., ACCENT);
                         response.clicked()
                     } else {
-                        self.icons.row_action(ui, response, icon, title)
+                        ui.rect_contains_pointer(row)
+                            && self.icons.row_action(ui, response, icon, title)
                     }
                 };
-                if scope.pinned || ui.rect_contains_pointer(row) {
-                    let (icon, title) = if scope.pinned {
-                        (Icon::PinOff, "Unpin · Return to Recent")
-                    } else {
-                        (Icon::Pin, "Pin this scope to keep it")
-                    };
-                    if action(49, icon, title) {
-                        pick = Some(Choice::Pin(scope.clone()));
-                    }
+                let (icon, title) = if scope.pinned {
+                    (Icon::PinOff, "Unpin · Return to Recent")
+                } else {
+                    (Icon::Pin, "Pin this scope to keep it")
+                };
+                if action(49, icon, title) {
+                    pick = Some(Choice::Pin(scope.clone()));
                 }
-                if ui.rect_contains_pointer(row)
-                    && action(17, Icon::X, "Forget this scope · Files are untouched")
-                {
+                if action(17, Icon::X, "Forget this scope · Files are untouched") {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
             }
