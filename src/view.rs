@@ -174,6 +174,22 @@ impl View {
         Some((side, line, column))
     }
 
+    pub fn resume(&mut self, t: &Text, page: usize, caret: Option<(usize, bool, usize)>) {
+        let count = self.rows(t).len();
+        if t.page < page || self.anchor.row >= count {
+            // Show the last real line with context, without arming an edit
+            // at a location that no longer exists.
+            let insertion = t.editable && !t.missing_newline(1);
+            self.focus = count.checked_sub(1 + usize::from(insertion));
+            self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
+        } else if self.focus.is_some_and(|row| row >= count) {
+            self.focus = None;
+        } else if let Some((line, base, column)) = caret {
+            // History can restore a caret independently of the viewport.
+            self.place(t, line, base, column);
+        }
+    }
+
     pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
         let side = usize::from(self.mode != Mode::Previous && !base);
         let mut target = None;

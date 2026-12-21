@@ -68,17 +68,13 @@ impl Review {
     // The navigation stacks already have paths, view choices and positions.
     // Keep comparisons and files on disk separate, even at the same path.
     fn recent_files(&self) -> impl Iterator<Item = &Visit> {
-        self.history
-            .iter()
-            .rev()
-            .chain(self.forward.iter().rev())
-            .filter(|v| {
-                v.hit.disk == self.disk_list()
-                    && self
-                        .current
-                        .as_ref()
-                        .is_none_or(|h| h.disk != v.hit.disk || h.path != v.hit.path)
-            })
+        self.visits().filter(|v| {
+            v.hit.disk == self.disk_list()
+                && self
+                    .current
+                    .as_ref()
+                    .is_none_or(|h| h.disk != v.hit.disk || h.path != v.hit.path)
+        })
     }
 }
 
@@ -245,7 +241,8 @@ impl App {
                 .recent_files()
                 .find(|v| v.hit.path == hit.path)
                 .cloned();
-            if let Some(visit) = recent {
+            if let Some(mut visit) = recent {
+                visit.hit.line = None;
                 if let Some(current) = self.visit() {
                     self.review.remember(current);
                 }

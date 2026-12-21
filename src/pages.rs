@@ -1321,19 +1321,23 @@ impl Book {
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
     }
-    pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
-        let page = loop {
+    // A saved position can point past EOF after a file shrinks. Wait only
+    // until the requested block exists or the index reaches the new end.
+    pub fn available_page(&self, page: usize, cancelled: impl Fn() -> bool) -> Result<usize> {
+        loop {
             let (n, done) = self.count()?;
-            if done && page == usize::MAX {
-                break n.saturating_sub(1);
-            }
-            if n > page || done {
-                ensure!(page < n.max(1), "End of file");
-                break page;
+            if done || n > page {
+                return Ok(page.min(n.saturating_sub(1)));
             }
             ensure!(!cancelled(), "Cancelled");
             std::thread::sleep(std::time::Duration::from_millis(2));
-        };
+        }
+    }
+
+    pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
+        let available = self.available_page(page, cancelled)?;
+        ensure!(available == page || page == usize::MAX, "End of file");
+        let page = available;
         let mut data = [String::new(), String::new()];
         let mut positions = [vec![], vec![]];
         let mut endings = [vec![], vec![]];

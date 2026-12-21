@@ -544,53 +544,60 @@ impl App {
             } else {
                 Mode::Previous
             }
+        } else if mode == Mode::Compare && hit.change(self.review.s.as_deref()).is_none() {
+            Mode::Current
         } else {
             mode
         };
+        let previous = self.visit();
+        if hit.line.is_none()
+            && let Some(previous) = &previous
+            && previous.hit.path == hit.path
+            && previous.hit.disk == hit.disk
+        {
+            if self.review.view.mode == mode || self.review.only().is_some() {
+                self.close();
+            } else {
+                self.review.remember(previous.clone());
+                self.change_mode(mode);
+            }
+            return;
+        }
         hit.preview = String::new();
         hit.mark = 0..0;
-        if let Some(previous) = self.visit() {
-            let same = hit.line.is_none()
-                && previous.hit.path == hit.path
-                && previous.hit.disk == hit.disk;
-            if same && (self.review.view.mode == mode || self.review.only().is_some()) {
-                self.close();
-                return;
-            }
-            self.review.remember(previous);
-            if same {
-                self.change_mode(mode);
-                return;
-            }
-        }
-        // A path in the worktree and the same name in a comparison can
-        // refer to entirely different files. Reuse only visits to this side.
+        // Look in both stacks before navigation clears Forward. An ordinary
+        // file open restores the viewport, never a typing target.
         let prior = self
             .review
-            .history
-            .iter()
-            .rev()
+            .visits()
             .find(|v| v.hit.disk == hit.disk && v.hit.path == hit.path);
         let mut options = prior.map(|v| v.options).unwrap_or_default();
-        let json = prior.and_then(|v| v.json.clone());
         if hit.line.is_some() {
             if options.format == Format::JsonExplorer {
                 options.language = Some(crate::language::Language::JSON);
             }
             options.format = Format::Text;
         }
-        self.restore_at(
-            Visit {
-                hit,
-                json,
-                viewport: None,
-                mode,
-                split: self.review.view.split,
-                options,
-                block: 0,
-            },
-            jump,
-        );
+        let split = self.review.view.split;
+        let resume = prior.filter(|v| {
+            hit.line.is_none()
+                && jump.is_none()
+                && v.mode == mode
+                && (mode != Mode::Compare || v.split == split)
+        });
+        let next = Visit {
+            hit,
+            json: prior.and_then(|v| v.json.clone()),
+            viewport: resume.and_then(|v| v.viewport),
+            mode,
+            split,
+            options,
+            block: resume.map_or(0, |v| v.block),
+        };
+        if let Some(previous) = previous {
+            self.review.remember(previous);
+        }
+        self.restore_at(next, jump);
     }
     fn follow(&mut self, link: crate::moves::Link, line: usize) {
         let mode = if link.side == 0 {
@@ -984,6 +991,7 @@ impl App {
                     {
                         explorer.restore(path);
                     }
+                    let previous_block = self.review.block;
                     self.review.block = match &doc {
                         Ok(Document::Text(t)) => {
                             self.text_services(t);
@@ -1075,11 +1083,8 @@ impl App {
                     if let Ok(Document::Text(t)) = &doc {
                         if let Some(jump) = jump {
                             self.review.view.land(t, jump);
-                        } else if self.review.doc.is_none()
-                            && let Some((line, base, column)) = caret
-                        {
-                            // History restores the viewport independently of the caret.
-                            self.review.view.place(t, line, base, column);
+                        } else if self.review.doc.is_none() {
+                            self.review.view.resume(t, previous_block, caret);
                         }
                     }
                     self.from_bottom = false;

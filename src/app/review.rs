@@ -181,6 +181,10 @@ impl Review {
         }
     }
 
+    pub fn visits(&self) -> impl Iterator<Item = &Visit> {
+        self.history.iter().rev().chain(self.forward.iter().rev())
+    }
+
     pub fn remember(&mut self, visit: Visit) {
         if self.history.len() >= 256 {
             self.history.pop_front();

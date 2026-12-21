@@ -215,6 +215,7 @@ impl Jobs {
                         book.page_for(side, (first, 0), cancel)
                     }
                     Some(Jump::Change { back }) => book.change_page(page, back, cancel),
+                    None if r.page.is_none() => book.available_page(page, cancel),
                     _ => Ok(page),
                 };
                 let result = if let Some((book, page)) = &r.page {
