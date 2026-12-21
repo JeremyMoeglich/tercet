@@ -233,7 +233,7 @@ impl Review {
         }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
-        if self.disk() || !matches!(&self.doc, Some(Ok(Document::Text(t))) if t.cacheable()) {
+        if !matches!(&self.doc, Some(Ok(Document::Text(t))) if t.cacheable()) {
             self.doc = None;
             self.view.gutter = None;
             self.view.layouts = Default::default();

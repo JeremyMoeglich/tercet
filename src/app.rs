@@ -955,6 +955,12 @@ impl App {
                     }
                 }
                 Event::File(id, mut doc, remap, jump) if id == self.jobs.file => {
+                    // A location belongs to this navigation only. Reopening an
+                    // evicted document must never resurrect a cleared caret.
+                    let caret =
+                        self.review.current.as_mut().and_then(|hit| {
+                            hit.line.take().map(|line| (line, hit.base, hit.column))
+                        });
                     if let (Some(jump), Some(Ok(Document::Text(old))), Ok(Document::Text(t))) =
                         (jump, &self.review.doc, &doc)
                         && Arc::ptr_eq(old, t)
@@ -1061,11 +1067,10 @@ impl App {
                         if let Some(jump) = jump {
                             self.review.view.land(t, jump);
                         } else if self.review.doc.is_none()
-                            && let Some(hit) = &self.review.current
-                            && let Some(line) = hit.line
+                            && let Some((line, base, column)) = caret
                         {
                             // History restores the viewport independently of the caret.
-                            self.review.view.place(t, line, hit.base, hit.column);
+                            self.review.view.place(t, line, base, column);
                         }
                     }
                     self.from_bottom = false;
