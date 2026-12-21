@@ -31,6 +31,14 @@ impl Hit {
         crate::files::relative(&self.path, self.disk)
     }
 
+    pub fn location(&self) -> String {
+        match self.line {
+            None => self.path.clone(),
+            Some(n) if self.column == 0 => format!("{}:{}", self.path, n + 1),
+            Some(n) => format!("{}:{}:{}", self.path, n + 1, self.column + 1),
+        }
+    }
+
     pub fn file(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),

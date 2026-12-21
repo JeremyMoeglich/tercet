@@ -294,25 +294,42 @@ impl App {
         }
     }
 
-    pub(super) fn commands(&self, query: &str) -> Vec<Command> {
-        COMMANDS
-            .iter()
-            .copied()
-            .map(|(name, key, action)| {
-                let name = match action {
-                    Commits => self.review.history_title(),
-                    List(true) if self.review.snapshot() => "Show all files in snapshot",
-                    _ => name,
-                };
-                (name, key, action)
-            })
-            .filter(|(name, _, action)| {
-                self.available(*action)
-                    && query
-                        .split_whitespace()
-                        .all(|q| name.to_lowercase().contains(q))
-            })
-            .collect()
+    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command> {
+        let query = query.trim();
+        let mut matches = Vec::new();
+        for &(name, key, action) in COMMANDS {
+            if !self.available(action) {
+                continue;
+            }
+            let name = match action {
+                Commits => self.review.history_title(),
+                List(true) if self.review.snapshot() => "Show all files in snapshot",
+                _ => name,
+            };
+            let rank = if query.is_empty() {
+                0
+            } else {
+                let title = name.to_lowercase();
+                let shortcut = key
+                    .map(|k| ctx.format_shortcut(&k).to_lowercase())
+                    .unwrap_or_default();
+                if title == query || shortcut == query {
+                    0
+                } else if title.starts_with(query) {
+                    1
+                } else if query
+                    .split_whitespace()
+                    .all(|q| title.contains(q) || shortcut.contains(q))
+                {
+                    2
+                } else {
+                    continue;
+                }
+            };
+            matches.push((rank, (name, key, action)));
+        }
+        matches.sort_by_key(|item| item.0);
+        matches.into_iter().map(|(_, cmd)| cmd).collect()
     }
 
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
@@ -475,15 +492,27 @@ impl App {
                 return;
             }
         }
-        if self.dialog.is_some() {
+        let picker = matches!(self.dialog, Some(Paths | Content | Commands | Symbols));
+        if self.dialog.is_some() && !picker {
             return;
         }
-        if self.lookup.is_some() && pressed(keys::ESCAPE) {
+        if pressed(keys::COMMANDS) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.dialog(Commands);
+        } else if picker {
+            let target = if pressed(keys::SEARCH) {
+                Content
+            } else if pressed(keys::FILES) {
+                Paths
+            } else {
+                return;
+            };
+            if self.dialog == Some(target) {
+                self.focus = true;
+            } else if self.available(Open(target)) {
+                self.dialog(target);
+            }
+        } else if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
-        } else if pressed(keys::COMMANDS)
-            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1))
-        {
-            self.dialog(Dialog::Commands);
         } else if pressed(keys::BROWSER_BACK)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
         {

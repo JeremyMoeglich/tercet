@@ -53,6 +53,18 @@ impl Search {
 }
 
 impl Review {
+    fn lookup_mode(&self) -> Mode {
+        // Keep deletions discoverable from Changes, even after opening
+        // an unchanged file. Only an explicit previous view uses old paths.
+        if self.filter.all {
+            Mode::Current
+        } else if self.file_mode == Mode::Previous {
+            Mode::Previous
+        } else {
+            Mode::Compare
+        }
+    }
+
     // The navigation stacks already have paths, view choices and positions.
     // Keep comparisons and files on disk separate, even at the same path.
     fn recent_files(&self) -> impl Iterator<Item = &Visit> {
@@ -123,7 +135,12 @@ impl App {
                     && s.single_line()
                     && s.head.1.abs_diff(s.anchor.1) <= 512 =>
             {
-                Some(s.text(t, r.view.rows(t)))
+                let rows = r.view.rows(t);
+                let base = s.pane.map_or_else(
+                    || rows.get(s.head.0).is_some_and(|row| row.b.is_none()),
+                    |side| side == 0,
+                );
+                Some((s.text(t, rows), base))
             }
             _ => None,
         };
@@ -131,21 +148,25 @@ impl App {
         let saved = &mut r.search;
         if saved.disk != disk {
             saved.disk = disk;
+            saved.options.area = Area::All;
             saved.options.folder.clear();
             saved.invalidate();
         }
         self.query = std::mem::take(&mut saved.query);
         self.hits = std::mem::take(&mut saved.hits);
         self.chosen = saved.chosen;
-        if let Some(text) = seed
-            && text != self.query
-        {
-            self.query = text;
-            saved.options.kind = Kind::Literal;
-            self.hits.clear();
+        if let Some((text, base)) = seed {
+            let base = base && !disk && !r.location.snapshot_only();
+            if text != self.query || base != saved.base {
+                self.query = text;
+                saved.options.kind = Kind::Literal;
+                saved.base = base;
+                self.hits.clear();
+            }
+        } else if self.hits.is_empty() {
+            saved.base = !r.filter.all && r.view.mode == Mode::Previous;
         }
         if self.hits.is_empty() {
-            saved.base = !r.filter.all && r.file_mode == Mode::Previous;
             self.search();
         }
     }
@@ -167,13 +188,7 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
-            // A deleted file forces its viewer to Previous. It mustn't
-            // turn the next file lookup into a search of the old tree.
-            let mode = if self.review.filter.all {
-                Mode::Current
-            } else {
-                self.review.file_mode
-            };
+            let mode = self.review.lookup_mode();
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
@@ -270,8 +285,10 @@ impl App {
         });
     }
 
-    fn search_controls(&mut self, ui: &mut Ui) {
-        let [before_label, after_label] = self.review.side_labels();
+    fn search_scope(&mut self, ui: &mut Ui) -> bool {
+        let [before, after] = self.review.side_labels();
+        let snapshot = self.review.location.snapshot_only();
+        let live = !self.review.snapshot();
         let state = &mut self.review.search;
         if state.origin == Origin::References {
             ui.label(label(
@@ -282,38 +299,61 @@ impl App {
                 },
                 DIM,
             ));
-            if button(ui, "Search as text", false).clicked() {
-                self.search();
-                self.focus = true;
-            }
-            return;
+            return button(ui, "Search as text", false).clicked();
         }
-        if state.origin == Origin::Words {
-            let source = if state.disk {
-                "On disk"
-            } else if state.base {
-                before_label
-            } else {
-                after_label
-            };
-            ui.label(label(format!("{source} · Exact text, whole words"), DIM));
-            if button(ui, "Search options", false).clicked() {
-                state.origin = Origin::Search;
-            }
-            return;
-        }
-        let options = &mut state.options;
-        let flags = |o: &search::Options| (o.kind, o.case, o.word, o.area);
-        let before = (flags(options), state.base);
-        ui.add_space(6.);
-        if state.disk {
-            ui.label(label("On disk", ACCENT))
-                .on_hover_text("Search this folder, including hidden and ignored files");
+        let source = if state.disk {
+            "On disk"
+        } else if state.base {
+            before
         } else {
-            ui.selectable_value(&mut state.base, true, before_label);
-            ui.selectable_value(&mut state.base, false, after_label);
+            after
+        };
+        if state.origin == Origin::Words {
+            ui.label(label(format!("{source} · Whole words"), DIM));
+            return button(ui, "Search as text", false).clicked();
         }
+        if state.disk || snapshot {
+            ui.label(label(source, DIM));
+            return false;
+        }
+        let was = (state.options.area, state.base);
+        let all = if !state.base && live {
+            "Project files"
+        } else {
+            "Entire revision"
+        };
+        let lines = if state.base {
+            "Removed lines"
+        } else {
+            "Added lines"
+        };
+        let area = &mut state.options.area;
+        let active = match area {
+            Area::All => all,
+            Area::ChangedFiles => "Changed files",
+            Area::ChangedLines => lines,
+        };
+        ComboBox::from_id_salt("search-area")
+            .selected_text(active)
+            .width(140.)
+            .show_ui(ui, |ui| {
+                let item = ui.selectable_value(area, Area::All, all);
+                if live && !state.base {
+                    item.on_hover_text("Tracked and untracked files. Use All files in the sidebar to include ignored files.");
+                }
+                ui.selectable_value(area, Area::ChangedFiles, "Changed files");
+                ui.selectable_value(area, Area::ChangedLines, lines);
+            });
         ui.separator();
+        ui.selectable_value(&mut state.base, false, after);
+        ui.selectable_value(&mut state.base, true, before);
+        was != (*area, state.base)
+    }
+
+    fn search_options(&mut self, ui: &mut Ui) -> bool {
+        let state = &mut self.review.search;
+        let options = &mut state.options;
+        let mut changed = false;
         for (flag, icon, name) in [
             (&mut options.case, Icon::CaseSensitive, "Match case"),
             (&mut options.word, Icon::WholeWord, "Match whole words"),
@@ -325,51 +365,129 @@ impl App {
                 .clicked()
             {
                 *flag ^= true;
+                changed = true;
             }
         }
-        if self
-            .icons
-            .button(ui, Icon::Regex, "", options.kind == Kind::Regex)
-            .on_hover_text(if state.disk {
-                "Regular expression"
-            } else {
-                "Git extended regular expression"
-            })
-            .clicked()
-        {
-            options.kind = if options.kind == Kind::Regex {
-                Kind::Literal
-            } else {
-                Kind::Regex
-            };
-        }
-        if button(ui, "Fuzzy", options.kind == Kind::Fuzzy).clicked() {
-            options.kind = if options.kind == Kind::Fuzzy {
-                Kind::Literal
-            } else {
-                Kind::Fuzzy
-            };
-        }
-        if !state.disk {
-            ui.separator();
-            let lines = if state.base {
-                "Removed lines"
-            } else {
-                "Added lines"
-            };
-            for (area, title) in [
-                (Area::ChangedFiles, "Changed files"),
-                (Area::ChangedLines, lines),
-            ] {
-                let active = options.area == area;
-                if ui.selectable_label(active, title).clicked() {
-                    options.area = if active { Area::All } else { area };
+        let kind = &mut options.kind;
+        let title = match kind {
+            Kind::Fuzzy => "Fuzzy",
+            Kind::Regex => "Regex",
+            _ => "Plain text",
+        };
+        ComboBox::from_id_salt("search-kind")
+            .selected_text(title)
+            .width(106.)
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(kind, Kind::Literal, "Plain text")
+                    .changed();
+                changed |= ui
+                    .selectable_value(kind, Kind::Regex, "Regex")
+                    .on_hover_text(if state.disk {
+                        "Regular expression"
+                    } else {
+                        "Git extended regular expression"
+                    })
+                    .changed();
+                changed |= ui.selectable_value(kind, Kind::Fuzzy, "Fuzzy").changed();
+            });
+        changed
+    }
+
+    fn picker_input(&mut self, ui: &mut Ui, d: Dialog, mut changed: bool) -> bool {
+        let hint = match d {
+            Dialog::Paths => "File name or path, optionally :line or :line:column",
+            Dialog::Commands => "Action or keyboard shortcut",
+            Dialog::Trees => "Filter by local branch or worktree path",
+            Dialog::Symbols => "Symbol name, kind or container",
+            _ if self.review.search.disk => {
+                "Search this folder, including ignored and hidden files"
+            }
+            _ => "Search for text",
+        };
+        let options = d == Dialog::Content && self.review.search.origin == Origin::Search;
+        let mut reset = std::mem::take(&mut self.focus);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let room = ui.available_width() - if options { 190. } else { 0. };
+            let mut field = query_field(&mut self.query)
+                .desired_width(room)
+                .hint_text(hint)
+                .show(ui);
+            if reset {
+                field.response.request_focus();
+                field
+                    .state
+                    .cursor
+                    .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            if options {
+                changed |= self.search_options(ui);
+            }
+            if changed {
+                field.response.request_focus();
+            }
+            if field.response.changed() || changed {
+                reset = true;
+                self.chosen = 0;
+                match d {
+                    Dialog::Paths | Dialog::Content => self.search(),
+                    Dialog::Symbols => self.outline.filter(&self.query),
+                    _ => {}
                 }
             }
+        });
+        reset
+    }
+
+    fn path_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit, path: &str) {
+        let r = response.rect;
+        let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
+        self.icons
+            .file(&p, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
+        let mut end = r.right() - 12.;
+        let tag = if hit
+            .change(self.review.s.as_deref())
+            .is_some_and(|c| c.kind == 'D')
+        {
+            "Deleted"
+        } else {
+            &hit.preview
+        };
+        if !tag.is_empty() {
+            end = p
+                .text(
+                    pos2(end, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    tag,
+                    FontId::proportional(12.),
+                    ink.dim,
+                )
+                .left()
+                - 12.;
         }
-        if before != (flags(options), state.base) {
-            self.focus = true;
-            self.search();
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let start = r.left_center() + vec2(36., 0.);
+        let name = p.text(
+            start,
+            Align2::LEFT_CENTER,
+            navigation::fit(ui, name, end - start.x),
+            FontId::proportional(13.),
+            ink.fg,
+        );
+        let room = end - name.right() - 12.;
+        if !dir.is_empty() && room > 16. {
+            p.text(
+                name.right_center() + vec2(12., 0.),
+                Align2::LEFT_CENTER,
+                navigation::fit(ui, dir, room),
+                FontId::proportional(13.),
+                ink.dim,
+            );
+        }
+        if response.hovered() && navigation::measure(ui, path) + 10. > end - start.x {
+            response.clone().on_hover_text(path);
         }
     }
 
@@ -405,12 +523,13 @@ impl App {
         let mut branch = None;
         let mut command = None;
         let deferred = !self.searching && std::mem::take(&mut self.open_on_result);
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter)) || deferred;
+        let enter =
+            (!Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Enter))) || deferred;
         let id = Id::unique("chooser").with(d);
-        let search = matches!(d, Dialog::Paths | Dialog::Content);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
         let symbols = d == Dialog::Symbols;
+        let top = (ctx.content_rect().height() * 0.14).clamp(32., 130.);
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -420,7 +539,6 @@ impl App {
                 Dialog::Commands => "Commands and shortcuts",
                 Dialog::Trees => "Worktrees and local branches",
                 Dialog::Scopes | Dialog::Log | Dialog::Server | Dialog::Checkout => unreachable!(),
-                Dialog::Paths if self.review.disk_list() => "Go to file on disk",
                 Dialog::Paths => "Go to file",
                 Dialog::Content => match self.review.search.origin {
                     Origin::References => "Find references",
@@ -431,11 +549,33 @@ impl App {
                 Dialog::Symbols => "Go to symbol",
                 Dialog::Line | Dialog::Viewer => unreachable!(),
             };
+            let mut changed = false;
             ui.horizontal(|ui| {
+                ui.set_min_height(27.);
                 ui.label(RichText::new(title).size(17.).strong());
-
+                // Keep widget IDs stable if a reply arrives while a menu is open.
+                let (_, pending) = ui.allocate_space(Vec2::splat(14.));
+                if self.searching {
+                    Spinner::new().size(14.).paint_at(ui, pending);
+                }
                 if d == Dialog::Content {
-                    self.search_controls(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        changed = self.search_scope(ui);
+                    });
+                }
+                if d == Dialog::Paths {
+                    let source = if self.review.disk_list() {
+                        "On disk"
+                    } else if self.review.lookup_mode() == Mode::Previous {
+                        self.review.side_labels()[0]
+                    } else if self.review.filter.all {
+                        self.review.side_labels()[1]
+                    } else {
+                        ""
+                    };
+                    if !source.is_empty() {
+                        ui.label(label(source, DIM));
+                    }
                 }
                 if symbols {
                     if self.review.view.mode == Mode::Compare {
@@ -455,14 +595,11 @@ impl App {
                 if d == Dialog::Definition {
                     ui.label(label(&self.query, ACCENT));
                 }
-                if self.searching {
-                    ui.spinner();
-                }
             });
             if d == Dialog::Content && !self.review.search.options.folder.is_empty() {
                 ui.horizontal(|ui| {
                     let folder = &mut self.review.search.options.folder;
-                    let name = short(folder, (width / 9.) as usize);
+                    let name = navigation::fit(ui, folder, width - 58.);
                     if self
                         .icons
                         .button(ui, Icon::X, &name, true)
@@ -470,43 +607,12 @@ impl App {
                         .clicked()
                     {
                         folder.clear();
-                        self.search();
-                        self.focus = true;
+                        changed = true;
                     }
                 });
             }
             ui.add_space(6.);
-            let mut reset = self.focus;
-            if d != Dialog::Definition {
-                let hint = match d {
-                    Dialog::Paths => "File name or path, optionally :line or :line:column",
-                    Dialog::Commands => "Type to filter actions",
-                    Dialog::Trees => "Filter by local branch or worktree path",
-                    Dialog::Symbols => "Symbol name, kind or container",
-                    _ if self.review.disk_list() => {
-                        "Search this folder, including ignored and hidden files"
-                    }
-                    _ => "Search this revision",
-                };
-                let mut field = query_field(&mut self.query).hint_text(hint).show(ui);
-                if std::mem::take(&mut self.focus) {
-                    field.response.request_focus();
-                    field
-                        .state
-                        .cursor
-                        .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
-                    field.state.store(ui.ctx(), field.response.id);
-                }
-                if field.response.changed() {
-                    reset = true;
-                    self.chosen = 0;
-                    if search {
-                        self.search();
-                    } else if symbols {
-                        self.outline.filter(&self.query);
-                    }
-                }
-            }
+            let reset = d != Dialog::Definition && self.picker_input(ui, d, changed);
             let query = self.query.to_lowercase();
             let matching: Vec<_> = self
                 .checkouts
@@ -525,14 +631,20 @@ impl App {
                 .iter()
                 .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
                 .collect();
-            if d == Dialog::Trees
-                && (reset || deferred)
-                && let Some(i) = branches.iter().position(|(name, _)| *name == self.query)
-            {
-                self.chosen = matching.len() + i;
+            if d == Dialog::Trees && (reset || deferred) {
+                self.chosen = matching
+                    .iter()
+                    .position(|w| w.branch == self.query)
+                    .or_else(|| {
+                        branches
+                            .iter()
+                            .position(|(name, _)| *name == self.query)
+                            .map(|i| i + matching.len())
+                    })
+                    .unwrap_or(0);
             }
             let commands = if palette {
-                self.commands(&query)
+                self.commands(ctx, &query)
             } else {
                 vec![]
             };
@@ -553,8 +665,9 @@ impl App {
             } else {
                 48.
             };
-            let list_height = (ctx.content_rect().height() - 225.)
+            let room = (ctx.content_rect().height() - top - 186.)
                 .clamp(0., if definitions { 240. } else { 480. });
+            let list_height = height * (room / height).floor().min(count as f32);
             let message = if !self.search_error.is_empty() {
                 Some(label(&self.search_error, MINUS))
             } else if symbols && count == 0 && !self.searching && self.query.is_empty() {
@@ -564,13 +677,6 @@ impl App {
             } else {
                 None
             };
-            if !search
-                && !symbols
-                && !palette
-                && let Some(message) = &message
-            {
-                ui.label(message.clone());
-            }
             // Keep the search field stationary while async results change.
             let list = picker_list(
                 ui,
@@ -580,7 +686,7 @@ impl App {
                 &mut self.chosen,
                 reset || enter,
             )
-            .auto_shrink([true, !search && !palette && !symbols])
+            .auto_shrink([false, false])
             .id_salt(("hits", d));
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
@@ -595,6 +701,7 @@ impl App {
                         response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
+                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
                     let chosen = response.clicked() || (enter && i == self.chosen);
                     if palette {
                         let (name, shortcut, action) = commands[i];
@@ -688,7 +795,6 @@ impl App {
                             FontId::proportional(12.),
                             ink.dim,
                         );
-                        let response = response.on_hover_cursor(CursorIcon::PointingHand);
                         if detail.chars().count() > 84
                             || name_rect.right().max(detail_rect.right()) > text.clip_rect().right()
                         {
@@ -700,35 +806,15 @@ impl App {
                         if chosen {
                             pick = Some(i);
                         }
-                        let name = if let Some(n) = h.line {
-                            if h.column > 0 {
-                                format!("{}:{}:{}", h.path, n + 1, h.column + 1)
-                            } else {
-                                format!("{}:{}", h.path, n + 1)
-                            }
-                        } else {
-                            h.path.clone()
-                        };
+                        let name = h.location();
                         if d == Dialog::Paths {
-                            let mut w = width - 18.;
-                            if !h.preview.is_empty() {
-                                painter.text(
-                                    rect.right_center() - vec2(12., 0.),
-                                    Align2::RIGHT_CENTER,
-                                    &h.preview,
-                                    FontId::proportional(12.),
-                                    ink.dim,
-                                );
-                                w -= 60.;
-                            }
-                            (short(&name, (w / 8.6) as usize), String::new())
-                        } else {
-                            (h.preview.clone(), name)
+                            self.path_row(ui, &response, &ink, h, &name);
+                            continue;
                         }
+                        (h.preview.clone(), name)
                     };
                     let font = FontId::monospace(13.);
-                    let pos =
-                        rect.left_top() + vec2(10., if d == Dialog::Paths { 15. } else { 14. });
+                    let pos = rect.left_top() + vec2(10., 14.);
                     if matches!(d, Dialog::Content | Dialog::Definition)
                         && let mark = &self.hits[i].mark
                         && !mark.is_empty()
@@ -760,50 +846,40 @@ impl App {
                     );
                 }
             });
-            if search || symbols || palette || count > 0 {
+            if let Some(message) = message {
                 ui.add_space(7.);
-                let status = if d == Dialog::Trees && count > 0 {
-                    label(
-                        if self.chosen < matching.len() {
-                            "Enter   Open worktree without changing any files"
-                        } else {
-                            "Enter   Choose a worktree before switching branches"
-                        },
-                        DIM,
-                    )
-                } else if count > 0 {
-                    label(
-                        format!(
-                            "{} of {}{}      Up / Down   Navigate       Enter   Open       Esc   Close{}",
-                            self.chosen + 1,
-                            count,
-                            if (d == Dialog::Content && count == search::LIMIT)
-                                || (d == Dialog::Paths && count == 200)
-                                || (symbols && self.outline.limited())
-                            {
-                                "+"
-                            } else {
-                                ""
-                            },
-                            if d == Dialog::Content {
-                                "       F4   Next result"
-                            } else {
-                                ""
-                            }
-                        ),
-                        DIM,
-                    )
-                } else {
-                    message.unwrap_or_else(|| label("Esc   Close", DIM))
-                };
-                ui.add(Label::new(status).truncate());
+                ui.add(Label::new(message).wrap());
+            } else if count > 0 {
+                let limited = (d == Dialog::Content && count == search::LIMIT)
+                    || (d == Dialog::Paths && count == 200)
+                    || (symbols && self.outline.limited());
+                let more = if limited { "+" } else { "" };
+                ui.add_space(7.);
+                ui.horizontal(|ui| {
+                    ui.label(label(format!("{} of {count}{more}", self.chosen + 1), DIM));
+                    let help = match d {
+                        Dialog::Trees if self.chosen < matching.len() => {
+                            "Enter   Open existing worktree"
+                        }
+                        Dialog::Trees => "Enter   Choose where to switch branches",
+                        Dialog::Commands => "Enter   Run",
+                        _ => "Enter   Open",
+                    };
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(label(help, DIM));
+                    });
+                });
             }
         };
         let modal = picker_modal(id);
         let modal = if definitions {
             modal.backdrop_color(Color32::from_black_alpha(24))
         } else {
-            modal
+            modal.area(
+                Modal::default_area(id)
+                    .anchor(Align2::CENTER_TOP, vec2(0., top))
+                    .fade_in(false),
+            )
         };
         let close = modal.show(ctx, contents).should_close();
         if let Some(action) = command {

@@ -147,12 +147,14 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Hover over a changed file and click the checkmark to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
+Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names and keyboard shortcuts.
+
 Ctrl+P lists up to 200 files with recent visits in the active scope first. Enter returns to the previous file and its reading position. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions.
 
-Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Use case, whole-word, regex or fuzzy matching. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
+Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Choose plain text, regex or fuzzy matching. Case and whole-word options are beside the query. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 revisit results within the active scope.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
-- **Changes** searches the current or previous side using Git extended regular expressions in regex mode. Choose **Changed files** to include surrounding code, or **Added lines** on Current and **Removed lines** on Previous to search just the edits. Line filtering uses the exact comparison, including whitespace. Click an active filter again to clear it.
+- **Changes** lets you choose either version. **Project files** searches tracked and non-ignored untracked files in the working tree. **Entire revision** searches a snapshot. Restrict results to **Changed files**, **Added lines** or **Removed lines** using the menu beside the version. Line filtering uses the exact comparison, including whitespace. Regex mode uses Git extended regular expressions.
 
 Ctrl+F searches the open file using literal text or Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences in the find bar.
 
