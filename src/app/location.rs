@@ -208,10 +208,10 @@ impl App {
             return;
         };
 
-        hit.line = Some(line);
-        hit.column = column;
         hit.base = base;
         if let Some(book) = &t.book {
+            hit.line = Some(line);
+            hit.column = column;
             r.pending = true;
             let page = (book.clone(), t.page);
             self.load(Some(page));
