@@ -50,6 +50,14 @@ impl Provider {
             "Pull requests"
         }
     }
+    fn file_marker(self) -> &'static str {
+        match self {
+            GitHub => "/blob/",
+            GitLab => "/-/blob/",
+            Forgejo => "/src/commit/",
+        }
+    }
+
     fn marker(self) -> &'static str {
         match self {
             GitHub => "/pull/",
@@ -146,11 +154,7 @@ impl Project {
         format!("{}/{}", self.instance, self.path)
     }
     pub fn permalink(&self, commit: &str, path: &str, (first, last): (usize, usize)) -> String {
-        let marker = match self.provider {
-            GitHub => "blob",
-            GitLab => "-/blob",
-            Forgejo => "src/commit",
-        };
+        let marker = self.provider.file_marker();
         const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
             .remove(b'/')
             .remove(b'.')
@@ -158,7 +162,7 @@ impl Project {
             .remove(b'_')
             .remove(b'~');
         let path = percent_encoding::utf8_percent_encode(path, ESCAPE);
-        let mut link = format!("{}/{marker}/{commit}/{path}#L{}", self.url(), first + 1);
+        let mut link = format!("{}{marker}{commit}/{path}#L{}", self.url(), first + 1);
         if last > first {
             link.push_str(if self.provider == GitLab { "-" } else { "-L" });
             link.push_str(&(last + 1).to_string());
@@ -247,11 +251,49 @@ fn web_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
+// Navigation only. A source link belongs to a commit, never to its own
+// saved scope. Line numbers are zero-based and inclusive after parsing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub path: String,
+    pub lines: Option<(usize, usize)>,
+}
+
+impl Source {
+    fn parse(path: &str, anchor: Option<&str>) -> Result<Self> {
+        let path = percent_encoding::percent_decode_str(path)
+            .decode_utf8()?
+            .into_owned();
+        ensure!(
+            !path.contains('\0') && path.split('/').all(|c| !matches!(c, "" | "." | "..")),
+            "Expected a repository file path"
+        );
+        let lines = if let Some(range) = anchor.and_then(|s| s.strip_prefix('L')) {
+            let number = |s: &str| {
+                s.parse::<u32>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .map(|n| n as usize)
+                    .context("Expected a positive line number")
+            };
+            let (start, end) = range.split_once('-').unwrap_or((range, range));
+            let first = number(start)?;
+            let last = number(end.strip_prefix('L').unwrap_or(end))?;
+            ensure!(first <= last, "End line precedes start line");
+            Some((first, last))
+        } else {
+            None
+        };
+        Ok(Self { path, lines })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub url: String,
     pub provider: Option<Provider>,
     pub target: Option<Target>,
+    pub source: Option<Source>,
 }
 
 impl Link {
@@ -267,58 +309,94 @@ impl Link {
         let mut provider = Provider::for_host(origin);
         let mut path = url.path().trim_end_matches('/');
         let mut target = None;
-        for kind in [GitHub, GitLab, Forgejo] {
-            if let Some((repo, tail)) = path.rsplit_once(kind.marker())
-                && repo.trim_matches('/').contains('/')
-            {
-                let number = tail
-                    .split('/')
-                    .next()
-                    .unwrap_or_default()
-                    .parse()
-                    .context("Expected a review number")?;
-                ensure!(number != 0, "Expected a positive review number");
-                target = Some(Target::Review(number));
-                provider = Some(kind);
-                path = repo;
-                break;
-            }
+        let mut source = None;
+        // Only the first route after an owner and repository counts.
+        // Branch names and source paths can themselves contain /pull/ etc.
+        enum Route {
+            Review(Provider),
+            File(Provider),
+            Branch(Provider),
+            Commit(Option<Provider>),
         }
-        if target.is_none() {
-            for (marker, kind, commit) in [
-                ("/-/tree/", Some(GitLab), false),
-                ("/src/branch/", Some(Forgejo), false),
-                ("/-/commit/", Some(GitLab), true),
-                ("/tree/", Some(GitHub), false),
-                ("/commit/", None, true),
-            ] {
-                if let Some((repo, tail)) = path.split_once(marker)
-                    && repo.trim_matches('/').contains('/')
-                {
-                    let name = percent_encoding::percent_decode_str(tail)
-                        .decode_utf8()?
-                        .into_owned();
-                    target = Some(if commit {
-                        Target::Commit(name.to_ascii_lowercase())
-                    } else {
-                        Target::Branch(name)
-                    });
-                    provider = kind.or(provider);
-                    path = repo;
-                    break;
+        let routes = [
+            (GitHub.marker(), Route::Review(GitHub)),
+            (GitLab.marker(), Route::Review(GitLab)),
+            (Forgejo.marker(), Route::Review(Forgejo)),
+            (GitHub.file_marker(), Route::File(GitHub)),
+            (GitLab.file_marker(), Route::File(GitLab)),
+            (Forgejo.file_marker(), Route::File(Forgejo)),
+            ("/-/tree/", Route::Branch(GitLab)),
+            ("/src/branch/", Route::Branch(Forgejo)),
+            ("/tree/", Route::Branch(GitHub)),
+            ("/-/commit/", Route::Commit(Some(GitLab))),
+            ("/commit/", Route::Commit(None)),
+        ];
+        if let Some((start, _)) = path.match_indices('/').nth(2)
+            && let Some((at, marker, route)) = routes
+                .into_iter()
+                .filter_map(|(marker, route)| {
+                    Some((start + path[start..].find(marker)?, marker, route))
+                })
+                .min_by_key(|r| r.0)
+        {
+            let tail = &path[at + marker.len()..];
+            path = &path[..at];
+            target = Some(match route {
+                Route::Review(kind) => {
+                    provider = Some(kind);
+                    let n = tail
+                        .split('/')
+                        .next()
+                        .unwrap_or_default()
+                        .parse()
+                        .context("Expected a review number")?;
+                    ensure!(n != 0, "Expected a positive review number");
+                    Target::Review(n)
                 }
-            }
+                Route::File(kind) => {
+                    let (hash, file) = tail
+                        .split_once('/')
+                        .context("Expected a commit ID and file path")?;
+                    ensure!(oid(hash), "Use a permanent file link with a full commit ID");
+                    provider = Some(kind);
+                    source = Some(Source::parse(file, url.fragment())?);
+                    Target::Commit(hash.to_ascii_lowercase())
+                }
+                Route::Branch(kind) => {
+                    provider = Some(kind);
+                    Target::Branch(
+                        percent_encoding::percent_decode_str(tail)
+                            .decode_utf8()?
+                            .into_owned(),
+                    )
+                }
+                Route::Commit(kind) => {
+                    provider = kind.or(provider);
+                    Target::Commit(tail.to_ascii_lowercase())
+                }
+            });
         }
-        let url = format!("{origin}{}", path.strip_suffix(".git").unwrap_or(path));
-        let parsed = web_url(&url)?;
+        let mut link = Self::repository(&format!("{origin}{path}"))?;
+        link.provider = provider;
+        link.target = target;
+        link.source = source;
+        Ok(link)
+    }
+
+    // Clone URLs are already project identifiers. Namespace components
+    // such as "tree" or "blob" have no special meaning in them.
+    fn repository(raw: &str) -> Result<Self> {
+        let raw = raw.trim_end_matches('/');
+        let url = web_url(raw.strip_suffix(".git").unwrap_or(raw))?;
         ensure!(
-            parsed.path().trim_matches('/').contains('/'),
+            url.path().trim_matches('/').contains('/'),
             "Expected a project path"
         );
         Ok(Self {
-            url,
-            provider,
-            target,
+            provider: Provider::for_host(&url[..Position::BeforePath]),
+            url: url.into(),
+            target: None,
+            source: None,
         })
     }
 
@@ -414,7 +492,7 @@ fn clone_link(raw: &str) -> Result<Link> {
         ensure!(!host.contains('/') && host.len() > 1, "Local repository");
         format!("https://{host}/{}", path.trim_start_matches('/'))
     };
-    Link::parse(&url)
+    Link::repository(&url)
 }
 
 #[test]
@@ -455,7 +533,21 @@ fn review_links_keep_their_server_and_project() -> Result<()> {
             link.project.permalink("abc", "a b/x#?%.rs", (1, 3)),
             format!("{repo}/{route}/abc/a%20b/x%23%3F%25.rs#{lines}")
         );
+        let id = "11".repeat(20);
+        let path = "src/pull/42/tree/λ %+#.rs";
+        let url = link.project.permalink(&id, path, (11, 43));
+        let parsed = Link::parse(&url)?;
+        let commit = parsed.remote(prefix)?;
+        assert_eq!(commit.project, link.project);
+        assert_eq!(commit.target, Target::Commit(id));
+        let source = parsed.source.unwrap();
+        assert_eq!(source.path, path);
+        assert_eq!(source.lines, Some((11, 43)));
+        assert!(Link::parse(&format!("{}#L0", url.split('#').next().unwrap())).is_err());
     }
+    let nested = clone_link("git@host.test:team/group/tree/project.git")?;
+    assert_eq!(nested.url, "https://host.test/team/group/tree/project");
+    assert!(nested.provider.is_none() && nested.target.is_none());
     let repo = clone_link("git@host.test:group/project.git")?;
     assert_eq!(repo.provider, None);
     assert_eq!(

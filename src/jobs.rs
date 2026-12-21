@@ -209,6 +209,9 @@ impl Jobs {
                             side, line, column, ..
                         },
                     ) => book.page_for(side, (line, column), cancel),
+                    Some(Jump::Lines { side, first, .. }) => {
+                        book.page_for(side, (first, 0), cancel)
+                    }
                     Some(Jump::Change { back }) => book.change_page(page, back, cancel),
                     _ => Ok(page),
                 };
@@ -269,6 +272,24 @@ impl Jobs {
                     }),
                     _ => None,
                 };
+                let mut jump = jump;
+                if let Some(Jump::Lines { side, first, last }) = jump
+                    && let Ok(Document::Text(t)) = &result
+                {
+                    let end = t.book.as_ref().and_then(|book| {
+                        let page = book.page_for(side, (last, usize::MAX), cancel).ok()?;
+                        (page != t.page).then(|| read(book, page).ok()).flatten()
+                    });
+                    if let Some(selection) = crate::selection::Selection::lines(
+                        t,
+                        end.as_deref().unwrap_or(t),
+                        side,
+                        first,
+                        last,
+                    ) {
+                        jump = Some(Jump::Selection(selection));
+                    }
+                }
                 emit(Event::File(id, result, remap, jump));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.

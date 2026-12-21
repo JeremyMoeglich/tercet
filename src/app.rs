@@ -228,6 +228,11 @@ fn picker_list(
     picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 
+enum Focus {
+    File(Hit),
+    Source(crate::remote::Source),
+}
+
 #[derive(Clone)]
 struct Visit {
     hit: Hit,
@@ -253,7 +258,7 @@ pub struct App {
     pending_input: Vec<eframe::egui::Event>,
     log: log::Log,
     inspection: Option<log::Inspection>,
-    focus_after_scan: Option<Hit>,
+    focus_after_scan: Option<Focus>,
     revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
@@ -296,7 +301,11 @@ pub struct App {
     scope_pending: Option<scopes::Scope>,
 }
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, location: Location) -> anyhow::Result<Self> {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        location: Location,
+        source: Option<crate::remote::Source>,
+    ) -> anyhow::Result<Self> {
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
         let info = gpu.adapter.get_info();
@@ -314,7 +323,7 @@ impl App {
             pending_input: vec![],
             log: Default::default(),
             inspection: None,
-            focus_after_scan: None,
+            focus_after_scan: source.map(Focus::Source),
             revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
@@ -513,7 +522,10 @@ impl App {
             block: self.review.block,
         })
     }
-    fn open(&mut self, mut hit: Hit, mode: Mode) {
+    fn open(&mut self, hit: Hit, mode: Mode) {
+        self.open_at(hit, mode, None);
+    }
+    fn open_at(&mut self, mut hit: Hit, mode: Mode, jump: Option<Jump>) {
         let mode = if hit.disk {
             Mode::Current
         } else if hit.base {
@@ -566,15 +578,18 @@ impl App {
             }
             options.format = Format::Text;
         }
-        self.restore(Visit {
-            hit,
-            json,
-            viewport: None,
-            mode,
-            split: self.review.view.split,
-            options,
-            block: 0,
-        });
+        self.restore_at(
+            Visit {
+                hit,
+                json,
+                viewport: None,
+                mode,
+                split: self.review.view.split,
+                options,
+                block: 0,
+            },
+            jump,
+        );
     }
     fn follow(&mut self, link: crate::moves::Link, line: usize) {
         let mode = if link.side == 0 {
@@ -591,6 +606,9 @@ impl App {
         );
     }
     fn restore(&mut self, visit: Visit) {
+        self.restore_at(visit, None);
+    }
+    fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
         self.edits.error = None;
         self.edits.saved = None;
         self.close();
@@ -614,7 +632,7 @@ impl App {
         self.review.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
         self.review.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         self.review.view.find.close();
-        self.load(None);
+        self.load_at(None, jump);
     }
     fn navigate(&mut self, ctx: &Context, forward: bool) {
         if !forward && self.review.history.is_empty() && self.inspection.is_some() {
@@ -834,7 +852,10 @@ impl App {
                     }
                     // A fresh review worktree has no changes yet. Carry the
                     // selected file across so the first edit can start there.
-                    if let Some(hit) = self.focus_after_scan.take()
+                    let focus = self.focus_after_scan.take();
+                    if let Some(Focus::Source(source)) = focus {
+                        self.read_source(source, false);
+                    } else if let Some(Focus::File(hit)) = focus
                         && !self
                             .review
                             .current
@@ -1028,6 +1049,9 @@ impl App {
                         {
                             self.review.view.find.invalidate();
                             self.review.view.selection = None;
+                            // Two source links can select identical coordinates
+                            // in different documents containing different text.
+                            self.review.view.occurrences = Default::default();
                         } else {
                             self.review.view.find.refresh();
                         }

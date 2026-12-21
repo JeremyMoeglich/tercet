@@ -1,7 +1,7 @@
 //! Only an explicit open or page change talks to a host. Typing filters
 //! the rows already in memory, even on a metered or private connection.
 use super::*;
-use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Target};
+use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Source, Target};
 
 struct CachedPage {
     at: Instant,
@@ -166,6 +166,7 @@ impl App {
                             project,
                             target: target.clone(),
                         },
+                        link.source,
                     );
                 }
                 Err(e) => {
@@ -178,6 +179,82 @@ impl App {
         self.close();
         self.dialog = Some(Dialog::Server);
         self.set_remotes(vec![("Project".into(), link)]);
+    }
+
+    fn open_hosted(&mut self, ctx: &Context, remote: Remote, source: Option<Source>) {
+        if let Err(e) = remote.validate() {
+            self.search_error = e.to_string();
+        } else if let Some(source) = source {
+            self.open_source(ctx, remote, source);
+        } else if self.review.location.comparison().is_some() {
+            self.start_checkout(crate::checkout::Goal::Hosted(remote), None);
+        } else {
+            self.switch(ctx, Location::Remote { remote }, false);
+        }
+    }
+
+    fn open_source(&mut self, ctx: &Context, remote: Remote, source: Source) {
+        self.close();
+        // Reuse either side of the open review, including a renamed base file.
+        // Following a source citation never changes a worktree.
+        if let Target::Commit(id) = &remote.target
+            && let Some(s) = &self.review.s
+            && s.remote
+                .as_ref()
+                .is_some_and(|r| r.project == remote.project)
+            && (s.right.as_ref() == Some(id) || &s.left == id)
+        {
+            self.read_source(source, s.right.as_ref() != Some(id));
+            return;
+        }
+        self.switch(ctx, Location::Remote { remote }, false);
+        if self.review.s.is_some() {
+            self.read_source(source, false);
+        } else {
+            self.focus_after_scan = Some(Focus::Source(source));
+        }
+    }
+
+    pub(super) fn read_source(&mut self, source: Source, base: bool) {
+        let Some(s) = &self.review.s else { return };
+        let path = source.path;
+        let present = s.files.binary_search(&path).is_ok();
+        let change = s.changes.get(&path);
+        let exists = if base {
+            change.map_or(present, |c| c.kind != 'A' && c.old.is_none())
+                || s.changes.values().any(|c| c.old.as_ref() == Some(&path))
+        } else {
+            present
+        };
+        if !exists {
+            let message = format!("File missing at this commit · {path}");
+            if self.review.current.is_some() {
+                self.lookup = Some(Lookup {
+                    word: String::new(),
+                    message: Some(message),
+                    since: Instant::now(),
+                });
+            } else {
+                self.problem = message;
+            }
+            return;
+        }
+        if !base && change.is_none() && !self.review.filter.all {
+            self.review.filter.clear();
+            self.show_all(true);
+        }
+        let mode = if base { Mode::Previous } else { Mode::Current };
+        let mut hit = Hit::file(path);
+        hit.base = base;
+        let jump = source.lines.map(|(first, last)| {
+            hit.line = Some(first);
+            Jump::Lines {
+                side: usize::from(!base),
+                first,
+                last,
+            }
+        });
+        self.open_at(hit, mode, jump);
     }
 
     pub(super) fn set_remotes(&mut self, list: Vec<(String, Link)>) {
@@ -376,7 +453,12 @@ impl App {
             picked
         });
         if let Some(remote) = modal.inner {
-            self.open_hosted(ctx, remote);
+            let source = self
+                .server
+                .remotes
+                .get_mut(self.server.index)
+                .and_then(|(_, link)| link.source.take());
+            self.open_hosted(ctx, remote, source);
         } else if close || modal.should_close() {
             self.close();
         }

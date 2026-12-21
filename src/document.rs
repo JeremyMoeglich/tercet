@@ -207,6 +207,12 @@ impl Textures {
 #[derive(Clone, Copy)]
 pub enum Jump {
     Start,
+    Lines {
+        side: usize,
+        first: usize,
+        last: usize,
+    },
+    Selection(crate::selection::Selection),
     Line {
         side: usize,
         line: usize,

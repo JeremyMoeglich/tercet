@@ -119,7 +119,7 @@ impl App {
             original,
             subject: entry.subject,
         });
-        self.focus_after_scan = focus;
+        self.focus_after_scan = focus.map(Focus::File);
         ctx.request_discard("Inspecting commit");
     }
 

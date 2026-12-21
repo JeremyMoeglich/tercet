@@ -257,6 +257,15 @@ impl View {
         self.paging.target = None;
         match jump {
             Jump::Start => self.jump(t, None, false, 0),
+            Jump::Lines { side, first, .. } => self.jump(t, Some(first), side == 0, 0),
+            Jump::Selection(selection) => {
+                self.focus = Some(selection.head.0);
+                self.selection = Some(selection);
+                self.offset = None;
+                self.anchor = crate::wrap::Anchor::near(selection.head.0, 0.);
+                self.anchor.side = usize::from(self.mode != Mode::Previous);
+                self.preferred_column = None;
+            }
             Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
             Jump::Version {
                 side,

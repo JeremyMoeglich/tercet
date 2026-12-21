@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     checkout::{Destination, Goal, Plan},
-    remote::{Remote, Resolved, Target},
+    remote::{Resolved, Target},
 };
 
 #[derive(Default)]
@@ -39,16 +39,6 @@ impl Tracking {
 }
 
 impl App {
-    pub(super) fn open_hosted(&mut self, ctx: &Context, remote: Remote) {
-        if let Err(e) = remote.validate() {
-            self.search_error = e.to_string();
-        } else if self.review.location.comparison().is_some() {
-            self.start_checkout(Goal::Hosted(remote), None);
-        } else {
-            self.switch(ctx, Location::Remote { remote }, false);
-        }
-    }
-
     pub(super) fn start_checkout(&mut self, goal: Goal, update: Option<Resolved>) {
         let Some(repo) = self.review.worktree().map(Path::to_owned) else {
             return;
@@ -130,7 +120,7 @@ impl App {
                     self.edits = Default::default();
                     self.scan();
                 } else {
-                    self.focus_after_scan = file;
+                    self.focus_after_scan = file.map(Focus::File);
                 }
                 if let Some(tip) = current
                     && self.review.location.remote().is_some()

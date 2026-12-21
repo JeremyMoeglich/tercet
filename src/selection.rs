@@ -137,6 +137,25 @@ pub struct Selection {
     pub dragging: bool,
 }
 impl Selection {
+    // A permalink always opens a single side. Resolve both endpoints, even
+    // when the last line is in a later block, and land on the first one.
+    pub fn lines(start: &Text, end: &Text, side: usize, first: usize, last: usize) -> Option<Self> {
+        let row = |t: &Text, i: usize| t.unified[i].line(side).map(|n| (n, t.number(side, n)));
+        let head =
+            (0..start.unified.len()).find(|&i| row(start, i).is_some_and(|(_, n)| n == first))?;
+        let anchor = (0..end.unified.len())
+            .rev()
+            .find(|&i| row(end, i).is_some_and(|(_, n)| n == last))?;
+        let col = columns(&end.lines[side][row(end, anchor)?.0].raw);
+        Some(Self {
+            anchor_page: end.page,
+            head_page: start.page,
+            anchor: (anchor, col),
+            head: (head, 0),
+            ..Default::default()
+        })
+    }
+
     pub fn caret(page: usize, pane: Option<usize>, point: Point) -> Self {
         Self {
             pane,

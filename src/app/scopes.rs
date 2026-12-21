@@ -275,7 +275,7 @@ impl App {
             .current
             .as_ref()
             .filter(|h| edit && !project && !h.disk)
-            .map(|h| Hit::file(&h.path));
+            .map(|h| Focus::File(Hit::file(&h.path)));
         let replace = edit
             && self.review.location.remote().is_none()
             && self.review.location.repository() == location.repository()
@@ -568,7 +568,9 @@ impl App {
         if self.query.trim_start().starts_with("https://") {
             match crate::remote::Link::parse(&self.query) {
                 Ok(link) => {
-                    let name = if link.target.is_some() {
+                    let name = if link.source.is_some() {
+                        "View source at commit"
+                    } else if link.target.is_some() {
                         "Open on server"
                     } else {
                         "Browse on server"

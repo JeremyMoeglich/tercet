@@ -143,10 +143,19 @@ fn main() -> Result<()> {
                 && !direct,
             "Use a review, branch or commit URL on its own"
         );
-        let remote = remote::Link::parse(url)?.remote(&prefix)?;
+        let link = remote::Link::parse(url)?;
+        let remote = link.remote(&prefix)?;
         if inspect {
             let session = remote::Session::default();
             let s = session.load(&remote, None, || false)?.unwrap();
+            if let Some(source) = &link.source {
+                anyhow::ensure!(
+                    s.files.binary_search(&source.path).is_ok(),
+                    "File missing at this commit · {}",
+                    source.path
+                );
+                println!("{}", source.path);
+            }
             let counts = git::stats(&s)?;
             println!(
                 "{} · {} Git paths, {} changes, {} counts",
@@ -161,7 +170,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        return run(scope::Location::Remote { remote });
+        return run(scope::Location::Remote { remote }, link.source);
     }
     anyhow::ensure!(prefix.is_empty(), "--instance-path requires a remote URL");
     let explicit = directory.is_some() || folder;
@@ -172,7 +181,7 @@ fn main() -> Result<()> {
         && !selection
         && matches!(location, scope::Location::Checkout { .. })
     {
-        return run(location);
+        return run(location, None);
     }
     let mut repo = location.root().unwrap().to_owned();
     let mut comparison = if selection && location.remote().is_some() {
@@ -244,10 +253,10 @@ fn main() -> Result<()> {
         println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
         return Ok(());
     }
-    run(scope::Location::local(repo, comparison))
+    run(scope::Location::local(repo, comparison), None)
 }
 
-fn run(location: scope::Location) -> Result<()> {
+fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = wgpu::Backends::PRIMARY;
     setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
@@ -283,7 +292,7 @@ fn run(location: scope::Location) -> Result<()> {
     eframe::run_native(
         "Tercet",
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, location)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, location, source)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
