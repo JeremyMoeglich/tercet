@@ -1091,6 +1091,8 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
     let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
     assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
     assert!(!names.contains(&"src/new.rs") && !names.contains(&RENAMED));
+    let renamed = search::files(&s, "former.txt", crate::document::Mode::Compare, || false);
+    assert_eq!(renamed[0].path, RENAMED);
     Ok(())
 }
 

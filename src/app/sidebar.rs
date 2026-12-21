@@ -3,6 +3,18 @@ use tree::Order;
 
 const ROW: f32 = 27.;
 
+pub(super) fn change_name(kind: char) -> &'static str {
+    match kind {
+        'A' => "Added",
+        'D' => "Deleted",
+        'R' => "Renamed",
+        'M' => "Modified",
+        'T' => "Type changed",
+        'U' => "Unresolved conflict",
+        _ => "Changed",
+    }
+}
+
 enum Action {
     Toggle,
     OnlyFolder,
@@ -958,15 +970,7 @@ impl Review {
             return;
         }
         if let Some(c) = ch {
-            let state = match c.status() {
-                'A' => "Added",
-                'D' => "Deleted",
-                'R' => "Renamed",
-                'M' => "Modified",
-                'T' => "Type changed",
-                'U' => "Unresolved conflict",
-                _ => "Changed",
-            };
+            let state = change_name(c.status());
             ui.label(format!("{state}   {}", row.path));
             if let Some(n) = self.stats.get(row.path.as_ref()) {
                 ui.label(format!("+{}   −{}", n.plus, n.minus));

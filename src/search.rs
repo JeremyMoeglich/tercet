@@ -81,13 +81,28 @@ fn rank_paths(
     query: &str,
     base: bool,
     disk: bool,
-    visit: impl FnOnce(&mut dyn FnMut(&str) -> bool),
+    visit: impl FnOnce(&mut dyn FnMut(&str, Option<&str>) -> bool),
 ) -> Vec<Hit> {
     let (query, line, column) = location(query);
+    let hit = |path| Hit {
+        line,
+        column,
+        base,
+        disk,
+        ..Hit::file(path)
+    };
+    if query.is_empty() {
+        let mut results = Vec::new();
+        visit(&mut |path, _| {
+            results.push(hit(path.to_owned()));
+            results.len() < 200
+        });
+        return results;
+    }
     let mut score = fuzzy(query, CaseMatching::Smart, Config::DEFAULT.match_paths());
     let mut best = std::collections::BinaryHeap::<(std::cmp::Reverse<u32>, usize, String)>::new();
-    visit(&mut |path| {
-        if let Some(score) = score(path) {
+    visit(&mut |path, old| {
+        if let Some(score) = score(path).max(old.and_then(&mut score)) {
             let rank = std::cmp::Reverse(score);
             if best.len() < 200
                 || best
@@ -100,17 +115,11 @@ fn rank_paths(
                 }
             }
         }
-        !query.is_empty() || best.len() < 200
+        true
     });
     best.into_sorted_vec()
         .into_iter()
-        .map(|(_, _, path)| Hit {
-            line,
-            column,
-            base,
-            disk,
-            ..Hit::file(path)
-        })
+        .map(|(_, _, path)| hit(path))
         .collect()
 }
 
@@ -123,30 +132,40 @@ pub fn files(
     use crate::document::Mode;
     let base = mode == Mode::Previous;
     rank_paths(query, base, false, |add| {
-        let deleted = s
-            .changes
-            .iter()
-            .filter(|(_, c)| c.kind == 'D')
-            .map(|(p, _)| p);
-        let paths = s.files.iter().chain(
-            (mode != Mode::Current)
-                .then_some(deleted)
-                .into_iter()
-                .flatten(),
-        );
-        for (i, p) in paths.enumerate() {
+        // Lead with the comparison, including deletions and both names
+        // of a rename. A previous-only view lists just the original names.
+        if mode != Mode::Current {
+            for (i, (path, change)) in s.changes.iter().enumerate() {
+                if i % 1024 == 0 && cancel() {
+                    return;
+                }
+                let old = change.old.as_deref();
+                if base && change.kind == 'A' {
+                    continue;
+                }
+                let keep = if base {
+                    add(old.unwrap_or(path), None)
+                } else {
+                    add(path, old)
+                };
+                if !keep {
+                    return;
+                }
+            }
+        }
+        // Both sets are sorted, so skip duplicates in one linear pass.
+        let mut changed = s.changes.keys().peekable();
+        for (i, path) in s.files.iter().enumerate() {
             if i % 1024 == 0 && cancel() {
                 break;
             }
-            let p = if base && let Some(ch) = s.changes.get(p) {
-                if ch.kind == 'A' {
+            if mode != Mode::Current {
+                while changed.next_if(|p| *p < path).is_some() {}
+                if changed.next_if_eq(&path).is_some() {
                     continue;
                 }
-                ch.old.as_ref().unwrap_or(p)
-            } else {
-                p
-            };
-            if !add(p) {
+            }
+            if !add(path, None) {
                 break;
             }
         }
@@ -169,7 +188,7 @@ pub fn disk_files(
     let hits = rank_paths(query, false, true, |add| {
         if recursive && let Some(list) = names.get() {
             for path in list.split_terminator('\0') {
-                if cancel() || !add(path) {
+                if cancel() || !add(path, None) {
                     break;
                 }
             }
@@ -188,7 +207,11 @@ pub fn disk_files(
                     list = None;
                 }
             }
-            if add(path) { Walk::Skip } else { Walk::Stop }
+            if add(path, None) {
+                Walk::Skip
+            } else {
+                Walk::Stop
+            }
         });
         if let Some(list) = list
             && warning.is_none()

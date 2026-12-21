@@ -466,13 +466,19 @@ impl App {
         self.icons
             .file(&p, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
         let mut end = r.right() - 12.;
-        let tag = if hit
-            .change(self.review.s.as_deref())
-            .is_some_and(|c| c.kind == 'D')
-        {
-            "Deleted"
-        } else {
-            &hit.preview
+        let change = hit.change(self.review.s.as_deref());
+        let renamed;
+        let tag = match change {
+            _ if !hit.preview.is_empty() => &hit.preview,
+            Some(c)
+                if let Some(old) = c.old.as_deref()
+                    && !self.review.filter.all =>
+            {
+                renamed = format!("From {}", fit(ui, old, r.width() * 0.32));
+                &renamed
+            }
+            Some(c) if !self.review.filter.all => sidebar::change_name(c.status()),
+            _ => "",
         };
         if !tag.is_empty() {
             end = p
@@ -505,8 +511,12 @@ impl App {
                 ink.dim,
             );
         }
-        if response.hovered() && measure(ui, path) + 10. > end - start.x {
-            response.clone().on_hover_text(path);
+        if response.hovered() {
+            if let Some(old) = change.and_then(|c| c.old.as_deref()) {
+                response.clone().on_hover_text(format!("{old}  →  {path}"));
+            } else if measure(ui, path) + 10. > end - start.x {
+                response.clone().on_hover_text(path);
+            }
         }
     }
 
