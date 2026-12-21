@@ -44,11 +44,15 @@ use std::{
     sync::Arc,
 };
 
+fn repository(path: &Path) -> Result<PathBuf> {
+    Ok(git::line(path, &["rev-parse", "--show-toplevel"])?.into())
+}
+
 // A folder is enough to browse files. Git is only needed for a range.
 fn project(path: &Path, folder: bool) -> Result<scope::Location> {
     anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
-    if !folder && let Ok(top) = git::line(path, &["rev-parse", "--show-toplevel"]) {
-        Ok(app::remembered(top.into()))
+    if !folder && let Ok(root) = repository(path) {
+        Ok(app::remembered(root))
     } else {
         std::fs::read_dir(path)?;
         Ok(scope::Location::local(path.canonicalize()?, None))
@@ -174,86 +178,79 @@ fn main() -> Result<()> {
     }
     anyhow::ensure!(prefix.is_empty(), "--instance-path requires a remote URL");
     let explicit = directory.is_some() || folder;
-    let location = project(&directory.unwrap_or(std::env::current_dir()?), folder)?;
-    let selection = local.is_some() || base.is_some() || !target.is_empty() || direct;
-    if !inspect
-        && single.is_none()
-        && !selection
-        && matches!(location, scope::Location::Checkout { .. })
-    {
-        return run(location, None);
-    }
-    let mut repo = location.root().unwrap().to_owned();
-    let mut comparison = if selection && location.remote().is_some() {
-        Some(git::Local::All.comparison())
-    } else {
-        location.comparison().cloned()
-    };
-    if !explicit && comparison.is_none() && !inspect {
-        repo.clear();
-    }
-    if let Some((flag, rev)) = single {
-        anyhow::ensure!(
-            comparison.is_some()
-                && local.is_none()
-                && base.is_none()
-                && target.is_empty()
-                && !direct,
-            "Use {flag} REF on its own in a Git repository"
-        );
-        comparison = Some(if flag == "--snapshot" {
-            git::Compare::snapshot(rev)
+    let path = directory.unwrap_or(std::env::current_dir()?);
+    let range = local.is_some() || base.is_some() || !target.is_empty() || direct;
+    let location = if single.is_none() && !range {
+        let loc = project(&path, folder)?;
+        if !inspect && !explicit && loc.folder() {
+            scope::Location::local(PathBuf::new(), None)
         } else {
-            git::Compare::commit(git::resolve(&repo, &rev)?)
-        });
-    } else if selection {
-        let Some(cmp) = &mut comparison else {
-            bail!("Git revisions require a repository")
-        };
-        if let Some(local) = local {
+            loc
+        }
+    } else {
+        // Supplying a revision must be reproducible, independent of the
+        // comparison or hosted checkout last opened in this directory.
+        anyhow::ensure!(!folder, "--folder cannot be combined with Git revisions");
+        let root = repository(&path)
+            .map_err(|e| anyhow::anyhow!("Git revisions require a repository · {e}"))?;
+        let mut cmp = if let Some((flag, rev)) = single {
+            anyhow::ensure!(!range, "Use {flag} REF on its own in a Git repository");
+            if flag == "--snapshot" {
+                git::Compare::snapshot(rev)
+            } else {
+                git::Compare::commit(git::resolve(&root, &rev)?)
+            }
+        } else if let Some(local) = local {
             anyhow::ensure!(
                 target.is_empty() && (base.is_none() || local == git::Local::Staged),
                 "Use --staged with an optional --base, or --unstaged or --working on its own"
             );
-            *cmp = local.comparison();
-        } else {
-            if matches!(cmp.base.as_str(), "" | git::INDEX | git::PARENT) {
-                cmp.base = "HEAD".into();
+            let mut cmp = local.comparison();
+            if let Some(base) = base {
+                cmp.base = base;
             }
+            cmp
+        } else {
+            let mut cmp = base
+                .as_deref()
+                .map(git::Compare::since)
+                .unwrap_or_else(|| git::Compare::default_for(&root));
             cmp.target = target;
-        }
-        if let Some(base) = base {
-            cmp.base = base;
-        }
-        cmp.qualify(&repo);
-        if direct && git::branch_ref(&cmp.base) {
-            cmp.base = git::resolve(&repo, &cmp.base)?;
-        }
-    }
-    if inspect {
-        let start = std::time::Instant::now();
-        let all = tree::Filter::default().folder(&repo, &Default::default(), || false, |_| {});
-        let rows = all.rows(&Default::default(), true).len();
-        let Some(mut cmp) = comparison else {
-            println!("{rows} disk rows in {:.2?}", start.elapsed());
-            return Ok(());
+            cmp
         };
-        cmp.qualify(&repo);
-        let s = git::index(&repo, &cmp)?;
-        let t = tree::Filter::default().build(&s, &Default::default());
-        println!(
-            "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
-            s.files.len(),
-            s.changes.len(),
-            t.rows(&Default::default(), false).len(),
-            rows,
-            start.elapsed()
-        );
-        let stats = git::stats(&s)?;
-        println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
-        return Ok(());
+        if direct {
+            cmp.qualify(&root);
+            if git::branch_ref(&cmp.base) {
+                cmp.base = git::resolve(&root, &cmp.base)?;
+            }
+        }
+        scope::Location::local(root, Some(cmp))
+    };
+    if !inspect {
+        return run(location, None);
     }
-    run(scope::Location::local(repo, comparison), None)
+    let repo = location.root().unwrap();
+    let start = std::time::Instant::now();
+    let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});
+    let rows = all.rows(&Default::default(), true).len();
+    let Some(mut cmp) = location.comparison().cloned() else {
+        println!("{rows} disk rows in {:.2?}", start.elapsed());
+        return Ok(());
+    };
+    cmp.qualify(repo);
+    let s = git::index(repo, &cmp)?;
+    let t = tree::Filter::default().build(&s, &Default::default());
+    println!(
+        "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
+        s.files.len(),
+        s.changes.len(),
+        t.rows(&Default::default(), false).len(),
+        rows,
+        start.elapsed()
+    );
+    let stats = git::stats(&s)?;
+    println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
+    Ok(())
 }
 
 fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> {

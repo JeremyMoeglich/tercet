@@ -95,7 +95,7 @@ In **Compare revisions**, choose **After** to exclude a starting commit and **Th
 
 - **Branch point with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. If none exists it uses HEAD.
 - A branch selected as the end follows its latest commit. Live branch comparisons refresh when either reference moves. To freeze an endpoint, choose a commit ID.
-- On the command line, `--base` also follows branch split points. Use `--direct` for the tip itself. The CLI accepts direct snapshot comparisons in either direction.
+- Opening a directory without revision flags restores its last comparison. Explicit Git flags ignore that history. `--target REF` alone starts at the split from the default branch. `--base BRANCH` follows that branch’s split point. Add `--direct` to use its tip instead. The CLI accepts direct comparisons in either direction.
 
 ## Investigating a commit
 
