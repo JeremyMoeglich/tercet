@@ -504,7 +504,7 @@ impl Loader {
             // Re-read both sources on a refresh. If their decoded contents
             // match exactly, keep the diff, syntax spans and view layout.
             if let Some(old) = request.reading.as_ref().map(|r| &r.text)
-                && old.cacheable()
+                && old.book.is_none()
                 && old.file_info == file_info
                 && old.encoding == encoding
                 && old.editable == editable
@@ -618,6 +618,7 @@ fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     })
 }
 
+#[derive(Default)]
 pub struct Line {
     pub raw: String,
     pub ending: &'static str,
@@ -666,6 +667,7 @@ impl Comparison {
     }
 }
 
+#[derive(Default)]
 pub struct Text {
     pub comparison: Comparison,
     pub editable: bool,
@@ -691,18 +693,24 @@ pub fn split_ending(s: &str) -> (&str, &'static str) {
         (s, "")
     }
 }
-fn lines(data: &str) -> Vec<Line> {
-    data.split_inclusive('\n')
-        .map(|s| {
-            let (raw, ending) = split_ending(s);
-            Line {
-                raw: raw.to_owned(),
-                ending,
-                highlights: Box::default(),
-            }
-        })
-        .collect()
+fn set_lines(lines: &mut Vec<Line>, data: &str) {
+    let mut parts = data.split_inclusive('\n').map(split_ending);
+    for (i, line) in lines.iter_mut().enumerate() {
+        let Some((raw, ending)) = parts.next() else {
+            lines.truncate(i);
+            return;
+        };
+        raw.clone_into(&mut line.raw);
+        line.ending = ending;
+        line.highlights = Box::default();
+    }
+    lines.extend(parts.map(|(raw, ending)| Line {
+        raw: raw.into(),
+        ending,
+        ..Default::default()
+    }));
 }
+
 impl Text {
     pub fn update_endings(&mut self) {
         self.endings = self.lines.each_ref().map(|lines| {
@@ -765,19 +773,48 @@ impl Text {
         comparison: Comparison,
         file_info: FileInfo,
     ) -> Self {
-        let mut text = match mode {
-            Mode::Previous => Text::single(a, file_info, 0),
-            Mode::Current => Text::single(b, file_info, 1),
-            Mode::Compare => Text::compare(
-                if comparison == Comparison::Same { b } else { a },
-                b,
-                file_info,
-                comparison,
-            ),
+        Self {
+            comparison,
+            file_info,
+            ..Default::default()
+        }
+        .build(a, b, mode)
+    }
+
+    pub fn contents(&self, side: usize) -> String {
+        let mut data = String::with_capacity(self.file_info.bytes[side].unwrap_or(0) as usize);
+        data.extend(
+            self.lines[side]
+                .iter()
+                .flat_map(|l| [l.raw.as_str(), l.ending]),
+        );
+        data
+    }
+
+    pub fn edited(self: Arc<Self>, data: &str, mode: Mode, bom: bool) -> Self {
+        debug_assert!(self.editable && self.book.is_none());
+        let before = self.contents(0);
+        let mut file_info = self.file_info;
+        file_info.bytes[1] = Some(data.len() as u64 + 3 * u64::from(bom));
+        let comparison = if mode == Mode::Compare && self.comparison == Comparison::Same {
+            Comparison::Exact
+        } else {
+            self.comparison
         };
-        text.comparison = comparison;
+        // Reuse storage only when no background reader still needs the old
+        // text. A new Arc invalidates the view's layout and selection caches.
+        let mut text = Self {
+            comparison,
+            file_info,
+            encoding: self.encoding,
+            styles: Default::default(),
+            ..Arc::into_inner(self).unwrap_or_default()
+        }
+        .build(&before, data, mode);
+        text.allow_input(mode);
         text
     }
+
     fn matches(&self, [a, b]: &[String; 2], mode: Mode, same: bool) -> bool {
         let a = if same && mode == Mode::Compare { b } else { a };
         self.lines.iter().zip([a, b]).all(|(lines, data)| {
@@ -870,13 +907,65 @@ impl Text {
     }
     #[cfg(test)]
     pub fn new(a: &str, b: &str, file_info: impl Into<FileInfo>) -> Self {
-        Self::compare(a, b, file_info.into(), Comparison::Exact)
+        Self {
+            file_info: file_info.into(),
+            ..Default::default()
+        }
+        .build(a, b, Mode::Compare)
     }
-    fn compare(a: &str, b: &str, file_info: FileInfo, comparison: Comparison) -> Self {
-        let diff = comparison.diff(a.as_bytes(), b.as_bytes());
-        let mut lines = [lines(a), lines(b)];
-        let mut unified = vec![];
-        let mut split = vec![];
+
+    #[cfg(test)]
+    pub fn single(data: &str, file_info: impl Into<FileInfo>, side: usize) -> Self {
+        let mode = [Mode::Previous, Mode::Current][side];
+        Self {
+            file_info: file_info.into(),
+            ..Default::default()
+        }
+        .build(data, data, mode)
+    }
+
+    fn build(mut self, a: &str, b: &str, mode: Mode) -> Self {
+        let (a, b) = match mode {
+            Mode::Previous => (a, ""),
+            Mode::Current => ("", b),
+            Mode::Compare if self.comparison == Comparison::Same => (b, b),
+            Mode::Compare => (a, b),
+        };
+        set_lines(&mut self.lines[0], a);
+        set_lines(&mut self.lines[1], b);
+        self.unified.clear();
+        self.split.clear();
+        if mode == Mode::Compare {
+            self.compare(self.comparison.diff(a.as_bytes(), b.as_bytes()));
+        } else {
+            let side = usize::from(mode == Mode::Current);
+            self.unified
+                .extend((0..self.lines[side].len()).map(|i| Row {
+                    a: (side == 0).then_some(i),
+                    b: (side == 1).then_some(i),
+                    changed: false,
+                }));
+        }
+        self.max_width = self
+            .lines
+            .iter()
+            .flatten()
+            .map(|l| l.raw.len() + l.raw.bytes().filter(|b| *b == b'\t').count() * 3)
+            .max()
+            .unwrap_or_default();
+        self.can_color =
+            a.len() + b.len() <= 700_000 && self.lines.iter().flatten().all(|l| l.raw.len() < 3000);
+        self.update_endings();
+        self
+    }
+
+    fn compare(&mut self, diff: Diff) {
+        let Self {
+            lines,
+            unified,
+            split,
+            ..
+        } = self;
         let (mut i, mut j) = (0, 0);
         let equal = |i: usize, j: usize, n: usize, u: &mut Vec<Row>, s: &mut Vec<Row>| {
             for k in 0..n {
@@ -892,7 +981,7 @@ impl Text {
         for h in diff.hunks() {
             let l = h.before.start as usize..h.before.end as usize;
             let r = h.after.start as usize..h.after.end as usize;
-            equal(i, j, l.start - i, &mut unified, &mut split);
+            equal(i, j, l.start - i, unified, split);
             for k in l.clone() {
                 unified.push(Row {
                     a: Some(k),
@@ -917,9 +1006,9 @@ impl Text {
             i = l.end;
             j = r.end;
         }
-        equal(i, j, lines[0].len() - i, &mut unified, &mut split);
+        equal(i, j, lines[0].len() - i, unified, split);
         let mut budget = 128 * 1024;
-        for row in &split {
+        for row in split.iter() {
             if row.changed
                 && let (Some(i), Some(j)) = (row.a, row.b)
             {
@@ -928,52 +1017,6 @@ impl Text {
                 lines[1][j].highlights = right;
             }
         }
-        Self::finish(lines, unified, split, file_info, a.len() + b.len())
-    }
-    pub fn single(data: &str, file_info: impl Into<FileInfo>, side: usize) -> Self {
-        let mut source = [vec![], vec![]];
-        source[side] = lines(data);
-        let rows = (0..source[side].len())
-            .map(|i| Row {
-                a: (side == 0).then_some(i),
-                b: (side == 1).then_some(i),
-                changed: false,
-            })
-            .collect();
-        Self::finish(source, rows, vec![], file_info.into(), data.len())
-    }
-    fn finish(
-        lines: [Vec<Line>; 2],
-        unified: Vec<Row>,
-        split: Vec<Row>,
-        file_info: FileInfo,
-        bytes: usize,
-    ) -> Self {
-        let max_width = lines
-            .iter()
-            .flatten()
-            .map(|l| l.raw.len() + l.raw.bytes().filter(|b| *b == b'\t').count() * 3)
-            .max()
-            .unwrap_or_default();
-        let can_color = bytes <= 700_000 && lines.iter().flatten().all(|l| l.raw.len() < 3000);
-        let mut t = Self {
-            comparison: Comparison::Exact,
-            editable: false,
-            file_info,
-            endings: ["", ""],
-            can_color,
-            styles: Default::default(),
-            lines,
-            unified,
-            split,
-            max_width,
-            page: 0,
-            book: None,
-            positions: Default::default(),
-            encoding: "",
-        };
-        t.update_endings();
-        t
     }
 }
 
@@ -986,4 +1029,19 @@ fn reuse_requires_both_decoded_sides_including_line_endings() {
     let same = Text::new("b", "b", "rs");
     assert!(same.matches(&[String::new(), "b".into()], Mode::Compare, true));
     assert!(!same.matches(&[String::new(), "b".into()], Mode::Compare, false));
+}
+
+#[test]
+fn editing_back_to_the_base_clears_old_hunks_and_character_highlights() {
+    let base = "let a = 1;\r\n";
+    let mut t = Text::new(base, "let a = 10;\r\nextra", "rs");
+    t.allow_input(Mode::Compare);
+    assert!(!t.lines[1][0].highlights.is_empty());
+    let t = Arc::new(t).edited(base, Mode::Compare, true);
+    assert_eq!(t.contents(1), base);
+    assert_eq!(t.file_info.bytes[1], Some(base.len() as u64 + 3));
+    assert!(t.lines.iter().flatten().all(|l| l.highlights.is_empty()));
+    assert_eq!(t.split, t.unified);
+    assert_eq!(t.split.len(), 2);
+    assert!(t.split.iter().all(|row| !row.changed));
 }

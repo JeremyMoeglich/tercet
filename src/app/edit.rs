@@ -1,7 +1,7 @@
 //! Small edits operate on the displayed working copy. A successful input
 //! batch is already on disk when it becomes visible. No drafts or journal.
 use super::*;
-use crate::document::{Comparison, Text};
+use crate::document::Text;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Event as Input;
 use std::{
@@ -102,13 +102,6 @@ fn input(e: &Input) -> Option<Action> {
     }
 }
 
-fn contents(t: &Text, side: usize) -> String {
-    t.lines[side]
-        .iter()
-        .flat_map(|l| [l.raw.as_str(), l.ending])
-        .collect()
-}
-
 // A replacement file inherits the directory's default ACL, which can
 // differ from the original's. Preserve user metadata, never transfer file
 // capabilities, and stop if a protected label would change.
@@ -201,7 +194,7 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     temp.as_file().set_permissions(meta.permissions())?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     preserve_attributes(&current, temp.as_file()).context("Cannot preserve file attributes")?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(old.len() + prefix.len() + 1);
     (&current)
         .take((old.len() + prefix.len() + 1) as u64)
         .read_to_end(&mut bytes)?;
@@ -230,6 +223,13 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     #[cfg(not(windows))]
     temp.persist(&path)?;
     Ok(())
+}
+
+struct Saved {
+    data: String,
+    bom: bool,
+    line: usize,
+    col: usize,
 }
 
 struct Change {
@@ -292,12 +292,12 @@ impl History {
         t: &Text,
         mut range: Range<usize>,
         actions: Vec<Action>,
-    ) -> Result<Option<(Arc<Text>, usize, usize)>> {
+    ) -> Result<Option<Saved>> {
         let hit = r.current.as_ref().unwrap();
         let relative = hit.relative();
         let root = r.location.root().context("Remote snapshot is read-only")?;
         let path = root.join(&relative);
-        let old = contents(t, 1);
+        let old = t.contents(1);
         let bom = t.file_info.bytes[1] == Some(old.len() as u64 + 3);
         if self.path != path || self.version != version(&old) {
             *self = Self {
@@ -409,17 +409,12 @@ impl History {
             .unwrap()
             .encode_utf16()
             .count();
-        let mut info = t.file_info;
-        info.bytes[1] = Some(value.len() as u64 + 3 * u64::from(bom));
-        let comparison = if r.view.mode == Mode::Compare && t.comparison == Comparison::Same {
-            Comparison::Exact
-        } else {
-            t.comparison
-        };
-        let mut after = Text::from_sides(&[contents(t, 0), value], r.view.mode, comparison, info);
-        after.encoding = t.encoding;
-        after.allow_input(r.view.mode);
-        Ok(Some((Arc::new(after), line, col)))
+        Ok(Some(Saved {
+            data: value,
+            bom,
+            line,
+            col,
+        }))
     }
 }
 
@@ -457,15 +452,19 @@ impl App {
             return;
         };
         match self.edits.apply(ctx, r, t, range, actions) {
-            Ok(Some((after, line, col))) => {
+            Ok(Some(saved)) => {
                 self.jobs.invalidate_file();
                 self.loading = false;
                 let r = &mut self.review;
+                let Some(Ok(Document::Text(text))) = r.doc.take() else {
+                    unreachable!()
+                };
                 let view = &mut r.view;
+                let after = Arc::new(text.edited(&saved.data, view.mode, saved.bom));
                 view.hover = None;
                 view.find.invalidate();
                 view.occurrences = Default::default();
-                view.place(&after, line, false, col);
+                view.place(&after, saved.line, false, saved.col);
                 view.anchor.row = view
                     .anchor
                     .row
