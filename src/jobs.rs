@@ -609,7 +609,13 @@ impl Jobs {
             }
         });
     }
-    pub fn prepare_checkout(&self, repo: PathBuf, goal: Goal, known: Vec<(PathBuf, String)>) {
+    pub fn prepare_checkout(
+        &self,
+        repo: PathBuf,
+        goal: Goal,
+        known: Vec<(PathBuf, String)>,
+        update: Option<remote::Resolved>,
+    ) {
         self.lookup(move |id, cancel| {
             let prepare = || {
                 if let Goal::Hosted(remote) = &goal
@@ -617,7 +623,7 @@ impl Jobs {
                 {
                     return Ok(None);
                 }
-                Plan::prepare(repo, goal, known, cancel).map(|p| Some(Arc::new(p)))
+                Plan::prepare(repo, goal, known, update, cancel).map(|p| Some(Arc::new(p)))
             };
             Event::Prepared(id, prepare().map_err(|e| format!("{e:#}")))
         });

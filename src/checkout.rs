@@ -143,6 +143,7 @@ impl Plan {
         repo: PathBuf,
         goal: Goal,
         known: Vec<(PathBuf, String)>,
+        update: Option<remote::Resolved>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Self> {
         goal.validate(&repo)?;
@@ -178,6 +179,7 @@ impl Plan {
                     )?),
                     review: None,
                 },
+                Goal::Hosted(_) if let Some(revision) = update => revision,
                 Goal::Hosted(remote) => remote.resolve(None, &cancel)?,
             };
             Ok((listing.join().unwrap()?, resolved))

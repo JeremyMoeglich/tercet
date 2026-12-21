@@ -250,7 +250,7 @@ impl App {
         let pr = snapshot
             .and_then(|s| s.remote.as_ref()?.review.as_ref())
             .or_else(|| {
-                let tip = self.tracking.tip.as_ref()?.as_ref().ok()?;
+                let tip = self.review.tracking.tip.as_ref()?.as_ref().ok()?;
                 (self.review.location.comparison() == Some(&tip.comparison))
                     .then_some(tip.review.as_ref()?)
             });

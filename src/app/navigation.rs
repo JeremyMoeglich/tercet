@@ -69,7 +69,7 @@ impl App {
             return;
         };
         let branch = if hosted {
-            if self.tracking.matches == Some(true) {
+            if self.review.tracking.matches == Some(true) {
                 "Checked out"
             } else {
                 "Worktrees"

@@ -291,7 +291,6 @@ pub struct App {
     scopes: scopes::Scopes,
     server: server::Server,
     destination: checkout::Picker,
-    tracking: checkout::Tracking,
     forgotten: Option<scopes::Scope>,
     scope_button: Rect,
     scope_pending: Option<scopes::Scope>,
@@ -351,7 +350,6 @@ impl App {
             scopes: scopes::Scopes::load(),
             server: Default::default(),
             destination: Default::default(),
-            tracking: Default::default(),
             forgotten: None,
             scope_button: Rect::NOTHING,
         };
@@ -381,6 +379,7 @@ impl App {
         if disk_only {
             self.reload_folder();
         } else {
+            self.review.tracking.refresh();
             self.scan();
         }
     }
@@ -397,7 +396,7 @@ impl App {
     }
     fn scan(&mut self) {
         self.problem.clear();
-        self.tracking = Default::default();
+        self.review.tracking.resume();
         self.reload_folder();
         self.busy = !self.review.location.folder();
         if self.busy {
@@ -1096,10 +1095,10 @@ impl App {
                 }
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),
                 Event::CheckoutMatches(id, matches) if id == self.jobs.generation() => {
-                    self.tracking.matches = Some(matches)
+                    self.review.tracking.matches = Some(matches)
                 }
                 Event::ServerTip(id, tip) if id == self.jobs.generation() => {
-                    self.tracking.checked(tip)
+                    self.review.tracking.checked(tip)
                 }
                 Event::Remotes(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;

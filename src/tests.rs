@@ -1634,9 +1634,13 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
     commit(root);
     run(root, &["switch", "main"]);
     let prepare = || {
-        Plan::prepare(root.into(), Goal::Branch("feature".into()), vec![], || {
-            false
-        })
+        Plan::prepare(
+            root.into(),
+            Goal::Branch("feature".into()),
+            vec![],
+            None,
+            || false,
+        )
     };
     let plan = prepare()?;
     let choices = git::checkouts(root)?;
@@ -1691,7 +1695,15 @@ fn checkout_uses_the_clone_without_moving_its_branch_and_protects_detached_commi
     fs::write(root.join("file"), "wip")?;
     let remote =
         Link::parse(&format!("https://github.com/team/project/commit/{first}"))?.remote("")?;
-    let prepare = || Plan::prepare(root.into(), Goal::Hosted(remote.clone()), vec![], || false);
+    let prepare = || {
+        Plan::prepare(
+            root.into(),
+            Goal::Hosted(remote.clone()),
+            vec![],
+            None,
+            || false,
+        )
+    };
     let plan = prepare()?;
     assert!(plan.choices[0].blocked.is_some());
     let parent = tempfile::tempdir()?;

@@ -13,22 +13,25 @@ pub(super) struct Picker {
     pub applying: bool,
 }
 
+#[derive(Default)]
 pub(super) struct Tracking {
     pub matches: Option<bool>,
     next: Option<Instant>,
     pub tip: Option<Result<Resolved, String>>,
 }
-impl Default for Tracking {
-    fn default() -> Self {
-        Self {
-            matches: None,
-            next: Some(Instant::now()),
-            tip: None,
-        }
-    }
-}
-
 impl Tracking {
+    // Returning from local edits rechecks HEAD immediately. Reuse the
+    // current review's server result until its minute is up. A check that
+    // was cancelled on leaving the scope has no deadline and must restart.
+    pub fn resume(&mut self) {
+        self.matches = None;
+        self.next.get_or_insert_with(Instant::now);
+    }
+
+    pub fn refresh(&mut self) {
+        self.next = Some(Instant::now());
+    }
+
     pub fn checked(&mut self, tip: Result<Resolved, String>) {
         self.tip = Some(tip);
         self.next = Some(Instant::now() + Duration::from_secs(60));
@@ -40,13 +43,13 @@ impl App {
         if let Err(e) = remote.validate() {
             self.search_error = e.to_string();
         } else if self.review.location.comparison().is_some() {
-            self.start_checkout(Goal::Hosted(remote));
+            self.start_checkout(Goal::Hosted(remote), None);
         } else {
             self.switch(ctx, Location::Remote { remote }, false);
         }
     }
 
-    pub(super) fn start_checkout(&mut self, goal: Goal) {
+    pub(super) fn start_checkout(&mut self, goal: Goal, update: Option<Resolved>) {
         let Some(repo) = self.review.worktree().map(Path::to_owned) else {
             return;
         };
@@ -54,7 +57,7 @@ impl App {
         self.destination.goal = Some(goal.clone());
         self.searching = true;
         self.jobs
-            .prepare_checkout(repo, goal, self.scopes.checkouts());
+            .prepare_checkout(repo, goal, self.scopes.checkouts(), update);
     }
 
     pub(super) fn checkout_ready(
@@ -129,8 +132,10 @@ impl App {
                 } else {
                     self.focus_after_scan = file;
                 }
-                if let Some(tip) = current {
-                    self.tracking.checked(Ok(tip));
+                if let Some(tip) = current
+                    && self.review.location.remote().is_some()
+                {
+                    self.review.tracking.checked(Ok(tip));
                 }
                 ctx.request_discard("Checked out revision");
             }
@@ -334,7 +339,7 @@ impl App {
             self.switch(ctx, Location::Remote { remote }, false);
         } else if retry {
             let path = std::mem::take(&mut picker.path);
-            self.start_checkout(goal);
+            self.start_checkout(goal, None);
             self.destination.path = path;
         }
     }
@@ -346,7 +351,7 @@ impl App {
         else {
             return;
         };
-        let tracking = &mut self.tracking;
+        let tracking = &mut self.review.tracking;
         if !matches!(remote.target, Target::Commit(_))
             && let Some(next) = tracking.next
         {
@@ -406,11 +411,18 @@ impl App {
             });
         if clicked {
             if error.is_some() {
-                tracking.next = Some(Instant::now());
+                tracking.refresh();
                 tracking.tip = None;
                 ui.ctx().request_repaint();
             } else {
-                self.start_checkout(Goal::Hosted(remote.clone()));
+                // Confirm the exact revision the update button advertised.
+                let update = tracking
+                    .tip
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .filter(|_| tracking.matches != Some(false))
+                    .cloned();
+                self.start_checkout(Goal::Hosted(remote.clone()), update);
             }
         }
     }

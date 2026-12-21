@@ -880,7 +880,7 @@ impl App {
             self.close();
             self.run(ctx, action);
         } else if let Some(name) = branch {
-            self.start_checkout(crate::checkout::Goal::Branch(name));
+            self.start_checkout(crate::checkout::Goal::Branch(name), None);
         } else if let Some(path) = switch {
             self.open_worktree(ctx, path);
             // The picker runs after the viewer. Present the selected review
