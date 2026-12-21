@@ -150,6 +150,12 @@ impl Scopes {
         self.0.iter().find(|s| !s.matches(review))
     }
 
+    pub fn projects(&self) -> impl Iterator<Item = &crate::remote::Project> {
+        self.0
+            .iter()
+            .filter_map(|s| Some(&s.location.remote()?.project))
+    }
+
     pub fn checked_out(&self, tree: &Worktree) -> Option<&Location> {
         if tree.attached {
             return None;

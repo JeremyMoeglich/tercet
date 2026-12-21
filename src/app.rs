@@ -137,6 +137,19 @@ fn picker_modal(id: Id) -> Modal {
         .frame(picker_frame(16))
 }
 
+// A list grows down from the search field as results arrive.
+fn list_top(ctx: &Context) -> f32 {
+    (ctx.content_rect().height() * 0.14).clamp(32., 130.)
+}
+
+fn list_modal(ctx: &Context, id: Id) -> Modal {
+    picker_modal(id).area(
+        Modal::default_area(id)
+            .anchor(Align2::CENTER_TOP, vec2(0., list_top(ctx)))
+            .fade_in(false),
+    )
+}
+
 fn anchored<T>(
     ctx: &Context,
     id: Id,

@@ -37,7 +37,9 @@ impl Tracking {
 
 impl App {
     pub(super) fn open_hosted(&mut self, ctx: &Context, remote: Remote) {
-        if self.review.location.comparison().is_some() {
+        if let Err(e) = remote.validate() {
+            self.search_error = e.to_string();
+        } else if self.review.location.comparison().is_some() {
             self.start_checkout(Goal::Hosted(remote));
         } else {
             self.switch(ctx, Location::Remote { remote }, false);

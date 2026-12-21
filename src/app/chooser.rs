@@ -529,7 +529,6 @@ impl App {
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
         let symbols = d == Dialog::Symbols;
-        let top = (ctx.content_rect().height() * 0.14).clamp(32., 130.);
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -665,7 +664,7 @@ impl App {
             } else {
                 48.
             };
-            let room = (ctx.content_rect().height() - top - 186.)
+            let room = (ctx.content_rect().height() - list_top(ctx) - 186.)
                 .clamp(0., if definitions { 240. } else { 480. });
             let list_height = height * (room / height).floor().min(count as f32);
             let message = if !self.search_error.is_empty() {
@@ -871,15 +870,10 @@ impl App {
                 });
             }
         };
-        let modal = picker_modal(id);
         let modal = if definitions {
-            modal.backdrop_color(Color32::from_black_alpha(24))
+            picker_modal(id).backdrop_color(Color32::from_black_alpha(24))
         } else {
-            modal.area(
-                Modal::default_area(id)
-                    .anchor(Align2::CENTER_TOP, vec2(0., top))
-                    .fade_in(false),
-            )
+            list_modal(ctx, id)
         };
         let close = modal.show(ctx, contents).should_close();
         if let Some(action) = command {

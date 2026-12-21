@@ -21,6 +21,7 @@ pub(super) struct Server {
     page: Page,
     rows: Vec<Row>,
     matches: Vec<usize>,
+    direct: Option<Row>,
     more: bool,
     loaded: usize,
 }
@@ -58,15 +59,44 @@ impl Server {
 
     fn filter(&mut self, query: &str) {
         self.matches.clear();
+        let query = query.trim();
+        // Direct lookups participate in the same list as loaded results.
+        // An exact hit replaces the lookup, so Enter always follows the cursor.
+        self.direct = if crate::git::oid(query) {
+            Some(Row {
+                target: Target::Commit(query.to_ascii_lowercase()),
+                title: format!("Commit {query}"),
+                detail: "Compare with its parent".into(),
+            })
+        } else if self.page == Page::Reviews {
+            query
+                .trim_start_matches(['!', '#'])
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| Row {
+                    target: Target::Review(n),
+                    title: "Look up by number".into(),
+                    detail: "Includes closed reviews".into(),
+                })
+        } else {
+            None
+        };
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         for (i, row) in self.rows.iter().enumerate() {
+            if self.direct.as_ref().is_some_and(|r| r.target == row.target)
+                || matches!(&row.target, Target::Branch(name) if name==query)
+            {
+                self.direct = None;
+                self.matches.insert(0, i);
+                continue;
+            }
             if !words.is_empty() {
-                let n = if let Target::Review(n) = row.target {
-                    n.to_string()
-                } else {
-                    String::new()
-                };
-                let text = format!("{n} {} {}", row.title, row.detail).to_lowercase();
+                let text = match row.target {
+                    Target::Review(n) => format!("{n} {} {}", row.title, row.detail),
+                    _ => format!("{} {}", row.title, row.detail),
+                }
+                .to_lowercase();
                 if !words
                     .iter()
                     .all(|q| text.contains(q.trim_start_matches(['!', '#'])))
@@ -75,6 +105,14 @@ impl Server {
                 }
             }
             self.matches.push(i);
+        }
+    }
+
+    fn row(&self, i: usize) -> &Row {
+        match &self.direct {
+            Some(direct) if i == 0 => direct,
+            Some(_) => &self.rows[self.matches[i - 1]],
+            None => &self.rows[self.matches[i]],
         }
     }
 }
@@ -95,20 +133,51 @@ impl App {
         }
     }
 
-    pub(super) fn open_link(&mut self, ctx: &Context, link: Link) {
-        if link.target.is_some()
-            && let Some(provider) = link.provider
-            && (provider != Provider::GitLab || link.url.starts_with("https://gitlab.com/"))
-        {
-            match link.remote("") {
-                Ok(remote) => self.open_hosted(ctx, remote),
-                Err(e) => self.search_error = e.to_string(),
+    // A previous choice applies to exactly this project URL. One domain
+    // can serve multiple providers or installations under different paths.
+    fn link_project(&self, link: &Link) -> anyhow::Result<Option<Project>> {
+        let saved = self
+            .server
+            .cache
+            .iter()
+            .map(|page| &page.project)
+            .chain(self.scopes.projects());
+        for project in saved {
+            if link.provider.is_none_or(|kind| project.provider == kind)
+                && project.url() == link.url
+            {
+                return Ok(Some(project.clone()));
             }
-        } else {
-            self.close();
-            self.dialog = Some(Dialog::Server);
-            self.set_remotes(vec![("Project".into(), link)]);
         }
+        match link.provider {
+            None => Ok(None),
+            Some(Provider::GitLab) if !link.url.starts_with("https://gitlab.com/") => Ok(None),
+            Some(provider) => link.project(provider, "").map(Some),
+        }
+    }
+
+    pub(super) fn open_link(&mut self, ctx: &Context, link: Link) {
+        if let Some(target) = &link.target {
+            match self.link_project(&link) {
+                Ok(Some(project)) => {
+                    return self.open_hosted(
+                        ctx,
+                        Remote {
+                            project,
+                            target: target.clone(),
+                        },
+                    );
+                }
+                Err(e) => {
+                    self.search_error = e.to_string();
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+        self.close();
+        self.dialog = Some(Dialog::Server);
+        self.set_remotes(vec![("Project".into(), link)]);
     }
 
     pub(super) fn set_remotes(&mut self, list: Vec<(String, Link)>) {
@@ -126,22 +195,19 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         self.search_error.clear();
-        let server = &mut self.server;
-        server.index = index;
-        server.prefix.clear();
-        server.project = None;
-        let link = &server.remotes[index].1;
-        server.provider = link.provider;
-        if let Some(provider) = link.provider
-            && link.target.is_none()
-        {
-            match link.project(provider, "") {
-                Ok(project) => {
-                    server.project = Some(project);
-                    self.fetch_listing(true);
-                }
-                Err(e) => self.search_error = e.to_string(),
+        self.query.clear();
+        let link = &self.server.remotes[index].1;
+        self.server.index = index;
+        self.server.prefix.clear();
+        self.server.provider = link.provider;
+        self.server.project = None;
+        match self.link_project(link) {
+            Ok(Some(project)) => {
+                self.server.project = Some(project);
+                self.fetch_listing(true);
             }
+            Err(e) => self.search_error = e.to_string(),
+            _ => {}
         }
     }
 
@@ -152,10 +218,10 @@ impl App {
         };
         if reset {
             self.chosen = 0;
-            self.query.clear();
+            self.open_on_result = false;
             self.focus = true;
             s.rows.clear();
-            s.matches.clear();
+            s.filter(&self.query);
             s.more = false;
             s.loaded = 0;
         }
@@ -273,13 +339,18 @@ impl App {
 
     pub(super) fn server_picker(&mut self, ctx: &Context) {
         let mut close = false;
-        let modal = picker_modal(Id::unique("server")).show(ctx, |ui| {
+        let modal = list_modal(ctx, Id::unique("server")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 90.).min(690.));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("On server").size(17.).strong());
-                if self.searching {
-                    ui.spinner();
-                }
+                let title = self.server.project.as_ref().map_or_else(
+                    || "Choose a server".into(),
+                    |project| project.url().trim_start_matches("https://").to_owned(),
+                );
+                ui.label(
+                    RichText::new(navigation::fit(ui, &title, ui.available_width() - 120.))
+                        .strong(),
+                )
+                .on_hover_text(title);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = self
                         .icons
@@ -287,14 +358,18 @@ impl App {
                         .on_hover_text("Close   Esc")
                         .clicked();
                     if self.server.project.is_some()
-                        && self
+                        && (self
                             .icons
                             .button(ui, Icon::RefreshCw, "", false)
-                            .on_hover_text("Refresh list")
+                            .on_hover_text(hint(ui, "Refresh list", keys::REFRESH))
                             .clicked()
+                            || ui.input_mut(|i| i.consume_shortcut(&keys::REFRESH)))
                     {
                         self.server.cache = None;
                         self.fetch_listing(true);
+                    }
+                    if self.searching {
+                        ui.spinner();
                     }
                 });
             });
@@ -314,17 +389,15 @@ impl App {
                     self.choose_remote(index);
                 }
             }
-            if !self.search_error.is_empty() {
-                ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
-            }
-            if let Some(project) = self.server.project.clone() {
-                ui.add(Label::new(label(project.url(), DIM)).truncate())
-                    .on_hover_text(project.url());
-                ui.add_space(6.);
+            let picked = if let Some(project) = self.server.project.clone() {
                 self.server_list(ui, project)
             } else {
                 self.configure_host(ui)
+            };
+            if !self.search_error.is_empty() {
+                ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
             }
+            picked
         });
         if let Some(remote) = modal.inner {
             self.open_hosted(ctx, remote);
@@ -366,7 +439,7 @@ impl App {
             }
         };
         let open = if link.target.is_some() {
-            "Open on server"
+            "Continue"
         } else {
             "Browse project"
         };
@@ -386,6 +459,7 @@ impl App {
     fn server_list(&mut self, ui: &mut Ui, project: Project) -> Option<Remote> {
         let mut page = self.server.page;
         let provider = project.provider;
+        let mut configure = false;
         ui.horizontal(|ui| {
             for (p, icon, name) in [
                 (Page::Reviews, Icon::GitPullRequest, provider.review_name()),
@@ -395,9 +469,34 @@ impl App {
                     page = p;
                 }
             }
+            if self
+                .server
+                .remotes
+                .get(self.server.index)
+                .is_some_and(|(_, l)| l.provider.is_none())
+            {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    configure = button(ui, format!("{}…", provider.name()), false)
+                        .on_hover_text("Change provider or installation path")
+                        .clicked();
+                });
+            }
         });
+        if configure {
+            self.jobs.cancel();
+            self.searching = false;
+            self.search_error.clear();
+            self.server.project = None;
+            self.server.provider = Some(provider);
+            self.server.prefix = url::Url::parse(&project.instance)
+                .map(|url| url.path().trim_end_matches('/').to_owned())
+                .unwrap_or_default();
+            self.query.clear();
+            return None;
+        }
         if page != self.server.page {
             self.server.page = page;
+            self.query.clear();
             self.fetch_listing(true);
         }
         let s = &mut self.server;
@@ -415,115 +514,104 @@ impl App {
         if field.changed() {
             s.filter(&self.query);
             self.chosen = 0;
+            self.open_on_result = false;
         }
-        ui.add_space(6.);
-        let q = self.query.trim();
-        let direct = if crate::git::oid(q) {
-            Some(Target::Commit(q.to_ascii_lowercase()))
-        } else if reviews {
-            q.trim_start_matches(['!', '#'])
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .map(Target::Review)
-        } else {
-            None
-        };
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
-        if let Some(target) = direct {
-            let remote = Remote {
-                project: project.clone(),
-                target,
-            };
-            if enter || button(ui, format!("Open {}    Enter", remote.label()), true).clicked() {
-                return Some(remote);
-            }
-        }
-        let count = s.matches.len();
-        let height = (ui.ctx().content_rect().height() - 300.).clamp(115., 410.);
-        let mut target = None;
-        const ROW: f32 = 50.;
+        let count = s.matches.len() + usize::from(s.direct.is_some());
+        let enter = ui.input(|i| i.key_pressed(Key::Enter))
+            || (!self.searching && std::mem::take(&mut self.open_on_result));
         if count == 0 {
-            ui.set_min_height(height + 148.);
+            self.open_on_result = enter && self.searching;
             if !self.searching && self.search_error.is_empty() {
-                let name = if !q.is_empty() {
+                let message = if !self.query.is_empty() {
                     "No matches in loaded results"
                 } else if reviews {
                     "No open reviews"
                 } else {
                     "No branches"
                 };
-                ui.label(label(name, DIM));
+                ui.label(label(message, DIM));
             }
-        } else {
-            let list = picker_list(
-                ui,
-                height,
-                ROW,
-                count,
-                &mut self.chosen,
-                reset || field.changed(),
-            )
-            .auto_shrink([false, false]);
-            list.show_rows(ui, ROW, count, |ui, range| {
-                for i in range {
-                    let row = &s.rows[s.matches[i]];
-                    let (rect, hit) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                    if hit.clicked() || (enter && i == self.chosen) {
-                        target = Some(row.target.clone());
-                    }
-                    let ink = self.foil.row(
-                        ui.painter(),
-                        Surface::Picker,
-                        rect,
-                        self.chosen == i,
-                        hit.hovered(),
-                    );
-                    let p = ui.painter().with_clip_rect(rect.shrink2(vec2(8., 0.)));
-                    let title = if let Target::Review(n) = row.target {
-                        format!("{}{n}     {}", provider.prefix(), row.title)
-                    } else {
-                        row.title.clone()
-                    };
+        }
+        ui.add_space(6.);
+        const ROW: f32 = 48.;
+        let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 78.).clamp(ROW, 480.);
+        let height = ROW * (room / ROW).floor().min(count as f32);
+        let mut target = None;
+        let list = picker_list(
+            ui,
+            height,
+            ROW,
+            count,
+            &mut self.chosen,
+            reset || field.changed() || enter,
+        )
+        .auto_shrink([false, false]);
+        list.show_rows(ui, ROW, count, |ui, range| {
+            for i in range {
+                let row = s.row(i);
+                let (rect, hit) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                if hit.clicked() || (enter && i == self.chosen) {
+                    target = Some(row.target.clone());
+                }
+                let ink = self.foil.row(
+                    ui.painter(),
+                    Surface::Picker,
+                    rect,
+                    self.chosen == i,
+                    hit.hovered(),
+                );
+                let rect = rect.shrink2(vec2(9., 0.));
+                let title = if let Target::Review(n) = row.target {
+                    format!("{}{n}     {}", provider.prefix(), row.title)
+                } else {
+                    row.title.clone()
+                };
+                let p = ui.painter().with_clip_rect(rect);
+                let show = |y, text: &str, color| {
+                    let display = navigation::fit(ui, text, rect.width());
                     p.text(
-                        rect.left_top() + vec2(9., 15.),
+                        rect.left_top() + vec2(0., y),
                         Align2::LEFT_CENTER,
-                        &title,
-                        FontId::proportional(14.),
-                        ink.fg,
+                        &display,
+                        FontId::proportional(13.),
+                        color,
                     );
-                    p.text(
-                        rect.left_top() + vec2(9., 35.),
-                        Align2::LEFT_CENTER,
-                        &row.detail,
-                        FontId::proportional(12.),
-                        ink.dim,
-                    );
-                    hit.on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(title);
+                    display != text
+                };
+                let clipped = show(14., &title, ink.fg) | show(33., &row.detail, ink.dim);
+                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                if clipped {
+                    hit.on_hover_text(format!("{title}\n{}", row.detail));
+                }
+            }
+        });
+        let mut more = false;
+        if count > 0 || s.more {
+            ui.add_space(7.);
+            ui.horizontal(|ui| {
+                if s.more && !self.searching {
+                    more = button(ui, "Load more", false).clicked();
+                }
+                if s.more {
+                    ui.label(label(format!("{} loaded", s.rows.len()), DIM));
+                } else if count > 0 {
+                    ui.label(label(format!("{} of {count}", self.chosen + 1), DIM));
+                }
+                if count > 0 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(label(
+                            if self.review.location.comparison().is_some() {
+                                "Enter   Choose worktree or preview"
+                            } else {
+                                "Enter   Preview"
+                            },
+                            DIM,
+                        ));
+                    });
                 }
             });
         }
-        ui.add_space(6.);
-        let mut more = false;
-        ui.horizontal(|ui| {
-            if s.more && !self.searching {
-                more = button(ui, "Load more", false).clicked();
-            }
-            ui.label(label(
-                format!(
-                    "{} loaded   ·   {}",
-                    s.rows.len(),
-                    if self.review.worktree().is_some() {
-                        "Choose a worktree or preview after selecting"
-                    } else {
-                        "Read-only preview"
-                    }
-                ),
-                DIM,
-            ));
-        });
         if more {
             self.fetch_listing(false);
         }
