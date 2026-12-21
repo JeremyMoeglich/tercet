@@ -2,13 +2,14 @@ use super::*;
 use crate::{remote, scope::Location};
 use std::sync::Mutex;
 
-pub(super) struct Scan {
-    pub id: u64,
-    pub location: Location,
-    pub previous: Option<Arc<Snapshot>>,
+struct Scan {
+    id: u64,
+    location: Location,
+    previous: Option<Arc<Snapshot>>,
 }
 
 pub(super) struct Scanner {
+    pub generation: Arc<AtomicU64>,
     queue: Sender<(Scan, Receiver<()>)>,
     cancel: Option<Sender<()>>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
@@ -17,6 +18,7 @@ pub(super) struct Scanner {
 
 #[derive(Clone)]
 struct Worker {
+    generation: Arc<AtomicU64>,
     emit: Arc<dyn Fn(Event) + Send + Sync>,
     analyze: Sender<(Arc<Snapshot>, Receiver<()>)>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
@@ -41,6 +43,7 @@ impl Scanner {
         });
 
         let worker = Worker {
+            generation: Default::default(),
             emit,
             analyze,
             analysis: Default::default(),
@@ -63,6 +66,7 @@ impl Scanner {
             });
         }
         Self {
+            generation: worker.generation,
             queue,
             cancel: None,
             analysis: worker.analysis,
@@ -76,13 +80,20 @@ impl Scanner {
     }
 
     pub fn stop(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.cancel = None;
         *self.analysis.lock().unwrap() = None;
     }
 
-    pub fn submit(&mut self, scan: Scan) {
-        // Disconnecting wakes a sleeping watcher immediately. Serialize
-        // cancellation with submitting move analysis from either worker.
+    pub fn submit(&mut self, location: Location, previous: Option<Arc<Snapshot>>) {
+        // Parallel Git readers share the same generation as the UI. Closing
+        // the channel also wakes a sleeping watcher immediately.
+        let id = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let scan = Scan {
+            id,
+            location,
+            previous,
+        };
         let (tx, rx) = mpsc::channel();
         let mut analysis = self.analysis.lock().unwrap();
         self.cancel = Some(tx);
@@ -102,7 +113,8 @@ impl Worker {
             mut location,
             mut previous,
         } = scan;
-        if cancelled(&cancel) {
+        let stale = || self.generation.load(Ordering::Relaxed) != id;
+        if stale() {
             return;
         }
         let emit = &self.emit;
@@ -116,31 +128,32 @@ impl Worker {
             }
             // Resolve once when opening or manually refreshing the scope,
             // never from the UI or on each edit.
-            let branch = location.root().and_then(git::default_branch);
+            let branch = location
+                .root()
+                .and_then(|root| git::default_branch(root, &stale));
             emit(Event::Qualified(id, location.clone(), branch));
         }
         let mut watch = None;
         let mut missed_edits = false;
         let mut changes = Changes::All;
-        while !cancelled(&cancel) {
+        while !stale() {
             let start = std::time::Instant::now();
             let result = match &location {
                 Location::Checkout {
                     root,
                     remote,
                     comparison,
-                } => remote.index(root, comparison).map(Some),
+                } => remote.index(root, comparison, &stale).map(Some),
                 Location::Remote { remote } => {
-                    self.session
-                        .load(remote, previous.as_deref(), || cancelled(&cancel))
+                    self.session.load(remote, previous.as_deref(), stale)
                 }
                 Location::Local {
                     root,
                     comparison: Some(cmp),
-                } => git::index(root, cmp).map(Some),
+                } => git::scan(root, cmp, &stale).map(Some),
                 _ => return,
             };
-            if cancelled(&cancel) {
+            if stale() {
                 return;
             }
             match result {
@@ -183,14 +196,14 @@ impl Worker {
                     }
                     {
                         let mut analysis = self.analysis.lock().unwrap();
-                        if cancelled(&cancel) {
+                        if stale() {
                             return;
                         }
                         let (tx, rx) = mpsc::channel();
                         *analysis = Some(tx);
                         let _ = self.analyze.send((s.snapshot.clone(), rx));
                     }
-                    match git::stats(&s) {
+                    match git::scan_stats(&s, &stale) {
                         Ok(stats) => emit(Event::Stats(id, stats)),
                         Err(e) => emit(Event::Error(id, format!("Counts: {e:#}"))),
                     }
@@ -266,23 +279,19 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
             }
         }
     }));
-    let request = |id| Scan {
-        id,
-        location: Location::local(root.into(), Some(cmp.clone())),
-        previous: Some(previous.clone()),
-    };
+    let location = Location::local(root.into(), Some(cmp));
     let timeout = Duration::from_secs(10);
-    scanner.submit(request(1));
+    scanner.submit(location.clone(), Some(previous.clone()));
     assert_eq!(rx.recv_timeout(timeout).unwrap().0, 1);
     std::fs::write(root.join("file"), "other").unwrap();
-    scanner.submit(request(2));
+    scanner.submit(location.clone(), Some(previous.clone()));
     let (id, fresh, changes, tree_changed) = rx.recv_timeout(timeout).unwrap();
     release.send(()).unwrap();
     assert_eq!(id, 2);
     assert!(!tree_changed);
     assert!(changes.affects(&previous, &fresh, "file"));
     std::fs::write(root.join("new"), "new").unwrap();
-    scanner.submit(request(3));
+    scanner.submit(location.clone(), Some(previous.clone()));
     let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);

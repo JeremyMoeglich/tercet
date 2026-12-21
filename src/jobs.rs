@@ -114,7 +114,6 @@ pub struct Jobs {
     language_worker: Option<thread::JoinHandle<()>>,
     checkout: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
-    generation: Arc<AtomicU64>,
     pub file: u64,
     active_file: Arc<AtomicU64>,
     pub query: Arc<AtomicU64>,
@@ -474,7 +473,6 @@ impl Jobs {
             language_worker: Some(language_worker),
             checkout: None,
             hover_id,
-            generation: Default::default(),
             file: 0,
             active_file,
             query,
@@ -514,20 +512,14 @@ impl Jobs {
         let _ = self.filter.send(browser::Task::Clear);
     }
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.scan.generation.load(Ordering::Relaxed)
     }
 
     pub fn stop_scan(&mut self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.stop();
     }
     pub fn scan(&mut self, location: crate::scope::Location, previous: Option<Arc<Snapshot>>) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        self.scan.submit(scan::Scan {
-            id: self.generation(),
-            location,
-            previous,
-        });
+        self.scan.submit(location, previous);
     }
     pub fn load(&mut self, r: Request) {
         if r.page.is_none() {
@@ -551,7 +543,6 @@ impl Jobs {
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
         self.clear_filter();
-        self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.shutdown();
         if let Some(worker) = self.checkout.take() {
             let _ = worker.join();
@@ -668,7 +659,7 @@ impl Jobs {
     }
 
     pub fn check_server(&self, remote: remote::Remote, previous: Option<remote::Resolved>) {
-        let current = self.generation.clone();
+        let current = self.scan.generation.clone();
         let id = self.generation();
         let send = self.send.clone();
         thread::spawn(move || {

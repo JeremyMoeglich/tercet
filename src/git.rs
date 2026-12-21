@@ -51,12 +51,25 @@ pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
     if let Some(w) = writer {
         let _ = w.join();
     }
+    checked(out)
+}
+
+fn checked(out: Output) -> Result<Vec<u8>> {
     ensure!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
     Ok(out.stdout)
+}
+
+// These are local Git records, not a size-limited server response.
+fn scan_output(
+    cancel: &dyn Fn() -> bool,
+    command: &mut Command,
+    stdin: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    checked(capture(command, stdin, u64::MAX, cancel)?)
 }
 
 /// Keep draining stderr even on large repositories. A consumer can stop
@@ -92,7 +105,7 @@ pub fn capture(
     });
     let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
         let mut bytes = vec![];
-        out.take(limit + 1).read_to_end(&mut bytes)?;
+        out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= limit, "Response too large");
         Ok((bytes, false))
     })?;
@@ -213,13 +226,14 @@ impl Local {
 
 // Query the three candidates together. Prefer the local branch and fall
 // back to the remote-tracking default without contacting the server.
-pub fn default_branch(root: &Path) -> Option<&'static str> {
+pub fn default_branch(root: &Path, cancel: &dyn Fn() -> bool) -> Option<&'static str> {
     let names = [
         "refs/heads/main",
         "refs/heads/master",
         "refs/remotes/origin/HEAD",
     ];
-    let refs = run(
+    let refs = scan_output(
+        cancel,
         git(root)
             .args(["for-each-ref", "--format=%(refname)"])
             .args(names),
@@ -241,7 +255,7 @@ pub struct Compare {
 }
 impl Compare {
     pub fn default_for(root: &Path) -> Self {
-        Self::since(default_branch(root).unwrap_or("HEAD"))
+        Self::since(default_branch(root, &|| false).unwrap_or("HEAD"))
     }
 
     pub fn since(base: &str) -> Self {
@@ -329,10 +343,15 @@ impl Compare {
     // Validate a prospective picker change before replacing the current review.
     // CLI snapshot comparisons may intentionally be reversed or identical.
     pub fn check(&self, root: &Path) -> Result<()> {
-        self.endpoints(root, true).map(|_| ())
+        self.endpoints(root, true, &|| false).map(|_| ())
     }
 
-    fn endpoints(&self, root: &Path, check: bool) -> Result<(String, Option<String>)> {
+    fn endpoints(
+        &self,
+        root: &Path,
+        check: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(String, Option<String>)> {
         if self.base.is_empty() {
             ensure!(
                 !self.live() && self.target != INDEX,
@@ -376,8 +395,9 @@ impl Compare {
         let mut left = left?;
         let target = right.as_deref().filter(|r| *r != INDEX).unwrap_or("HEAD");
         if branch_ref(&self.base) {
-            left = line(root, &["merge-base", &left, target])
+            let base = scan_output(cancel, git(root).args(["merge-base", &left, target]), None)
                 .context("No shared history with this branch")?;
+            left = String::from_utf8(base)?.trim_end().to_owned();
         } else if check {
             ensure!(
                 git(root)
@@ -748,6 +768,7 @@ pub fn ignored<'a>(
 }
 
 fn generated(
+    cancel: &dyn Fn() -> bool,
     root: &Path,
     right: Option<&str>,
     changes: &mut BTreeMap<String, Change>,
@@ -766,7 +787,8 @@ fn generated(
     } else if let Some(hash) = right {
         c.arg(format!("--source={hash}"));
     }
-    let data = run(
+    let data = scan_output(
+        cancel,
         c.args(["--stdin", "-z", "linguist-generated", "generated"]),
         Some(paths),
     )?;
@@ -784,8 +806,9 @@ fn generated(
 // Git emits a tagged cached entry for each index stage and an R record
 // for a missing working file. In particular a staged addition can disappear
 // without producing *any* diff against the base.
-fn tracked_files(root: &Path) -> Result<(Vec<String>, HashSet<String>)> {
-    let listing = run(
+fn tracked_files(root: &Path, cancel: &dyn Fn() -> bool) -> Result<(Vec<String>, HashSet<String>)> {
+    let listing = scan_output(
+        cancel,
         git(root).args(["ls-files", "-zt", "--cached", "--deleted"]),
         None,
     )?;
@@ -824,6 +847,7 @@ fn with_untracked(
     root: &Path,
     new: &[String],
     cmd: &mut Command,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<Option<tempfile::TempDir>> {
     if new.is_empty() || new.len() > 4096 {
         return Ok(None);
@@ -857,7 +881,7 @@ fn with_untracked(
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ]);
-    if run(&mut add, Some(nul(new.iter().map(String::as_str)))).is_err() {
+    if scan_output(cancel, &mut add, Some(nul(new.iter().map(String::as_str)))).is_err() {
         return Ok(None);
     }
     cmd.env("GIT_INDEX_FILE", dst);
@@ -865,14 +889,21 @@ fn with_untracked(
 }
 
 pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
+    scan(root, compare, &|| false)
+}
+
+pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) -> Result<Index> {
     // Walking the worktree for untracked files and checking index entries
     // for deletions are independent. Never build a second set of every
     // tracked path just to identify a handful of new files.
     std::thread::scope(|scope| {
-        let tracked = compare.live().then(|| scope.spawn(|| tracked_files(root)));
+        let tracked = compare
+            .live()
+            .then(|| scope.spawn(|| tracked_files(root, cancel)));
         let others = compare.live().then(|| {
             scope.spawn(|| {
-                paths(run(
+                paths(scan_output(
+                    cancel,
                     git(root).args(["ls-files", "-z", "--others", "--exclude-standard"]),
                     None,
                 )?)
@@ -884,7 +915,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
             line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
                 .unwrap_or_else(|_| "detached".into())
         };
-        let (left, right) = compare.endpoints(root, false)?;
+        let (left, right) = compare.endpoints(root, false, cancel)?;
         let index_side = if left == INDEX {
             Some(0)
         } else if right.as_deref() == Some(INDEX) {
@@ -895,7 +926,8 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         let mut files = if index_side == Some(1) {
             // Stage zero, excluding intent-to-add placeholders and unresolved
             // paths. ls-files lists both even though neither has staged content.
-            paths(run(
+            paths(scan_output(
+                cancel,
                 git(root).args([
                     "diff",
                     "--cached",
@@ -910,7 +942,8 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                 None,
             )?)?
         } else if let Some(r) = &right {
-            paths(run(
+            paths(scan_output(
+                cancel,
                 git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
                 None,
             )?)?
@@ -919,14 +952,14 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
         };
         let mut cmd = diff(root, &left, right.as_deref(), "--raw");
         let temp = if right.is_none() {
-            with_untracked(root, &files, &mut cmd)?
+            with_untracked(root, &files, &mut cmd, cancel)?
         } else {
             None
         };
         let mut changes = if right.as_ref() == Some(&left) {
             BTreeMap::new()
         } else {
-            raw(&run(&mut cmd, None)?, index_side)?
+            raw(&scan_output(cancel, &mut cmd, None)?, index_side)?
         };
 
         let bulk = right.is_none() && !files.is_empty() && temp.is_none();
@@ -958,6 +991,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
             files.extend(tracked);
             files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
         }
+        ensure!(!cancel(), "Cancelled");
         files.sort_unstable();
         files.dedup();
         // A whole generated extension can account for almost the entire
@@ -978,7 +1012,7 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
                 c.deferred = common.contains(Path::new(p).extension().unwrap_or_default());
             }
         }
-        generated(root, right.as_deref(), &mut changes)?;
+        generated(cancel, root, right.as_deref(), &mut changes)?;
         Ok(Index {
             snapshot: Arc::new(Snapshot {
                 remote: None,
@@ -1112,12 +1146,18 @@ pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
 }
 
 // Do not ask Git to decompress giant blobs just to fill in the sidebar.
-fn bounded(s: &Snapshot, paths: &[&str], left: bool) -> Result<HashSet<String>> {
+fn bounded(
+    s: &Snapshot,
+    paths: &[&str],
+    left: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<HashSet<String>> {
     let mut keep = HashSet::new();
     let rev = s.revision(left);
     let mut names = vec![];
     let mut queries = vec![];
     for &p in paths {
+        ensure!(!cancel(), "Cancelled");
         let change = &s.changes[p];
         if (left && change.kind == 'A') || (!left && change.kind == 'D') {
             keep.insert(p.to_owned());
@@ -1136,7 +1176,8 @@ fn bounded(s: &Snapshot, paths: &[&str], left: bool) -> Result<HashSet<String>> 
         }
     }
     if !names.is_empty() {
-        let data = run(
+        let data = scan_output(
+            cancel,
             git(&s.root).args(["cat-file", "-Z", "--batch-check=%(objectsize)"]),
             Some(nul(queries.iter().map(String::as_str))),
         )?;
@@ -1150,6 +1191,10 @@ fn bounded(s: &Snapshot, paths: &[&str], left: bool) -> Result<HashSet<String>> 
 }
 
 pub fn stats(s: &Index) -> Result<Stats> {
+    scan_stats(s, &|| false)
+}
+
+pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
     let mut paths: Vec<_> = s
         .changes
         .iter()
@@ -1160,7 +1205,7 @@ pub fn stats(s: &Index) -> Result<Stats> {
         return Ok(Stats::new());
     }
     for left in [false, true] {
-        let keep = bounded(s, &paths, left)?;
+        let keep = bounded(s, &paths, left, cancel)?;
         paths.retain(|p| keep.contains(*p));
     }
     let mut stats = Stats::new();
@@ -1187,7 +1232,7 @@ pub fn stats(s: &Index) -> Result<Stats> {
         for &p in chunk {
             c.arg(p).args(&s.changes[p].old);
         }
-        let data = run(&mut c, None)?;
+        let data = scan_output(cancel, &mut c, None)?;
         let mut it = fields(&data);
         while let Some(record) = it.next() {
             let mut fields = record.splitn(3, '\t');
@@ -1205,6 +1250,7 @@ pub fn stats(s: &Index) -> Result<Stats> {
         // git diff with the real index cannot see untracked additions.
         if s.right.is_none() {
             for &p in chunk {
+                ensure!(!cancel(), "Cancelled");
                 if !stats.contains_key(p)
                     && s.changes[p].kind == 'A'
                     && let Ok(data) = contents(&s.root, None, p)

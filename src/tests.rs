@@ -1758,7 +1758,7 @@ fn checkout_uses_the_clone_without_moving_its_branch_and_protects_detached_commi
             .is_err()
     );
     let cmp = location.comparison().unwrap();
-    let old = remote.index(&review, cmp)?;
+    let old = remote.index(&review, cmp, &|| false)?;
     assert_eq!(old.right.as_ref(), Some(&first));
     assert_ne!(git::resolve(&review, "HEAD")?, first);
     Ok(())

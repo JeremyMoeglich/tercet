@@ -358,8 +358,13 @@ impl Remote {
         Ok(Resolved { comparison, review })
     }
 
-    pub fn index(&self, root: &Path, cmp: &Compare) -> Result<Index> {
-        self.hosted_index(root, cmp, None, None)
+    pub fn index(
+        &self,
+        root: &Path,
+        cmp: &Compare,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Index> {
+        self.hosted_index(root, cmp, None, None, cancel)
     }
 
     fn hosted_index(
@@ -368,8 +373,9 @@ impl Remote {
         cmp: &Compare,
         repo: Option<Arc<Repository>>,
         review: Option<api::Review>,
+        cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Index> {
-        let mut index = git::index(root, cmp)?;
+        let mut index = git::scan(root, cmp, cancel)?;
         let snapshot = Arc::get_mut(&mut index.snapshot).unwrap();
         snapshot.branch = self.label();
         snapshot.remote = Some(Box::new(Fetched {
@@ -386,7 +392,7 @@ impl Session {
         &self,
         remote: &Remote,
         previous: Option<&Snapshot>,
-        cancel: impl Fn() -> bool,
+        cancel: impl Fn() -> bool + Sync,
     ) -> Result<Option<Index>> {
         let old = previous.and_then(|s| s.remote.as_deref());
         let Resolved {
@@ -408,7 +414,8 @@ impl Session {
         }
         drop(fetches);
         ensure!(!cancel(), "Cancelled");
-        let index = remote.hosted_index(repo.dir.path(), &cmp, Some(repo.clone()), review)?;
+        let index =
+            remote.hosted_index(repo.dir.path(), &cmp, Some(repo.clone()), review, &cancel)?;
         Ok(Some(index))
     }
 }
