@@ -2,7 +2,7 @@
 //! checkout can change files, and it always has its own confirmation.
 use super::*;
 
-fn measure(ui: &Ui, text: &str) -> f32 {
+pub(super) fn measure(ui: &Ui, text: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(13.), FG)
         .size()

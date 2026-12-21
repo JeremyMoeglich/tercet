@@ -243,6 +243,7 @@ impl App {
             return None;
         }
         let (first, second, paired) = match format {
+            _ if r.change().is_none() && r.view.mode != Mode::Compare => ("", "", false),
             Format::Text | Format::JsonFormatted | Format::Hex => {
                 ("Unified", "Split", r.view.split)
             }

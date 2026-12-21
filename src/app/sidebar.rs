@@ -3,6 +3,34 @@ use tree::Order;
 
 const ROW: f32 = 27.;
 
+enum Action {
+    Toggle,
+    OnlyFolder,
+    SearchFolder,
+    FolderScope,
+    Review,
+    History,
+    Patch,
+    Open(Mode),
+    Reveal,
+}
+
+// Hide both counts together before they squeeze out the file name.
+fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink: &RowInk) -> f32 {
+    let labels = [(n.minus, "−", ink.minus), (n.plus, "+", ink.plus)].map(|(n, sign, color)| {
+        (n > 0).then(|| p.layout_no_wrap(format!("{sign}{n}"), FontId::monospace(11.5), color))
+    });
+    let width: f32 = labels.iter().flatten().map(|g| g.size().x + 6.).sum();
+    if at.x - width >= limit {
+        for g in labels.into_iter().flatten() {
+            at.x -= g.size().x;
+            p.galley(at - vec2(0., g.size().y / 2.), g, FG);
+            at.x -= 6.;
+        }
+    }
+    at.x
+}
+
 impl Review {
     pub(super) fn empty_list(&self) -> &'static str {
         if self.filter.unreviewed
@@ -21,7 +49,16 @@ impl Review {
         } else if self.filter.all {
             "This snapshot is empty"
         } else {
-            "No changes in this comparison"
+            match self
+                .location
+                .comparison()
+                .map(|c| (c.base.as_str(), c.target.as_str()))
+            {
+                Some(("HEAD", "")) => "No working changes",
+                Some(("HEAD", crate::git::INDEX)) => "No staged changes",
+                Some((crate::git::INDEX, "")) => "No unstaged changes",
+                _ => "No changes in this comparison",
+            }
         }
     }
 
@@ -302,13 +339,13 @@ impl App {
             .and_then(|i| rows.get(i))
             .or_else(|| rows.iter().find(|r| !r.folder))
             .or_else(|| rows.first());
-        if let Some(row) = row {
-            if row.folder {
+        match row {
+            Some(row) if row.folder => {
                 self.fold(Some(row.path.to_string()), false);
                 self.focus_filter = true;
-            } else {
-                self.open(self.review.tree_hit(&row.path), self.list_mode());
             }
+            Some(row) => self.open(self.review.tree_hit(&row.path), self.list_mode()),
+            None => self.focus_filter = true,
         }
     }
 
@@ -355,7 +392,7 @@ impl App {
                                 Some('U') => "Unresolved conflicts",
                                 _ if !f.all && f.order == Order::Size => "Largest changes first",
                                 _ if !f.all && f.order == Order::Paths => "Flat list by path",
-                                _ => "Filter files and folders",
+                                _ => "Filter paths",
                             }
                         };
                         let id = Id::unique("filter");
@@ -420,83 +457,117 @@ impl App {
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 43.),
             Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add_space(6.);
-                let snapshot = self.review.snapshot();
-                let full = if snapshot { "Snapshot" } else { "All files" };
-                for (all, name) in [(false, "Changes"), (true, full)] {
-                    if !all && (self.review.location.folder() || self.review.location.snapshot_only()) { continue; }
-                    let tab = self.foil.tab(
-                        ui,
-                        Surface::TreeTab,
-                        name,
-                        self.review.filter.all == all,
-                        Sense::click(),
+            |ui| self.tree_header(ui),
+        );
+        self.file_list(ui);
+    }
+
+    fn tree_header(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 4.;
+        ui.add_space(6.);
+        let snapshot = self.review.snapshot();
+        let full = if snapshot { "Snapshot" } else { "All files" };
+        for (all, name) in [(false, "Changes"), (true, full)] {
+            if !all && (self.review.location.folder() || self.review.location.snapshot_only()) {
+                continue;
+            }
+            let tab = self.foil.tab(
+                ui,
+                Surface::TreeTab,
+                name,
+                self.review.filter.all == all,
+                Sense::click(),
+            );
+            if all && snapshot {
+                if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_deref()) {
+                    tab.clone().on_hover_text(format!(
+                        "Browse files in {} · read only",
+                        crate::git::ref_label(rev)
+                    ));
+                }
+            } else if all {
+                tab.clone().on_hover_text(
+                    "Browse this folder on disk, including hidden and ignored files",
+                );
+            } else if !self.busy
+                && let Some(s) = &self.review.s
+            {
+                tab.clone().on_hover_ui(|ui| {
+                    ui.label(change_summary(s, &self.review.stats));
+                });
+            }
+            if tab.clicked() && all != self.review.filter.all {
+                self.show_all(all);
+            }
+        }
+        if snapshot
+            && let Some(root) = self.review.worktree()
+            && self
+                .icons
+                .button(ui, Icon::FolderOpen, "", false)
+                .on_hover_text(format!(
+                    "Open on disk in a separate scope · {}",
+                    root.display()
+                ))
+                .clicked()
+        {
+            self.on_disk(ui.ctx());
+            return;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.);
+            if (self.busy && !self.review.disk_list()) || self.review.filtering {
+                let task = if self.review.filtering {
+                    "Filtering files"
+                } else {
+                    "Reading changes"
+                };
+                ui.add_sized(vec2(28., 27.), Spinner::new().size(15.).color(ACCENT))
+                    .on_hover_text(task);
+            } else if self
+                .icons
+                .button(ui, Icon::RefreshCw, "", false)
+                .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
+                .clicked()
+            {
+                self.refresh();
+            }
+
+            let r = &self.review;
+            let listed = r.tree.total;
+            if !r.filter.all
+                && let Some(s) = &r.s
+                && !r.reviewed.is_empty()
+            {
+                let reviewed = r.reviewed.len();
+                let total = s.changes.len();
+                let count = format!("{reviewed}/{total}");
+                if navigation::measure(ui, &count) <= ui.available_width() {
+                    let progress = ui.add(Label::new(label(count, PLUS)).sense(Sense::click()));
+                    let tip = format!(
+                        "{reviewed} of {total} files reviewed\n{listed} files listed\n\
+                         Click to toggle unreviewed changes"
                     );
-                    if all && snapshot {
-                        if let Some(rev) = self.review.s.as_ref().and_then(|s|s.right.as_deref()) {
-                            tab.clone().on_hover_text(format!("Browse files in {} · read only", crate::git::ref_label(rev)));
-                        }
-                    } else if all {
-                        tab.clone().on_hover_text("Browse this folder on disk, including hidden and ignored files");
-                    } else if !self.busy
-                        && let Some(s) = &self.review.s
-                    {
-                        tab.clone().on_hover_ui(|ui| {
-                            ui.label(change_summary(s, &self.review.stats));
-                        });
-                    }
-                    if tab.clicked() && all != self.review.filter.all {
-                        self.show_all(all);
-                    }
-                }
-                if snapshot && let Some(root)=self.review.worktree() && self.icons.button(ui,Icon::FolderOpen,"",false)
-                    .on_hover_text(format!("Open on disk in a separate scope · {}",root.display())).clicked() {
-                    self.on_disk(ui.ctx());
-                    return;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(6.);
-                    if (self.busy && !self.review.disk_list()) || self.review.filtering {
-                        ui.add_sized(vec2(34., 27.), Spinner::new().size(15.).color(ACCENT))
-                            .on_hover_text(if self.review.filtering {
-                                "Filtering files"
-                            } else {
-                                "Reading changes"
-                            });
-                    } else if self
-                        .icons
-                        .button(ui, Icon::RefreshCw, "", false)
-                        .on_hover_text(hint(ui, "Refresh", keys::REFRESH))
+                    if progress
+                        .on_hover_text(tip)
+                        .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked()
                     {
-                        self.refresh();
+                        self.review.filter.unreviewed ^= true;
+                        self.refilter();
                     }
-                    if self.review.filter.all {
-                        if self.review.filter.active() && self.review.tree.total > 0 {
-                            ui.label(label(self.review.tree.total.to_string(), DIM)).on_hover_text("Matching files");
-                        }
-                    } else if let Some(s) = &self.review.s {
-                        let reviewed = self.review.reviewed.len();
-                        let count = if reviewed > 0 {
-                            format!("{reviewed}/{}", s.changes.len())
-                        } else {
-                            self.review.tree.total.to_string()
-                        };
-                        if ui.available_width() >= 8. * count.len() as f32 + 4. {
-                            let text = format!("{reviewed} of {} files reviewed\n{} files listed\nClick to toggle unreviewed changes", s.changes.len(), self.review.tree.total);
-                            if ui.add(Label::new(label(count, if reviewed != 0 { PLUS } else { DIM })).sense(Sense::click()))
-                                .on_hover_text(text).on_hover_cursor(CursorIcon::PointingHand).clicked()
-                            {
-                                self.review.filter.all = false;
-                                self.review.filter.unreviewed ^= true;
-                                self.refilter();
-                            }
-                        }
-                    }
-                });
-            },
-        );
+                }
+            } else if listed > 0
+                && (!r.filter.all || r.filter.active())
+                && navigation::measure(ui, &listed.to_string()) <= ui.available_width()
+            {
+                ui.label(label(listed.to_string(), DIM))
+                    .on_hover_text("Files listed");
+            }
+        });
+    }
+
+    fn file_list(&mut self, ui: &mut Ui) {
         if !self.review.filter.all
             && let Some(conflicts) = self
                 .review
@@ -535,18 +606,6 @@ impl App {
         }
         self.filter_field(ui);
         ui.add_space(5.);
-        enum Action {
-            Toggle,
-            OnlyFolder,
-            SearchFolder,
-            FolderScope,
-            Review,
-            History,
-            Patch,
-            Open(Mode),
-            Reveal,
-        }
-        let mut selected = None;
         ui.spacing_mut().item_spacing.y = 0.;
         if self.review.rows.is_empty()
             && ((self.busy && self.review.s.is_none()) || self.review.filtering)
@@ -566,9 +625,7 @@ impl App {
             return;
         }
         let all = self.review.filter.all;
-        let local = !self.review.snapshot();
-        let s = self.review.s.as_ref().filter(|_| !all);
-        if !all && s.is_none() {
+        if !all && self.review.s.is_none() {
             return;
         }
         if let Some(warning) = &self.review.tree.warning {
@@ -604,335 +661,13 @@ impl App {
                 area = area.vertical_scroll_offset((y - height * 0.4).max(0.));
             }
         }
+        let mut selected = None;
         area.auto_shrink([false, false])
             .show_rows(ui, ROW, self.review.rows.len(), |ui, range| {
                 for i in range {
-                    let row = &self.review.rows[i];
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    let hover = ui.rect_contains_pointer(r);
-                    // Register distinct hit regions even before hover so the
-                    // first press goes to the right action on a fast pointer.
-                    let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
-                    let (body, reveal) =
-                        r.split_left_right_at_x(r.right() - if local { 30. } else { 0. });
-                    let (body, open) = body.split_left_right_at_x(
-                        body.right() - if row.folder || all { 0. } else { 26. },
-                    );
-                    let ch = s
-                        .filter(|_| !row.folder)
-                        .and_then(|s| s.changes.get(row.path.as_ref()));
-                    let reviewed =
-                        ch.is_some() && self.review.reviewed.contains_key(row.path.as_ref());
-                    let (body, mark) = body
-                        .split_left_right_at_x(body.right() - if ch.is_some() { 26. } else { 0. });
-                    let mark = ch.map(|_| ui.interact(mark, id.with("review"), Sense::click()));
-                    let res = ui.interact(body, id, Sense::click());
-                    let reveal =
-                        local.then(|| ui.interact(reveal, id.with("reveal"), Sense::click()));
-                    let open = (!row.folder && !all)
-                        .then(|| ui.interact(open, id.with("current"), Sense::click()));
-                    let active = !row.folder
-                        && self.review.current.as_ref().is_some_and(|h| {
-                            h.path == *row.path
-                                && (h.disk == self.review.disk_list()
-                                    || (all
-                                        && self
-                                            .review
-                                            .s
-                                            .as_ref()
-                                            .is_some_and(|s| s.right.is_none())))
-                        });
-                    let paint = ui.painter();
-                    let ink = self.foil.row(paint, Surface::File, r, active, hover);
-                    let muted = row.ignored && !active && !hover;
-                    if self.tree_cursor == Some(i) {
-                        paint.rect_stroke(
-                            r.shrink(1.),
-                            4.,
-                            Stroke::new(1., ACCENT),
-                            StrokeKind::Inside,
-                        );
+                    if let Some(action) = self.tree_row(ui, i) {
+                        selected = Some((self.review.rows[i].path.to_string(), action));
                     }
-                    let at = |x| pos2(r.left() + x, r.center().y);
-                    let x = 14. + 14. * row.indent.min(10) as f32;
-
-                    if active && self.loading {
-                        Spinner::new()
-                            .color(ink.accent)
-                            .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
-                    } else if !row.folder {
-                        let mut icon = paint.clone();
-                        if muted {
-                            icon.set_opacity(0.55);
-                        }
-                        self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
-                    }
-                    let mut end = r.right() - 12.;
-                    if row.folder {
-                        self.icons.paint(
-                            paint,
-                            if row.open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            },
-                            at(x + 4.),
-                            15.,
-                            if muted { GUTTER } else { ink.dim },
-                        );
-                    }
-                    if hover {
-                        if let Some(reveal) = reveal
-                            && self.icons.row_action(
-                                ui,
-                                reveal,
-                                Icon::FolderOpen,
-                                "Reveal in file explorer",
-                            )
-                        {
-                            selected = Some((row.path.to_string(), Action::Reveal));
-                        }
-                        if let Some(open) = open {
-                            let (icon, title, mode) = if ch.is_some_and(|c| c.kind == 'D') {
-                                (Icon::FileClock, "Open in Previous", Mode::Previous)
-                            } else {
-                                (Icon::FileText, "Open in Current", Mode::Current)
-                            };
-                            if self.icons.row_action(ui, open, icon, title) {
-                                selected = Some((row.path.to_string(), Action::Open(mode)));
-                            }
-                        }
-                        if let Some(mark) = mark {
-                            let (icon, title) = if reviewed {
-                                (Icon::CircleCheck, "Mark unreviewed")
-                            } else {
-                                (Icon::Check, "Mark reviewed")
-                            };
-                            if self.icons.row_action(ui, mark, icon, title) {
-                                selected = Some((row.path.to_string(), Action::Review));
-                            }
-                        }
-                        end = body.right() - 4.;
-                    } else if row.folder && (!all || self.review.filter.active()) && row.count > 0 {
-                        let count = row.count.to_string();
-                        end = paint
-                            .text(
-                                pos2(end, r.center().y),
-                                Align2::RIGHT_CENTER,
-                                count,
-                                FontId::monospace(11.5),
-                                if all { ink.dim } else { ink.accent },
-                            )
-                            .left()
-                            - 8.;
-                    } else if let Some(ch) = ch {
-                        let (icon, color) = match ch.status() {
-                            'U' => (Icon::GitMergeConflict, ink.minus),
-                            _ if reviewed => (Icon::CircleCheck, ink.plus),
-                            'D' => (Icon::Minus, ink.minus),
-                            'A' => (Icon::Plus, ink.plus),
-                            'R' => (Icon::ArrowRightLeft, ink.accent),
-                            _ => (Icon::Pencil, ink.accent),
-                        };
-                        self.icons
-                            .paint(paint, icon, pos2(end - 6., r.center().y), 16., color);
-                        end -= 22.;
-                        if let Some(c) = self.review.stats.get(row.path.as_ref()) {
-                            for (n, sign, col) in
-                                [(c.minus, "−", ink.minus), (c.plus, "+", ink.plus)]
-                            {
-                                if n > 0 {
-                                    end = paint
-                                        .text(
-                                            pos2(end, r.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            format!("{sign}{n}"),
-                                            FontId::monospace(11.5),
-                                            col,
-                                        )
-                                        .left()
-                                        - 6.;
-                                }
-                            }
-                        } else if ch.deferred {
-                            self.icons.paint(
-                                paint,
-                                Icon::Ellipsis,
-                                pos2(end - 8., r.center().y),
-                                14.,
-                                ink.dim,
-                            );
-                            end -= 22.;
-                        }
-                    }
-                    if !all
-                        && !hover
-                        && !row.folder
-                        && self.review.moves.contains_key(row.path.as_ref())
-                    {
-                        self.icons.paint(
-                            paint,
-                            Icon::Waypoints,
-                            pos2(end - 7., r.center().y),
-                            15.,
-                            ink.accent,
-                        );
-                        end -= 20.;
-                    }
-                    let color = if muted {
-                        GUTTER
-                    } else if all || active || row.folder || !reviewed {
-                        ink.fg
-                    } else {
-                        ink.dim
-                    };
-                    let mut clip = r;
-                    clip.max.x = end;
-                    let text = paint.with_clip_rect(clip);
-                    let (dir, name) = if row.folder {
-                        None
-                    } else {
-                        row.name().rsplit_once('/')
-                    }
-                    .unwrap_or(("", row.name()));
-                    let label = text.text(
-                        at(x + 18.),
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(13.5),
-                        color,
-                    );
-                    if !dir.is_empty() && label.right() + 12. < end {
-                        text.text(
-                            at(label.right() + 8.),
-                            Align2::LEFT_CENTER,
-                            dir,
-                            FontId::proportional(12.),
-                            ink.dim,
-                        );
-                    }
-                    if res.clicked() {
-                        selected = Some((
-                            row.path.to_string(),
-                            if row.folder {
-                                Action::Toggle
-                            } else {
-                                Action::Open(self.list_mode())
-                            },
-                        ));
-                    }
-                    if res.secondary_clicked() || res.context_menu_opened() {
-                        res.context_menu(|ui| {
-                            ui.set_min_width(180.);
-                            let mut action = |ui: &mut Ui, title: &str, a: Action| {
-                                if ui.button(title).clicked() {
-                                    selected = Some((row.path.to_string(), a));
-                                    ui.close();
-                                }
-                            };
-                            if row.folder {
-                                if local {
-                                    action(ui, "Open folder as scope", Action::FolderScope);
-                                }
-                                action(ui, "Search in folder", Action::SearchFolder);
-                                action(ui, "Filter to folder", Action::OnlyFolder);
-                            } else if !all {
-                                if let Some(ch) = ch {
-                                    action(
-                                        ui,
-                                        if reviewed {
-                                            "Mark unreviewed"
-                                        } else {
-                                            "Mark reviewed"
-                                        },
-                                        Action::Review,
-                                    );
-                                    ui.separator();
-                                    if Mode::only(ch.kind).is_none() {
-                                        action(ui, "Open in Compare", Action::Open(Mode::Compare));
-                                    }
-                                }
-                                if ch.is_none_or(|c| c.kind != 'D') {
-                                    action(ui, "Open in Current", Action::Open(Mode::Current));
-                                }
-                                if ch.is_none_or(|c| c.kind != 'A') {
-                                    action(ui, "Open in Previous", Action::Open(Mode::Previous));
-                                }
-                                action(ui, "File history", Action::History);
-                            }
-                            if local {
-                                action(ui, "Reveal in file explorer", Action::Reveal);
-                            }
-                            ui.separator();
-                            if !all && !row.folder && ch.is_some_and(|c| c.has_patch(false)) {
-                                action(ui, "Copy file patch", Action::Patch);
-                            }
-                            for (name, value) in
-                                [
-                                    ("Copy relative path", Some(row.path.to_string())),
-                                    (
-                                        "Copy absolute path",
-                                        self.review.location.root().filter(|_| local).map(|p| {
-                                            p.join(row.path.as_ref()).display().to_string()
-                                        }),
-                                    ),
-                                    ("Copy previous path", ch.and_then(|c| c.old.clone())),
-                                ]
-                            {
-                                if let Some(text) = value
-                                    && ui.button(name).clicked()
-                                {
-                                    ui.ctx().copy_text(text);
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    if !res.hovered() {
-                        continue;
-                    }
-                    if row.folder && !all {
-                        res.on_hover_ui(|ui| {
-                            ui.label(row.path.as_ref());
-                            let (known, counts) =
-                                self.review.tree.counts(&row.path, &self.review.stats);
-                            ui.label(line_summary(row.count, known, counts));
-                        });
-                        continue;
-                    }
-                    res.on_hover_text(if let Some(c) = ch {
-                        let state = match c.status() {
-                            'A' => "Added",
-                            'D' => "Deleted",
-                            'R' => "Renamed",
-                            'M' => "Modified",
-                            'T' => "Type changed",
-                            'U' => "Unresolved conflict",
-                            _ => "Changed",
-                        };
-                        let mut tip = format!("{state}   {}", row.path);
-                        if let Some(old) = &c.old {
-                            tip.push_str(&format!("\nFrom   {old}"));
-                        }
-                        if let Some(info) = viewer::git_info(c) {
-                            tip.push_str(&format!("\n{info}"));
-                        }
-                        if let Some(links) = self.review.moves.get(row.path.as_ref()) {
-                            for link in links.iter().take(6) {
-                                tip.push('\n');
-                                tip.push_str(&link.label());
-                            }
-                            if links.len() > 6 {
-                                tip.push_str(&format!("\n+ {} more", links.len() - 6));
-                            }
-                        }
-                        tip
-                    } else if row.ignored {
-                        format!("{}\nIgnored by Git", row.path)
-                    } else {
-                        row.path.to_string()
-                    });
                 }
             });
         if let Some((p, action)) = selected {
@@ -961,6 +696,299 @@ impl App {
                 }
                 Action::Toggle => self.fold(Some(p), false),
                 Action::Review => self.mark(&p, false),
+            }
+        }
+    }
+
+    fn tree_row(&self, ui: &mut Ui, i: usize) -> Option<Action> {
+        let row = &self.review.rows[i];
+        let all = self.review.filter.all;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+        let hover = ui.rect_contains_pointer(r);
+        let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
+        let ch = self
+            .review
+            .s
+            .as_ref()
+            .filter(|_| !all && !row.folder)
+            .and_then(|s| s.changes.get(row.path.as_ref()));
+        let reviewed = ch.is_some() && self.review.reviewed.contains_key(row.path.as_ref());
+        // Reserve the same trailing slot for status and review, so
+        // hovering never covers the file name or its line counts.
+        let (body, mark) = r.split_left_right_at_x(r.right() - if ch.is_some() { 32. } else { 0. });
+        let res = ui.interact(body, id, Sense::click());
+        let active = !row.folder
+            && self.review.current.as_ref().is_some_and(|h| {
+                h.path == *row.path
+                    && (h.disk == self.review.disk_list()
+                        || (all && self.review.s.as_ref().is_some_and(|s| s.right.is_none())))
+            });
+        let paint = ui.painter();
+        let ink = self.foil.row(paint, Surface::File, r, active, hover);
+        if ch.is_some() {
+            let mark = ui.interact(mark, id.with("review"), Sense::click());
+            let (icon, title) = if reviewed {
+                (Icon::CircleCheck, "Mark unreviewed")
+            } else {
+                (Icon::Check, "Mark reviewed")
+            };
+            if hover && self.icons.row_action(ui, mark, icon, title) {
+                return Some(Action::Review);
+            }
+        }
+        let muted = row.ignored && !active && !hover;
+        if self.tree_cursor == Some(i) {
+            paint.rect_stroke(
+                r.shrink(1.),
+                4.,
+                Stroke::new(1., ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+        let at = |x| pos2(r.left() + x, r.center().y);
+        let x = (14. + 14. * row.indent as f32).min((r.width() - 160.).clamp(14., 154.));
+
+        if active && self.loading {
+            Spinner::new()
+                .color(ink.accent)
+                .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
+        } else if !row.folder {
+            let mut icon = paint.clone();
+            if muted {
+                icon.set_opacity(0.55);
+            }
+            self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
+        }
+        let (dir, name) = if row.folder {
+            None
+        } else {
+            row.name().rsplit_once('/')
+        }
+        .unwrap_or(("", row.name()));
+        let mut end = r.right() - 12.;
+        if row.folder {
+            self.icons.paint(
+                paint,
+                if row.open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                at(x + 4.),
+                15.,
+                if muted { GUTTER } else { ink.dim },
+            );
+            if (!all || self.review.filter.active()) && row.count > 0 {
+                end = paint
+                    .text(
+                        pos2(end, r.center().y),
+                        Align2::RIGHT_CENTER,
+                        row.count,
+                        FontId::monospace(11.5),
+                        ink.dim,
+                    )
+                    .left()
+                    - 8.;
+            }
+        } else if let Some(ch) = ch {
+            if !hover {
+                let status = match ch.status() {
+                    'U' => Some((Icon::GitMergeConflict, ink.minus)),
+                    _ if reviewed => Some((Icon::CircleCheck, ink.plus)),
+                    'D' => Some((Icon::Minus, ink.minus)),
+                    'A' => Some((Icon::Plus, ink.plus)),
+                    'R' | 'T' => Some((Icon::ArrowRightLeft, ink.accent)),
+                    _ => None,
+                };
+                if let Some((icon, color)) = status {
+                    self.icons.paint(paint, icon, mark.center(), 15., color);
+                }
+            }
+            end = body.right() - 2.;
+            let limit = at(x + 18.).x + navigation::measure(ui, name).min(146.) + 6.;
+            if let Some(counts) = self.review.stats.get(row.path.as_ref()) {
+                end = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
+            } else if ch.deferred && end > limit + 22. {
+                self.icons.paint(
+                    paint,
+                    Icon::Ellipsis,
+                    pos2(end - 8., r.center().y),
+                    14.,
+                    ink.dim,
+                );
+                end -= 22.;
+            }
+            if end > limit + 20. && self.review.moves.contains_key(row.path.as_ref()) {
+                self.icons.paint(
+                    paint,
+                    Icon::Waypoints,
+                    pos2(end - 7., r.center().y),
+                    15.,
+                    ink.accent,
+                );
+                end -= 20.;
+            }
+        }
+        let color = if muted {
+            GUTTER
+        } else if all || active || row.folder || !reviewed {
+            ink.fg
+        } else {
+            ink.dim
+        };
+        let mut clip = r;
+        clip.max.x = end;
+        let text = paint.with_clip_rect(clip);
+        let label = text.text(
+            at(x + 18.),
+            Align2::LEFT_CENTER,
+            navigation::fit(ui, name, end - at(x + 18.).x),
+            FontId::proportional(13.),
+            color,
+        );
+        if !dir.is_empty() && label.right() + 12. < end {
+            text.text(
+                at(label.right() + 8.),
+                Align2::LEFT_CENTER,
+                dir,
+                FontId::proportional(12.),
+                ink.dim,
+            );
+        }
+
+        if res.clicked() {
+            return Some(if row.folder {
+                Action::Toggle
+            } else {
+                Action::Open(self.list_mode())
+            });
+        }
+        let mut action = None;
+        if res.secondary_clicked() || res.context_menu_opened() {
+            res.context_menu(|ui| action = self.review.row_menu(ui, row, ch, reviewed));
+        } else if res.hovered() {
+            res.on_hover_ui(|ui| self.review.row_info(ui, row, ch));
+        }
+        action
+    }
+}
+
+impl Review {
+    fn row_menu(
+        &self,
+        ui: &mut Ui,
+        row: &tree::Row,
+        ch: Option<&crate::git::Change>,
+        reviewed: bool,
+    ) -> Option<Action> {
+        let local = !self.snapshot();
+        let mut selected = None;
+        ui.set_min_width(180.);
+        let mut action = |ui: &mut Ui, title: &str, a: Action| {
+            if ui.button(title).clicked() {
+                selected = Some(a);
+                ui.close();
+            }
+        };
+        if row.folder {
+            if local {
+                action(ui, "Open folder as scope", Action::FolderScope);
+            }
+            action(ui, "Search in folder", Action::SearchFolder);
+            action(ui, "Filter to folder", Action::OnlyFolder);
+        } else if let Some(ch) = ch {
+            let [before, after] = self.side_labels();
+            action(
+                ui,
+                if reviewed {
+                    "Mark unreviewed"
+                } else {
+                    "Mark reviewed"
+                },
+                Action::Review,
+            );
+            ui.separator();
+            if Mode::only(ch.kind).is_none() {
+                action(ui, "Show diff", Action::Open(Mode::Compare));
+            }
+            if ch.kind != 'D' {
+                action(ui, &format!("Show {after}"), Action::Open(Mode::Current));
+            }
+            if ch.kind != 'A' {
+                action(ui, &format!("Show {before}"), Action::Open(Mode::Previous));
+            }
+        }
+        if !row.folder && !self.disk_list() {
+            action(ui, "File history", Action::History);
+        }
+        if local {
+            action(ui, "Show in file manager", Action::Reveal);
+        }
+        ui.separator();
+        if ch.is_some_and(|c| c.has_patch(false)) {
+            action(ui, "Copy file patch", Action::Patch);
+        }
+        for (name, value) in [
+            ("Copy relative path", Some(row.path.to_string())),
+            (
+                "Copy absolute path",
+                self.location
+                    .root()
+                    .filter(|_| local)
+                    .map(|p| p.join(row.path.as_ref()).display().to_string()),
+            ),
+            ("Copy previous path", ch.and_then(|c| c.old.clone())),
+        ] {
+            if let Some(text) = value
+                && ui.button(name).clicked()
+            {
+                ui.ctx().copy_text(text);
+                ui.close();
+            }
+        }
+
+        selected
+    }
+
+    fn row_info(&self, ui: &mut Ui, row: &tree::Row, ch: Option<&crate::git::Change>) {
+        if row.folder && !self.filter.all {
+            ui.label(row.path.as_ref());
+            let (known, counts) = self.tree.counts(&row.path, &self.stats);
+            ui.label(line_summary(row.count, known, counts));
+            return;
+        }
+        if let Some(c) = ch {
+            let state = match c.status() {
+                'A' => "Added",
+                'D' => "Deleted",
+                'R' => "Renamed",
+                'M' => "Modified",
+                'T' => "Type changed",
+                'U' => "Unresolved conflict",
+                _ => "Changed",
+            };
+            ui.label(format!("{state}   {}", row.path));
+            if let Some(n) = self.stats.get(row.path.as_ref()) {
+                ui.label(format!("+{}   −{}", n.plus, n.minus));
+            }
+            if let Some(old) = &c.old {
+                ui.label(format!("From   {old}"));
+            }
+            if let Some(info) = viewer::git_info(c) {
+                ui.label(info);
+            }
+            if let Some(links) = self.moves.get(row.path.as_ref()) {
+                for link in links.iter().take(6) {
+                    ui.label(link.label());
+                }
+                if links.len() > 6 {
+                    ui.label(format!("+ {} more", links.len() - 6));
+                }
+            }
+        } else {
+            ui.label(row.path.as_ref());
+            if row.ignored {
+                ui.label("Ignored by Git");
             }
         }
     }

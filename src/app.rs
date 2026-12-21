@@ -399,8 +399,16 @@ impl App {
         if let Some(hit) = &self.review.current
             && let Some(files) = self.review.files(hit.disk)
         {
-            let only = self.review.only();
-            let mode = only.unwrap_or(self.review.file_mode);
+            // An unchanged result has no diff. Keep the chosen side if the
+            // first keystroke turns it into a changed file during refresh.
+            if self.review.file_mode == Mode::Compare && self.review.change().is_none() {
+                self.review.file_mode = if hit.base {
+                    Mode::Previous
+                } else {
+                    Mode::Current
+                };
+            }
+            let mode = self.review.only().unwrap_or(self.review.file_mode);
             if self.review.view.mode != mode {
                 self.review.doc = None;
                 self.review.view.mode = mode;

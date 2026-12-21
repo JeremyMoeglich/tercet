@@ -154,7 +154,7 @@ const COMMANDS: &[Command] = &[
         Some(keys::VIEWER),
         Open(Viewer),
     ),
-    ("Compare revisions", None, SetMode(Mode::Compare)),
+    ("Show file diff", None, SetMode(Mode::Compare)),
     ("Show previous version", None, SetMode(Mode::Previous)),
     ("Show current version", None, SetMode(Mode::Current)),
     ("Toggle split or unified diff", None, Split),
@@ -260,7 +260,12 @@ impl App {
             Mark(_) => r.change().is_some() && !self.loading,
             StepFile(_) => !r.filtering && r.tree.total > 0,
             Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
-            SetMode(mode) => r.current.is_some() && r.view.mode != mode && r.only().is_none(),
+            SetMode(mode) => {
+                r.current.is_some()
+                    && r.view.mode != mode
+                    && r.only().is_none()
+                    && (mode != Mode::Compare || r.change().is_some())
+            }
             ExploreJson => {
                 !self.loading
                     && matches!(&r.doc, Some(Ok(Document::Text(t))) if r.view.json_source(t))
@@ -409,7 +414,9 @@ impl App {
                 }
             }
             SetMode(mode) => {
-                self.preferred_mode = mode;
+                if self.review.change().is_some() {
+                    self.preferred_mode = mode;
+                }
                 self.change_mode(mode);
             }
             Reveal => {
