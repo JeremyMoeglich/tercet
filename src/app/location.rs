@@ -56,22 +56,6 @@ impl App {
         }
     }
 
-    pub(super) fn explore_json(&mut self) {
-        let Some(mut visit) = self.visit() else {
-            return;
-        };
-        self.review.remember(visit.clone());
-        // The explorer also follows a find result when there is no caret.
-        if let Some(Ok(Document::Text(t))) = &self.review.doc {
-            visit.hit.line = self.review.view.location(t).map(|(_, line)| line);
-        }
-        visit.options.format = Format::JsonExplorer;
-        visit.options.language = None;
-        visit.viewport = None;
-        visit.json = None;
-        self.restore(visit);
-    }
-
     pub(super) fn load_outline(&mut self) {
         let r = &self.review;
         let (Some(Ok(Document::Text(t))), Some(hit)) = (&r.doc, &r.current) else {

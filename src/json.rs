@@ -321,7 +321,6 @@ impl Explorer {
             preview: Default::default(),
         };
         viewer.select(first);
-        viewer.moved = false;
         Ok(viewer)
     }
 
@@ -333,8 +332,8 @@ impl Explorer {
         !self.search.query.is_empty()
     }
 
-    pub fn take_location(&mut self, leaving: bool) -> Option<Location> {
-        if !std::mem::take(&mut self.moved) && !leaving {
+    pub fn take_location(&mut self) -> Option<Location> {
+        if !std::mem::take(&mut self.moved) {
             return None;
         }
         let path = self
@@ -377,14 +376,17 @@ impl Explorer {
         self.select(self.data.at_source(side, line, column));
     }
 
-    fn source(&self) -> (usize, usize, bool) {
+    pub fn source(&self, preferred: usize) -> (usize, usize, usize) {
         let span = &self.data.nodes[self.selected].span;
-        let base = span[1].is_empty();
-        let side = usize::from(!base);
+        let side = if span[preferred].is_empty() {
+            1 - preferred
+        } else {
+            preferred
+        };
         let before = &self.data.source[side][..span[side].start];
         let line = before.bytes().filter(|&b| b == b'\n').count();
         let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
-        (line, col, base)
+        (side, line, col)
     }
 
     pub fn changes(&self) -> u32 {
@@ -527,8 +529,7 @@ impl Explorer {
         foil: &Foil,
         transfer: &mut Transfer,
         active: bool,
-    ) -> Option<(usize, usize, bool)> {
-        let mut source = false;
+    ) {
         if active && !Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
                 for event in &input.events {
@@ -540,7 +541,6 @@ impl Explorer {
                     } = event
                     {
                         match key {
-                            Key::F12 => source = true,
                             Key::ArrowUp
                             | Key::ArrowDown
                             | Key::ArrowLeft
@@ -661,17 +661,10 @@ impl Explorer {
             {
                 ui.ctx().copy_text(data.pointer(self.selected));
             }
-            if icons
-                .button(ui, Icon::CodeXml, "", false)
-                .on_hover_text("Show in JSON source   F12")
-                .clicked()
-            {
-                source = true;
-            }
         });
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         if !area.is_positive() {
-            return None;
+            return;
         }
         let inspector = if self.columns.is_empty() {
             area.width()
@@ -719,7 +712,6 @@ impl Explorer {
         if let Some(n) = pick {
             self.select(n);
         }
-        source.then(|| self.source())
     }
 
     fn column(
@@ -1028,13 +1020,13 @@ mod tests {
             input::lines_path("test.NDJSON"),
             &|| false,
         )?;
-        assert_eq!(e.source(), (2, 2, false));
+        assert_eq!(e.source(1), (1, 2, 2));
         assert_eq!(e.data.pointer(e.selected), "/0");
         e.restore(&Location {
             path: vec![Part::Item(0), Part::Field("name".into())],
             changes_only: false,
         });
-        assert_eq!(e.source(), (2, 10, false));
+        assert_eq!(e.source(0), (1, 2, 10));
         assert_eq!(e.data.pointer(e.selected), "/0/name");
         Ok(())
     }
@@ -1051,8 +1043,8 @@ mod tests {
             false,
             &|| false,
         )?;
-        assert_eq!(e.source(), (1, 10, true));
-        let path = e.take_location(true).unwrap();
+        assert_eq!(e.source(1), (0, 1, 10));
+        let path = e.take_location().unwrap();
         e.select(0);
         e.toggle_changes(&Context::default());
         assert_eq!(e.columns[0].filtered, Some(vec![1]));
@@ -1091,7 +1083,7 @@ mod tests {
                 resolve(&e.data, &e.pointer(), usize::from(target == item)),
                 Some(target)
             );
-            let saved = e.take_location(false).unwrap();
+            let saved = e.take_location().unwrap();
             e.select(0);
             e.restore(&saved);
             assert_eq!(e.selected, target);

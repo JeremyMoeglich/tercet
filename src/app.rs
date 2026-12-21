@@ -1223,25 +1223,9 @@ impl App {
             }
             Some(Ok(Document::Json(explorer))) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
-                let source = explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
-                if let Some(location) = explorer.take_location(source.is_some()) {
+                explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
+                if let Some(location) = explorer.take_location() {
                     self.review.json = Some(Arc::new(location));
-                }
-                if let Some((line, column, base)) = source {
-                    self.open(
-                        Hit {
-                            line: Some(line),
-                            column,
-                            disk: hit.disk,
-                            ..Hit::file(hit.path)
-                        },
-                        if base {
-                            Mode::Previous
-                        } else {
-                            self.review.view.mode
-                        },
-                    );
-                    return;
                 }
             }
             Some(Ok(Document::Images(pics))) => {

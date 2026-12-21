@@ -270,7 +270,11 @@ impl App {
             }
             ExploreJson => {
                 !self.loading
-                    && matches!(&r.doc, Some(Ok(Document::Text(t))) if r.view.json_source(t))
+                    && match &r.doc {
+                        Some(Ok(Document::Json(_))) => true,
+                        Some(Ok(Document::Text(t))) => r.view.json_source(t),
+                        _ => false,
+                    }
             }
             JsonChange(_) => matches!(&r.doc,Some(Ok(Document::Json(e))) if e.changes()>0),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Ok(Document::Json(_)))),
@@ -306,6 +310,9 @@ impl App {
             }
             let name = match action {
                 Commits => self.review.history_title(),
+                ExploreJson if matches!(&self.review.doc, Some(Ok(Document::Json(_)))) => {
+                    "Show field in JSON source"
+                }
                 List(true) if self.review.snapshot() => "Show all files in snapshot",
                 _ => name,
             };

@@ -80,9 +80,19 @@ pub(super) fn alternative(
         }
         (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => Some((
             Icon::Braces,
-            "Open JSON explorer",
+            if actual == Format::Text {
+                "Inspect JSON field in explorer   F12"
+            } else {
+                "Open JSON explorer"
+            },
             Format::JsonExplorer,
             None,
+        )),
+        (Format::JsonExplorer, _) => Some((
+            Icon::CodeXml,
+            "Show field in JSON source   F12",
+            Format::Text,
+            Some(Language::JSON),
         )),
         (Format::Hex, Format::Pdf) => Some((Icon::FileText, "View PDF pages", Format::Pdf, None)),
         _ => None,
@@ -316,8 +326,57 @@ impl App {
         }
     }
 
+    pub(super) fn explore_json(&mut self) {
+        let mut options = self.review.view.options;
+        if options.format == Format::JsonExplorer {
+            options.format = Format::Text;
+            options.language = Some(Language::JSON);
+        } else {
+            options.format = Format::JsonExplorer;
+            options.language = None;
+        }
+        self.interpret(options);
+    }
+
+    // Follow the same field whether the user chose F12, the viewer picker
+    // or a header action. A formatted preview has different coordinates.
+    fn json_navigation(&self, options: Options) -> Option<(Visit, Visit)> {
+        let r = &self.review;
+        let view = &r.view;
+        let position = match (r.doc.as_ref()?.as_ref().ok()?, options.format) {
+            (Document::Text(t), Format::JsonExplorer) if view.json_source(t) => {
+                if view.selection.is_some() || view.find.open || view.focus.is_some() {
+                    view.source_position(t)
+                } else {
+                    None
+                }
+            }
+            (Document::Json(e), Format::Text) if options.language == Some(Language::JSON) => {
+                Some(e.source(usize::from(!r.current.as_ref()?.base)))
+            }
+            _ => return None,
+        };
+        let previous = self.visit()?;
+        let mut visit = previous.clone();
+        visit.options = options;
+        visit.viewport = None;
+        visit.block = 0;
+        if let Some((side, line, column)) = position {
+            visit.hit.base = side == 0;
+            visit.hit.line = Some(line);
+            visit.hit.column = column;
+            visit.json = None;
+        }
+        Some((previous, visit))
+    }
+
     pub(super) fn interpret(&mut self, options: Options) {
         if self.review.current.is_none() {
+            return;
+        }
+        if let Some((origin, target)) = self.json_navigation(options) {
+            self.review.remember(origin);
+            self.restore(target);
             return;
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);
