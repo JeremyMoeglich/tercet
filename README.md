@@ -40,7 +40,7 @@ A scope can be a folder, a local snapshot or comparison, or a branch, review or 
 - File navigation, definitions, Back and Forward stay in the current scope. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
 - **Switch worktree** opens the selected directory. Tercet recognizes a saved review when its detached commit still matches. Choosing a scope restores its comparison without switching branches. If a revision disappears, switch worktrees, browse files on disk or compare HEAD with the working tree.
 - **Repository** marks a local comparison using only shared refs or full commit IDs. It uses the primary checkout to find the repository so you can remove a linked worktree without losing the comparison. A comparison involving HEAD, staged files or working files remains tied to its checkout.
-- Changing an endpoint updates the current scope. Going between checkout changes and shared repository history creates separate entries. Choose **Pin or unpin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
+- Changing an endpoint updates the current scope. Going between checkout changes and shared repository history creates separate entries. Choose **Pin current scope** to keep it in the switcher. Pinning leaves live revisions following updates. Changing a pinned range opens a separate scope.
 - Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
 
 The ordered list in `tercet/scopes.json` in the local configuration directory stores paths and revision choices for local scopes, or the provider, instance URL, project path and target for remote ones. A checked-out review records both the directory and hosted target along with the exact comparison. A pin adds a single flag. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins.
@@ -151,7 +151,7 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Hover over a changed file and click the checkmark to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
-Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names and keyboard shortcuts.
+Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names, shortcuts and common terms like `pr`, `blame` and `working tree`.
 
 Ctrl+P lists up to 200 files. Recent visits come first, followed by changed files in a comparison and then the rest in path order. Enter on a recent file restores its reading position. In a comparison, search either name of a renamed file. Type a fuzzy name, paste an absolute path under the root or use `./` for a relative path. Append `:line:column` to jump directly to a location. Use `:line` alone for the open file. Files on disk and comparison versions have separate suggestions. While Ctrl+P is open, it reuses up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 

@@ -103,8 +103,8 @@ const COMMANDS: &[Command] = &[
         Some(keys::ADVANCE),
         Mark(true),
     ),
-    ("Toggle file reviewed", Some(keys::REVIEWED), Mark(false)),
-    ("Show or hide reviewed files", None, Unreviewed),
+    ("Mark file reviewed", Some(keys::REVIEWED), Mark(false)),
+    ("Hide reviewed files", None, Unreviewed),
     ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
     (
         "Previous file in list",
@@ -119,12 +119,12 @@ const COMMANDS: &[Command] = &[
     ),
     ("File history", Some(keys::FILE_HISTORY), FileHistory),
     (
-        "Show commit that changed this line",
+        "Line origin · Show commit that changed this line",
         Some(keys::ORIGIN),
         LineOrigin,
     ),
     (
-        "Browse pull requests, merge requests and remote branches",
+        "Browse pull requests, merge requests and branches",
         Some(keys::SERVER),
         Open(Server),
     ),
@@ -134,7 +134,7 @@ const COMMANDS: &[Command] = &[
     ("Go forward", Some(keys::FORWARD), Navigate(true)),
     ("Filter file tree", Some(keys::TREE_FILTER), Filter),
     ("Reveal current file in tree", Some(keys::LOCATE), Locate),
-    ("Toggle sidebar", Some(keys::SIDEBAR), Sidebar),
+    ("Hide sidebar", Some(keys::SIDEBAR), Sidebar),
     ("Show changed files", None, List(false)),
     ("Show all files", None, List(true)),
     (
@@ -158,16 +158,12 @@ const COMMANDS: &[Command] = &[
     ("Show file diff", None, SetMode(Mode::Compare)),
     ("Show previous version", None, SetMode(Mode::Previous)),
     ("Show current version", None, SetMode(Mode::Current)),
-    ("Toggle split or unified diff", None, Split),
-    (
-        "Collapse or show unchanged lines",
-        Some(keys::CONTEXT),
-        Collapse,
-    ),
-    ("Toggle line wrapping", Some(keys::WRAP), Wrap),
-    ("Show or hide whitespace and line endings", None, Whitespace),
+    ("Use split diff", None, Split),
+    ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
+    ("Enable word wrap", Some(keys::WRAP), Wrap),
+    ("Show whitespace and line endings", None, Whitespace),
     ("Ignore whitespace in this comparison", None, IgnoreSpace),
-    ("Toggle minimap", None, Minimap),
+    ("Show minimap", None, Minimap),
     (
         "Copy path and line",
         Some(keys::COPY_LOCATION),
@@ -189,12 +185,12 @@ const COMMANDS: &[Command] = &[
         Open(Revisions(Pick::Snapshot)),
     ),
     (
-        "Change comparison start",
+        "Compare revisions from a starting point",
         Some(keys::BASE),
         Open(Revisions(Pick::After)),
     ),
     (
-        "Change comparison end",
+        "Choose comparison end",
         Some(keys::TARGET),
         Open(Revisions(Pick::Through)),
     ),
@@ -209,7 +205,7 @@ const COMMANDS: &[Command] = &[
         Open(Scopes),
     ),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
-    ("Pin or unpin current scope", None, PinScope),
+    ("Pin current scope", None, PinScope),
     ("Open worktree on disk as folder scope", None, FolderScope),
     (
         "Reopen forgotten scope",
@@ -232,12 +228,11 @@ impl App {
             Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
             Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
-            List(all) if all == r.filter.all => false,
+            List(all) => r.location.has_comparison() && all != r.filter.all,
             Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
             Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
-            Filter | Fold(_) | List(_) | StepResult(_) | Open(Paths | Content) => {
-                !r.location.empty()
-                    && (r.filter.all || r.s.is_some() || matches!(action, List(true)))
+            Filter | Fold(_) | StepResult(_) | Open(Paths | Content) => {
+                r.disk_list() || r.s.is_some()
             }
             Open(Symbols) => !self.loading && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
@@ -303,17 +298,35 @@ impl App {
 
     pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command> {
         let query = query.trim();
+        let r = &self.review;
         let mut matches = Vec::new();
         for &(name, key, action) in COMMANDS {
             if !self.available(action) {
                 continue;
             }
             let name = match action {
-                Commits => self.review.history_title(),
-                ExploreJson if matches!(&self.review.doc, Some(Ok(Document::Json(_)))) => {
+                Commits => r.history_title(),
+                PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
+                PinScope if self.scopes.pinned(r) => "Unpin current scope",
+                Sidebar if self.sidebar_hidden => "Show sidebar",
+                Wrap if r.view.wrap => "Disable word wrap",
+                Whitespace if r.view.whitespace => "Hide whitespace and line endings",
+                IgnoreSpace if r.view.ignore_space => "Include whitespace in this comparison",
+                Minimap if r.view.minimap => "Hide minimap",
+                Split if r.view.split => "Use unified diff",
+                Collapse if r.view.collapse => "Show unchanged lines",
+                Mark(false)
+                    if r.current
+                        .as_ref()
+                        .is_some_and(|h| r.reviewed.contains_key(&h.path)) =>
+                {
+                    "Mark file unreviewed"
+                }
+                Unreviewed if r.filter.unreviewed => "Show reviewed files",
+                ExploreJson if matches!(&r.doc, Some(Ok(Document::Json(_)))) => {
                     "Show field in JSON source"
                 }
-                List(true) if self.review.snapshot() => "Show all files in snapshot",
+                List(true) if r.snapshot() => "Show all files in snapshot",
                 _ => name,
             };
             let rank = if query.is_empty() {
@@ -323,14 +336,28 @@ impl App {
                 let shortcut = key
                     .map(|k| ctx.format_shortcut(&k).to_lowercase())
                     .unwrap_or_default();
-                if title == query || shortcut == query {
+                if shortcut == query || shortcut.replace('+', " ") == query {
+                    return vec![(name, key, action)];
+                }
+                let terms = match action {
+                    Open(Server) => "pr mr remote github gitlab forgejo",
+                    Open(Revisions(Pick::After)) => "range base",
+                    Open(Scopes) => "folder recent",
+                    Working(Local::All) => "working tree",
+                    LineOrigin => "git blame",
+                    Wrap => "wrapping",
+                    Split => "split unified",
+                    _ => "",
+                };
+                if title == query || terms.split_whitespace().any(|term| term == query) {
                     0
                 } else if title.starts_with(query) {
                     1
-                } else if query
-                    .split_whitespace()
-                    .all(|q| title.contains(q) || shortcut.contains(q))
-                {
+                } else if query.split_whitespace().all(|q| {
+                    title.contains(q)
+                        || shortcut.contains(q)
+                        || terms.split_whitespace().any(|term| term.starts_with(q))
+                }) {
                     2
                 } else {
                     continue;

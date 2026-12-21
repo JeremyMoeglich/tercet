@@ -63,7 +63,7 @@ pub(super) struct Review {
 
 impl Review {
     pub fn new(location: Location) -> Self {
-        let folder = (location.folder() && !location.empty()) || location.snapshot_only();
+        let all = !location.empty() && !location.has_comparison();
         Self {
             location,
             checkout: None,
@@ -73,7 +73,7 @@ impl Review {
             tree: Default::default(),
             search: Default::default(),
             filter: tree::Filter {
-                all: folder,
+                all,
                 ..Default::default()
             },
             reviewed: Default::default(),
