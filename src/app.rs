@@ -609,8 +609,7 @@ impl App {
         self.restore_at(visit, None);
     }
     fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
-        self.edits.error = None;
-        self.edits.saved = None;
+        self.edits.leave_file();
         self.close();
         self.review.current = Some(visit.hit);
         self.review.json = visit.json;

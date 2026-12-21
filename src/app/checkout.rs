@@ -116,8 +116,8 @@ impl App {
                     .filter(|_| self.review.worktree() == location.root())
                     .map(|hit| Hit::file(&hit.path));
                 self.switch(ctx, location, false);
+                self.edits = Default::default();
                 if same {
-                    self.edits = Default::default();
                     self.scan();
                 } else {
                     self.focus_after_scan = file.map(Focus::File);

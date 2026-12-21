@@ -256,6 +256,13 @@ fn version(s: &str) -> u64 {
 }
 
 impl History {
+    // Undo belongs to one path and version. Navigation only clears notices
+    // and ends the current typing group.
+    pub fn leave_file(&mut self) {
+        self.saved = None;
+        self.error = None;
+    }
+
     fn record(&mut self, change: Change) {
         self.changes.truncate(self.next);
         let join = !change.added.is_empty() && !change.added.contains('\n');

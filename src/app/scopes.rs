@@ -285,7 +285,7 @@ impl App {
         } else {
             Scope::new(location.clone())
         });
-        self.edits = Default::default();
+        self.edits.leave_file();
         self.jobs.reset_review();
         self.progress.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
