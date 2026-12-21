@@ -739,7 +739,7 @@ impl App {
                         }
                     }
                 }
-                Event::Qualified(id, location, branch) if id == self.jobs.generation => {
+                Event::Qualified(id, location, branch) if id == self.jobs.generation() => {
                     self.review.default_branch = branch;
                     if self.review.location == location {
                         continue;
@@ -802,7 +802,7 @@ impl App {
                     snapshot: s,
                     changes,
                     tree_changed,
-                } if id == self.jobs.generation => {
+                } if id == self.jobs.generation() => {
                     self.problem.clear();
                     self.activate_scope();
                     let reload = self.review.current.as_ref().is_some_and(|hit| {
@@ -884,7 +884,7 @@ impl App {
                 {
                     self.review.moves = links;
                 }
-                Event::Stats(id, stats) if id == self.jobs.generation => {
+                Event::Stats(id, stats) if id == self.jobs.generation() => {
                     let reorder = !self.review.filter.all
                         && self.review.filter.order == tree::Order::Size
                         && *self.review.stats != stats;
@@ -893,15 +893,15 @@ impl App {
                         self.filter();
                     }
                 }
-                Event::Error(id, msg) if id == self.jobs.generation => self.problem = msg,
-                Event::Current(id) if id == self.jobs.generation => {
+                Event::Error(id, msg) if id == self.jobs.generation() => self.problem = msg,
+                Event::Current(id) if id == self.jobs.generation() => {
                     self.problem.clear();
                     self.activate_scope();
                     if self.review.current.is_some() && self.review.doc.is_none() && !self.loading {
                         self.load(None);
                     }
                 }
-                Event::Done(id) if id == self.jobs.generation => self.busy = false,
+                Event::Done(id) if id == self.jobs.generation() => self.busy = false,
                 Event::Neighbor(id, text) if id == self.jobs.file => {
                     if let Some(Ok(Document::Text(t))) = &self.review.doc
                         && t.page.abs_diff(text.page) == 1
@@ -1095,10 +1095,10 @@ impl App {
                     self.checkout_ready(ctx, result)
                 }
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),
-                Event::CheckoutMatches(id, matches) if id == self.jobs.generation => {
+                Event::CheckoutMatches(id, matches) if id == self.jobs.generation() => {
                     self.tracking.matches = Some(matches)
                 }
-                Event::ServerTip(id, tip) if id == self.jobs.generation => {
+                Event::ServerTip(id, tip) if id == self.jobs.generation() => {
                     self.tracking.checked(tip)
                 }
                 Event::Remotes(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {

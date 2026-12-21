@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -66,10 +66,55 @@ pub fn stream<T: Send>(
     cancel: impl Fn() -> bool,
     read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
 ) -> Result<T> {
+    let (value, stopped, status, stderr) = pipe(command, None, cancel, read)?;
+    // grep exits with 1 and no diagnostic when nothing matched.
+    let message = String::from_utf8_lossy(&stderr);
+    let message = message.trim();
+    if !(stopped || status.success() || (status.code() == Some(1) && message.is_empty())) {
+        ensure!(!message.is_empty(), "Git failed ({status})");
+        bail!("{message}");
+    }
+    Ok(value)
+}
+
+/// Also interrupt provider CLIs and credential helpers, including while
+/// waiting for the first byte. Keep their diagnostics private to the caller.
+pub fn capture(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Output> {
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
+        let mut bytes = vec![];
+        out.take(limit + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= limit, "Response too large");
+        Ok((bytes, false))
+    })?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn pipe<T: Send>(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    cancel: impl Fn() -> bool,
+    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
+) -> Result<(T, bool, ExitStatus, Vec<u8>)> {
+    ensure!(!cancel(), "Cancelled");
     // Git's HTTPS transport and pack helpers inherit its pipes. Cancel
     // them with the parent so readers can finish even during a stalled fetch.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
+    // Keep an existing pipe, e.g. git cat-file into git blame --contents=-.
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -77,11 +122,17 @@ pub fn stream<T: Send>(
     let out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     std::thread::scope(|scope| {
+        if let Some(data) = input {
+            let mut stdin = child.stdin.take().unwrap();
+            scope.spawn(move || {
+                let _ = stdin.write_all(&data);
+            });
+        }
         let error = scope.spawn(move || {
             let mut buf = vec![];
             let _ = err.by_ref().take(4096).read_to_end(&mut buf);
             let _ = std::io::copy(&mut err, &mut std::io::sink());
-            String::from_utf8_lossy(&buf).trim().to_owned()
+            buf
         });
         let (tx, rx) = mpsc::channel();
         scope.spawn(move || {
@@ -94,7 +145,7 @@ pub fn stream<T: Send>(
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(result) => break result,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err(anyhow::anyhow!("Git reader stopped"));
+                    break Err(anyhow::anyhow!("Command reader stopped"));
                 }
                 Err(_) => {}
             }
@@ -109,14 +160,8 @@ pub fn stream<T: Send>(
             let _ = child.kill();
         }
         let status = child.wait()?;
-        let message = error.join().unwrap_or_default();
         let (value, stopped) = result?;
-        // grep exits with 1 and no diagnostic when nothing matched.
-        if !(stopped || status.success() || (status.code() == Some(1) && message.is_empty())) {
-            ensure!(!message.is_empty(), "Git failed ({status})");
-            bail!("{message}");
-        }
-        Ok(value)
+        Ok((value, stopped, status, error.join().unwrap_or_default()))
     })
 }
 

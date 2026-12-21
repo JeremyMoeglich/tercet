@@ -112,7 +112,7 @@ pub struct Jobs {
     language_worker: Option<thread::JoinHandle<()>>,
     checkout: Option<thread::JoinHandle<()>>,
     pub hover_id: Arc<AtomicU64>,
-    pub generation: u64,
+    generation: Arc<AtomicU64>,
     pub file: u64,
     active_file: Arc<AtomicU64>,
     pub query: Arc<AtomicU64>,
@@ -449,7 +449,7 @@ impl Jobs {
             language_worker: Some(language_worker),
             checkout: None,
             hover_id,
-            generation: 0,
+            generation: Default::default(),
             file: 0,
             active_file,
             query,
@@ -487,14 +487,18 @@ impl Jobs {
         self.filter_id.fetch_add(1, Ordering::Relaxed);
         let _ = self.filter.send(browser::Task::Clear);
     }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     pub fn stop_scan(&mut self) {
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.stop();
     }
     pub fn scan(&mut self, location: crate::scope::Location, previous: Option<Arc<Snapshot>>) {
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.submit(scan::Scan {
-            id: self.generation,
+            id: self.generation(),
             location,
             previous,
         });
@@ -520,6 +524,7 @@ impl Jobs {
         // The loader owns a GPU device handle. Drop it before eframe destroys
         // its painter and process exit starts unloading the graphics driver.
         self.cancel();
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.scan.shutdown();
         if let Some(worker) = self.checkout.take() {
             let _ = worker.join();
@@ -630,14 +635,15 @@ impl Jobs {
     }
 
     pub fn check_server(&self, remote: remote::Remote, previous: Option<remote::Resolved>) {
-        let id = self.generation;
+        let current = self.generation.clone();
+        let id = self.generation();
         let send = self.send.clone();
         thread::spawn(move || {
             let review = previous.as_ref().and_then(|r| r.review.as_ref());
             send(Event::ServerTip(
                 id,
                 remote
-                    .resolve(review, || false)
+                    .resolve(review, || current.load(Ordering::Relaxed) != id)
                     .map_err(|e| format!("{e:#}")),
             ));
         });
@@ -689,7 +695,7 @@ impl Jobs {
         });
     }
     pub fn reveal(&self, root: PathBuf, path: PathBuf) {
-        let id = self.generation;
+        let id = self.generation();
         let emit = self.send.clone();
         thread::spawn(move || {
             if let Err(e) = crate::reveal::reveal(&root, &path) {

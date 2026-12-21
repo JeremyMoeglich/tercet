@@ -1,6 +1,21 @@
 //! Provider-specific endpoint names and wire fields end here.
 use super::*;
 use serde_json::Value;
+use std::{
+    process::{Command, Output},
+    time::{Duration, Instant},
+};
+
+fn request(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    cancel: &impl Fn() -> bool,
+) -> Result<Output> {
+    let start = Instant::now();
+    crate::git::capture(command, input, (16 << 20) + 3, || {
+        cancel() || start.elapsed() > Duration::from_secs(25)
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
@@ -60,7 +75,7 @@ impl Project {
             "{}?state={state}&{limit}={SIZE}&page={number}",
             self.reviews()
         );
-        let reply = self.get(&url)?;
+        let reply = self.get(&url, &cancel)?;
         let items = reply.as_array().context("Expected a list of reviews")?;
         let rows = items.iter().map(|i| self.row(i)).collect::<Result<_>>()?;
         Ok(Listing {
@@ -107,8 +122,13 @@ impl Project {
         }
     }
 
-    pub(super) fn review(&self, number: u64, previous: Option<&Review>) -> Result<Review> {
-        let reply = self.get(&format!("{}/{number}", self.reviews()))?;
+    pub(super) fn review(
+        &self,
+        number: u64,
+        previous: Option<&Review>,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Review> {
+        let reply = self.get(&format!("{}/{number}", self.reviews()), cancel)?;
         let title = field(&reply, "/title")?.to_owned();
         if self.provider == GitLab {
             let head = object(&reply, "/diff_refs/head_sha")
@@ -138,10 +158,10 @@ impl Project {
         } else {
             // GitHub returns the current target tip. Comparing it directly
             // would also show unrelated changes made since the split.
-            let diff = self.get(&format!(
-                "repos/{}/compare/{tip}...{head}?per_page=1",
-                self.path
-            ))?;
+            let diff = self.get(
+                &format!("repos/{}/compare/{tip}...{head}?per_page=1", self.path),
+                cancel,
+            )?;
             object(&diff, "/merge_base_commit/sha")?
         };
         Ok(Review {
@@ -153,7 +173,7 @@ impl Project {
         })
     }
 
-    fn get(&self, route: &str) -> Result<Value> {
+    fn get(&self, route: &str, cancel: &impl Fn() -> bool) -> Result<Value> {
         let site = web_url(&self.instance)?;
         let host = &site[Position::BeforeHost..Position::AfterPort];
         let main = self.instance == self.provider.site();
@@ -162,14 +182,17 @@ impl Project {
         // These clients own their logins. Specify the host even when the
         // working directory or a default instance would suggest another one.
         if let Some(cli) = cli {
-            let mut request = crate::command(cli);
-            request
-                .current_dir(&cwd)
+            let mut cmd = crate::command(cli);
+            cmd.current_dir(&cwd)
                 .args(["api", "--hostname", host, "--method", "GET", route]);
-            self.isolate(&mut request);
-            match request.output() {
+            self.isolate(&mut cmd);
+            match request(&mut cmd, None, cancel) {
                 Ok(out) if out.status.success() => return decode(&out.stdout),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !main => {
+                Err(e)
+                    if !main
+                        && e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
                     bail!("Install {cli} and run {cli} auth login --hostname {host}")
                 }
                 Ok(out) => {
@@ -195,8 +218,8 @@ impl Project {
             GitLab => format!("{}/api/v4", self.instance),
             Forgejo => format!("{}/api/v1", self.instance),
         };
-        let mut request = crate::command("curl");
-        request.current_dir(cwd).args([
+        let mut cmd = crate::command("curl");
+        cmd.current_dir(cwd).args([
             "-q",
             "--silent",
             "--show-error",
@@ -215,16 +238,20 @@ impl Project {
         let mut login = !main;
         loop {
             let input = if login {
-                request.args(["--header", "@-"]);
-                Some(self.authorization(host)?)
+                cmd.args(["--header", "@-"]);
+                Some(self.authorization(host, cancel)?)
             } else {
                 None
             };
-            let bytes = crate::git::run(&mut request, input).map_err(|_| {
-                anyhow::anyhow!(
-                    "Could not reach {host} · Check the connection and that curl is installed"
-                )
-            })?;
+            let bytes = request(&mut cmd, input, cancel)
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| out.stdout)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Could not reach {host} · Check the connection and that curl is installed"
+                    )
+                })?;
             let (body, status) = bytes.split_at(bytes.len().saturating_sub(3));
             let code = std::str::from_utf8(status)?.parse()?;
             match code {
@@ -235,14 +262,17 @@ impl Project {
         }
     }
 
-    fn authorization(&self, host: &str) -> Result<Vec<u8>> {
+    fn authorization(&self, host: &str, cancel: &impl Fn() -> bool) -> Result<Vec<u8>> {
         // Use the documented Git helper contract for this HTTPS project.
         // Never put credentials in an argument, URL, log or settings file.
         let mut helper = self.git(&std::env::temp_dir());
         helper.args(["-c", "credential.interactive=false", "credential", "fill"]);
         let input = format!("url={}.git\n\n", self.url());
-        let credentials =
-            crate::git::run(&mut helper, Some(input.into_bytes())).unwrap_or_default();
+        let credentials = request(&mut helper, Some(input.into_bytes()), cancel)
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| out.stdout)
+            .unwrap_or_default();
         let password = std::str::from_utf8(&credentials)
             .ok()
             .and_then(|s| s.lines().find_map(|s| s.strip_prefix("password=")))

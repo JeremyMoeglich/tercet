@@ -290,7 +290,7 @@ impl Remote {
         ensure!(!cancel(), "Cancelled");
         let (comparison, review) = match &self.target {
             Target::Review(n) => {
-                let review = self.project.review(*n, previous)?;
+                let review = self.project.review(*n, previous, &cancel)?;
                 (
                     Compare {
                         base: review.base.clone(),
