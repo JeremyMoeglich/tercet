@@ -164,6 +164,22 @@ pub fn label(t: impl Into<String>, c: Color32) -> RichText {
     RichText::new(t).color(c).size(13.)
 }
 
+// Opening Find or a picker selects its seed. A quick replacement should
+// work the same from the keyboard in each of these fields.
+pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {
+    let mut field = edit.show(ui);
+    let response = field.response.response;
+    if focus {
+        response.request_focus();
+        field
+            .state
+            .cursor
+            .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
+        field.state.store(ui.ctx(), response.id);
+    }
+    response
+}
+
 pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
     ui.add(
         Button::new(label(t, if on { ACCENT } else { FG }))

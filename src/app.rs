@@ -1521,30 +1521,42 @@ impl eframe::App for App {
             }
         }
         self.shortcuts(&ctx);
-        Panel::top("bar")
-            .exact_size(48.)
-            .frame(
-                Frame::new()
-                    .fill(BAR)
-                    .inner_margin(Margin::symmetric(13, 0)),
-            )
-            .show(ui, |ui| self.toolbar(ui));
-        if self.inspection.is_some() {
-            self.inspection_bar(ui);
-        } else if matches!(self.review.location, Location::Checkout { .. }) {
-            self.checkout_bar(ui);
-        }
-        if !self.sidebar_hidden && !self.review.location.empty() {
-            Panel::left("sidebar")
-                .default_size(314.)
-                .size_range(220.0..=(ui.available_width() * 0.5).clamp(220., 560.))
-                .frame(Frame::new().fill(PANEL))
-                .show(ui, |ui| self.sidebar(ui));
+        let welcome = self.review.location.empty();
+        if welcome {
+            if self.dialog.is_none() {
+                self.dialog = Some(Dialog::Scopes);
+                self.focus = true;
+            }
+        } else {
+            Panel::top("bar")
+                .exact_size(48.)
+                .frame(
+                    Frame::new()
+                        .fill(BAR)
+                        .inner_margin(Margin::symmetric(13, 0)),
+                )
+                .show(ui, |ui| self.toolbar(ui));
+            if self.inspection.is_some() {
+                self.inspection_bar(ui);
+            } else if matches!(self.review.location, Location::Checkout { .. }) {
+                self.checkout_bar(ui);
+            }
+            if !self.sidebar_hidden {
+                Panel::left("sidebar")
+                    .default_size(314.)
+                    .size_range(220.0..=(ui.available_width() * 0.5).clamp(220., 560.))
+                    .frame(Frame::new().fill(PANEL))
+                    .show(ui, |ui| self.sidebar(ui));
+            }
         }
         self.status(ui);
         CentralPanel::no_frame()
             .frame(Frame::new().fill(BG))
-            .show(ui, |ui| self.viewer(ui));
+            .show(ui, |ui| {
+                if !welcome {
+                    self.viewer(ui)
+                }
+            });
         if self.transfer.modal() {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {

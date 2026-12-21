@@ -158,7 +158,7 @@ impl App {
                 } else {
                     Icon::FolderOpen
                 },
-                if repo.is_empty() { "Scopes" } else { &repo },
+                &repo,
                 self.dialog == Some(Dialog::Scopes),
             );
             self.scope_button = project.rect;
@@ -171,9 +171,6 @@ impl App {
                 } else {
                     self.dialog(Dialog::Scopes);
                 }
-            }
-            if self.review.location.empty() {
-                return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (icon, title, tip, key, d) in [

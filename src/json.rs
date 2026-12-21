@@ -192,21 +192,12 @@ impl Search {
         data: &Arc<Index>,
         changes: bool,
     ) -> Option<usize> {
-        let mut field = TextEdit::singleline(&mut self.query)
+        let edit = TextEdit::singleline(&mut self.query)
             .id_salt("json-find")
             .desired_width((ui.available_width() - 266.).clamp(90., 390.))
             .margin(6)
-            .hint_text("Find key, value or /path")
-            .show(ui);
-        let edit = field.response;
-        if focus {
-            edit.request_focus();
-            field
-                .state
-                .cursor
-                .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
-            field.state.store(ui.ctx(), edit.id);
-        }
+            .hint_text("Find key, value or /path");
+        let edit = search_field(ui, edit, focus);
         if edit.changed() {
             self.start(ui.ctx(), data, changes);
         }

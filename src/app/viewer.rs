@@ -228,12 +228,7 @@ impl App {
     pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
         let r = &self.review;
         ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
-        if r.location.empty() {
-            ui.label(RichText::new("Open a folder or Git worktree").size(20.));
-            if button(ui, hint(ui, "Browse scopes", keys::SCOPES), true).clicked() {
-                self.dialog(Dialog::Scopes);
-            }
-        } else if self.failed_comparison() {
+        if self.failed_comparison() {
             ui.label(RichText::new("Comparison unavailable").size(20.));
             ui.add(Label::new(label(&self.problem, MINUS)).wrap());
             ui.add_space(6.);

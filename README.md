@@ -31,7 +31,7 @@ tercet . --snapshot origin/main
 tercet https://github.com/BurntSushi/ripgrep/pull/3672
 ```
 
-With no path, Tercet opens the current repository or shows the scope picker. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory with no comparison.
+With no path, Tercet opens the current repository or shows **Open project** with your pinned and recent scopes. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory with no comparison.
 
 ## Scopes
 

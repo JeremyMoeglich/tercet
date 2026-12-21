@@ -427,25 +427,16 @@ impl App {
                                 self.review.scroll_to = Some(row);
                             }
                         }
-                        let mut field = TextEdit::singleline(&mut f.query)
+                        let edit = TextEdit::singleline(&mut f.query)
                             .frame(Frame::NONE)
                             .id(id)
                             .hint_text(hint_text)
-                            .desired_width((ui.available_width() - 28.).max(40.))
-                            .show(ui);
-                        let response = field.response.response.on_hover_text(hint(
+                            .desired_width((ui.available_width() - 28.).max(40.));
+                        let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter)).on_hover_text(hint(
                             ui,
                             "Filter paths · Commas combine terms, ! excludes, ./ matches from the root",
                             keys::TREE_FILTER,
                         ));
-                        if self.focus_filter {
-                            response.request_focus();
-                            field.state.cursor.set_char_range(Some(
-                                text::CCursorRange::select_all(&field.galley),
-                            ));
-                            field.state.store(ui.ctx(), response.id);
-                            self.focus_filter = false;
-                        }
                         let clear = f.active()
                             && ui
                                 .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
@@ -644,7 +635,7 @@ impl App {
             ui.add(Label::new(label(warning, MINUS)).truncate())
                 .on_hover_text(warning);
         }
-        if self.review.rows.is_empty() {
+        if self.review.rows.is_empty() && self.review.current.is_some() {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);

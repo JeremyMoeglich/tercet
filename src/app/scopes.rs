@@ -463,15 +463,28 @@ fn entered_path(input: &str, root: &Path) -> Option<PathBuf> {
 
 impl App {
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
-        let anchor = self.scope_button;
-        let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
-            self.scope_list(ui)
-        });
-        let (pointer, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
-        let inside = pointer.is_some_and(|p| {
-            anchor.expand(4.).contains(p) || menu.response.rect.expand(4.).contains(p)
-        });
-        match menu.inner {
+        let (choice, outside) = if self.review.location.empty() {
+            let home = list_modal(ctx, Id::unique("welcome"))
+                .backdrop_color(Color32::TRANSPARENT)
+                .show(ctx, |ui| {
+                    ui.set_width(594.);
+                    self.scope_list(ui)
+                });
+            (home.inner, false)
+        } else {
+            let anchor = self.scope_button;
+            let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
+                self.scope_list(ui)
+            });
+            let outside = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.hover_pos().is_some_and(|p| {
+                        !anchor.expand(4.).contains(p) && !menu.response.rect.expand(4.).contains(p)
+                    })
+            });
+            (menu.inner, outside)
+        };
+        match choice {
             Some(Choice::Link(link)) => self.open_link(ctx, link),
             Some(Choice::Server) => self.dialog(Dialog::Server),
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
@@ -483,9 +496,7 @@ impl App {
                 self.jobs.folder(request);
             }
             Some(Choice::Undo) => self.undo_forget(ctx),
-            None if ctx.input(|i| i.key_pressed(Key::Escape)) || (!inside && pressed) => {
-                self.close()
-            }
+            None if ctx.input(|i| i.key_pressed(Key::Escape)) || outside => self.close(),
             None => {}
         }
     }
@@ -500,15 +511,20 @@ impl App {
                 .unwrap_or_else(|| Path::new("."));
             Choice::Folder(Folder::Choose(root.parent().unwrap_or(root).to_owned()))
         };
+        let home = self.review.location.empty();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Scopes").size(17.).strong());
+            ui.label(
+                RichText::new(if home { "Open project" } else { "Scopes" })
+                    .size(17.)
+                    .strong(),
+            );
             if self.searching {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self
                     .icons
-                    .button(ui, Icon::FolderPlus, "Open folder…", false)
+                    .button(ui, Icon::FolderPlus, "Open folder…", home)
                     .clicked()
                 {
                     pick = Some(choose());
@@ -533,14 +549,18 @@ impl App {
                 }
             });
         });
-        let field = ui.add(
-            query_field(&mut self.query)
-                .hint_text("Filter scopes, paste a folder path or a review URL"),
+        let placeholder = if self.scopes.0.is_empty() {
+            "Paste a folder path or a review URL"
+        } else {
+            "Filter scopes, paste a folder path or a review URL"
+        };
+        let reset =
+            std::mem::take(&mut self.focus) || ui.input_mut(|i| i.consume_shortcut(&keys::SCOPES));
+        let field = search_field(
+            ui,
+            query_field(&mut self.query).hint_text(placeholder),
+            reset,
         );
-        let reset = std::mem::take(&mut self.focus);
-        if reset {
-            field.request_focus();
-        }
         if field.changed() {
             if self.searching {
                 self.jobs.cancel();
@@ -636,7 +656,7 @@ impl App {
             }
         } else if items.is_empty() {
             if self.query.is_empty() {
-                ui.label(label("Open a folder or Git worktree to begin", DIM));
+                ui.label(label("Drop a folder here or press Enter to browse", DIM));
                 if enter {
                     pick = Some(choose());
                 }
@@ -752,7 +772,7 @@ impl App {
                 }
             }
         });
-        if self.has_previous() {
+        if !home && self.has_previous() {
             ui.add_space(6.);
             ui.label(label(
                 hint(ui, "Switch to previous scope", keys::PREVIOUS_SCOPE),

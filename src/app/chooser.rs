@@ -419,25 +419,17 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             let room = ui.available_width() - if options { 190. } else { 0. };
-            let mut field = query_field(&mut self.query)
+            let edit = query_field(&mut self.query)
                 .desired_width(room)
-                .hint_text(hint)
-                .show(ui);
-            if reset {
-                field.response.request_focus();
-                field
-                    .state
-                    .cursor
-                    .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
-                field.state.store(ui.ctx(), field.response.id);
-            }
+                .hint_text(hint);
+            let field = search_field(ui, edit, reset);
             if options {
                 changed |= self.search_options(ui);
             }
             if changed {
-                field.response.request_focus();
+                field.request_focus();
             }
-            if field.response.changed() || changed {
+            if field.changed() || changed {
                 reset = true;
                 self.chosen = 0;
                 match d {

@@ -6,7 +6,7 @@ use crate::{
     selection::{Selection, byte_at, columns},
     theme::{DIM, MINUS, label},
 };
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use regex::RegexBuilder;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -561,22 +561,12 @@ impl Find {
                     _ => None,
                 })
             });
-            let mut field = TextEdit::singleline(&mut self.pattern.query)
+            let edit = TextEdit::singleline(&mut self.pattern.query)
                 .desired_width(width)
                 .hint_text("Find in file")
                 .return_key(None)
-                .margin(Margin::symmetric(8, 5))
-                .show(ui);
-            let res = &field.response;
-            if self.focus {
-                res.request_focus();
-                field
-                    .state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
-                field.state.store(ui.ctx(), res.id);
-                self.focus = false;
-            }
+                .margin(Margin::symmetric(8, 5));
+            let res = crate::theme::search_field(ui, edit, std::mem::take(&mut self.focus));
             let mut changed = res.changed();
             for (flag, icon, title) in [
                 (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
