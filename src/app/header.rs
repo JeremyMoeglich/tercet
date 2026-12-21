@@ -1,0 +1,396 @@
+//! Keep the current file, version and change navigation visible. Display
+//! preferences and overrides share one menu, even at narrow widths.
+use super::{commands::Action, *};
+use crate::language::Language;
+
+impl App {
+    pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
+        let path = self.display_path(&hit.path);
+        let mut options = self.review.view.options;
+        let info = match &self.review.doc {
+            Some(Ok(doc)) => doc.info(options),
+            _ => {
+                let file = FileInfo::for_path(path);
+                (file, options.resolve(file), "")
+            }
+        };
+        let (file, format, encoding) = info;
+        let links = if hit.disk {
+            &[][..]
+        } else {
+            viewer::links(&self.review.moves, &hit.path, format)
+        };
+        let mut follow = None;
+        let mut action = None;
+        let mut layout = None;
+        let mut anchor = Rect::NOTHING;
+        let size = vec2(ui.available_width(), 43.);
+        let header = Rect::from_min_size(ui.cursor().min, size);
+        ui.painter().rect_filled(header, 0, HEADER);
+        ui.painter()
+            .hline(header.x_range(), header.bottom(), Stroke::new(1., BORDER));
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.);
+            ui.spacing_mut().item_spacing.x = 2.;
+            let title = match format {
+                Format::JsonFormatted => "Formatted",
+                Format::JsonExplorer => "Explorer",
+                Format::Hex => "Hex",
+                _ => "View",
+            };
+            let menu = ui
+                .add(
+                    Button::new(label(title, if title == "View" { FG } else { ACCENT }))
+                        .right_text(self.icons.image(Icon::ChevronDown, DIM))
+                        .frame_when_inactive(false),
+                )
+                .on_hover_text(if format == Format::JsonFormatted {
+                    "Formatted preview · Choose JSON source to see original line numbers"
+                } else {
+                    "Viewer, encoding and display options"
+                });
+            anchor = menu.rect;
+            Popup::menu(&menu).show(|ui| self.display_menu(ui, info, &mut options, &mut action));
+            ui.separator();
+            layout = self.version_tabs(ui, format);
+            if self.can_step_change() && ui.available_width() > 200. {
+                ui.add_space(8.);
+                for (back, icon, name, key) in [
+                    (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
+                    (
+                        true,
+                        Icon::ArrowUp,
+                        "Previous change",
+                        keys::PREVIOUS_CHANGE,
+                    ),
+                ] {
+                    if self
+                        .icons
+                        .button(ui, icon, "", false)
+                        .on_hover_text(hint(ui, name, key))
+                        .clicked()
+                    {
+                        action = Some(Action::StepChange(back));
+                    }
+                }
+            }
+            if !links.is_empty() && ui.available_width() > 216. {
+                ui.menu_button(label(format!("Moves {}", links.len()), ACCENT), |ui| {
+                    let width =
+                        links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 220.;
+                    ui.set_width(
+                        width
+                            .clamp(290., 620.)
+                            .min(ui.ctx().content_rect().width() - 24.),
+                    );
+                    ScrollArea::vertical().max_height(420.).show_rows(
+                        ui,
+                        25.,
+                        links.len(),
+                        |ui, range| {
+                            for link in &links[range] {
+                                let title = link.label();
+                                if ui
+                                    .add(
+                                        Button::new(&title)
+                                            .min_size(vec2(ui.available_width(), 25.))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(title)
+                                    .clicked()
+                                {
+                                    follow = Some(link.clone());
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                });
+            }
+            if ui.available_width() > 254.
+                && let Some((icon, title, new_format, language)) =
+                    viewer::alternative(file, format, options)
+                && self
+                    .icons
+                    .button(
+                        ui,
+                        icon,
+                        match new_format {
+                            Format::JsonExplorer => "Explore",
+                            Format::Image => "Preview",
+                            Format::Text => "Source",
+                            _ => "PDF",
+                        },
+                        false,
+                    )
+                    .on_hover_text(title)
+                    .clicked()
+            {
+                options.format = new_format;
+                options.language = language;
+            }
+            if !matches!(encoding, "" | "UTF-8") && ui.available_width() > 220. {
+                ui.label(label(encoding, ACCENT));
+            }
+            if let Some(saved) = self.edits.saved {
+                let wait = Duration::from_millis(1450).saturating_sub(saved.elapsed());
+                if !wait.is_zero() && ui.available_width() > 142. {
+                    ui.label(label("Saved", PLUS));
+                    ui.ctx().request_repaint_after(wait);
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(9.);
+                ui.spacing_mut().item_spacing.x = 6.;
+                if !hit.disk
+                    && ui.available_width() > 172.
+                    && self
+                        .icons
+                        .button(ui, Icon::RotateCcwClock, "", false)
+                        .on_hover_text(hint(ui, "File history", keys::FILE_HISTORY))
+                        .clicked()
+                {
+                    action = Some(Action::FileHistory);
+                }
+                let old = self
+                    .review
+                    .change()
+                    .and_then(|c| c.old.as_deref())
+                    .filter(|_| self.review.view.mode == Mode::Compare);
+                let title = old.map(|old| format!("{old}  →  {path}"));
+                let response = path_label(ui, title.as_deref().unwrap_or(path))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_ui(|ui| {
+                        ui.label(title.as_deref().unwrap_or(path));
+                        if !self
+                            .review
+                            .change()
+                            .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                            && let Some(sizes) = file.description()
+                        {
+                            ui.weak(sizes);
+                        }
+                        ui.weak("Click to copy path · Right-click for file actions");
+                        if matches!(&self.review.doc,Some(Ok(Document::Text(t))) if t.editable) {
+                            ui.label("Edits save automatically · Ctrl+Z to undo");
+                        }
+                    });
+                if response.clicked() {
+                    action = Some(Action::CopyPath(false));
+                }
+                response.context_menu(|ui| {
+                    for (title, a) in [
+                        ("File history", Action::FileHistory),
+                        ("Reveal in tree", Action::Locate),
+                        ("Show in file manager", Action::Reveal),
+                        ("Copy relative path", Action::CopyPath(false)),
+                        ("Copy absolute path", Action::CopyPath(true)),
+                        ("Copy path and line", Action::CopyLocation),
+                        ("Copy file patch", Action::CopyFilePatch),
+                    ] {
+                        if self.available(a) && ui.button(title).clicked() {
+                            action = Some(a);
+                        }
+                    }
+                });
+            });
+        });
+        self.viewer_button = anchor;
+        if let Some(link) = follow {
+            let line = link.there.start;
+            self.follow(link, line);
+            return None;
+        }
+        if let Some((mode, paired)) = layout {
+            let view = &mut self.review.view;
+            if mode == Mode::Compare {
+                match &self.review.doc {
+                    Some(Ok(Document::Text(t)))
+                        if view.mode == Mode::Compare && paired != view.split =>
+                    {
+                        view.change_split(t, paired)
+                    }
+                    _ if matches!(format, Format::Image | Format::Pdf) => view.wipe = paired,
+                    _ if format.is_text() || format == Format::Hex => view.split = paired,
+                    _ => {}
+                }
+            }
+            if mode != view.mode {
+                action = Some(Action::SetMode(mode));
+            }
+        }
+        if let Some(a) = action {
+            self.run(ui.ctx(), a);
+        } else if options != self.review.view.options {
+            self.interpret(options);
+        }
+        Some(format)
+    }
+
+    fn version_tabs(&self, ui: &mut Ui, format: Format) -> Option<(Mode, bool)> {
+        let r = &self.review;
+        let [before, after] = r.side_labels();
+        let after = if r.disk() { "On disk" } else { after };
+        if let Some(mode) = r.only() {
+            ui.label(label(
+                if mode == Mode::Previous {
+                    before
+                } else {
+                    after
+                },
+                DIM,
+            ));
+            return None;
+        }
+        let (first, second, paired) = match format {
+            Format::Text | Format::JsonFormatted | Format::Hex => {
+                ("Unified", "Split", r.view.split)
+            }
+            Format::Image | Format::Pdf => ("Side by side", "Wipe", r.view.wipe),
+            _ => ("Compare", "", false),
+        };
+        let choices = [
+            (before, Mode::Previous, false),
+            (first, Mode::Compare, false),
+            (second, Mode::Compare, true),
+            (after, Mode::Current, false),
+        ];
+        let current = (r.view.mode, r.view.mode == Mode::Compare && paired);
+        let mut picked = None;
+        if ui.available_width() < 504. {
+            let title = choices
+                .iter()
+                .find(|row| (row.1, row.2) == current)
+                .unwrap()
+                .0;
+            ComboBox::from_id_salt("mode")
+                .selected_text(title)
+                .width(106.)
+                .show_ui(ui, |ui| {
+                    for (title, mode, flag) in choices {
+                        if !title.is_empty()
+                            && ui
+                                .selectable_label(current == (mode, flag), title)
+                                .clicked()
+                        {
+                            picked = Some((mode, flag));
+                        }
+                    }
+                });
+        } else {
+            for (title, mode, flag) in choices.into_iter().rev() {
+                if !title.is_empty()
+                    && self
+                        .foil
+                        .tab(
+                            ui,
+                            Surface::ModeTab,
+                            title,
+                            current == (mode, flag),
+                            Sense::click(),
+                        )
+                        .clicked()
+                {
+                    picked = Some((mode, flag));
+                }
+            }
+        }
+        picked
+    }
+
+    fn display_menu(
+        &self,
+        ui: &mut Ui,
+        (file, format, encoding): (FileInfo, Format, &str),
+        options: &mut Options,
+        action: &mut Option<Action>,
+    ) {
+        ui.set_min_width(238.);
+        let language = options.language.unwrap_or(file.language);
+        let title = viewer::name(
+            format,
+            language,
+            file.format == Format::Image && file.language == Language::XML,
+        );
+        if ui
+            .add(
+                Button::new(format!("Open as    {title}…"))
+                    .shortcut_text(ui.ctx().format_shortcut(&keys::VIEWER)),
+            )
+            .clicked()
+        {
+            *action = Some(Action::Open(Dialog::Viewer));
+        }
+        if format.has_encoding() {
+            let selected = if encoding.is_empty() {
+                ENCODINGS[options.encoding]
+            } else {
+                encoding
+            };
+            ui.menu_button(format!("Encoding    {selected}"), |ui| {
+                for (i, &enc) in ENCODINGS.iter().enumerate() {
+                    if ui.selectable_value(&mut options.encoding, i, enc).clicked() {
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if (format.is_text() && language == Language::JSON) || format == Format::JsonExplorer {
+            ui.separator();
+            for (name, kind) in [
+                ("JSON source", Format::Text),
+                ("Formatted JSON", Format::JsonFormatted),
+                ("JSON explorer", Format::JsonExplorer),
+            ] {
+                if ui.selectable_label(format == kind, name).clicked() {
+                    options.format = kind;
+                    options.language = Some(Language::JSON);
+                    ui.close();
+                }
+            }
+        } else if let Some((_, title, kind, language)) = viewer::alternative(file, format, *options)
+            && ui.button(title).clicked()
+        {
+            options.format = kind;
+            options.language = language;
+            ui.close();
+        }
+        let v = &self.review.view;
+        if format.is_text() || format == Format::Hex {
+            ui.separator();
+            for (title, mut on, a) in [
+                ("Wrap long lines", v.wrap, Action::Wrap),
+                ("Show minimap", v.minimap, Action::Minimap),
+                ("Show whitespace", v.whitespace, Action::Whitespace),
+                ("Collapse unchanged lines", v.collapse, Action::Collapse),
+                (
+                    "Ignore whitespace in diff",
+                    v.ignore_space,
+                    Action::IgnoreSpace,
+                ),
+            ] {
+                if self.available(a) && ui.checkbox(&mut on, title).changed() {
+                    *action = Some(a);
+                }
+            }
+        }
+    }
+}
+
+// Preserve the filename when space is tight. Elide whole parent directories
+// before clipping a long basename.
+fn path_label(ui: &mut Ui, path: &str) -> Response {
+    let (parent, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+    let render = |dir: &str| {
+        let font = FontId::proportional(13.5);
+        let mut job = text::LayoutJob::default();
+        job.append(dir, 0., TextFormat::simple(font.clone(), DIM));
+        job.append(name, 0., TextFormat::simple(font, FG));
+        job
+    };
+    let mut job = render(parent);
+    if !parent.is_empty() && ui.painter().layout_job(job.clone()).size().x > ui.available_width() {
+        job = render("…/");
+    }
+    ui.add(Label::new(job).truncate().sense(Sense::click()))
+}

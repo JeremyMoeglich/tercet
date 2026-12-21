@@ -161,7 +161,7 @@ impl Review {
         };
         let after = match cmp.target.as_str() {
             INDEX => "Staged",
-            "" if matches!(cmp.base.as_str(), INDEX | "HEAD") => "Working tree",
+            "" => "Working tree",
             _ if cmp.snapshot_only() => "Snapshot",
             _ if cmp.base == PARENT => "Commit",
             _ => "Current",

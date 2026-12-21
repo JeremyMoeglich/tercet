@@ -219,7 +219,7 @@ const COMMANDS: &[Command] = &[
 ];
 
 impl App {
-    fn available(&self, action: Action) -> bool {
+    pub(super) fn available(&self, action: Action) -> bool {
         let r = &self.review;
 
         match action {

@@ -49,7 +49,7 @@ pub(super) fn links<'a>(
     }
 }
 
-fn name(format: Format, lang: Language, svg: bool) -> &'static str {
+pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
     match format {
         Format::Auto => "Automatic",
         Format::Image if svg => "SVG preview",
@@ -381,6 +381,9 @@ impl App {
         let key = |key| ctx.input(|i| i.key_pressed(key));
         let width = (ctx.content_rect().width() - 32.).clamp(170., 328.);
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
+        // The click in the View menu can arrive in one frame with its
+        // release. It opened this picker and cannot also dismiss it.
+        let opening = self.focus;
         let menu = anchored(
             ctx,
             Id::unique("viewer-picker"),
@@ -516,7 +519,8 @@ impl App {
             self.close();
             self.interpret(c);
         } else if key(Key::Escape)
-            || (ctx.input(|i| i.pointer.any_pressed())
+            || (!opening
+                && ctx.input(|i| i.pointer.any_pressed())
                 && !menu.contains_pointer()
                 && !ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| anchor.contains(p))))
         {
@@ -545,70 +549,6 @@ impl FileInfo {
             ..Default::default()
         }
     }
-}
-
-pub(super) fn menus(
-    ui: &mut Ui,
-    icons: &Icons,
-    options: &mut Options,
-    (file, actual, encoding): (FileInfo, Format, &str),
-    tight: bool,
-    narrow: bool,
-) -> Response {
-    let lang = options.language.unwrap_or(file.language);
-    let svg = file.format == Format::Image && file.language == Language::XML;
-    let title = name(actual, lang, svg);
-    let toggle = ui
-        .add_sized(
-            vec2(
-                if narrow {
-                    56.
-                } else if tight {
-                    93.
-                } else if actual.has_encoding() {
-                    150.
-                } else {
-                    132.
-                },
-                27.,
-            ),
-            Button::new(label(if narrow { "View" } else { title }, FG))
-                .right_text(icons.image(Icon::ChevronDown, DIM))
-                .truncate(),
-        )
-        .on_hover_text(hint(
-            ui,
-            &format!("Change view or language · {title}"),
-            keys::VIEWER,
-        ));
-    if actual.has_encoding() {
-        let selected = if options.encoding == 0 {
-            if encoding.is_empty() {
-                "Auto"
-            } else {
-                encoding
-            }
-        } else {
-            ENCODINGS[options.encoding]
-        };
-        ComboBox::from_id_salt("encoding")
-            .selected_text(if narrow { "Aa" } else { selected })
-            .width(if narrow {
-                50.
-            } else if tight {
-                86.
-            } else {
-                110.
-            })
-            .show_ui(ui, |ui| {
-                for (i, enc) in ENCODINGS.iter().enumerate() {
-                    ui.selectable_value(&mut options.encoding, i, *enc);
-                }
-            })
-            .response
-            .on_hover_text(format!("Text encoding · {selected}"));
-    }
-    toggle
 }
 
 pub(super) fn pdf_controls(
@@ -698,34 +638,6 @@ impl App {
         self.review.view.ignore_space ^= true;
         self.load(None);
     }
-}
-
-pub(super) fn whitespace(ui: &mut Ui, icons: &Icons, view: &mut View, comparing: bool) -> bool {
-    let control = icons.button(ui, Icon::Pilcrow, "", view.whitespace);
-    if control.clicked() {
-        view.whitespace ^= true;
-    }
-    let mut toggle = false;
-    let hint = if comparing {
-        control.context_menu(|ui| {
-            ui.checkbox(&mut view.whitespace, "Show whitespace and line endings");
-            if ui
-                .selectable_label(view.ignore_space, "Ignore whitespace in this comparison")
-                .on_hover_text(
-                    "Ignore changes to spaces, tabs and CR within lines, including inside strings",
-                )
-                .clicked()
-            {
-                toggle = true;
-                ui.close();
-            }
-        });
-        "Show whitespace and line endings · Right-click for comparison options"
-    } else {
-        "Show whitespace and line endings"
-    };
-    control.on_hover_text(hint);
-    toggle
 }
 
 pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
