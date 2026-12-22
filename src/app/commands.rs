@@ -592,8 +592,8 @@ impl App {
                 }
             }
             SetMode(mode) => {
-                if self.review.change().is_some() {
-                    self.review.preferred_mode = mode;
+                if let Some(previous) = self.review.visit() {
+                    self.review.remember(previous);
                 }
                 self.change_mode(mode);
             }

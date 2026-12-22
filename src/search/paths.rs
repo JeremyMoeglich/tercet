@@ -2,7 +2,6 @@
 //! independent of the comparison, even when it can supply change labels.
 use super::{Hit, fuzzy};
 use crate::{
-    document::Mode,
     files::{self, Files, Walk},
     git::{self, Snapshot},
 };
@@ -34,7 +33,6 @@ pub const LIMIT: usize = 200;
 // dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
     query: &str,
-    base: bool,
     disk: bool,
     overlay: Option<&Snapshot>,
     visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
@@ -43,7 +41,6 @@ fn rank_paths(
     let hit = |path| Hit {
         line,
         column,
-        base,
         disk,
         ..Hit::file(path)
     };
@@ -113,30 +110,13 @@ fn rank_paths(
         .collect()
 }
 
-// A changed path is keyed by its name on the right, even when the
-// picker is listing an older revision. Apply this to recent files too.
-fn change_path<'a>(path: &'a str, change: &'a git::Change, base: bool) -> Option<&'a str> {
-    if base {
-        (change.kind != 'A').then_some(change.old.as_deref().unwrap_or(path))
-    } else {
-        Some(path)
-    }
-}
-
-pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -> Vec<Hit> {
-    let base = mode == Mode::Previous;
-    let overlay = (mode == Mode::Current).then_some(s);
-    rank_paths(query, base, false, overlay, |add| {
-        // Lead with the comparison, including deletions and both names
-        // of a rename. A previous-only view lists just the original names.
-        if mode != Mode::Current {
+// The Changes list includes both names of a rename and deleted files.
+// An explicit snapshot lists only paths in the requested revision.
+pub fn files(s: &Snapshot, query: &str, changes: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
+    rank_paths(query, false, (!changes).then_some(s), |add| {
+        if changes {
             for (i, (path, change)) in s.changes.iter().enumerate() {
-                if i % 1024 == 0 && cancel() {
-                    return;
-                }
-                if let Some(path) = change_path(path, change, base)
-                    && !add(path, Some(change))
-                {
+                if i % 1024 == 0 && cancel() || !add(path, Some(change)) {
                     return;
                 }
             }
@@ -147,7 +127,7 @@ pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -
             if i % 1024 == 0 && cancel() {
                 break;
             }
-            if mode != Mode::Current {
+            if changes {
                 while changed.next_if(|p| *p < path).is_some() {}
                 if changed.next_if_eq(&path).is_some() {
                     continue;
@@ -213,7 +193,7 @@ pub fn disk_files(
 ) -> Result<Vec<Hit>> {
     let mut warning = None;
     let names = &disk.names;
-    let hits = rank_paths(query, false, true, disk.comparison.as_deref(), |add| {
+    let hits = rank_paths(query, true, disk.comparison.as_deref(), |add| {
         if location(query).0.is_empty() {
             warning = suggestions(root, &cancel, |path| add(path, None));
             return;
@@ -261,23 +241,22 @@ pub fn disk_files(
 }
 
 impl Files {
-    fn literal(&self, name: &str, mode: Mode) -> Option<Hit> {
+    fn literal(&self, name: &str, changes: bool) -> Option<Hit> {
         match self {
             Self::Folder(root) => files::listed_file(root, name).then(|| Hit {
                 disk: true,
                 ..Hit::file(name)
             }),
             Self::Comparison(s) => Some(Hit {
-                base: [false, true].into_iter().find(|&base| {
-                    (mode == Mode::Compare || base == (mode == Mode::Previous))
-                        && s.path_key(name, base).is_some()
-                })?,
+                base: [false, true]
+                    .into_iter()
+                    .find(|&base| (!base || changes) && s.path_key(name, base).is_some())?,
                 ..Hit::file(name)
             }),
         }
     }
 
-    fn resolve_path(&self, path: &Path, mode: Mode, quoted: bool) -> Result<Option<Hit>> {
+    fn resolve_path(&self, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
         let path = if path.is_absolute() {
             path.strip_prefix(self.root())
                 .context("Path is outside this scope")?
@@ -286,13 +265,13 @@ impl Files {
         };
         let key = files::display(path).context("Invalid file path")?;
         // A literal backslash takes priority over a displayed byte escape.
-        let mut hit = self.literal(&key, mode);
+        let mut hit = self.literal(&key, changes);
         if !quoted
             && hit.is_none()
             && let Some(name) = path.to_str()
             && files::native(name).to_str().is_none()
         {
-            hit = self.literal(name, mode);
+            hit = self.literal(name, changes);
         }
         Ok(hit)
     }
@@ -300,7 +279,7 @@ impl Files {
     pub fn paths(
         &self,
         query: &str,
-        mode: Mode,
+        changes: bool,
         recent: Vec<String>,
         disk: &DiskPaths,
         cancel: impl Fn() -> bool,
@@ -314,7 +293,7 @@ impl Files {
                 let Some(path) = files::unquote(name) else {
                     continue;
                 };
-                if let Some(hit) = self.resolve_path(&path, mode, quoted)? {
+                if let Some(hit) = self.resolve_path(&path, changes, quoted)? {
                     return Ok(vec![Hit {
                         line,
                         column,
@@ -329,35 +308,25 @@ impl Files {
         #[cfg(windows)]
         let query = &query.replace('\\', "/");
         let mut hits = match self {
-            Self::Comparison(s) => files(s, query, mode, &cancel),
+            Self::Comparison(s) => files(s, query, changes, &cancel),
             Self::Folder(root) => disk_files(root, query, disk, &cancel)?,
         };
         if recent.is_empty() || cancel() {
             return Ok(hits);
         }
-        let base = mode == Mode::Previous;
         let mut first = vec![];
         for path in recent {
-            let name = match self {
-                Self::Comparison(s)
-                    if mode != Mode::Current
-                        && let Some(change) = s.changes.get(&path) =>
-                {
-                    change_path(&path, change, base)
+            let exists = match self {
+                Self::Comparison(s) => {
+                    changes && s.changes.contains_key(&path) || s.files.binary_search(&path).is_ok()
                 }
-                Self::Comparison(s) => s
-                    .files
-                    .binary_search(&path)
-                    .is_ok()
-                    .then_some(path.as_str()),
-                Self::Folder(root) => files::listed_file(root, &path).then_some(path.as_str()),
+                Self::Folder(root) => files::listed_file(root, &path),
             };
-            if let Some(name) = name {
+            if exists {
                 first.push(Hit {
-                    base,
                     disk: matches!(self, Self::Folder(_)),
                     preview: "Recent".into(),
-                    ..Hit::file(name)
+                    ..Hit::file(path)
                 });
             }
         }

@@ -266,7 +266,7 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
     assert_eq!(
-        search::paths::files(&s, "srs:2", crate::document::Mode::Compare, || false)[0].line,
+        search::paths::files(&s, "srs:2", true, || false)[0].line,
         Some(1)
     );
     Ok(())
@@ -1200,22 +1200,27 @@ fn single_revision_skips_other_side_and_alignment() {
 }
 
 #[test]
-fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
-    use crate::{document::Mode, files::Files};
+fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
+    use crate::files::Files;
     let t = sample();
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
     let s = git::index(root, &Compare::default_for(root))?;
-    let old = search::paths::files(&s, "", Mode::Previous, || false);
-    assert!(old.iter().all(|h| h.base));
-    let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
-    assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
-    assert!(!names.contains(&"src/new.rs") && !names.contains(&RENAMED));
-    let renamed = search::paths::files(&s, "former.txt", Mode::Compare, || false);
+    let names = |changes| {
+        search::paths::files(&s, "", changes, || false)
+            .into_iter()
+            .map(|h| h.path)
+            .collect::<Vec<_>>()
+    };
+    let all = names(true);
+    assert!(all.iter().any(|p| p == "src/same.rs"));
+    assert!(all.iter().any(|p| p == "src/new.rs"));
+    assert!(!names(false).iter().any(|p| p == "src/same.rs"));
+    let renamed = search::paths::files(&s, "former.txt", true, || false);
     assert_eq!(renamed[0].path, RENAMED);
     for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
         let names = Default::default();
-        let lookup = |q| scope.paths(q, Mode::Compare, vec![], &names, || false);
+        let lookup = |q| scope.paths(q, true, vec![], &names, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
         assert_eq!(lookup("lib.rs:3")?[0].location(None), "src/lib.rs:3");
         assert_eq!(
@@ -1811,13 +1816,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
     let lookup = |scope: &files::Files, name: &str| {
-        scope.paths(
-            name,
-            crate::document::Mode::Current,
-            vec![],
-            &Default::default(),
-            || false,
-        )
+        scope.paths(name, false, vec![], &Default::default(), || false)
     };
     let folder = files::Files::Folder(root.into());
     for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {

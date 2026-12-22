@@ -88,12 +88,7 @@ pub enum Folder {
     Exact(PathBuf),
 }
 pub enum Query {
-    Paths(
-        String,
-        crate::document::Mode,
-        Vec<String>,
-        search::paths::DiskPaths,
-    ),
+    Paths(String, bool, Vec<String>, search::paths::DiskPaths),
     Content(String, search::Options, bool, Instant),
 }
 struct Filter {
@@ -371,7 +366,9 @@ impl Jobs {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(q, mode, recent, disk) => s.paths(&q, mode, recent, &disk, cancel),
+                    Query::Paths(q, changes, recent, disk) => {
+                        s.paths(&q, changes, recent, &disk, cancel)
+                    }
                     Query::Content(p, options, base, _) => s.search(&p, base, &options, cancel),
                 };
                 if !cancel() {

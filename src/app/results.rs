@@ -96,13 +96,11 @@ impl Search {
         }
     }
 
-    fn result_mode(&self, preferred: Mode) -> Mode {
-        if self.base && (preferred != Mode::Compare || self.options.area != Area::ChangedLines) {
+    fn result_mode(&self) -> Mode {
+        if self.base && self.options.area != Area::ChangedLines {
             Mode::Previous
-        } else if preferred == Mode::Previous {
-            Mode::Current
         } else {
-            preferred
+            Mode::Compare
         }
     }
 }
@@ -173,18 +171,6 @@ impl Review {
             }
         }
         v.find.step(back);
-    }
-
-    pub(super) fn lookup_mode(&self) -> Mode {
-        // Keep deletions discoverable from Changes, even after opening
-        // an unchanged file. Only an explicit previous view uses old paths.
-        if self.filter.all {
-            Mode::Current
-        } else if self.preferred_mode == Mode::Previous {
-            Mode::Previous
-        } else {
-            Mode::Compare
-        }
     }
 
     // Each picker validates these paths against its own source.
@@ -321,7 +307,6 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
-            let mode = self.review.lookup_mode();
             if let ("", Some(line), column) = search::paths::location(&self.query)
                 && let Some(file) = &self.review.current
             {
@@ -350,7 +335,7 @@ impl App {
                 names: self.disk_names.clone(),
                 comparison: if disk { self.review.s.clone() } else { None },
             };
-            Query::Paths(self.query.clone(), mode, recent, paths)
+            Query::Paths(self.query.clone(), !self.review.filter.all, recent, paths)
         } else {
             let search = &self.review.search;
             if self.query.is_empty() {
@@ -413,7 +398,9 @@ impl App {
         }
         let mode = if self.dialog == Some(Dialog::Content) {
             self.review.search.active = Some(index);
-            self.review.search.result_mode(self.review.preferred_mode)
+            self.review.search.result_mode()
+        } else if self.dialog == Some(Dialog::Definition) {
+            Mode::Compare
         } else if hit.base {
             Mode::Previous
         } else {
@@ -470,7 +457,7 @@ impl App {
         }
         match self.lookup.take() {
             Some((_, Lookup::Definition(word))) => match hits {
-                Ok(mut h) if h.len() == 1 => self.open(h.pop().unwrap(), self.review.file_mode),
+                Ok(mut h) if h.len() == 1 => self.open(h.pop().unwrap(), Mode::Compare),
                 Ok(h) if !h.is_empty() => {
                     self.dialog(Dialog::Definition);
                     self.query = word;
@@ -533,7 +520,7 @@ impl App {
         saved.active = Some(index);
         saved.chosen = index;
         let hit = saved.hits[index].clone();
-        let mode = saved.result_mode(self.review.preferred_mode);
+        let mode = saved.result_mode();
         self.open_from(hit, mode, None, previous);
         self.result_message(index);
     }

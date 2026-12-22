@@ -71,9 +71,6 @@ pub(super) struct Review {
     pub current: Option<Hit>,
     pub doc: Option<Document>,
     pub view: View,
-    // Explicit side choice for the next file in this review. A file can
-    // show a different side for a search result or a one-sided change.
-    pub preferred_mode: Mode,
     pub file_mode: Mode,
     pub block: usize,
     pub pending: Option<Arrival>,
@@ -111,7 +108,6 @@ impl Review {
             moves: Default::default(),
             current: None,
             doc: None,
-            preferred_mode: Mode::Compare,
             file_mode: Mode::Compare,
             block: 0,
             view: View {

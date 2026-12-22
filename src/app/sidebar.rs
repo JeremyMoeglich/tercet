@@ -341,7 +341,7 @@ impl App {
         if self.review.filter.all {
             Mode::Current
         } else {
-            self.review.preferred_mode
+            Mode::Compare
         }
     }
 
@@ -350,12 +350,7 @@ impl App {
             return false;
         };
         let (hit, mode) = if unreviewed {
-            let mode = if self.follows_changes() {
-                Mode::Compare
-            } else {
-                self.review.preferred_mode
-            };
-            (Hit::file(path), mode)
+            (Hit::file(path), Mode::Compare)
         } else {
             (self.review.tree_hit(&path), self.list_mode())
         };

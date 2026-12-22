@@ -285,8 +285,6 @@ impl App {
                 if d == Dialog::Paths {
                     let source = if self.review.disk_list() {
                         "On disk"
-                    } else if self.review.lookup_mode() == Mode::Previous {
-                        self.review.side_labels()[0]
                     } else if self.review.filter.all {
                         self.review.side_labels()[1]
                     } else {
