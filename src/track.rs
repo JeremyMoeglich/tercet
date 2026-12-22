@@ -3,7 +3,7 @@
 //! unified diffs, and wrapping can change their distances on screen.
 use crate::{
     document::{Jump, Line, Mode, Row, Text},
-    selection::columns,
+    selection::{Selection, SelectionKind, columns},
     view::View,
 };
 use anyhow::Result;
@@ -30,6 +30,11 @@ pub enum Caret {
     #[default]
     None,
     ReadOnly,
+    Range {
+        anchor: usize,
+        line: u64,
+        search: bool,
+    },
     Edit(u64),
 }
 
@@ -37,23 +42,36 @@ impl View {
     pub fn visible_caret(&self, t: &Text) -> Caret {
         self.selection
             .filter(|s| {
-                s.kind != crate::selection::SelectionKind::Dragging
+                s.kind != SelectionKind::Dragging
                     && s.whole.is_none()
                     && s.head_page == self.reading_page
                     && s.head == (self.reading.row, self.reading.column)
             })
-            .map_or(Caret::None, |s| Self::caret(t, s))
+            .map_or(Caret::None, |s| self.caret(t, s))
     }
 
-    fn caret(t: &Text, s: crate::selection::Selection) -> Caret {
+    fn caret(&self, t: &Text, s: Selection) -> Caret {
         use std::hash::{DefaultHasher, Hash, Hasher};
 
-        let point = crate::selection::Selection::caret(s.head_page, s.pane, s.head);
-        if s.kind == crate::selection::SelectionKind::Active
+        let mut hash = DefaultHasher::new();
+        if s.single_line()
+            && s.head_page == t.page
+            && let Some(row) = self.rows(t).get(s.head.0)
+            && let side = s.pane.unwrap_or(row.side())
+            && let Some(n) = row.line(side)
+        {
+            t.lines[side][n].raw.hash(&mut hash);
+            return Caret::Range {
+                anchor: s.anchor.1,
+                line: hash.finish(),
+                search: s.kind == SelectionKind::Search,
+            };
+        }
+        let point = Selection::caret(s.head_page, s.pane, s.head);
+        if s.kind == SelectionKind::Active
             && t.editable
             && let Some(lines) = point.edit_target(t)
         {
-            let mut hash = DefaultHasher::new();
             for line in lines {
                 line.hash(&mut hash);
             }
@@ -69,7 +87,19 @@ impl View {
         if expected == Caret::ReadOnly {
             self.release_cursor();
         } else {
-            self.selection = self.selection.filter(|s| Self::caret(t, *s) == expected);
+            // A restored range is for reading and copying. Returning to
+            // an identifier shouldn't let a stray key replace it.
+            if let Caret::Range { anchor, search, .. } = expected
+                && let Some(s) = &mut self.selection
+            {
+                s.anchor.1 = anchor;
+                s.kind = if search {
+                    SelectionKind::Search
+                } else {
+                    SelectionKind::Reading
+                };
+            }
+            self.selection = self.selection.filter(|s| self.caret(t, *s) == expected);
         }
     }
 

@@ -190,6 +190,15 @@ impl App {
         let Some(s) = self.review.files(disk) else {
             return;
         };
+        let v = &mut self.review.view;
+        if v.selection.is_none()
+            && v.find.open
+            && let Some(Document::Text(t)) = &self.review.doc
+        {
+            // Find closes on navigation. Leave its source in Back.
+            v.place(t, pos.line, pos.base, pos.column);
+            v.mark_result(t, usize::from(!pos.base), pos.line, pos.column, &pos.word);
+        }
         self.close();
         if target == crate::lsp::Target::References {
             self.dialog = Some(Dialog::Content);
@@ -383,6 +392,20 @@ impl App {
         self.refresh_picker(Duration::from_millis(65));
     }
 
+    fn open_definition(&mut self, hit: Hit) {
+        if let Some(here) = self.review.symbol()
+            && hit.base == here.base
+            && hit.line == Some(here.line)
+            && hit.column == here.column
+            && hit.relative() == here.path
+        {
+            self.close();
+            self.message("Already at definition".into());
+            return;
+        }
+        self.open(hit, Mode::Compare);
+    }
+
     pub(super) fn open_result(&mut self, index: usize) {
         let Some(hit) = self.hits.get(index).cloned() else {
             return;
@@ -400,7 +423,7 @@ impl App {
             self.review.search.active = Some(index);
             self.review.search.result_mode()
         } else if self.dialog == Some(Dialog::Definition) {
-            Mode::Compare
+            return self.open_definition(hit);
         } else if hit.base {
             Mode::Previous
         } else {
@@ -457,7 +480,7 @@ impl App {
         }
         match self.lookup.take() {
             Some((_, Lookup::Definition(word))) => match hits {
-                Ok(mut h) if h.len() == 1 => self.open(h.pop().unwrap(), Mode::Compare),
+                Ok(mut h) if h.len() == 1 => self.open_definition(h.pop().unwrap()),
                 Ok(h) if !h.is_empty() => {
                     self.dialog(Dialog::Definition);
                     self.query = word;

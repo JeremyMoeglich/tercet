@@ -664,6 +664,17 @@ impl View {
                         }
                         if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
                             symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
+                            if cmd && response.clicked() && symbol.is_some() {
+                                // Back should return to the link, even when
+                                // the caret was somewhere else.
+                                self.focus = (current == t.page).then_some(i);
+                                let mut source =
+                                    Selection::reading(t.page, split.then_some(side), (i, idx));
+                                source.word(&line.raw);
+                                std::mem::swap(&mut source.head, &mut source.anchor);
+                                self.selection = Some(source);
+                                self.preferred_column = None;
+                            }
                         }
                     }
                     if menu {

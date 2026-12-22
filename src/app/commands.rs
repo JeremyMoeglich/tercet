@@ -253,7 +253,7 @@ impl Review {
         }
     }
 
-    fn symbol(&self) -> Option<crate::lsp::Position> {
+    pub(super) fn symbol(&self) -> Option<crate::lsp::Position> {
         let Document::Text(t) = self.doc.as_ref()? else {
             return None;
         };

@@ -167,7 +167,7 @@ impl View {
 
     // Keep the head at the beginning so Back, line origin and Ctrl+F use
     // the same location. A live file may have changed since the search.
-    fn mark_result(&mut self, t: &Text, side: usize, line: usize, column: usize, word: &str) {
+    pub fn mark_result(&mut self, t: &Text, side: usize, line: usize, column: usize, word: &str) {
         let Some(mut s) = self.selection.take() else {
             return;
         };
