@@ -12,7 +12,7 @@ impl App {
                 if self.searching {
                     "Looking up symbol…"
                 } else {
-                    "Language server · includes declarations"
+                    "Language server"
                 },
                 DIM,
             ));

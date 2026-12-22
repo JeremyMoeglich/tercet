@@ -221,7 +221,7 @@ Editing works on writable, unpaged UTF-8 text up to 2 MiB. It preserves the byte
 
 ## File views
 
-In the file header choose **View** then **Open as**, or press Ctrl+Shift+L. Search by name or extension and press Enter. **Automatic** uses the file name, first line and byte signature. Choose **Plain Text** to turn off highlighting or **Hex** to inspect the bytes. Use **Encoding** in the same menu to override the detected encoding. A language change keeps the cursor, selection and scroll position. The bounded navigation history remembers the last viewer for each file. A file on disk and a revision with the same path have independent viewer choices.
+Choose **View → Open as** (Ctrl+Shift+L) and search by language or extension. **Automatic** uses the filename, first line and byte signature. Highlighting works offline, including CSS, HTML, YAML, XML, WGSL, Nix and `.env` files. Choose **Plain Text** to turn it off or **Hex** to inspect bytes. Use **Encoding** to override the detected encoding. Changing the language keeps your cursor, selection and scroll position. Navigation history remembers the viewer for each file and version.
 
 JSON opens as highlighted source. Choose **View → Formatted JSON** for a read-only preview. Tercet formats each revision locally with Oxc, preserving comments and literal spelling and omitting trailing commas. Ctrl+G counts the displayed lines. Choose **Formatted → JSON source** for original line numbers, move links and editing.
 
@@ -250,19 +250,22 @@ Tercet matches distinctive lines and three-line sequences across changed text fi
 
 ## Navigation
 
-Ctrl+Shift+O lists the file’s symbols in source order. Filter by name, kind or container, then press Enter to jump. In a diff, choose which version to search. Live sources use the local language server when available. **From syntax** means the outline comes from the displayed version’s grammar. This also works for historical files, Markdown headings and TOML sections. The outline is limited to 10,000 entries and 16 MiB. Syntax lookup skips lines over 4 KiB.
+Ctrl+Shift+O lists the file’s symbols in source order. Filter by name, kind or container, then press Enter to jump. In a diff, choose which version to search. Live sources use the local language server when available. **From syntax** means the outline comes from the displayed version’s grammar. This also works for historical files, Markdown headings, TOML sections, Nix bindings and keys in YAML or `.env` files. The outline is limited to 10,000 entries and 16 MiB. Syntax lookup skips lines over 4 KiB.
 
 Ctrl+click a name or press F12 to follow its definition. F12 and Shift+F12 use the selected identifier, the name at the caret or the active Find match. Press Alt+Left or the mouse Back button to return to the call site. Alt+Right goes forward again. If the file changed during the jump, Back uses the surrounding lines to find a moved call. It keeps the old line number when the match is ambiguous. A restored selection is ready to copy. Click before replacing it.
 
-Hover over a live Rust or JavaScript/TypeScript identifier for a syntax-highlighted type or signature and documentation. Opening a live source file starts the local language server in the background. The bottom bar shows startup and indexing progress when available. Switching worktrees closes the old servers.
+Hover over an identifier in a working file for its type, signature or documentation. Rust and JavaScript/TypeScript start a local language server in the background. For other supported languages, use F12, Shift+F12 or Ctrl+Shift+O once to start the server. Switching worktrees closes the old servers.
 
 - Rust uses rust-analyzer. Tercet requests offline, locked Cargo metadata and disables build scripts, procedural macros and checks on save. Some generated types may be unavailable.
 - JavaScript and TypeScript prefer [Oxc tsrs](https://github.com/oxc-project/tsrs) on PATH or in Tercet’s local data directory under `tercet/languages/node_modules/.bin`. Set `TERCET_LSP_TSRS` to an absolute path to use a specific installation. Tercet also supports typescript-language-server and vtsls.
-- C/C++, Python and Go start clangd, basedpyright-langserver or gopls on a definition, reference or symbol request. Hover information is available while that server is running. Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Explicit executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
+- C/C++ uses clangd, Python uses basedpyright-langserver, and Go uses gopls.
+- Nix uses [nil](https://github.com/oxalica/nil) or [nixd](https://github.com/nix-community/nixd) on PATH, in that order. To choose one, set `TERCET_LSP_NIL` to its absolute path. Tercet asks nil to skip flake downloads and input evaluation.
+
+Tercet can reuse Zed installations of rust-analyzer, vtsls and basedpyright. Executable overrides such as `TERCET_LSP_RUST_ANALYZER` and `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` take priority.
 
 Use trusted projects and servers. Tercet does not install servers or search the reviewed repository for executables. Paged files skip automatic startup. Sources larger than 16 MiB use declaration search without sending the full file to a server.
 
-Shift+F12 lists up to 300 references inside the project, including declarations. Each occurrence has a separate result, even on the same line. Enter opens a result and F4 or Shift+F4 steps through the list. Choose **Search as text** to include comments and other uses of the same spelling.
+Shift+F12 lists up to 300 references inside the project. Some servers also return declarations. Each occurrence has a separate result, even on the same line. Enter opens a result and F4 or Shift+F4 steps through the list. Choose **Search as text** to include comments and other uses of the same spelling.
 
 For historical revisions or unavailable servers, F12 looks for likely declarations and Shift+F12 shows **Word matches** in that version. This is a case-sensitive text search with one result per matching line. No checkout or temporary worktree is created.
 

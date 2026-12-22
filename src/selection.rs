@@ -1,4 +1,7 @@
-use crate::document::{Row, Text};
+use crate::{
+    document::{Row, Text},
+    language::Language,
+};
 use eframe::egui::{Id, Key, Modifiers, Pos2, Response};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -39,10 +42,6 @@ pub fn byte_at(s: &str, column: usize) -> usize {
     s.len()
 }
 
-fn identifier(g: &str) -> bool {
-    g.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
-}
-
 // Arrow movement and deletion must agree on what one character means.
 // Ctrl+Left crosses separators then an identifier, Ctrl+Right the reverse.
 pub fn step(text: &str, at: usize, back: bool, word: bool) -> usize {
@@ -62,7 +61,7 @@ pub fn step(text: &str, at: usize, back: bool, word: bool) -> usize {
         if newline && end != at {
             break;
         }
-        if identifier(g) == back {
+        if g.starts_with(|c| Language::PLAIN.name_char(c)) == back {
             crossed = true;
         } else if crossed {
             break;
@@ -125,13 +124,20 @@ impl Clicks {
         start
     }
 
-    pub fn drag(&mut self, sel: &mut Selection, t: &Text, raw: &str, glyph: usize) {
+    pub fn drag(
+        &mut self,
+        sel: &mut Selection,
+        t: &Text,
+        language: Language,
+        raw: &str,
+        glyph: usize,
+    ) {
         let Some((_, _, _, count @ (2 | 3))) = self.last else {
             return;
         };
         let mut unit = Selection::caret(sel.head_page, sel.pane, (sel.head.0, glyph));
         if count == 2 {
-            unit.word(raw);
+            unit.word(language, raw);
         } else {
             unit = unit.line();
         }
@@ -567,7 +573,8 @@ impl Selection {
         }))
     }
 
-    pub fn word(&mut self, raw: &str) {
+    pub fn word(&mut self, language: Language, raw: &str) {
+        let identifier = |g: &str| g.starts_with(|c| language.name_char(c));
         let byte = byte_at(raw, self.head.1);
         if byte == raw.len() {
             return;
@@ -841,7 +848,7 @@ mod tests {
         };
         assert_eq!(s.text(&t), "ne\n\tβeta\nen");
         let mut s = Selection::start(0, None, (1, 5));
-        s.word("\tβeta");
+        s.word(Language::PLAIN, "\tβeta");
         assert_eq!(s.text(&t), "βeta");
         assert_eq!(s.range(&t, 1, 1), Some(4..8));
         let mut matches = Occurrences::default();

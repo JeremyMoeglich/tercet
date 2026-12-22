@@ -54,6 +54,9 @@ impl Language {
     pub fn detect(path: &str, head: &str) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path);
         let ext = name.rsplit('.').next().unwrap_or(name);
+        if name == ".envrc" {
+            return Self("Shell Script");
+        }
         // Lock files and dotfiles have several unrelated formats.
         if matches!(name, "composer.lock" | "flake.lock" | "deno.lock")
             || (matches!(name, ".prettierrc" | ".eslintrc" | ".babelrc" | ".swcrc")
@@ -80,6 +83,9 @@ impl Language {
                     .find_map(|(i, _)| SYNTAX.find_syntax_by_extension(&name[i + 1..]))
             })
             .or_else(|| SYNTAX.find_syntax_by_extension(ext));
+        if by_name.is_none() && name.starts_with(".env.") {
+            return Self("DotENV");
+        }
         let detected = by_name.or_else(|| {
             let first = head.lines().next()?;
             (first.starts_with("#!") || first.starts_with("<?"))
@@ -95,6 +101,35 @@ impl Language {
             "Bourne Again Shell (bash)" => "Shell Script",
             name => name,
         })
+    }
+
+    pub fn name_char(self, c: char) -> bool {
+        c.is_alphanumeric()
+            || c == '_'
+            || match self.0 {
+                "Nix" => matches!(c, '-' | '\''),
+                _ => c == '$',
+            }
+    }
+
+    pub fn identifier(self, line: &str, index: usize) -> Option<(usize, String)> {
+        let mut offset = 0;
+        let (byte, c) = line.char_indices().find(|(_, c)| {
+            offset += if *c == '\t' { 4 } else { 1 };
+            offset > index
+        })?;
+        let valid = |c| self.name_char(c);
+        if !valid(c) {
+            return None;
+        }
+        let start = line[..byte].trim_end_matches(valid).len();
+        let end = line[byte..]
+            .find(|c| !valid(c))
+            .map_or(line.len(), |i| byte + i);
+        Some((
+            line[..start].encode_utf16().count(),
+            line[start..end].to_owned(),
+        ))
     }
 
     pub fn syntax(self) -> &'static SyntaxReference {
@@ -127,6 +162,7 @@ impl Language {
         let extra: &[&str] = match self.0 {
             "JavaScript" => &["cjs", "mjs"],
             "JSX" => &["jsx"],
+            "Shell Script" => &[".envrc"],
             "JSON" => JSON_EXTENSIONS,
             _ => &[],
         };
@@ -134,7 +170,7 @@ impl Language {
             .file_extensions
             .iter()
             .map(String::as_str)
-            .filter(move |_| self.0 != "JSX")
+            .filter(move |&ext| self.0 != "JSX" && ext != ".envrc")
             .chain(extra.iter().copied())
     }
 }
@@ -161,6 +197,11 @@ mod tests {
             ("src/Makefile", "Makefile"),
             (".gitignore", "Git Ignore"),
             ("Dockerfile", "Dockerfile"),
+            ("flake.nix", "Nix"),
+            ("main.wgsl", "WGSL"),
+            (".env", "DotENV"),
+            (".env.preview", "DotENV"),
+            (".envrc", "Shell Script"),
             ("unknown.zzz", "Plain Text"),
         ] {
             let lang = Language::detect(path, "");
@@ -177,6 +218,11 @@ mod tests {
             Language::JSON
         );
         assert_eq!(Language("TSX").syntax().name, "TypeScriptReact");
+        assert_eq!(
+            Language("Nix").identifier("  tax-rate' = 9", 5),
+            Some((2, "tax-rate'".into()))
+        );
+        assert_eq!(Language("Rust").identifier("a-b", 1), None);
         for lang in Language::all() {
             assert!(
                 lang == &Language::PLAIN || lang.syntax().name != "Plain Text",

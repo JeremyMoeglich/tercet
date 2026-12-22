@@ -198,6 +198,11 @@ fn declarations<'a>(
     let entity = Scope::new("entity.name")?;
     let section = Scope::new("entity.section")?;
     let call = Scope::new("meta.function-call")?;
+    let key = match language.0 {
+        "Nix" => Some(Scope::new("entity.other.attribute-name")?),
+        "DotENV" => Some(Scope::new("variable.other.env")?),
+        _ => None,
+    };
     let mut items = vec![];
     let mut line = String::new();
     for (n, raw) in lines.enumerate() {
@@ -214,16 +219,22 @@ fn declarations<'a>(
             if r.is_empty() || stack.scopes.iter().any(|&s| call.is_prefix_of(s)) {
                 continue;
             }
-            let Some(scope) = stack
-                .scopes
-                .iter()
-                .rev()
-                .find(|&&s| entity.is_prefix_of(s) || section.is_prefix_of(s))
-            else {
+            let Some(scope) = stack.scopes.iter().rev().find(|&&s| {
+                entity.is_prefix_of(s)
+                    || section.is_prefix_of(s)
+                    || key.is_some_and(|k| k.is_prefix_of(s))
+            }) else {
                 continue;
             };
             let scope = scope.build_string();
-            let kind = if scope.starts_with("entity.section.") {
+            let kind = if matches!(
+                scope.as_str(),
+                "entity.name.tag.yaml" | "variable.other.env"
+            ) {
+                "key"
+            } else if scope.starts_with("entity.other.attribute-name.") {
+                "binding"
+            } else if scope.starts_with("entity.section.") {
                 "section"
             } else {
                 scope.split('.').nth(2).unwrap_or("symbol")
@@ -233,6 +244,16 @@ fn declarations<'a>(
             }
             let name = match kind {
                 "section" | "table" => line[r.start..].trim_end_matches(['\n', ']', ' ']),
+                // Only declarations, never interpolations or individual
+                // components of a dotted Nix attribute path.
+                "key" if language.0 == "DotENV" && !line[r.end..].trim_start().starts_with('=') => {
+                    continue;
+                }
+                "binding" if line[..r.start].ends_with('.') => continue,
+                "binding" => line[r.start..]
+                    .split(|c| c != '.' && !language.name_char(c))
+                    .next()
+                    .unwrap_or_default(),
                 _ => line[r.clone()].trim(),
             };
             if name.is_empty()

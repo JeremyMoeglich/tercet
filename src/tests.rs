@@ -3,7 +3,7 @@ use crate::{
     git::{self, Compare},
     lsp, search,
     tree::Filter,
-    view::{TextInput, identifier},
+    view::TextInput,
     watch::{Changes, Watch},
 };
 use anyhow::Result;
@@ -789,7 +789,10 @@ fn split_and_unified_keep_line_numbers() {
     assert_eq!(t.split[2].b, Some(2));
     assert_eq!(t.split[3].a, Some(2));
     assert_eq!(t.split[3].b, Some(3));
-    assert_eq!(identifier("\t𐐒 hello", 8), Some((4, "hello".into())));
+    assert_eq!(
+        crate::language::Language::PLAIN.identifier("\t𐐒 hello", 8),
+        Some((4, "hello".into()))
+    );
 }
 
 #[test]

@@ -120,7 +120,7 @@ impl Session {
                 if let Some((i, line)) = lines.peek()
                     && *i == n
                 {
-                    preview(spans, line);
+                    preview(spans, line, pos.language);
                 } else {
                     for hit in spans {
                         hit.preview.clone_from(&pos.word);
@@ -135,7 +135,7 @@ impl Session {
 
 // Sorted UTF-16 offsets let us scan even a long minified line only once.
 // The rendered highlight indexes the shortened UTF-8 string.
-fn preview(hits: &mut [Hit], line: &str) {
+fn preview(hits: &mut [Hit], line: &str, language: Language) {
     let mut chars = line.char_indices().peekable();
     let mut column = 0;
     for hit in hits {
@@ -150,9 +150,7 @@ fn preview(hits: &mut [Hit], line: &str) {
             .map_or(0, |(i, _)| i);
         let prefix = line[start..at].trim_start();
         let tail = &line[at..line.ceil_char_boundary((at + 320).min(line.len()))];
-        let word = tail
-            .find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
-            .unwrap_or(tail.len());
+        let word = tail.find(|c| !language.name_char(c)).unwrap_or(tail.len());
         hit.preview = format!("{prefix}{tail}").replace('\t', " ");
         hit.mark = Some(prefix.len()..prefix.len() + word);
     }

@@ -35,6 +35,7 @@ fn server(language: Language) -> Option<(&'static str, &'static str)> {
         "JSX" => (TS, "javascriptreact"),
         "Python" => ("basedpyright-langserver", "python"),
         "Go" => ("gopls", "go"),
+        "Nix" => (NIX, "nix"),
         "C" => ("clangd", "c"),
         "C++" => ("clangd", "cpp"),
         _ => return None,
@@ -83,6 +84,7 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 const TS: &str = "typescript-language-server";
 const RA: &str = "rust-analyzer";
+const NIX: &str = "nil";
 
 pub fn supported(language: Language) -> bool {
     server(language).is_some()
@@ -131,6 +133,9 @@ fn executable(name: &str) -> Option<PathBuf> {
     }
     if let Some(program) = on_path(name) {
         return Some(program);
+    }
+    if name == NIX {
+        return on_path("nixd");
     }
     let zed = zed?;
     match name {
@@ -342,6 +347,7 @@ impl Server {
             RA => {
                 cmd.env("CARGO_NET_OFFLINE", "true");
             }
+            NIX => {} // nil and nixd speak LSP on stdin by default.
             "gopls" => {
                 cmd.env("GOPROXY", "off");
             }
@@ -363,7 +369,7 @@ impl Server {
         let r = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
         let mut progress = Progress {
-            name: if name == TS {
+            name: if matches!(name, TS | NIX) {
                 label.into_owned()
             } else {
                 name.into()
@@ -394,6 +400,8 @@ impl Server {
                 "procMacro":{"enable":false},"checkOnSave":false,"diagnostics":{"enable":false},
                 "hover":{"memoryLayout":{"enable":false},"dropGlue":{"enable":false},"links":{"enable":false}}
             })
+        } else if name == NIX && program.file_stem().is_some_and(|s| s != "nixd") {
+            json!({"nix":{"flake":{"autoArchive":false, "autoEvalInputs":false, "nixpkgsInputName":null}}})
         } else {
             Value::Null
         };
@@ -562,7 +570,10 @@ impl Server {
         let result = self.call(method, params.clone(), cancel)?;
         // During startup rust-analyzer can return nothing and vtsls
         // can resolve to the import itself or a provisional "any" type.
+        // nixd reports package evaluation as progress, independent
+        // of local bindings and their references.
         if self.indexing
+            && self.name != NIX
             && (references
                 || self.name == TS
                 || result.is_null()

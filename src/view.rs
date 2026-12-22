@@ -630,7 +630,8 @@ impl View {
                                     column(ptr)
                                 },
                             );
-                            self.clicks.drag(sel, t, &line.raw, glyph(ptr, sel.head.1));
+                            self.clicks
+                                .drag(sel, t, language, &line.raw, glyph(ptr, sel.head.1));
                         }
                     }
                     let right_click = active && response.secondary_clicked();
@@ -670,7 +671,7 @@ impl View {
                                 self.focus = (current == t.page).then_some(i);
                                 let mut source =
                                     Selection::reading(t.page, split.then_some(side), (i, idx));
-                                source.word(&line.raw);
+                                source.word(language, &line.raw);
                                 std::mem::swap(&mut source.head, &mut source.anchor);
                                 self.selection = Some(source);
                                 self.preferred_column = None;
@@ -1020,26 +1021,6 @@ fn gap_button(ui: &Ui, rect: Rect, gap: &std::ops::Range<usize>, selected: bool)
         if hover || selected { ACCENT } else { DIM },
     );
     response.clicked()
-}
-
-pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
-    let mut offset = 0;
-    let (byte, c) = line.char_indices().find(|(_, c)| {
-        offset += if *c == '\t' { 4 } else { 1 };
-        offset > index
-    })?;
-    let valid = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    if !valid(c) {
-        return None;
-    }
-    let start = line[..byte].trim_end_matches(valid).len();
-    let end = line[byte..]
-        .find(|c| !valid(c))
-        .map_or(line.len(), |i| byte + i);
-    Some((
-        line[..start].encode_utf16().count(),
-        line[start..end].to_owned(),
-    ))
 }
 
 fn divider_position(r: Rect, fraction: f32) -> f32 {

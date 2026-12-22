@@ -92,10 +92,11 @@ impl View {
         n: usize,
         col: usize,
     ) -> Option<Position> {
-        let (column, word) = identifier(&t.lines[side][n].raw, col)?;
+        let language = self.options.language.unwrap_or(t.file_info.language);
+        let (column, word) = language.identifier(&t.lines[side][n].raw, col)?;
         let (line, start) = t.position(side, n);
         Some(Position {
-            language: self.options.language.unwrap_or(t.file_info.language),
+            language,
             line,
             column: start + column,
             word,

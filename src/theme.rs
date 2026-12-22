@@ -103,9 +103,10 @@ pub fn syntax() -> syntect::highlighting::Theme {
             rgb(0x88dce4),
         ),
         ("string, markup.inline.raw", rgb(0xeed99e)),
+        ("variable.parameter.name.nix", CODE),
         ("constant, entity.name.tag, markup.heading", rgb(0xffbd99)),
         (
-            "constant.character.escape, entity.other.attribute-name, support.constant, variable.parameter",
+            "constant.character.escape, entity.other.attribute-name, entity.name.attribute.wgsl, variable.other.env, support.constant, variable.parameter",
             rgb(0xf1b6d9),
         ),
     ];
