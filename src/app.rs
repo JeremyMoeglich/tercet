@@ -1003,10 +1003,13 @@ impl eframe::App for App {
             // Keep a parked pointer from obscuring keyboard results.
             self.hover_rows = false;
         }
-        // Feed wheel notches directly to scroll areas, bypassing egui's
-        // exponential smoothing. Leave zoom and pixel-precise input intact.
+        // Feed wheel movement directly to the reader. A repeated X11
+        // modifier report would make egui schedule two more frames per notch.
+        let mut held = ctx.input(|i| i.modifiers);
         raw.events.retain(|e| {
             match e {
+                ModifiersChanged(m) => return std::mem::replace(&mut held, *m) != *m,
+                WindowFocused(false) => held = Modifiers::default(),
                 PointerMoved(_) | PointerButton { .. } | PointerGone => {
                     self.parked = None;
                     self.hover_rows = !matches!(e, PointerGone);
@@ -1059,9 +1062,9 @@ impl eframe::App for App {
         if !self.pending_input.is_empty() {
             ctx.request_repaint();
         }
-        if self.wheel != Vec2::ZERO {
-            ctx.input_mut(|input| input.smooth_scroll_delta = std::mem::take(&mut self.wheel));
-            ctx.request_repaint();
+        let wheel = std::mem::take(&mut self.wheel);
+        if wheel != Vec2::ZERO {
+            ctx.input_mut(|input| input.smooth_scroll_delta = wheel);
         }
         // Interpret keystrokes against what the user saw, before accepting
         // a queued reload that may have moved the selection.
@@ -1128,6 +1131,14 @@ impl eframe::App for App {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);
+        }
+
+        // Text and images apply the wheel before drawing. An egui scroll
+        // area consumes it after layout. Show its new offset now and
+        // let egui hit-test the newly positioned widgets on the next pass.
+        if wheel != Vec2::ZERO && ctx.input(|i| i.smooth_scroll_delta != wheel) {
+            ctx.request_discard("Scrolled");
+            ctx.request_repaint();
         }
     }
 }

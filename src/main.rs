@@ -278,6 +278,7 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
+            surface: egui_wgpu::SurfaceConfig::LOW_LATENCY,
             wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
             ..Default::default()
         },

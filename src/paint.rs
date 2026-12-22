@@ -97,7 +97,7 @@ fn sweep(ctx: &Context, surface: Surface, selected: Id) -> f32 {
         }
     });
     if phase < 1. {
-        ctx.request_repaint_after_secs(1. / 120.);
+        ctx.request_repaint();
     }
     phase
 }

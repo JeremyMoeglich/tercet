@@ -355,7 +355,7 @@ impl View {
             offset.y = extent.offset(position);
         }
         if ui.rect_contains_pointer(outer) {
-            offset.y -= ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+            offset.y -= ui.input(|i| i.smooth_scroll_delta.y);
         }
         let y = self.paging.scroll(extent, self.scroll.y, offset.y);
         let scroll = ScrollArea::new([!wrap, false])
