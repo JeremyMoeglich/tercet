@@ -1205,6 +1205,20 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
 }
 
 #[test]
+fn common_rows_can_have_different_syntax() {
+    let line = "let total = 31;";
+    let tail = format!("{line}\n// {} */\n{line}", "λ".repeat(4_000));
+    let t = Text::new(&format!("/*\n{tail}"), &tail, "rs");
+    let rust = t.file_info.language;
+    t.colorize(rust, || false, || {});
+    let styles = t.styles(rust).unwrap();
+    let [old, new] = &styles.lines;
+    assert_ne!(old[1].get(), new[0].get());
+    assert_eq!(old[3].get().unwrap(), new[2].get().unwrap());
+    assert!(old[3].get().unwrap().len() > 1);
+}
+
+#[test]
 fn syntax_does_not_block_the_document() {
     let t = Text::new("fn original() {}", "fn changed() {}", "rs");
     let line = &t.lines[1][0];

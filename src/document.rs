@@ -1,22 +1,24 @@
 pub mod svg;
+mod syntax;
 pub mod video;
+pub(crate) use syntax::{Spans, Styles};
 
 use crate::diff::Highlights;
 use crate::{
     files::Files,
-    language::{Highlighter, Language},
+    language::Language,
     pages::{Book, FileInfo, Format, Options, Source, is_svg},
 };
 use anyhow::{Context, Result, ensure};
 use eframe::{
-    egui::{self, Color32, TextureId},
+    egui::{self, TextureId},
     egui_wgpu::RenderState,
 };
 use hayro_svg::hayro_syntax::Pdf;
 use std::{
     io::Cursor,
     path::Path,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, RwLock},
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -752,11 +754,6 @@ pub struct Line {
     pub ending: &'static str,
     pub highlights: Highlights,
 }
-pub(crate) type Spans = Vec<(usize, Color32)>;
-pub struct Styles {
-    language: Language,
-    pub lines: [Vec<OnceLock<Spans>>; 2],
-}
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Comparison {
     #[default]
@@ -779,7 +776,6 @@ pub struct Text {
     pub endings: [&'static str; 2],
     pub encoding: &'static str,
     pub file_info: FileInfo,
-    can_color: bool,
     styles: RwLock<Option<Arc<Styles>>>,
 }
 pub fn split_ending(s: &str) -> (&str, &'static str) {
@@ -936,90 +932,17 @@ impl Text {
     }
 
     pub fn cacheable(&self) -> bool {
-        self.book.is_none() && self.can_color && self.unified.len() < 8000
+        self.book.is_none()
+            && self.unified.len() < 8000
+            && self
+                .lines
+                .iter()
+                .flatten()
+                .map(|l| l.raw.len())
+                .sum::<usize>()
+                <= 700_000
     }
 
-    pub fn styles(&self, language: Language) -> Option<Arc<Styles>> {
-        self.styles
-            .read()
-            .unwrap()
-            .as_ref()
-            .filter(|s| s.language == language)
-            .cloned()
-    }
-
-    // Only the syntax worker writes spans. Readers can finish a frame with
-    // the old set while a new language starts on the same diff and lines.
-    pub fn colorize(&self, language: Language, cancel: impl Fn() -> bool, repaint: impl Fn()) {
-        if (!self.can_color && language != Language::JSON)
-            || language == Language::PLAIN
-            || self.book.as_ref().is_some_and(|b| b.hex)
-            || cancel()
-        {
-            return;
-        }
-        let styles = self.styles(language).unwrap_or_else(|| {
-            let styles = Arc::new(Styles {
-                language,
-                lines: self
-                    .lines
-                    .each_ref()
-                    .map(|side| (0..side.len()).map(|_| OnceLock::new()).collect()),
-            });
-            *self.styles.write().unwrap() = Some(styles.clone());
-            styles
-        });
-        let mut line_buf = String::new();
-        for side in [1, 0] {
-            let lines = &self.lines[side];
-            if styles.lines[side].last().is_none_or(|l| l.get().is_some()) {
-                continue;
-            }
-            if language == Language::JSON {
-                let mut lexer = crate::json::format::Lexer::default();
-                let mut start = 0;
-                for rows in lines.split_inclusive(|l| !l.ending.is_empty()) {
-                    if cancel() {
-                        return;
-                    }
-                    let end = start + rows.len();
-                    lexer.highlight(rows, &styles.lines[side][start..end]);
-                    if start / 256 != end / 256 {
-                        repaint();
-                    }
-                    start = end;
-                }
-                repaint();
-                continue;
-            }
-            let mut hl = Highlighter::new(language);
-            for (i, line) in lines.iter().enumerate() {
-                if cancel() {
-                    return;
-                }
-                line_buf.clear();
-                line_buf.push_str(&line.raw);
-                line_buf.push('\n');
-                let mut spans = vec![];
-                let mut len = 0;
-                hl.line(&line_buf, |part, color| {
-                    len += part.len();
-                    if let Some((end, previous)) = spans.last_mut()
-                        && (*previous == color || part.trim().is_empty())
-                    {
-                        *end = len;
-                    } else {
-                        spans.push((len, color));
-                    }
-                });
-                let _ = styles.lines[side][i].set(spans);
-                if i % 256 == 63 {
-                    repaint();
-                }
-            }
-            repaint();
-        }
-    }
     #[cfg(test)]
     pub fn new(a: &str, b: &str, file_info: impl Into<FileInfo>) -> Self {
         Self {
@@ -1068,8 +991,6 @@ impl Text {
             .map(|l| l.raw.len() + l.raw.bytes().filter(|b| *b == b'\t').count() * 3)
             .max()
             .unwrap_or_default();
-        self.can_color =
-            a.len() + b.len() <= 700_000 && self.lines.iter().flatten().all(|l| l.raw.len() < 3000);
         self.update_endings();
         self
     }

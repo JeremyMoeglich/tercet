@@ -16,6 +16,7 @@ pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_n
 
 // Use the same grammar, theme and multiline lexer state for file contents
 // and code blocks returned by a language server.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Highlighter {
     language: Language,
     lexer: ParseState,
