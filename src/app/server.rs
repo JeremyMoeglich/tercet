@@ -202,7 +202,8 @@ impl App {
             && s.remote
                 .as_ref()
                 .is_some_and(|r| r.project == remote.project)
-            && (s.right.as_ref() == Some(id) || &s.left == id)
+            && (s.right.as_ref() == Some(id)
+                || &s.left == id && s.path_key(&source.path, true).is_some())
         {
             self.read_source(source, s.right.as_ref() != Some(id));
             return;
@@ -217,9 +218,18 @@ impl App {
 
     pub(super) fn read_source(&mut self, source: Source, base: bool) {
         let Some(s) = &self.review.s else { return };
+        if !base && source.folder(&s.files) {
+            self.sidebar_hidden = false;
+            self.review.filter.clear();
+            if !source.path.is_empty() {
+                self.review.filter.query = format!("./{}/", source.path);
+            }
+            self.show_all(true);
+            return;
+        }
         let path = source.path;
         if s.path_key(&path, base).is_none() {
-            let message = format!("File missing at this commit · {path}");
+            let message = format!("Path missing at this commit · {path}");
             if self.review.current.is_some() {
                 self.message(message);
             } else {

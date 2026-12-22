@@ -260,13 +260,30 @@ pub struct Source {
 }
 
 impl Source {
+    // Forgejo uses the same route for a file and a directory. Resolve
+    // against the sorted snapshot without another request to the server.
+    pub fn folder(&self, files: &[String]) -> bool {
+        if self.path.is_empty() {
+            return true;
+        }
+        if self.lines.is_some() {
+            return false;
+        }
+        let prefix = format!("{}/", self.path);
+        let i = files.partition_point(|p| p < &prefix);
+        files.get(i).is_some_and(|p| p.starts_with(&prefix))
+    }
+
     fn parse(path: &str, anchor: Option<&str>) -> Result<Self> {
         let path = percent_encoding::percent_decode_str(path)
             .decode_utf8()?
             .into_owned();
+        if path.is_empty() {
+            return Ok(Self { path, lines: None });
+        }
         ensure!(
             !path.contains('\0') && path.split('/').all(|c| !matches!(c, "" | "." | "..")),
-            "Expected a repository file path"
+            "Expected a repository path"
         );
         let lines = if let Some(range) = anchor.and_then(|s| s.strip_prefix('L')) {
             let number = |s: &str| {
@@ -340,35 +357,32 @@ impl Link {
                 .min_by_key(|r| r.0)
         {
             let tail = &path[at + marker.len()..];
+            let (first, rest) = tail.split_once('/').unwrap_or((tail, ""));
             path = &path[..at];
             target = Some(match route {
                 Route::Review(kind) => {
                     provider = Some(kind);
-                    let n = tail
-                        .split('/')
-                        .next()
-                        .unwrap_or_default()
-                        .parse()
-                        .context("Expected a review number")?;
+                    let n = first.parse().context("Expected a review number")?;
                     ensure!(n != 0, "Expected a positive review number");
                     Target::Review(n)
                 }
-                Route::File(kind) => {
-                    let (hash, file) = tail
-                        .split_once('/')
-                        .context("Expected a commit ID and file path")?;
-                    ensure!(oid(hash), "Use a permanent file link with a full commit ID");
-                    provider = Some(kind);
-                    source = Some(Source::parse(file, url.fragment())?);
-                    Target::Commit(hash.to_ascii_lowercase())
-                }
-                Route::Branch(kind) => {
+                Route::Branch(kind) if kind == Forgejo || !oid(first) => {
                     provider = Some(kind);
                     Target::Branch(
                         percent_encoding::percent_decode_str(tail)
                             .decode_utf8()?
                             .into_owned(),
                     )
+                }
+                Route::File(kind) | Route::Branch(kind) => {
+                    ensure!(
+                        !matches!(route, Route::File(GitHub | GitLab)) || !rest.is_empty(),
+                        "Expected a commit ID and file path"
+                    );
+                    ensure!(oid(first), "Use a permanent link with a full commit ID");
+                    provider = Some(kind);
+                    source = Some(Source::parse(rest, url.fragment())?);
+                    Target::Commit(first.to_ascii_lowercase())
                 }
                 Route::Commit(kind) => {
                     provider = kind.or(provider);
@@ -534,6 +548,14 @@ fn review_links_keep_their_server_and_project() -> Result<()> {
             format!("{repo}/{route}/abc/a%20b/x%23%3F%25.rs#{lines}")
         );
         let id = "11".repeat(20);
+        let tree = match provider {
+            GitHub => "tree",
+            GitLab => "-/tree",
+            Forgejo => "src/commit",
+        };
+        let dir = Link::parse(&format!("{repo}/{tree}/{id}/src/pull/42"))?;
+        assert_eq!(dir.remote(prefix)?.target, Target::Commit(id.clone()));
+        assert!(dir.source.unwrap().folder(&["src/pull/42/file".into()]));
         let path = "src/pull/42/tree/λ %+#.rs";
         let url = link.project.permalink(&id, path, (11, 43));
         let parsed = Link::parse(&url)?;

@@ -152,10 +152,12 @@ fn main() -> Result<()> {
         if inspect {
             let session = remote::Session::default();
             let s = session.load(&remote, None, None, || false)?.unwrap();
-            if let Some(source) = &link.source {
+            if let Some(source) = &link.source
+                && !source.path.is_empty()
+            {
                 anyhow::ensure!(
-                    s.files.binary_search(&source.path).is_ok(),
-                    "File missing at this commit · {}",
+                    s.files.binary_search(&source.path).is_ok() || source.folder(&s.files),
+                    "Path missing at this commit · {}",
                     source.path
                 );
                 println!("{}", source.path);
