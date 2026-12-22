@@ -120,6 +120,7 @@ fn rank_paths(
     query: &str,
     base: bool,
     disk: bool,
+    overlay: Option<&Snapshot>,
     visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
 ) -> Vec<Hit> {
     let (query, line, column) = location(query);
@@ -140,24 +141,37 @@ fn rank_paths(
     }
     let mut score = fuzzy(query, CaseMatching::Smart, Config::DEFAULT.match_paths());
     let mut rank = |path: &str, changed: bool| {
-        // An exact path always wins. For the same filename or stem, lead
-        // with the diff before considering how deeply the file is nested.
+        // Exact paths, filenames, stems and prefixes beat fuzzy matches.
+        // Prefer changes within each group so typing the dot in `lib.rs`
+        // doesn't send the file under review down the list.
         if path == query {
-            return Some((3, changed, 0));
+            return Some((4, changed, 0));
         }
         let fuzzy = score(path)?;
         let name = path.rsplit('/').next().unwrap();
         let exact = if name.eq_ignore_ascii_case(query) {
-            2
+            3
         } else if name
             .rsplit_once('.')
             .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(query))
+        {
+            2
+        } else if name
+            .get(..query.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(query))
         {
             1
         } else {
             0
         };
-        Some((exact, exact > 0 && changed, fuzzy))
+        let preferred = exact > 0
+            && (changed
+                || overlay.is_some_and(|s| {
+                    s.changes
+                        .get(path)
+                        .is_some_and(|c| c.kind != 'D' && c.modes[1] != git::GITLINK)
+                }));
+        Some((exact, preferred, fuzzy))
     };
     let mut best = std::collections::BinaryHeap::<(_, usize, String)>::new();
     visit(&mut |path, change| {
@@ -195,7 +209,8 @@ fn change_path<'a>(path: &'a str, change: &'a git::Change, base: bool) -> Option
 
 pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -> Vec<Hit> {
     let base = mode == Mode::Previous;
-    rank_paths(query, base, false, |add| {
+    let overlay = (mode == Mode::Current).then_some(s);
+    rank_paths(query, base, false, overlay, |add| {
         // Lead with the comparison, including deletions and both names
         // of a rename. A previous-only view lists just the original names.
         if mode != Mode::Current {
@@ -233,6 +248,14 @@ pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -
 // NUL separates every possible name without an allocation per path.
 pub type DiskNames = std::sync::Arc<std::sync::OnceLock<Box<str>>>;
 
+// The filesystem decides which paths exist. An already available
+// comparison can improve their order without blocking discovery on Git.
+#[derive(Default)]
+pub struct DiskPaths {
+    pub names: DiskNames,
+    pub comparison: Option<std::sync::Arc<Snapshot>>,
+}
+
 // Opening Go to file should work even if the root contains only folders.
 // Offer shallow files first. Typing a name searches the whole tree.
 fn suggestions(
@@ -269,11 +292,12 @@ fn suggestions(
 pub fn disk_files(
     root: &std::path::Path,
     query: &str,
-    names: &DiskNames,
+    disk: &DiskPaths,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     let mut warning = None;
-    let hits = rank_paths(query, false, true, |add| {
+    let names = &disk.names;
+    let hits = rank_paths(query, false, true, disk.comparison.as_deref(), |add| {
         if location(query).0.is_empty() {
             warning = suggestions(root, &cancel, |path| add(path, None));
             return;
@@ -615,7 +639,7 @@ impl Files {
         query: &str,
         mode: Mode,
         recent: Vec<String>,
-        names: &DiskNames,
+        disk: &DiskPaths,
         cancel: impl Fn() -> bool,
     ) -> Result<Vec<Hit>> {
         let path = Path::new(query);
@@ -643,7 +667,7 @@ impl Files {
         let query = &query.replace('\\', "/");
         let mut hits = match self {
             Self::Comparison(s) => files(s, query, mode, &cancel),
-            Self::Folder(root) => disk_files(root, query, names, &cancel)?,
+            Self::Folder(root) => disk_files(root, query, disk, &cancel)?,
         };
         if recent.is_empty() || cancel() {
             return Ok(hits);

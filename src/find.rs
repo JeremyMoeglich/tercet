@@ -12,9 +12,9 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 #[derive(Default, Clone)]
 pub struct Pattern {
     pub query: String,
-    case: bool,
-    word: bool,
-    regex: bool,
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
     index: Option<Arc<Index>>,
 }
 
@@ -410,6 +410,9 @@ impl Find {
         self.open = false;
         self.pending = None;
         self.target = None;
+    }
+    pub fn open_pattern(&self) -> Option<&Pattern> {
+        (self.open && !self.pattern.query.is_empty()).then_some(&self.pattern)
     }
     pub fn has_matches(&self) -> bool {
         self.results.as_ref().is_some_and(|m| m.count > 0)

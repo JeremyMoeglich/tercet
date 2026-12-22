@@ -92,7 +92,7 @@ pub enum Query {
         String,
         crate::document::Mode,
         Vec<String>,
-        search::DiskNames,
+        search::DiskPaths,
     ),
     Content(String, search::Options, bool, Instant),
 }
@@ -374,9 +374,7 @@ impl Jobs {
                     continue;
                 }
                 let hits = match q {
-                    Query::Paths(q, mode, recent, names) => {
-                        s.paths(&q, mode, recent, &names, cancel)
-                    }
+                    Query::Paths(q, mode, recent, disk) => s.paths(&q, mode, recent, &disk, cancel),
                     Query::Content(p, options, base, _) => s.search(&p, base, &options, cancel),
                 };
                 if !cancel() {

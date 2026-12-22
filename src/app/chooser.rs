@@ -171,14 +171,11 @@ impl App {
         let renamed;
         let tag = match change {
             _ if !hit.preview.is_empty() => &hit.preview,
-            Some(c)
-                if let Some(old) = c.old.as_deref()
-                    && !self.review.filter.all =>
-            {
+            Some(c) if let Some(old) = c.old.as_deref() => {
                 renamed = format!("From {}", fit(ui, old, r.width() * 0.32));
                 &renamed
             }
-            Some(c) if !self.review.filter.all => sidebar::change_name(c.status()),
+            Some(c) => sidebar::change_name(c.status()),
             _ => "",
         };
         if !tag.is_empty() {

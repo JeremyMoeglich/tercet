@@ -116,7 +116,7 @@ impl Review {
         // an unchanged file. Only an explicit previous view uses old paths.
         if self.filter.all {
             Mode::Current
-        } else if self.file_mode == Mode::Previous || self.preferred_mode == Mode::Previous {
+        } else if self.preferred_mode == Mode::Previous {
             Mode::Previous
         } else {
             Mode::Compare
@@ -171,7 +171,8 @@ impl App {
 
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
-        let base = r.active_base();
+        let disk = r.disk_list();
+        let base = r.active_base() && !disk && !r.location.snapshot_only();
         let seed = match (&r.doc, &r.view.selection) {
             (Some(Document::Text(t)), Some(s))
                 if s.head_page == t.page
@@ -183,11 +184,11 @@ impl App {
             }
             _ => None,
         };
-        let disk = r.disk_list();
         let saved = &mut r.search;
         if saved.disk != disk {
             saved.disk = disk;
-            saved.options.area = Area::All;
+            // The disk search ignores Git filters. Keep the chosen area
+            // for the next search in the comparison.
             saved.options.folder.clear();
             saved.invalidate();
         }
@@ -196,13 +197,23 @@ impl App {
         self.chosen = saved.chosen;
         let stale = std::mem::take(&mut saved.stale);
         if let Some(text) = seed {
-            let base = base && !disk && !r.location.snapshot_only();
             if text != self.query || base != saved.base {
                 self.query = text;
                 saved.options.kind = Kind::Literal;
                 saved.base = base;
                 self.hits.clear();
             }
+        } else if let Some(find) = r.view.find.open_pattern() {
+            self.query.clone_from(&find.query);
+            saved.options.kind = if find.regex {
+                Kind::Regex
+            } else {
+                Kind::Literal
+            };
+            saved.options.case = find.case;
+            saved.options.word = find.word;
+            saved.base = base;
+            self.hits.clear();
         } else if self.hits.is_empty() {
             saved.base = !r.filter.all && base;
         }
@@ -271,7 +282,11 @@ impl App {
                         .map(|v| v.hit.path.clone()),
                 );
             }
-            Query::Paths(self.query.clone(), mode, recent, self.disk_names.clone())
+            let paths = search::DiskPaths {
+                names: self.disk_names.clone(),
+                comparison: if disk { self.review.s.clone() } else { None },
+            };
+            Query::Paths(self.query.clone(), mode, recent, paths)
         } else {
             let search = &self.review.search;
             if self.query.is_empty() {
