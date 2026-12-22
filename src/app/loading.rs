@@ -35,7 +35,7 @@ impl App {
             self.review.moves = None;
         }
         self.review.s = Some(s.clone());
-        if tree_changed || (marks_changed && self.review.filter.unreviewed) {
+        if tree_changed || (marks_changed && self.review.filter.hides_reviewed()) {
             self.filter();
         }
         self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);

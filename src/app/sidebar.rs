@@ -95,7 +95,7 @@ fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink
 
 impl Review {
     pub(super) fn empty_list(&self) -> &'static str {
-        if self.filter.unreviewed
+        if self.filter.hides_reviewed()
             && self
                 .s
                 .as_ref()
@@ -212,7 +212,7 @@ impl App {
                 r.filter.clone(),
                 r.stats.clone(),
                 r.expansions[r.folds()].clone(),
-                if r.filter.unreviewed {
+                if r.filter.hides_reviewed() {
                     r.reviewed.keys().cloned().collect()
                 } else {
                     Default::default()
@@ -236,9 +236,6 @@ impl App {
         let r = &mut self.review;
         r.leave_text();
         r.filter.all = all;
-        r.filter.kind = None;
-        r.filter.unreviewed = false;
-        r.filter.hide_deferred = false;
         r.rows.clear();
         r.tree = Default::default();
         if r.search.disk != r.disk_list() {
@@ -251,15 +248,22 @@ impl App {
         self.sidebar_hidden = false;
         let r = &mut self.review;
         r.reveal = true;
-        let all = r.disk() || r.change().is_none();
+        if !r.filtering {
+            r.reveal_file();
+            if r.scroll_to.is_some() {
+                return;
+            }
+        }
+        // Unchanged paths live only in the full list and deletions only
+        // in Changes. Clear filters in the list that needs to reveal it.
+        let all = r.change().is_none_or(|c| r.filter.all && c.kind != 'D');
         if r.filter.all != all {
+            r.filter.all = all;
             r.filter.clear();
             self.show_all(all);
         } else if r.filter.active() || r.expand_disk_path() {
             r.filter.clear();
             self.refilter();
-        } else {
-            r.reveal_file();
         }
     }
 
@@ -314,7 +318,7 @@ impl App {
         if advance {
             self.step_file(false, true);
         }
-        if self.review.filter.unreviewed {
+        if self.review.filter.hides_reviewed() {
             self.filter();
         }
     }
@@ -506,15 +510,17 @@ impl App {
             Popup::menu(&menu).show(|ui| self.filter_menu(ui));
         }
         let f = &mut self.review.filter;
-        let hint_text = if f.unreviewed {
+        let hint_text = if f.all {
+            "Filter paths"
+        } else if f.unreviewed {
             "Unreviewed changes"
         } else if f.hide_deferred {
             "Generated files hidden"
         } else if let Some(kind) = f.kind {
             change_name(kind)
-        } else if !f.all && f.order == Order::Size {
+        } else if f.order == Order::Size {
             "Largest changes first"
-        } else if !f.all && f.order == Order::Paths {
+        } else if f.order == Order::Paths {
             "Flat list by path"
         } else {
             "Filter paths"

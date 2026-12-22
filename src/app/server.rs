@@ -220,7 +220,7 @@ impl App {
         let Some(s) = &self.review.s else { return };
         if !base && source.folder(&s.files) {
             self.sidebar_hidden = false;
-            self.review.filter.clear();
+            self.review.filter.query.clear();
             if !source.path.is_empty() {
                 self.review.filter.query = format!("./{}/", source.path);
             }
@@ -238,7 +238,7 @@ impl App {
             return;
         }
         if !base && !s.changes.contains_key(&path) && !self.review.filter.all {
-            self.review.filter.clear();
+            self.review.filter.query.clear();
             self.show_all(true);
         }
         let mode = if base { Mode::Previous } else { Mode::Current };

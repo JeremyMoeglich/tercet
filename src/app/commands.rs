@@ -519,9 +519,12 @@ impl App {
                 self.show_all(all);
             }
             Unreviewed => {
-                self.review.filter.all = false;
                 self.review.filter.unreviewed ^= true;
-                self.refilter();
+                if self.review.filter.all {
+                    self.show_all(false);
+                } else {
+                    self.refilter();
+                }
             }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => {

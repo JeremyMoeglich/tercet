@@ -20,19 +20,24 @@ pub struct Filter {
 }
 
 impl Filter {
+    // Text follows the reader between lists. The change filters apply
+    // only in Changes, even when the file on screen is still a diff.
     pub fn active(&self) -> bool {
         !self.query.trim().is_empty()
-            || self.kind.is_some()
-            || self.hide_deferred
-            || self.unreviewed
+            || !self.all && (self.kind.is_some() || self.hide_deferred || self.unreviewed)
+    }
+
+    pub fn hides_reviewed(&self) -> bool {
+        !self.all && self.unreviewed
     }
 
     pub fn clear(&mut self) {
-        *self = Self {
-            all: self.all,
-            order: self.order,
-            ..Self::default()
-        };
+        self.query.clear();
+        if !self.all {
+            self.kind = None;
+            self.hide_deferred = false;
+            self.unreviewed = false;
+        }
     }
 
     fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
