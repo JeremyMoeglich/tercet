@@ -169,7 +169,7 @@ Click a file path in the header to copy it, or right-click for history, location
 
 Open **View** and choose **Show whitespace** to see spaces, tabs and line endings. Trailing spaces stand out in red. Use **Ignore whitespace in diff** in the same menu to ignore whitespace changes. This affects the text diff, minimap, change navigation and the right-hand gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
 
-In unified or split text diffs, press Alt+C to keep three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
+In unified or split text diffs, press Alt+C to keep three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. Collapsing a section clears a caret or selection endpoint inside it. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
 
 Text wraps to the pane width by default. Press Alt+Z or turn off **Wrap long lines** in the **View** menu to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 

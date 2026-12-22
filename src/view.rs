@@ -258,6 +258,24 @@ impl View {
         {
             flow = self.layouts.reveal(t, row);
         }
+        // A collapsed interval may have swallowed the caret or either
+        // end of a selection. Keep intentional selections across a gap,
+        // but never leave a hidden typing target in an autosaving file.
+        if collapsed
+            && let Some(s) = self.selection
+            && s.whole.is_none()
+            && (flow.hidden(s.head.0).is_some() || flow.hidden(s.anchor.0).is_some())
+        {
+            // Path and line references follow the visible edge of the
+            // gap, including a fold that reaches the end of the file.
+            self.focus = match flow.hidden(s.head.0) {
+                Some(gap) if gap.end == rows.len() => gap.start.checked_sub(1),
+                Some(gap) => Some(gap.end),
+                None => Some(s.head.0),
+            };
+            self.selection = None;
+            self.preferred_column = None;
+        }
         self.scroll = flow.resolve(self.anchor);
         if wrap {
             self.scroll.x = 0.;
