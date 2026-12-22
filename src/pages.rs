@@ -368,6 +368,11 @@ impl Block {
     fn end(&self) -> u64 {
         self.offset + self.len as u64
     }
+
+    fn read(self, file: &File, buf: &mut Vec<u8>) -> io::Result<()> {
+        buf.resize(self.len, 0);
+        file.read_exact_at(buf, self.offset)
+    }
 }
 
 // Counting leading bytes also works for a UTF-8 character split across reads.
@@ -474,19 +479,15 @@ impl Side {
         hex: bool,
         endings: &mut Vec<&'static str>,
     ) -> Result<(String, Vec<(usize, usize)>)> {
-        let Some(Block {
-            offset,
-            len,
-            at: (line, mut column),
-        }) = self.block(page)
-        else {
+        let Some(block) = self.block(page) else {
             return Ok(Default::default());
         };
-        let mut buf = vec![0; len];
-        self.file.read_exact_at(&mut buf, offset)?;
+        let mut buf = vec![];
+        block.read(&self.file, &mut buf)?;
         if hex {
-            return Ok((hex_dump(&buf, offset), vec![]));
+            return Ok((hex_dump(&buf, block.offset), vec![]));
         }
+        let (line, mut column) = block.at;
         let data = String::from_utf8_lossy(&buf);
         let mut lines = vec![];
         let mut out = String::with_capacity(data.len());
@@ -1024,6 +1025,27 @@ impl Book {
         let idx = side.index.lock().unwrap();
         idx.done && idx.blocks.get(page).map(Block::end) == idx.blocks.last().map(Block::end)
     }
+    // Find needs only a count for blocks outside the viewport. Read
+    // complete lines of one decoded version into a reusable buffer. Keep
+    // split lines, hex dumps and comparisons on the display path.
+    pub fn whole_lines<'a>(
+        &self,
+        page: usize,
+        buf: &'a mut Vec<u8>,
+    ) -> Result<Option<std::borrow::Cow<'a, str>>> {
+        if self.hex || (self.mode == Mode::Compare && self.comparison != Comparison::Same) {
+            return Ok(None);
+        }
+        let Some(side) = self.input(usize::from(self.mode != Mode::Previous)) else {
+            return Ok(None);
+        };
+        let Some(block) = side.block(page).filter(|b| b.at.1 == 0) else {
+            return Ok(None);
+        };
+        block.read(&side.file, buf)?;
+        Ok(buf.ends_with(b"\n").then(|| String::from_utf8_lossy(buf)))
+    }
+
     // Find can start a match on the last row of one block and finish on
     // the next. Read only the continuation of that line, with bounded overlap.
     pub fn line_tail(
@@ -1247,6 +1269,7 @@ impl Book {
         let Some(input) = self.input(side) else {
             return Ok(());
         };
+        let mut buf = vec![];
         let mut i = 0;
         loop {
             ensure!(!cancel(), "Cancelled");
@@ -1261,9 +1284,8 @@ impl Book {
             if self.hex {
                 out.write_all(input.read(i, true, &mut vec![])?.0.as_bytes())?;
             } else {
-                let Block { offset, len, .. } = input.index.lock().unwrap().blocks[i];
-                let mut buf = vec![0; len];
-                input.file.read_exact_at(&mut buf, offset)?;
+                let block = input.index.lock().unwrap().blocks[i];
+                block.read(&input.file, &mut buf)?;
                 out.write_all(String::from_utf8_lossy(&buf).as_bytes())?;
             }
             i += 1;

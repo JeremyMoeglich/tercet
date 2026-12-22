@@ -171,6 +171,7 @@ impl Pattern {
             && let Some(book) = &t.book
         {
             let mut page = 0;
+            let mut buf = vec![];
             let mut resume = [Resume::default(); 2];
             loop {
                 if cancel() {
@@ -187,6 +188,21 @@ impl Pattern {
                 index.starts.push(total);
                 if resume.iter().any(|r| r.previous.is_some()) {
                     index.continued.insert(page, resume);
+                } else if page != t.page
+                    && let Some(data) = book
+                        .whole_lines(page, &mut buf)
+                        .map_err(|e| e.to_string())?
+                {
+                    // A plain literal cannot cross a line ending. Regex
+                    // anchors and empty matches must see each line alone.
+                    let count = |s: &str| expression.find_iter(s).count();
+                    total += if self.regex || self.query.contains(['\r', '\n']) {
+                        data.lines().map(count).sum::<usize>()
+                    } else {
+                        count(&data)
+                    };
+                    page += 1;
+                    continue;
                 }
                 let other;
                 let text = if page == t.page {
