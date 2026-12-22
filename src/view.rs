@@ -991,16 +991,25 @@ impl View {
         }
         let visible = visible_mark.or_else(|| horizontal.map(|(_, point)| point));
         self.remember_position(viewport.height(), page_rows, visible);
-        let map = self.minimap.then(|| {
+        let (rail, content) = extent.overview(track, self.minimap);
+        if self.minimap {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));
-            let (rail, content) = extent.minimap(track);
+        }
+        if self.minimap || self.mode == Mode::Compare {
+            let ink = if !self.minimap {
+                crate::minimap::Ink::Marks
+            } else if self.mode == Mode::Compare {
+                crate::minimap::Ink::Changes
+            } else {
+                crate::minimap::Ink::Source(styles[1].as_deref())
+            };
             self.overview
-                .paint(ui, content, (t, styles[1].as_deref()), split, &flow, extent);
-            rail
-        });
-        self.paging.bar(ui, track, map, extent, y);
+                .paint(ui, content, (t, rows), ink, &flow, extent);
+        }
+        self.paging
+            .bar(ui, track, self.minimap.then_some(rail), extent, y);
         if t.book.is_none()
             && let Some(target) = self.paging.target.take()
         {

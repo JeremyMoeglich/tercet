@@ -1,7 +1,7 @@
 // A file overview drawn as one cached GPU mesh. Only the viewport overlay
 // moves on scroll. Small changes get a lane even between sampled lines.
 use crate::{
-    document::Text,
+    document::{Row, Styles, Text},
     pages::{Book, ROWS},
     scroll::Extent,
     theme::*,
@@ -15,11 +15,17 @@ pub struct Overview {
     mesh: Option<((Rect, f32), Arc<Mesh>)>,
     flow: Weak<Flow>,
     colored: bool,
-    split: bool,
+    marks_only: bool,
     tail: usize,
     book: Weak<Book>,
     count: usize,
     samples: Arc<OnceLock<Vec<Sample>>>,
+}
+
+pub enum Ink<'a> {
+    Marks,
+    Changes,
+    Source(Option<&'a Styles>),
 }
 
 struct Sample {
@@ -44,6 +50,7 @@ impl Overview {
         self.samples = Arc::default();
         let slot = Arc::downgrade(&self.samples);
         let ctx = ui.ctx().clone();
+        let marks_only = self.marks_only;
         std::thread::spawn(move || {
             const N: usize = 1024;
             let blocks = (extent.count - 1) as f64 + extent.tail_rows as f64 / ROWS as f64;
@@ -55,9 +62,12 @@ impl Overview {
                 }
                 let at = |i| blocks * i as f64 / N as f64;
                 let block = at(i);
-                let text = book
-                    .sample(block as usize, block.fract())
-                    .unwrap_or_default();
+                let text = if marks_only {
+                    String::new()
+                } else {
+                    book.sample(block as usize, block.fract())
+                        .unwrap_or_default()
+                };
                 let first = (block * 64.) as usize;
                 let end = (at(i + 1) * 64.).ceil() as usize;
                 let changes = [0, 1].map(|s| book.change_at(s, first, end));
@@ -74,14 +84,25 @@ impl Overview {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        (text, styles): (&Arc<Text>, Option<&crate::document::Styles>),
-        split: bool,
+        (text, rows): (&Text, &[Row]),
+        ink: Ink<'_>,
         flow: &Arc<Flow>,
         extent: Extent,
     ) {
         let painter = ui.painter().with_clip_rect(rect);
 
+        let marks_only = matches!(ink, Ink::Marks);
+        let styles = match ink {
+            Ink::Source(styles) => styles,
+            _ => None,
+        };
         let paged = extent.count > 1;
+        if marks_only != self.marks_only {
+            *self = Self {
+                marks_only,
+                ..Default::default()
+            };
+        }
         if paged {
             self.sample(ui, text.book.as_ref().unwrap(), extent);
             if self.samples.get().is_none() {
@@ -94,15 +115,11 @@ impl Overview {
                     .iter()
                     .all(|side| side.last().is_none_or(|l| l.get().is_some()))
             });
-            if !self.flow.ptr_eq(&key)
-                || colored != self.colored
-                || self.split != split
-                || self.count != 0
-            {
+            if !self.flow.ptr_eq(&key) || colored != self.colored || self.count != 0 {
                 *self = Self {
                     flow: key,
                     colored,
-                    split,
+                    marks_only,
                     ..Default::default()
                 };
             }
@@ -111,7 +128,6 @@ impl Overview {
         let key = (rect, pixel);
         if self.mesh.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut mesh = Mesh::default();
-            let rows = if split { &text.split } else { &text.unified };
             let total = if paged {
                 self.samples.get().unwrap().len()
             } else {
@@ -138,15 +154,37 @@ impl Overview {
                     }
                 }
             }
+            let lane = if marks_only {
+                rect.left() + 1.
+            } else {
+                rect.right() - 7.
+            };
+            let samples = self.samples.get();
             for (i, mut changed) in changes.into_iter().enumerate() {
                 let first = i * total / n;
                 let last = (i + 1) * total / n;
                 let y = rect.top() + i as f32 * step;
-                let (raw, colors, offset) = if let Some(samples) = self.samples.get() {
+                if let Some(samples) = samples {
                     for sample in &samples[first..last] {
                         changed[0] |= sample.changes[0];
                         changed[1] |= sample.changes[1];
                     }
+                }
+                for side in 0..2 {
+                    if changed[side] {
+                        mesh.add_colored_rect(
+                            Rect::from_min_size(
+                                pos2(lane + side as f32 * 3., y),
+                                vec2(2.5, step.max(2.)),
+                            ),
+                            DIFF[side].sign,
+                        );
+                    }
+                }
+                if marks_only {
+                    continue;
+                }
+                let (raw, colors, offset) = if let Some(samples) = samples {
                     (samples[first].text.as_str(), None, 0)
                 } else {
                     let row = flow.row(first);
@@ -167,19 +205,11 @@ impl Overview {
                         start,
                     )
                 };
-                for side in 0..2 {
-                    if changed[side] {
-                        let x = rect.right() - 7. + side as f32 * 3.;
-                        mesh.add_colored_rect(
-                            Rect::from_min_size(pos2(x, y), vec2(2.5, step.max(2.))),
-                            DIFF[side].sign,
-                        );
-                    }
-                }
                 let ink = match changed {
-                    [true, false] => MINUS,
-                    [false, true] => PLUS,
-                    _ => DIM,
+                    [true, false] => MINUS.gamma_multiply(0.82),
+                    [false, true] => PLUS.gamma_multiply(0.82),
+                    [true, true] => ACCENT.gamma_multiply(0.82),
+                    _ => DIM.gamma_multiply(0.45),
                 };
                 let cell = ((rect.width() - 13.) / 92.).max(0.65);
                 let mut x = rect.left() + 6.;
@@ -204,8 +234,8 @@ impl Overview {
                             .and_then(|c| {
                                 c.get(c.partition_point(|&(end, _)| end <= byte + offset))
                             })
-                            .map_or(ink, |&(_, c)| c);
-                        run = Some((x, color.gamma_multiply(0.55)));
+                            .map_or(ink, |&(_, c)| c.gamma_multiply(0.55));
+                        run = Some((x, color));
                     }
                     x += if ch == '\t' { 4. * cell } else { cell };
                 }

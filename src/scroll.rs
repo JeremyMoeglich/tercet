@@ -66,10 +66,15 @@ impl Extent {
         self.content() + (self.visible - HEIGHT).max(0.)
     }
 
-    pub fn minimap(self, track: Rect) -> (Rect, Rect) {
+    pub fn overview(self, track: Rect, preview: bool) -> (Rect, Rect) {
         // Cap short files at three pixels per row. Leave the space below
         // the code blank while the viewport can still travel through it.
-        let scale = (track.height() / self.total()).min(3. / HEIGHT);
+        let scale = track.height() / self.total();
+        let scale = if preview {
+            scale.min(3. / HEIGHT)
+        } else {
+            scale
+        };
         let rect = |height| Rect::from_min_size(track.min, vec2(track.width(), height * scale));
         (rect(self.total()), rect(self.content()))
     }
@@ -310,7 +315,7 @@ mod tests {
         assert_eq!(file.advance(1e6).0, 11. * HEIGHT);
         assert_eq!(file.advance(-10.).0, 0.);
         let track = Rect::from_min_size(pos2(0., 0.), vec2(100., file.visible));
-        let (rail, code) = file.minimap(track);
+        let (rail, code) = file.overview(track, true);
         assert_eq!(code.height(), 12. * 3.);
         assert_eq!(rail.height() - code.height(), 33. * 3.);
         assert_eq!(file.progress(11. * HEIGHT), 1.);
