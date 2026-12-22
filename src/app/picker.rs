@@ -536,6 +536,16 @@ impl App {
     pub(super) fn range_ready(&mut self, ctx: &Context, result: Result<Choice, String>) {
         self.revisions.checking = false;
         match result {
+            Ok(Choice::Commit(id)) => {
+                let subject = self
+                    .revisions
+                    .history
+                    .rows
+                    .iter()
+                    .find(|row| row.oid == id && !row.subject.is_empty())
+                    .map_or_else(|| "Commit details…".into(), |row| row.subject.clone());
+                self.inspect(ctx, id, subject, None);
+            }
             Ok(Choice::Start { name, oid }) => {
                 let cmp = Compare::since(&name);
                 self.revisions.history.set_start(&oid);

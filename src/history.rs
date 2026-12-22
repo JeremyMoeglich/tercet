@@ -2,7 +2,7 @@
 //! that was actually opened, including the original path of a renamed line.
 use crate::{
     files::{git_paths, native},
-    git::{self, Compare, Snapshot},
+    git::{self, Snapshot},
 };
 use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
@@ -52,10 +52,6 @@ pub struct Commit {
 }
 
 impl Commit {
-    pub fn comparison(&self) -> Compare {
-        Compare::commit(self.id.clone())
-    }
-
     pub fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
             [

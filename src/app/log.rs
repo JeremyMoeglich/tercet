@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::{Commit, Page, Request};
+use crate::history::{Page, Request};
 
 #[derive(Default)]
 pub(super) struct Log {
@@ -130,39 +130,38 @@ impl App {
         self.log.snapshot = Some(s.clone());
     }
 
-    fn inspect(&mut self, ctx: &Context, entry: Commit) {
-        let cmp = entry.comparison();
-        let focus = entry.path.map(|p| Hit {
-            line: entry.line,
-            ..Hit::file(p)
-        });
+    pub(super) fn inspect(
+        &mut self,
+        ctx: &Context,
+        id: String,
+        subject: String,
+        focus: Option<Hit>,
+    ) {
         self.close();
-        if self.review.single_commit() == Some(&entry.id) {
+        if self.review.single_commit() == Some(&id) {
             if let Some(hit) = focus {
                 self.open(hit, Mode::Compare);
             }
             return;
         }
-        let location = match &self.review.location {
-            Location::Local { root, .. } | Location::Checkout { root, .. } => {
-                Location::local(root.clone(), Some(cmp))
-            }
-            Location::Remote { remote } => Location::Remote {
+        let location = if let Some(root) = self.review.worktree() {
+            Location::local(root.to_owned(), Some(Compare::commit(id)))
+        } else if let Some(remote) = self.review.location.remote() {
+            Location::Remote {
                 remote: crate::remote::Remote {
                     project: remote.project.clone(),
-                    target: crate::remote::Target::Commit(entry.id),
+                    target: crate::remote::Target::Commit(id),
                 },
-            },
+            }
+        } else {
+            return;
         };
         let original = self
             .inspection
             .as_ref()
             .map_or_else(|| self.review.location.clone(), |i| i.original.clone());
         self.switch(ctx, location, Switch::Inspect);
-        self.inspection = Some(Inspection {
-            original,
-            subject: entry.subject,
-        });
+        self.inspection = Some(Inspection { original, subject });
         self.focus_after_scan = focus.map(Focus::File);
         ctx.request_discard("Inspecting commit");
     }
@@ -419,7 +418,11 @@ impl App {
         if modal.should_close() || dismiss {
             self.close();
         } else if let Some(entry) = open {
-            self.inspect(ctx, entry);
+            let focus = entry.path.map(|p| Hit {
+                line: entry.line,
+                ..Hit::file(p)
+            });
+            self.inspect(ctx, entry.id, entry.subject, focus);
         }
     }
 }

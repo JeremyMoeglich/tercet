@@ -536,7 +536,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     assert_eq!(original[0].path.as_deref(), Some("former.txt"));
     assert_eq!(original[0].line, Some(0));
     assert_eq!(original[0].parent_count, 0);
-    let root_diff = git::index(root, &original[0].comparison())?;
+    let root_diff = git::index(root, &Compare::commit(original[0].id.clone()))?;
     assert_eq!(root_diff.changes["former.txt"].kind, 'A');
     commit(root);
     let s = git::index(root, &cmp)?;
