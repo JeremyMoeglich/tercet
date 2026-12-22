@@ -167,7 +167,10 @@ impl App {
             _ => None,
         }
         .filter(|state| !matches!(state, Ok((_, true))));
-        let progress = self.progress.iter().find(|(_, (since, _))| ready(since));
+        let progress = self
+            .progress
+            .iter()
+            .find(|(_, (since, _))| !self.review.snapshot() && ready(since));
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),

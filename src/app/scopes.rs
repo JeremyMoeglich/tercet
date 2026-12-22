@@ -314,8 +314,11 @@ impl App {
             .map(|h| Focus::File(Hit::file(&h.path)));
         self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| location.clone());
         self.edits.leave_file();
-        self.jobs.reset_review();
-        self.progress.clear();
+        let reset = project || location.folder();
+        self.jobs.reset_review(reset);
+        if reset {
+            self.progress.clear();
+        }
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
         let keep = self.review.inspection.is_none()
             || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
@@ -474,7 +477,7 @@ impl App {
         self.close();
         self.jobs.stop_scan();
         self.edits = Default::default();
-        self.jobs.reset_review();
+        self.jobs.reset_review(true);
         self.progress.clear();
         self.review = Review::new(Location::local(PathBuf::new(), None));
         self.busy = false;

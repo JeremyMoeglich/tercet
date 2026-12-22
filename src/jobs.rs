@@ -596,11 +596,15 @@ impl Jobs {
             let _ = load.send((self.file, None));
         }
     }
-    pub fn reset_review(&mut self) {
+    pub fn reset_review(&mut self, changed_project: bool) {
         self.invalidate_file();
         self.clear_filter();
         let _ = self.filter.send(browser::Task::File(None));
-        let _ = self.language.send(Language::Reset);
+        // A new comparison in the same worktree rechecks language
+        // servers when the watcher reports its first scan.
+        if changed_project {
+            let _ = self.language.send(Language::Reset);
+        }
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
         let _ = self.highlight.send((self.file, t.clone(), language));

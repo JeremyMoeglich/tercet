@@ -472,6 +472,16 @@ impl Server {
         bail!("Language server busy")
     }
 
+    fn close_file(&mut self) -> Result<()> {
+        if let Some(old) = self.file.take() {
+            self.notify(
+                "textDocument/didClose",
+                json!({"textDocument":{"uri":old.uri}}),
+            )?;
+        }
+        Ok(())
+    }
+
     fn open(&mut self, path: &Path, language: &'static str, force: bool) -> Result<()> {
         let uri = Url::from_file_path(path)
             .map_err(|_| anyhow::anyhow!("Invalid file path"))?
@@ -519,12 +529,7 @@ impl Server {
                 stamp,
             });
         } else {
-            if let Some(old) = self.file.take() {
-                self.notify(
-                    "textDocument/didClose",
-                    json!({"textDocument":{"uri":old.uri}}),
-                )?;
-            }
+            self.close_file()?;
             self.notify(
                 "textDocument/didOpen",
                 json!({
@@ -603,9 +608,26 @@ impl Session {
             return Ok(());
         }
         let crate::watch::Changes::Paths(paths) = changes else {
-            self.servers.retain(|s| s.name != TS);
+            // The watcher may have missed arbitrary changes. Rust Analyzer
+            // watches its own workspace. clangd can reparse on demand.
+            self.servers
+                .retain_mut(|s| s.name == RA || s.name == "clangd" && s.close_file().is_ok());
             return Ok(());
         };
+        // clangd can keep an old preamble after a header changed on disk.
+        // Reopen the source on the next query, preserving the process.
+        if let Some(server) = self.servers.iter_mut().find(|s| s.name == "clangd")
+            && let Some(file) = &server.file
+            && let Ok(path) = Url::parse(&file.uri)?.to_file_path()
+            && paths.keys().any(|other| {
+                *other != path
+                    && other
+                        .strip_prefix(root)
+                        .is_ok_and(|rel| !rel.starts_with(".git"))
+            })
+        {
+            server.close_file()?;
+        }
         let Some(server) = self.servers.iter().find(|s| s.name == TS) else {
             return Ok(());
         };
