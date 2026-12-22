@@ -38,6 +38,7 @@ pub(super) enum Action {
     StepResult(bool),
     StepMatch(bool),
     Find,
+    Undo(bool),
     Wrap,
     Whitespace,
     IgnoreSpace,
@@ -67,6 +68,8 @@ const COMMANDS: &[Command] = &[
     ),
     ("Search in files", Some(keys::SEARCH), Open(Content)),
     ("Find in file", Some(keys::FIND), Find),
+    ("Undo edit", Some(keys::UNDO), Undo(false)),
+    ("Redo edit", Some(keys::REDO), Undo(true)),
     (
         "Next changed JSON field",
         Some(keys::JSON_NEXT),
@@ -244,6 +247,10 @@ pub(super) fn bindings(
     modifiers: Modifiers,
 ) -> impl Iterator<Item = (KeyboardShortcut, Action)> {
     COMMANDS.iter().filter_map(move |&(_, shortcut, action)| {
+        // Edits, including undo, are handled before accepting file reloads.
+        if matches!(action, Undo(_)) {
+            return None;
+        }
         let shortcut = shortcut?;
         (key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers))
             .then_some((shortcut, action))
@@ -280,6 +287,7 @@ impl App {
         let r = &self.review;
 
         match action {
+            Undo(redo) => self.edits.available(r, redo),
             Open(Server) => !r.location.folder(),
             Open(Scopes | Commands) | Sidebar => true,
             PreviousScope => self.has_previous(),
@@ -506,6 +514,7 @@ impl App {
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
         Popup::close_all(ctx);
         match action {
+            Undo(redo) => self.undo(ctx, redo),
             Open(Checkout) => self.update_checkout(),
             Open(d) if self.dialog == Some(d) => self.focus = true,
             Open(d) => self.dialog(d),

@@ -94,7 +94,20 @@ impl App {
             if let Some(saved) = self.edits.saved {
                 let wait = Duration::from_millis(1450).saturating_sub(saved.elapsed());
                 if !wait.is_zero() && ui.available_width() > 142. {
-                    ui.label(label("Saved", PLUS));
+                    let (status, key, verb) = if self.edits.undone {
+                        ("Undone", keys::REDO, "redo")
+                    } else {
+                        ("Saved", keys::UNDO, "undo")
+                    };
+                    let help = format!("{} to {verb}", ui.ctx().format_shortcut(&key));
+                    let status = label(status, PLUS);
+                    if ui.available_width() > 395. {
+                        ui.label(label(help, DIM));
+                        ui.add_space(6.);
+                        ui.label(status);
+                    } else {
+                        ui.label(status).on_hover_text(help);
+                    }
                     ui.ctx().request_repaint_after(wait);
                 }
             }
@@ -144,7 +157,10 @@ impl App {
                                 "Click to copy path · Right-click for file actions"
                             });
                             if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
-                                ui.label("Edits save automatically · Ctrl+Z to undo");
+                                ui.label(format!(
+                                    "Edits save automatically · {} to undo",
+                                    ui.ctx().format_shortcut(&keys::UNDO)
+                                ));
                             }
                         });
                 if response.clicked() {

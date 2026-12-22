@@ -217,7 +217,7 @@ Select text to replace it, cut or paste. Enter carries the current indentation. 
 
 Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching scopes keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
 
-Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it. Rapid typing or deletion on one line forms one undo step. Pasting stays separate. Undo follows the last file you edited in this window, even across scope changes. Editing another file or checking out a revision clears that history.
+Ctrl+Z undoes an edit in the open file. Ctrl+Shift+Z or Ctrl+Y redoes it. Both commands are on F1. Rapid typing or deletion on one line forms one undo step. Pasting stays separate. You can edit other files and come back. Undo history is held in memory across the window, up to 100 steps or 4 MiB of changed text. It only applies to matching contents. Checking out a revision clears it.
 
 Editing works on writable, unpaged UTF-8 text up to 2 MiB. It preserves the byte-order mark and untouched line endings. On Linux, saves also preserve user attributes and file ACLs. Hard-linked files are read-only. On Unix this also applies to files with set-ID bits or a different owner. Old revisions, staged files, links, Git metadata, formatted JSON and other previews are read-only. A live refresh keeps selected text as it moves. If another program changes that text or edits near the caret, click in the file to resume editing. Tercet checks the bytes on disk before each save. If a save fails, it reloads the file and shows the reason. Click where you want to retry and retype the rejected edit. Tercet keeps no draft.
 

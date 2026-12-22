@@ -120,7 +120,8 @@ fn input(e: &Input) -> Option<Action> {
             repeat,
             ..
         } if !m.alt => match key {
-            Key::Z if m.command => Some(Action::Undo(m.shift)),
+            Key::Z if keys::matches(e, keys::UNDO) => Some(Action::Undo(false)),
+            Key::Z if keys::matches(e, keys::REDO) => Some(Action::Undo(true)),
             Key::Y if m.command_only() => Some(Action::Undo(true)),
             Key::Backspace | Key::Delete => Some(Action::Delete {
                 back: *key == Key::Backspace,
@@ -288,36 +289,40 @@ struct Change {
 }
 
 #[derive(Default)]
-pub(super) struct History {
+struct FileEdits {
     path: PathBuf,
     version: u64,
     changes: VecDeque<Change>,
     next: usize,
-    group: Option<Group>,
-    pub saved: Option<Instant>,
 }
 
-fn version(s: &str) -> u64 {
+#[derive(Default)]
+pub(super) struct History {
+    files: VecDeque<FileEdits>,
+    group: Option<Group>,
+    pub saved: Option<Instant>,
+    pub undone: bool,
+}
+
+fn version(s: &str, bom: bool) -> u64 {
     let mut hash = DefaultHasher::new();
+    bom.hash(&mut hash);
     s.hash(&mut hash);
     hash.finish()
 }
 
-impl History {
-    // Undo belongs to one path and version. Navigation only clears notices
-    // and ends the current typing group.
-    pub fn leave_file(&mut self) {
-        self.saved = None;
+impl FileEdits {
+    fn available(&self, redo: bool) -> bool {
+        if redo {
+            self.next < self.changes.len()
+        } else {
+            self.next != 0
+        }
     }
 
-    fn record(&mut self, change: Change, group: Option<Group>) {
+    fn record(&mut self, change: Change, group: Option<Group>, extend: bool) {
         self.changes.truncate(self.next);
-        let last = self.changes.back_mut().filter(|_| {
-            group == self.group
-                && self
-                    .saved
-                    .is_some_and(|i| i.elapsed() < Duration::from_millis(750))
-        });
+        let last = self.changes.back_mut().filter(|_| extend);
         match (last, group) {
             (Some(last), Some(Group::Typing))
                 if change.removed.is_empty() && last.at + last.added.len() == change.at =>
@@ -333,17 +338,71 @@ impl History {
             }
             _ => self.changes.push_back(change),
         }
-        self.group = group;
-        let mut bytes: usize = self
-            .changes
-            .iter()
-            .map(|c| c.removed.len() + c.added.len())
-            .sum();
-        while self.changes.len() > 100 || bytes > 4 << 20 {
-            let removed = self.changes.pop_front().unwrap();
-            bytes -= removed.removed.len() + removed.added.len();
-        }
         self.next = self.changes.len();
+    }
+}
+
+impl History {
+    pub fn leave_file(&mut self) {
+        self.saved = None;
+        self.group = None;
+    }
+
+    // The budget belongs to the whole window. Evict old edits first, or
+    // the most distant redo when the file is already fully undone.
+    fn trim(&mut self) {
+        let (mut steps, mut budget) = (100, 4 << 20);
+        self.files.retain_mut(|f| {
+            let mut bytes: usize = f
+                .changes
+                .iter()
+                .map(|c| c.removed.len() + c.added.len())
+                .sum();
+            while f.changes.len() > steps || bytes > budget {
+                let dropped = if f.next == 0 {
+                    f.changes.pop_back()
+                } else {
+                    f.next -= 1;
+                    f.changes.pop_front()
+                }
+                .unwrap();
+                bytes -= dropped.removed.len() + dropped.added.len();
+            }
+            steps -= f.changes.len();
+            budget -= bytes;
+            !f.changes.is_empty()
+        });
+    }
+
+    fn current(&self, r: &Review) -> Option<usize> {
+        let path = r.location.root()?.join(r.current.as_ref()?.relative());
+        self.files.iter().position(|f| f.path == path)
+    }
+
+    pub fn available(&self, r: &Review, redo: bool) -> bool {
+        matches!(&r.doc, Some(Document::Text(t)) if t.editable)
+            && !r.snapshot()
+            && r.view.mode != Mode::Previous
+            && self
+                .current(r)
+                .is_some_and(|i| self.files[i].available(redo))
+    }
+
+    fn empty(&self, r: &Review, redo: bool) -> String {
+        let verb = if redo { "redo" } else { "undo" };
+        if let Some(i) = self.current(r) {
+            if self.files[i].available(redo) {
+                return format!("File changed on disk · Cannot {verb} an earlier edit");
+            }
+        } else if let Some(last) = self.files.iter().find(|f| f.available(redo)) {
+            let path = r
+                .location
+                .root()
+                .and_then(|root| last.path.strip_prefix(root).ok())
+                .unwrap_or(&last.path);
+            return format!("Nothing to {verb} here · Last edit in {}", path.display());
+        }
+        format!("Nothing to {verb}")
     }
 
     fn apply(
@@ -357,13 +416,15 @@ impl History {
         let hit = r.current.as_ref().unwrap();
         let relative = hit.relative();
         let root = r.location.root().context("Remote snapshot is read-only")?;
-        let path = root.join(&relative);
         let old = t.contents(1);
         let bom = t.file_info.bytes[1] == Some(old.len() as u64 + 3);
-        let same = self.path == path && self.version == version(&old);
+        let index = self.current(r);
+        let previous = index
+            .map(|i| &self.files[i])
+            .filter(|f| f.version == version(&old, bom));
         let mut value = old.clone();
         let mut cut = None;
-        let mut next = self.next;
+        let mut next = previous.map_or(0, |f| f.next);
         let mut group = match actions[0] {
             Action::Insert(_) => Some(Group::Typing),
             Action::Delete { back, word: false } if range.is_empty() => Some(if back {
@@ -373,12 +434,13 @@ impl History {
             }),
             _ => None,
         };
+        let undone = matches!(actions[0], Action::Undo(false));
         let (caret, record) = if let Action::Undo(redo) = actions[0] {
-            if !same || (redo && next == self.changes.len()) || (!redo && next == 0) {
+            let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
-            }
+            };
             let index = if redo { next } else { next - 1 };
-            let change = &self.changes[index];
+            let change = &file.changes[index];
             let (before, after) = if redo {
                 (&change.removed, &change.added)
             } else {
@@ -467,19 +529,32 @@ impl History {
         if let Some(cut) = cut {
             ctx.copy_text(cut);
         }
+        let same = previous.is_some();
+        let mut file = index
+            .and_then(|i| self.files.remove(i))
+            .filter(|_| same)
+            .unwrap_or_else(|| FileEdits {
+                path: root.join(relative),
+                ..Default::default()
+            });
+        let record_step = record.is_some();
         if let Some(change) = record {
-            if !same {
-                *self = Self {
-                    path,
-                    ..Default::default()
-                };
-            }
-            self.record(change, group);
+            let extend = index == Some(0)
+                && self.group == group
+                && self
+                    .saved
+                    .is_some_and(|i| i.elapsed() < Duration::from_millis(750));
+            file.record(change, group, extend);
         } else {
-            self.next = next;
-            self.group = None;
+            file.next = next;
         }
-        self.version = version(&value);
+        file.version = version(&value, bom);
+        self.files.push_front(file);
+        if record_step {
+            self.trim();
+        }
+        self.group = group;
+        self.undone = undone;
         self.saved = Some(Instant::now());
 
         let mut edit = Edit::at(&value, caret, bom);
@@ -514,6 +589,20 @@ impl App {
             self.message(text.into());
             return;
         }
+        if matches!(r.doc, Some(Document::Text(_))) {
+            let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
+            if !actions.is_empty() {
+                self.apply_edits(ctx, actions);
+            }
+        }
+    }
+
+    pub(super) fn undo(&mut self, ctx: &Context, redo: bool) {
+        self.apply_edits(ctx, vec![Action::Undo(redo)]);
+    }
+
+    fn apply_edits(&mut self, ctx: &Context, actions: Vec<Action>) {
+        let r = &mut self.review;
         let Some(Document::Text(t)) = &r.doc else {
             return;
         };
@@ -524,12 +613,12 @@ impl App {
         {
             return;
         }
-        let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
-        let Some(first) = actions.first() else { return };
+        let undo = matches!(actions[0], Action::Undo(_));
+        let redo = matches!(actions[0], Action::Undo(true));
         let active = r.view.selection.filter(|s| s.kind == SelectionKind::Active);
         let range = match active {
             // Esc clears the caret, but undo still belongs to this file.
-            None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
+            None if undo => Some(0..0),
             None if t.editable && !r.active_base() && self.lookup.is_none() => {
                 self.message(format!(
                     "Click in the file to type, or press {} then Enter",
@@ -577,6 +666,12 @@ impl App {
                 view.find.refresh();
                 view.occurrences = Default::default();
                 view.place(&after, edit.line, false, edit.col);
+                // A watcher refresh can arrive before the first paint. Its
+                // starting point must exist even when the edit removed rows.
+                if let Some(s) = view.selection {
+                    (view.reading.row, view.reading.column) = s.head;
+                    view.reading.side = 1;
+                }
                 if active.is_none() {
                     view.release_cursor();
                 }
@@ -594,7 +689,10 @@ impl App {
                 self.lookup = None;
                 self.notice = None;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                let text = self.edits.empty(r, redo);
+                self.message(text);
+            }
             Err(e) => {
                 // Never save the tail of a failed typing gesture. Reload even
                 // without a watcher and let the next deliberate edit retry.

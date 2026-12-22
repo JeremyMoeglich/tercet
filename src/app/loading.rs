@@ -365,7 +365,7 @@ impl App {
         }
         self.review.doc = Some(doc);
         if cleared {
-            self.edits.saved = None;
+            self.edits.leave_file();
             self.message("File changed on disk · Click in the file to resume editing".into());
         }
         if self.dialog == Some(Dialog::Symbols) {
