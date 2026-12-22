@@ -193,7 +193,8 @@ impl App {
         };
         if let Some(book) = &t.book {
             let target = (book.clone(), t.page);
-            self.load_at(Some(target), Some(jump));
+            r.pending_jump = Some(jump);
+            self.load(Some(target));
         } else {
             r.view.land(t, jump);
         }
@@ -212,9 +213,11 @@ impl App {
 
         hit.base = base;
         if let Some(book) = &t.book {
-            hit.line = Some(line);
-            hit.column = column;
-            r.pending = true;
+            r.pending_jump = Some(Jump::Line {
+                side: usize::from(!base),
+                line,
+                column,
+            });
             let page = (book.clone(), t.page);
             self.load(Some(page));
         } else {

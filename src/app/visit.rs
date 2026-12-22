@@ -18,7 +18,10 @@ impl Review {
         Some(Visit {
             hit,
             json: self.json.clone(),
-            viewport: (!self.pending).then_some((self.view.anchor, self.view.focus)),
+            viewport: self
+                .pending_jump
+                .is_none()
+                .then_some((self.view.anchor, self.view.focus)),
             mode: self.file_mode,
             split: self.view.split,
             options: self.view.options,
@@ -154,6 +157,17 @@ impl App {
     fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
         self.edits.leave_file();
         self.close();
+        self.review.pending_jump = match (jump, visit.viewport) {
+            (None, None) => Some(visit.hit.line.map_or(Jump::Start, |line| {
+                let mode = self.review.only_for(&visit.hit).unwrap_or(visit.mode);
+                Jump::Line {
+                    side: usize::from(mode != Mode::Previous && !visit.hit.base),
+                    line,
+                    column: visit.hit.column,
+                }
+            })),
+            _ => jump,
+        };
         self.review.current = Some(visit.hit);
         self.review.json = visit.json;
         self.review.reveal = true;
@@ -162,19 +176,19 @@ impl App {
         } else {
             self.review.reveal_file();
         }
-        self.review.view.zoom = Default::default();
-        self.review.doc = None;
-        self.review.pending = visit.viewport.is_none();
-        self.review.file_mode = visit.mode;
-        self.review.view.split = visit.split;
-        self.review.view.options = visit.options;
-        self.review.block = visit.block;
-        self.review.view.preferred_column = None;
-        self.review.view.offset = None;
-        self.review.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
-        self.review.view.focus = visit.viewport.and_then(|(_, focus)| focus);
-        self.review.view.find.close();
-        self.load_at(None, jump);
+        let r = &mut self.review;
+        r.view.zoom = Default::default();
+        r.doc = None;
+        r.file_mode = visit.mode;
+        r.view.split = visit.split;
+        r.view.options = visit.options;
+        r.block = visit.block;
+        r.view.preferred_column = None;
+        r.view.offset = None;
+        r.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
+        r.view.focus = visit.viewport.and_then(|(_, focus)| focus);
+        r.view.find.close();
+        self.load(None);
     }
     // Transfer the skipped visits to the opposite stack without opening
     // intermediate files or starting jobs for them.

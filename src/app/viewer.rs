@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    document::{Pagination, Text},
-    language::Language,
-    pages::FileInfo,
-};
+use crate::{document::Pagination, language::Language, pages::FileInfo};
 
 impl Document {
     pub(super) fn info(&self, options: Options) -> (FileInfo, Format, &'static str) {
@@ -298,29 +294,6 @@ impl App {
         }
     }
 
-    pub(super) fn text_services(&self, t: &Arc<Text>) {
-        let lang = self
-            .review
-            .view
-            .options
-            .language
-            .unwrap_or(t.file_info.language);
-        if t.book.as_ref().is_some_and(|b| b.hex) {
-            return;
-        }
-        self.jobs.highlight(t, lang);
-        if t.book.is_none()
-            && self.review.view.mode != Mode::Previous
-            && crate::lsp::primary(lang)
-            && let Some(hit) = &self.review.current
-            && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
-            && let Some(root) = self.review.location.root()
-        {
-            self.jobs
-                .prepare(root.into(), hit.relative().into_owned(), lang);
-        }
-    }
-
     pub(super) fn explore_json(&mut self) {
         let mut options = self.review.view.options;
         if options.format == Format::JsonExplorer {
@@ -390,10 +363,7 @@ impl App {
             self.review.view.overview = Default::default();
             self.text_services(t);
             for neighbor in self.review.view.paging.neighbors.iter().flatten() {
-                self.jobs.highlight(
-                    neighbor,
-                    options.language.unwrap_or(neighbor.file_info.language),
-                );
+                self.text_services(neighbor);
             }
             return;
         }
@@ -402,7 +372,7 @@ impl App {
         self.review.view.preferred_column = None;
         self.review.block = 0;
         self.review.doc = None;
-        self.review.pending = true;
+        self.review.pending_jump = Some(Jump::Start);
         self.load(None);
     }
 

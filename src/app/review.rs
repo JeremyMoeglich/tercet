@@ -55,7 +55,8 @@ pub(super) struct Review {
     pub view: View,
     pub file_mode: Mode,
     pub block: usize,
-    pub pending: bool,
+    // Keep an explicit destination through rescans until the file arrives.
+    pub pending_jump: Option<Jump>,
     pub history: VecDeque<Visit>,
     pub json: Option<Arc<crate::json::Location>>,
     pub forward: VecDeque<Visit>,
@@ -100,7 +101,7 @@ impl Review {
             history: Default::default(),
             json: None,
             forward: Default::default(),
-            pending: false,
+            pending_jump: None,
         }
     }
 

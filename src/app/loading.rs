@@ -1,0 +1,198 @@
+//! Keep a file request and its eventual display together. A refresh can
+//! supersede a read without superseding the user's navigation.
+use super::*;
+use crate::{
+    document::{Request, Text},
+    pages::Book,
+    track::Remap,
+};
+
+impl App {
+    pub(super) fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
+        let r = &mut self.review;
+        let Some(hit) = &r.current else { return };
+        let Some(files) = r.files(hit.disk) else {
+            return;
+        };
+
+        // Once open, preserve the layout and caret even if an edit
+        // removes the last hunk.
+        if r.file_mode == Mode::Compare && r.change().is_none() {
+            r.file_mode = if r.doc.is_some() {
+                r.view.mode
+            } else if hit.base {
+                Mode::Previous
+            } else {
+                Mode::Current
+            };
+        }
+        let mode = r.only().unwrap_or(r.file_mode);
+        if r.view.mode != mode {
+            r.doc = None;
+            r.view.mode = mode;
+            r.view.preferred_column = None;
+        }
+        if page.is_none() {
+            if r.doc.is_none() {
+                r.view.gutter = None;
+                r.view.paging = Default::default();
+            }
+            self.jobs.cancel_find();
+        }
+        r.view.hover = None;
+        self.jobs.cancel_hover();
+        self.loading = true;
+        self.jobs.load(Request {
+            ignore_space: r.view.ignore_space,
+            files,
+            path: hit.path.clone(),
+            jump: r.pending_jump,
+            block: if matches!(r.pending_jump, Some(Jump::Start)) {
+                0
+            } else {
+                r.block
+            },
+            mode,
+            reading: match &r.doc {
+                Some(Ok(Document::Text(t))) if r.pending_jump.is_none() && page.is_none() => {
+                    r.view.capture_reading(t)
+                }
+                _ => None,
+            },
+            page,
+            options: r.view.options,
+        });
+    }
+
+    pub(super) fn change_mode(&mut self, mode: Mode) {
+        self.close();
+        let r = &mut self.review;
+        r.pending_jump = match &r.doc {
+            // PDF page numbers are shared by the two revisions.
+            Some(Ok(Document::Images(pics))) if pics.pdf.is_some() => None,
+            Some(Ok(Document::Text(t))) => {
+                Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start))
+            }
+            _ => Some(Jump::Start),
+        };
+        if let Some(file) = &mut r.current {
+            file.base = mode == Mode::Previous;
+            file.line = None;
+        }
+        r.file_mode = mode;
+        r.view.preferred_column = None;
+        r.doc = None;
+        self.load(None);
+    }
+
+    pub(super) fn text_services(&self, t: &Arc<Text>) {
+        let r = &self.review;
+        let lang = r.view.options.language.unwrap_or(t.file_info.language);
+        if t.book.as_ref().is_some_and(|b| b.hex) {
+            return;
+        }
+        self.jobs.highlight(t, lang);
+        if t.book.is_none()
+            && r.view.mode != Mode::Previous
+            && crate::lsp::primary(lang)
+            && let Some(hit) = &r.current
+            && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
+            && let Some(root) = r.location.root()
+        {
+            self.jobs
+                .prepare(root.into(), hit.relative().into_owned(), lang);
+        }
+    }
+
+    pub(super) fn neighbor(&mut self, text: Arc<Text>) {
+        if let Some(Ok(Document::Text(t))) = &self.review.doc
+            && t.page.abs_diff(text.page) == 1
+        {
+            let side = usize::from(text.page > t.page);
+            if self.review.view.paging.neighbors[side].is_none() {
+                self.text_services(&text);
+                self.review.view.paging.neighbors[side] = Some(text);
+            }
+        }
+    }
+
+    pub(super) fn loaded(
+        &mut self,
+        ctx: &Context,
+        mut doc: Result<Document, String>,
+        remap: Option<Remap>,
+        jump: Option<Jump>,
+    ) {
+        self.loading = false;
+        let r = &mut self.review;
+        r.pending_jump = None;
+        // A location belongs to this visit. A later reload must not
+        // resurrect a caret the user cleared.
+        let caret = r
+            .current
+            .as_mut()
+            .and_then(|hit| hit.line.take().map(|line| (line, hit.base, hit.column)));
+        let old = match &r.doc {
+            Some(Ok(Document::Text(t))) => Some(t),
+            _ => None,
+        };
+        let (text, block) = match &mut doc {
+            Ok(Document::Text(t)) => (Some(&*t), t.page),
+            Ok(Document::Images(pics)) => (None, pics.pdf.as_ref().map_or(0, |p| p.page)),
+            Ok(Document::Json(explorer)) => {
+                if let Some(path) = &r.json {
+                    explorer.restore(path);
+                }
+                (None, 0)
+            }
+            Err(_) => (None, 0),
+        };
+        let pair = old.zip(text);
+        let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+        if same && let (Some(t), Some(jump)) = (text, jump) {
+            r.view.land(t, jump);
+            return;
+        }
+        let previous_block = std::mem::replace(&mut r.block, block);
+        if let Some((old, new)) = pair
+            && let (Some(a), Some(b)) = (&old.book, &new.book)
+            && Arc::ptr_eq(a, b)
+        {
+            r.view.change_page(old, new);
+        } else {
+            // Page turns reuse the whole-file gutter. A replacement needs
+            // its own comparison, even if the path hasn't changed.
+            r.view.gutter = if r.view.mode == Mode::Current
+                && !r.disk()
+                && let (Some(s), Some(hit), Some(t)) = (&r.s, &r.current, text)
+            {
+                crate::gutter::Gutter::start(ctx, s, &hit.path, t, r.view.options)
+            } else {
+                None
+            };
+            r.view.paging = Default::default();
+            if let (Some(map), Some(t)) = (remap, text) {
+                r.view.track(t, &map);
+                r.view.find.refresh();
+            } else if same {
+                r.view.find.refresh();
+            } else {
+                r.view.find.invalidate();
+                r.view.selection = None;
+                r.view.occurrences = Default::default();
+            }
+        }
+        if let Some(t) = text {
+            if let Some(jump) = jump {
+                r.view.land(t, jump);
+            } else if r.doc.is_none() {
+                r.view.resume(t, previous_block, caret);
+            }
+            self.text_services(t);
+        }
+        self.review.doc = Some(doc);
+        if self.dialog == Some(Dialog::Symbols) {
+            self.load_outline();
+        }
+    }
+}

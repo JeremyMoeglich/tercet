@@ -3,6 +3,7 @@ mod chooser;
 mod commands;
 mod edit;
 mod header;
+mod loading;
 mod location;
 mod log;
 mod navigation;
@@ -17,10 +18,10 @@ mod visit;
 use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
-    document::{Document, Jump, Mode, Request, extension},
+    document::{Document, Jump, Mode, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
-    pages::{Book, ENCODINGS, FileInfo, Format, Options},
+    pages::{ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     revisions::Pick,
     scope::Location,
@@ -434,88 +435,6 @@ impl App {
             self.jobs.stop_scan();
         }
     }
-    fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
-        self.load_at(page, None);
-    }
-    fn load_at(&mut self, page: Option<(Arc<Book>, usize)>, jump: Option<Jump>) {
-        if let Some(hit) = &self.review.current
-            && let Some(files) = self.review.files(hit.disk)
-        {
-            // Open unchanged results on a single side. Once open, preserve
-            // the layout and caret even if an edit removes the last hunk.
-            if self.review.file_mode == Mode::Compare && self.review.change().is_none() {
-                self.review.file_mode = if self.review.doc.is_some() {
-                    self.review.view.mode
-                } else if hit.base {
-                    Mode::Previous
-                } else {
-                    Mode::Current
-                };
-            }
-            let mode = self.review.only().unwrap_or(self.review.file_mode);
-            if self.review.view.mode != mode {
-                self.review.doc = None;
-                self.review.view.mode = mode;
-                self.review.view.preferred_column = None;
-            }
-            if page.is_none() {
-                if self.review.doc.is_none() {
-                    self.review.view.gutter = None;
-                    self.review.view.paging = Default::default();
-                }
-                self.jobs.cancel_find();
-            }
-            self.review.view.hover = None;
-            self.jobs.cancel_hover();
-            self.loading = true;
-            self.jobs.load(Request {
-                ignore_space: self.review.view.ignore_space,
-                files,
-                path: hit.path.clone(),
-                jump: jump.or_else(|| {
-                    self.review.pending.then(|| {
-                        hit.line.map_or(Jump::Start, |line| Jump::Line {
-                            side: usize::from(mode != Mode::Previous && !hit.base),
-                            line,
-                            column: hit.column,
-                        })
-                    })
-                }),
-                block: if self.review.pending {
-                    0
-                } else {
-                    self.review.block
-                },
-                mode: self.review.view.mode,
-                reading: match &self.review.doc {
-                    Some(Ok(Document::Text(t))) if !self.review.pending && page.is_none() => {
-                        self.review.view.capture_reading(t)
-                    }
-                    _ => None,
-                },
-                page,
-                options: self.review.view.options,
-            });
-        }
-    }
-    fn change_mode(&mut self, mode: Mode) {
-        self.close();
-        let jump = match &self.review.doc {
-            Some(Ok(Document::Text(t))) => self.review.view.version_jump(t, mode),
-            _ => None,
-        };
-        if let Some(file) = &mut self.review.current {
-            file.base = mode == Mode::Previous;
-            file.line = None;
-        }
-        self.review.file_mode = mode;
-        self.review.view.preferred_column = None;
-        // PDF block numbers are already shared by the two revisions.
-        self.review.pending =
-            !matches!(&self.review.doc,Some(Ok(Document::Images(pics))) if pics.pdf.is_some());
-        self.review.doc = None;
-        self.load_at(None, jump);
-    }
     fn close(&mut self) {
         if self.dialog == Some(Dialog::Paths) {
             self.disk_names = Default::default();
@@ -796,22 +715,7 @@ impl App {
                     }
                 }
                 Event::Done(id) if id == self.jobs.generation() => self.busy = false,
-                Event::Neighbor(id, text) if id == self.jobs.file => {
-                    if let Some(Ok(Document::Text(t))) = &self.review.doc
-                        && t.page.abs_diff(text.page) == 1
-                    {
-                        self.jobs.highlight(
-                            &text,
-                            self.review
-                                .view
-                                .options
-                                .language
-                                .unwrap_or(text.file_info.language),
-                        );
-                        self.review.view.paging.neighbors[usize::from(text.page > t.page)]
-                            .get_or_insert(text);
-                    }
-                }
+                Event::Neighbor(id, text) if id == self.jobs.file => self.neighbor(text),
                 Event::Progress(name, Some(status)) => {
                     self.progress
                         .entry(name)
@@ -828,89 +732,8 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, mut doc, remap, jump) if id == self.jobs.file => {
-                    // A location belongs to this navigation only. Reopening an
-                    // evicted document must never resurrect a cleared caret.
-                    let caret =
-                        self.review.current.as_mut().and_then(|hit| {
-                            hit.line.take().map(|line| (line, hit.base, hit.column))
-                        });
-                    if let (Some(jump), Some(Ok(Document::Text(old))), Ok(Document::Text(t))) =
-                        (jump, &self.review.doc, &doc)
-                        && Arc::ptr_eq(old, t)
-                    {
-                        self.loading = false;
-                        self.review.pending = false;
-                        self.review.view.land(t, jump);
-                        continue;
-                    }
-                    if let Ok(Document::Json(explorer)) = &mut doc
-                        && let Some(path) = &self.review.json
-                    {
-                        explorer.restore(path);
-                    }
-                    let previous_block = self.review.block;
-                    self.review.block = match &doc {
-                        Ok(Document::Text(t)) => {
-                            self.text_services(t);
-                            t.page
-                        }
-                        Ok(Document::Images(pics)) => pics.pdf.as_ref().map_or(0, |p| p.page),
-                        _ => 0,
-                    };
-                    self.loading = false;
-                    if let Some(Ok(Document::Text(old))) = &self.review.doc
-                        && let Ok(Document::Text(new)) = &doc
-                        && let (Some(a), Some(b)) = (&old.book, &new.book)
-                        && Arc::ptr_eq(a, b)
-                    {
-                        self.review.view.change_page(old, new);
-                    } else {
-                        // Keep the gutter with its document until the replacement
-                        // arrives. Page turns above reuse the same whole-file map.
-                        self.review.view.gutter = if self.review.view.mode == Mode::Current
-                            && !self.review.disk()
-                            && let (Some(s), Some(hit), Ok(Document::Text(t))) =
-                                (&self.review.s, &self.review.current, &doc)
-                        {
-                            crate::gutter::Gutter::start(
-                                ctx,
-                                s,
-                                &hit.path,
-                                t,
-                                self.review.view.options,
-                            )
-                        } else {
-                            None
-                        };
-                        self.review.view.paging = Default::default();
-                        if let (Some(map), Ok(Document::Text(new))) = (remap, &doc) {
-                            self.review.view.track(new, &map);
-                            self.review.view.find.refresh();
-                        } else if !matches!((&self.review.doc, &doc),
-                            (Some(Ok(Document::Text(old))), Ok(Document::Text(new))) if Arc::ptr_eq(old, new))
-                        {
-                            self.review.view.find.invalidate();
-                            self.review.view.selection = None;
-                            // Two source links can select identical coordinates
-                            // in different documents containing different text.
-                            self.review.view.occurrences = Default::default();
-                        } else {
-                            self.review.view.find.refresh();
-                        }
-                    }
-                    self.review.pending = false;
-                    if let Ok(Document::Text(t)) = &doc {
-                        if let Some(jump) = jump {
-                            self.review.view.land(t, jump);
-                        } else if self.review.doc.is_none() {
-                            self.review.view.resume(t, previous_block, caret);
-                        }
-                    }
-                    self.review.doc = Some(doc);
-                    if self.dialog == Some(Dialog::Symbols) {
-                        self.load_outline();
-                    }
+                Event::File(id, doc, remap, jump) if id == self.jobs.file => {
+                    self.loaded(ctx, doc, remap, jump);
                 }
                 Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
