@@ -32,10 +32,9 @@ impl Picker {
         let both = kind == Pick::Range || self.start.is_some();
         let start = if both { Pick::Range } else { Pick::After };
         let mut next = ui.input_mut(|i| {
-            // egui's logical shortcut matching allows extra Shift.
-            if i.consume_shortcut(&keys::TARGET) && kind != Pick::Range {
+            if keys::consume(i, keys::TARGET) && kind != Pick::Range {
                 Pick::Through
-            } else if i.consume_shortcut(&keys::BASE) {
+            } else if keys::consume(i, keys::BASE) {
                 start
             } else {
                 kind
@@ -658,7 +657,7 @@ impl App {
         let ListKeys { step, enter, .. } = self.picker_keys.read(
             !picker.loaded,
             list_step(ui, (height / HEIGHT) as usize),
-            ui.input(|i| i.key_pressed(Key::Enter)),
+            ui.input(keys::enter),
         );
         for _ in 0..step.unsigned_abs() {
             picker.step(step > 0);

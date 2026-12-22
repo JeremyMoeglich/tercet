@@ -153,16 +153,7 @@ impl ImageView<'_> {
         let mut page = target + 1;
         if self.active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
             ui.input(|i| {
-                for event in &i.events {
-                    let eframe::egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                    else {
-                        continue;
-                    };
+                for (key, modifiers, _) in crate::keys::presses(i) {
                     match key {
                         Key::PageDown if !modifiers.any() => page = (page + 1).min(count),
                         Key::PageUp if !modifiers.any() => page = page.saturating_sub(1).max(1),

@@ -269,11 +269,9 @@ impl App {
             } else {
                 0
             };
-            let keys = self.picker_keys.read(
-                self.searching && count == 0,
-                step,
-                ctx.input(|i| i.key_pressed(Key::Enter)),
-            );
+            let keys =
+                self.picker_keys
+                    .read(self.searching && count == 0, step, ctx.input(keys::enter));
             if count == 0 {
                 if !self.searching && self.search_error.is_empty() {
                     let message = if log.shallow && !list {

@@ -22,6 +22,7 @@ use crate::{
     document::{Document, Jump, Mode, Page, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
+    keys,
     pages::{ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     revisions::Pick,
@@ -40,71 +41,6 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
-
-mod keys {
-    use super::{Key, KeyboardShortcut, Modifiers};
-
-    pub const SERVER: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::R);
-    pub const FILE_HISTORY: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H);
-    pub const COMMITS: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
-    pub const DEFINITION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F12);
-    pub const REFERENCES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F12);
-    pub const ORIGIN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::H);
-    pub const SYMBOLS: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
-    pub const LINE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
-    pub const COPY_LOCATION: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
-    pub const COMMANDS: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
-    pub const LOCATE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
-    pub const SIDEBAR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
-    pub const ADVANCE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
-    pub const REVIEWED: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::M);
-    pub const NEXT_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageDown);
-    pub const PREVIOUS_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageUp);
-    pub const VIEWER: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
-    pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
-    pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
-    pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
-    pub const PREVIOUS_SCOPE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
-    pub const REOPEN_SCOPE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
-    pub const SCOPES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-    pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
-    pub const NEXT_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
-    pub const PREVIOUS_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);
-    pub const NEXT_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F4);
-    pub const PREVIOUS_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F4);
-    pub const SEARCH: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
-    pub const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
-    pub const WORKTREES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
-    pub const REFRESH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
-    pub const TARGET: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
-    pub const BASE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
-    pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
-    pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
-    pub const JSON_NEXT: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowDown);
-    pub const JSON_PREV: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowUp);
-    pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
-    pub const PREVIOUS_CHANGE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
-    pub const ESCAPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
-    pub const BROWSER_BACK: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::NONE, Key::BrowserBack);
-    pub const BROWSER_FORWARD: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::NONE, Key::BrowserForward);
-}
 
 fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
     format!("{action}   {}", ui.ctx().format_shortcut(&shortcut))
@@ -222,9 +158,21 @@ impl ListKeys {
 // immediately before Enter. Keep the action inside the open picker.
 fn list_step(ui: &Ui, page: usize) -> isize {
     ui.input_mut(|input| {
-        let mut count = |key| input.count_and_consume_key(Modifiers::NONE, key) as isize;
-        count(Key::ArrowDown) - count(Key::ArrowUp)
-            + (count(Key::PageDown) - count(Key::PageUp)) * page.max(1) as isize
+        let mut step = 0;
+        input.events.retain(|e| {
+            let Some((key, Modifiers::NONE, _)) = keys::press(e) else {
+                return true;
+            };
+            step += match key {
+                Key::ArrowUp => -1,
+                Key::ArrowDown => 1,
+                Key::PageUp => -(page.max(1) as isize),
+                Key::PageDown => page.max(1) as isize,
+                _ => return true,
+            };
+            false
+        });
+        step
     })
 }
 
@@ -1081,16 +1029,7 @@ impl eframe::App for App {
         if edit::order(&mut raw.events, &mut self.pending_input) {
             self.picker_keys.enter = false;
             self.tree_nav.cancel_open();
-            if raw.events.iter().any(|e| {
-                matches!(
-                    e,
-                    eframe::egui::Event::Key {
-                        key: Key::Escape,
-                        pressed: true,
-                        ..
-                    }
-                )
-            }) {
+            if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
                 self.queued_changes = 0;
             }
             // Keep a parked pointer from obscuring keyboard results.

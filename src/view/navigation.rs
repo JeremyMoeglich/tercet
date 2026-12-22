@@ -301,19 +301,11 @@ impl View {
             // Later keys in the same frame are relative to the destination,
             // even when Ctrl+End has to wait for the last block.
             ui.input(|input| {
-                for event in &input.events {
-                    if let Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                        && !modifiers.alt
-                        && crate::selection::motion(*key)
-                    {
-                        self.paging.motions.push_back((*key, *modifiers));
-                    }
-                }
+                self.paging.motions.extend(
+                    crate::keys::presses(input)
+                        .filter(|(key, m, _)| !m.alt && crate::selection::motion(*key))
+                        .map(|(key, m, _)| (key, m)),
+                );
             });
             while !matches!(
                 self.paging.target,

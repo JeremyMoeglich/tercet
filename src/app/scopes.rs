@@ -572,7 +572,7 @@ impl App {
             "Filter scopes, paste a folder path or a review URL"
         };
         let reset =
-            std::mem::take(&mut self.focus) || ui.input_mut(|i| i.consume_shortcut(&keys::SCOPES));
+            std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::SCOPES));
         let field = search_field(
             ui,
             query_field(&mut self.query).hint_text(placeholder),
@@ -598,7 +598,7 @@ impl App {
         items.sort_by_key(|s| !s.pinned);
         let exact =
             !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
-        let enter = !self.searching && ui.input(|i| i.key_pressed(Key::Enter));
+        let enter = !self.searching && ui.input(keys::enter);
         if !self.search_error.is_empty() {
             ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
         }

@@ -11,6 +11,7 @@ mod history;
 mod icons;
 mod jobs;
 mod json;
+mod keys;
 mod language;
 mod lsp;
 mod minimap;

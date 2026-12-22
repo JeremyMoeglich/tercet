@@ -583,7 +583,7 @@ impl App {
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
-        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
+        let pressed = |shortcut| ctx.input_mut(|i| keys::consume(i, shortcut));
         if self.transfer.modal()
             || (Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)))
         {
@@ -617,7 +617,7 @@ impl App {
         if self.dialog.is_some() && !picker {
             return;
         }
-        if pressed(keys::COMMANDS) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+        if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {
             self.dialog(Commands);
         } else if (self.dialog == Some(Paths) && self.review.disk_list()
             || self.dialog == Some(Content) && self.review.search.origin == Origin::Search)
@@ -663,19 +663,9 @@ impl App {
                 self.refilter();
             }
         } else if let Some((shortcut, action)) = ctx.input(|i| {
-            i.events.iter().find_map(|event| {
-                let eframe::egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    repeat,
-                    ..
-                } = event
-                else {
-                    return None;
-                };
-                bindings(*key, *modifiers).find(|(_, action)| {
-                    if *repeat
+            keys::presses(i).find_map(|(key, modifiers, repeat)| {
+                bindings(key, modifiers).find(|(_, action)| {
+                    if repeat
                         && (matches!(action, Mark(_))
                             || matches!(action, StepChange(_)) && self.loading.is_some())
                     {

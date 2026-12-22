@@ -393,7 +393,7 @@ impl App {
             let keys = self.picker_keys.read(
                 self.searching,
                 list_step(ui, (room / height) as usize),
-                !Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Enter)),
+                !Popup::is_any_open(ctx) && ctx.input(keys::enter),
             );
             let list_height = height * (room / height).floor().min(count as f32);
             let message = if !self.search_error.is_empty() {

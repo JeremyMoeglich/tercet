@@ -1,6 +1,6 @@
 //! Text commands shared between source files and previews.
-use crate::lsp::Target;
 use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label};
+use crate::{keys, lsp::Target};
 use eframe::egui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,35 +23,26 @@ pub enum Action {
 impl Action {
     fn item(self, ui: &mut Ui) -> bool {
         let (title, key) = match self {
-            Self::Copy => ("Copy", Some(Key::C)),
-            Self::Cut => ("Cut", Some(Key::X)),
-            Self::Paste => ("Paste", Some(Key::V)),
+            Self::Copy => ("Copy", Some(keys::COPY)),
+            Self::Cut => ("Cut", Some(keys::CUT)),
+            Self::Paste => ("Paste", Some(keys::PASTE)),
             Self::CopyHunk => ("Copy hunk as patch", None),
-            Self::CopyLine => ("Copy line", Some(Key::C)),
-            Self::Explore => ("Inspect JSON field", Some(Key::F12)),
+            Self::CopyLine => ("Copy line", Some(keys::COPY)),
+            Self::Explore => ("Inspect JSON field", Some(keys::DEFINITION)),
             Self::Origin => ("Show line origin", None),
             Self::Permalink => ("Copy permanent link", None),
             Self::CopyLocation => ("Copy path and line", None),
             Self::CopyFragment => ("Copy fragment", None),
-            Self::SelectAll => ("Select all", Some(Key::A)),
-            Self::Find => ("Find selection", Some(Key::F)),
-            Self::Navigate(Target::References) => ("Find references", Some(Key::F12)),
-            Self::Navigate(Target::Definition) => ("Go to definition", Some(Key::F12)),
+            Self::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
+            Self::Find => ("Find selection", Some(keys::FIND)),
+            Self::Navigate(Target::References) => ("Find references", Some(keys::REFERENCES)),
+            Self::Navigate(Target::Definition) => ("Go to definition", Some(keys::DEFINITION)),
         };
         let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));
         let mut pressed = false;
-        if let Some(key) = key {
-            let mods = if self == Self::Navigate(Target::References) {
-                Modifiers::SHIFT
-            } else if key == Key::F12 {
-                Modifiers::NONE
-            } else {
-                Modifiers::COMMAND
-            };
-            pressed = ui.input(|input| input.events.iter().any(|e| {
-                matches!(e, Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.matches_exact(mods))
-            }));
-            let hint = ui.ctx().format_shortcut(&KeyboardShortcut::new(mods, key));
+        if let Some(shortcut) = key {
+            pressed = ui.input(|input| keys::pressed(input, shortcut));
+            let hint = ui.ctx().format_shortcut(&shortcut);
             button = button.right_text(label(hint, DIM));
         }
         ui.add(button).clicked()
@@ -66,9 +57,7 @@ impl Action {
 }
 
 pub fn select_all(input: &InputState) -> bool {
-    input.events.iter().any(|e| {
-        matches!(e, Event::Key { key: Key::A, pressed: true, modifiers, .. } if modifiers.command)
-    })
+    keys::pressed(input, keys::SELECT_ALL)
 }
 
 pub fn show(response: &Response, groups: &[&[Option<Action>]]) -> Option<Action> {

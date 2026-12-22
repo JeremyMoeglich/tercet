@@ -194,6 +194,7 @@ impl Search {
     ) -> Option<usize> {
         let edit = TextEdit::singleline(&mut self.query)
             .id_salt("json-find")
+            .return_key(None)
             .desired_width((ui.available_width() - 266.).clamp(90., 390.))
             .margin(6)
             .hint_text("Find key, value or /path");
@@ -204,10 +205,9 @@ impl Search {
         if self.query.is_empty() {
             return None;
         }
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if enter {
-            edit.request_focus();
-        }
+        let enter = ui
+            .input(crate::keys::find_step)
+            .filter(|_| edit.has_focus());
         let mut select = None;
         if let Some(results) = self.results.get() {
             let len = results.len();
@@ -224,8 +224,8 @@ impl Search {
                     .button(ui, Icon::ArrowDown, "", false)
                     .on_hover_text("Next match   F3")
                     .clicked();
-                if self.current.is_none() || prev || next || enter {
-                    select = self.step(prev || enter && ui.input(|i| i.modifiers.shift));
+                if self.current.is_none() || prev || next || enter.is_some() {
+                    select = self.step(prev || enter == Some(true));
                 }
             }
         } else {
@@ -654,16 +654,7 @@ impl Explorer {
         let active = active && !Popup::is_any_open(ui.ctx());
         if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
-                for event in &input.events {
-                    let Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                    else {
-                        continue;
-                    };
+                for (key, modifiers, _) in crate::keys::presses(input) {
                     if matches!(
                         key,
                         Key::ArrowUp
@@ -673,7 +664,7 @@ impl Explorer {
                             | Key::Home
                             | Key::End
                     ) {
-                        if let Some(n) = self.navigate(*key, modifiers.alt) {
+                        if let Some(n) = self.navigate(key, modifiers.alt) {
                             self.select(n);
                         }
                         // A wheel scroll can hide even the first or last item.

@@ -198,20 +198,7 @@ impl App {
                 });
                 return;
             };
-            let enter = ui.memory(|m| m.focused().is_none())
-                && ui.input(|i| {
-                    i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            eframe::egui::Event::Key {
-                                key: Key::Enter,
-                                pressed: true,
-                                repeat: false,
-                                ..
-                            }
-                        )
-                    })
-                });
+            let enter = ui.memory(|m| m.focused().is_none()) && ui.input(keys::enter);
             if let Some(path) = plan.existing_branch() {
                 ui.label("Already checked out here. Opening it leaves all files untouched.");
                 ui.label(path.display().to_string());

@@ -404,7 +404,7 @@ impl App {
                             .button(ui, Icon::RefreshCw, "", false)
                             .on_hover_text(hint(ui, "Refresh list", keys::REFRESH))
                             .clicked()
-                            || ui.input_mut(|i| i.consume_shortcut(&keys::REFRESH)))
+                            || ui.input_mut(|i| keys::consume(i, keys::REFRESH)))
                     {
                         self.server.cache = None;
                         self.fetch_listing(true);
@@ -489,7 +489,7 @@ impl App {
         } else {
             "Browse project"
         };
-        if button(ui, open, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+        if button(ui, open, true).clicked() || ui.input(keys::enter) {
             if let Some(target) = &link.target {
                 return Some(Remote {
                     project,
@@ -579,7 +579,7 @@ impl App {
         let keys = self.picker_keys.read(
             self.searching && count == 0,
             list_step(ui, (room / ROW) as usize),
-            ui.input(|i| i.key_pressed(Key::Enter)),
+            ui.input(keys::enter),
         );
         let height = ROW * (room / ROW).floor().min(count as f32);
         let mut target = None;

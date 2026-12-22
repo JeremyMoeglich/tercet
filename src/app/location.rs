@@ -131,7 +131,7 @@ impl App {
                 ui.label(label(info, if bad { MINUS } else { DIM }));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Enter))
+                        || ui.input(keys::enter)
                     {
                         jump = valid;
                         if jump.is_none() {

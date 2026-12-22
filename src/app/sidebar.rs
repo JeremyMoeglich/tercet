@@ -33,14 +33,8 @@ impl TreeNav {
         use Key::*;
         ui.input_mut(|i| {
             i.events.retain(|e| {
-                let key = match *e {
-                    eframe::egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } if !modifiers.any() => key,
-                    _ => return true,
+                let Some((key, Modifiers::NONE, _)) = keys::press(e) else {
+                    return true;
                 };
                 let take = match key {
                     ArrowUp | ArrowDown | PageUp | PageDown | Enter => true,

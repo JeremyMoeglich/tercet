@@ -18,13 +18,18 @@ use std::{
 // Returns whether this frame carries a user action.
 pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
     // egui-winit can emit Key(Alt+C) immediately followed by Text("c").
-    // Remove just that shortcut's text before splitting the two into
-    // separate frames. AltGr, IME input and the next typed key survive.
+    // Discard the paired text even for unbound shortcuts. Leave AltGr
+    // (also reported as Ctrl+Alt on some layouts), IME commits and the
+    // next key alone. On macOS Option is itself used for typing.
     let mut shortcut = false;
     events.retain(|e| {
         let skip = shortcut && matches!(e, Input::Text(_));
-        shortcut = matches!(e, Input::Key { key, modifiers, pressed: true, .. }
-            if modifiers.alt && commands::bindings(*key, *modifiers).next().is_some());
+        shortcut = keys::press(e).is_some_and(|(key, m, _)| {
+            m.alt
+                && !m.ctrl
+                && !m.command
+                && (!cfg!(target_os = "macos") || commands::bindings(key, m).next().is_some())
+        });
         !skip
     });
 
@@ -115,7 +120,7 @@ fn input(e: &Input) -> Option<Action> {
             ..
         } if !m.alt => match key {
             Key::Z if m.command => Some(Action::Undo(m.shift)),
-            Key::Y if m.command => Some(Action::Undo(true)),
+            Key::Y if m.command_only() => Some(Action::Undo(true)),
             Key::Backspace | Key::Delete => Some(Action::Delete {
                 back: *key == Key::Backspace,
                 word: m.command,

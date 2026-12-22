@@ -620,17 +620,6 @@ impl Find {
             ui.spacing_mut().item_spacing.x = 3.;
             let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
             let width = (ui.available_width() - controls - counter).clamp(44., 360.);
-            let enter = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    Event::Key {
-                        key: Key::Enter,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some(modifiers.shift),
-                    _ => None,
-                })
-            });
             let edit = TextEdit::singleline(&mut self.pattern.query)
                 .desired_width(width)
                 .hint_text("Find in file")
@@ -686,7 +675,7 @@ impl Find {
             if let Some(error) = &self.error {
                 info.on_hover_text(error);
             }
-            let enter = enter.filter(|_| res.has_focus());
+            let enter = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
             let prev = icons
                 .button(ui, Icon::ArrowUp, "", false)
                 .on_hover_text("Previous match   Shift+Enter or Shift+F3")

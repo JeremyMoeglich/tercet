@@ -1,0 +1,109 @@
+//! Application shortcuts require the exact modifiers. Extra Alt or Shift
+//! can produce text or a different command on the same key.
+use eframe::egui::{Event, InputState, Key, KeyboardShortcut, Modifiers};
+
+pub fn press(e: &Event) -> Option<(Key, Modifiers, bool)> {
+    match *e {
+        Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            repeat,
+            ..
+        } => Some((key, modifiers, repeat)),
+        _ => None,
+    }
+}
+
+pub fn presses(input: &InputState) -> impl Iterator<Item = (Key, Modifiers, bool)> + '_ {
+    input.events.iter().filter_map(press)
+}
+
+pub fn matches(event: &Event, shortcut: KeyboardShortcut) -> bool {
+    press(event).is_some_and(|(key, m, _)| {
+        key == shortcut.logical_key && m.matches_exact(shortcut.modifiers)
+    })
+}
+
+pub fn pressed(input: &InputState, shortcut: KeyboardShortcut) -> bool {
+    input.events.iter().any(|e| matches(e, shortcut))
+}
+
+// Holding Enter to open a result mustn't confirm the next dialog.
+pub fn enter(input: &InputState) -> bool {
+    presses(input).any(|(key, m, repeat)| key == Key::Enter && !m.any() && !repeat)
+}
+
+pub fn find_step(input: &InputState) -> Option<bool> {
+    presses(input).find_map(|(key, m, _)| {
+        (key == Key::Enter && !m.alt && !m.ctrl && !m.command).then_some(m.shift)
+    })
+}
+
+pub fn consume(input: &mut InputState, shortcut: KeyboardShortcut) -> bool {
+    let count = input.events.len();
+    input.events.retain(|e| !matches(e, shortcut));
+    count != input.events.len()
+}
+
+pub const PALETTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
+pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+pub const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
+pub const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
+pub const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
+pub const SERVER: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::R);
+pub const FILE_HISTORY: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H);
+pub const COMMITS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
+pub const DEFINITION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F12);
+pub const REFERENCES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F12);
+pub const ORIGIN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::H);
+pub const SYMBOLS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
+pub const LINE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+pub const COPY_LOCATION: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
+pub const COMMANDS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
+pub const LOCATE: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
+pub const SIDEBAR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+pub const ADVANCE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
+pub const REVIEWED: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::M);
+pub const NEXT_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageDown);
+pub const PREVIOUS_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::PageUp);
+pub const VIEWER: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
+pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
+pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
+pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+pub const PREVIOUS_SCOPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
+pub const REOPEN_SCOPE: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+pub const SCOPES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
+pub const NEXT_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
+pub const PREVIOUS_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);
+pub const NEXT_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F4);
+pub const PREVIOUS_RESULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F4);
+pub const SEARCH: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
+pub const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+pub const WORKTREES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+pub const REFRESH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+pub const TARGET: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
+pub const BASE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
+pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+pub const JSON_NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowDown);
+pub const JSON_PREV: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowUp);
+pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
+pub const PREVIOUS_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
+pub const ESCAPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+pub const BROWSER_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::BrowserBack);
+pub const BROWSER_FORWARD: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::NONE, Key::BrowserForward);
