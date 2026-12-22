@@ -117,6 +117,7 @@ fn input(e: &Input) -> Option<Action> {
             key,
             modifiers: m,
             pressed: true,
+            repeat,
             ..
         } if !m.alt => match key {
             Key::Z if m.command => Some(Action::Undo(m.shift)),
@@ -125,7 +126,9 @@ fn input(e: &Input) -> Option<Action> {
                 back: *key == Key::Backspace,
                 word: m.command,
             }),
-            Key::Enter if !m.command => Some(Action::Newline),
+            // A held Enter can outlive the picker it confirmed. Only the
+            // original press may write a newline to the working file.
+            Key::Enter if !m.command && !repeat => Some(Action::Newline),
             _ => None,
         },
         _ => None,
