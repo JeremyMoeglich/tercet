@@ -231,7 +231,7 @@ impl Drop for Input {
 pub fn fits_in_memory(text: &str) -> bool {
     text.lines()
         .enumerate()
-        .all(|(i, line)| i < 50000 && line.len() <= 16384)
+        .all(|(i, line)| i < 50000 && line.len() <= 128 * 1024)
 }
 
 pub struct Source {

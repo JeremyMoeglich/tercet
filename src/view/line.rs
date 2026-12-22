@@ -16,15 +16,108 @@ pub(super) struct Strip {
     pub bytes: Range<usize>,
     first: usize,
     advance: f32,
-    measured: Option<Arc<Galley>>,
+    left: f32,
+    cells: Vec<Rangef>,
 }
 
-fn column(g: &Galley, x: f32) -> usize {
-    usize::from(g.cursor_from_pos(vec2(x, g.size().y * 0.5)).index)
+// Some shaped runs (including Arabic and Thai with system fonts) produce
+// more glyphs than source characters. A glyph index after such a run could
+// put an edit in a different word. In this case only, map the painted words
+// to their source graphemes and leave the original shaping intact.
+fn cells(painter: &Painter, galley: &Galley, advance: f32) -> Vec<Rangef> {
+    use unicode_bidi::{BidiClass, bidi_class};
+    use unicode_segmentation::UnicodeSegmentation;
+    let s = galley.text();
+    if s.is_ascii() || s.chars().count() == galley.rows.first().map_or(0, |row| row.glyphs.len()) {
+        return Vec::new();
+    }
+    let width = |part: &str| {
+        if part.is_ascii() {
+            part.len() as f32 * advance
+        } else {
+            painter
+                .layout_no_wrap(part.into(), FontId::monospace(14.), CODE)
+                .size()
+                .x
+        }
+    };
+    let rtl = |s: &str| s.starts_with(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL));
+    let mut cells = Vec::new();
+    let mut parts = s.grapheme_indices(true).peekable();
+    let mut left = 0.;
+    while let Some(&(start, first)) = parts.peek() {
+        let reverse = rtl(first);
+        let base = cells.len();
+        let mut size = 0.;
+        while let Some((_, g)) = parts.next_if(|&(_, g)| rtl(g) == reverse) {
+            let next = size + width(g);
+            cells.extend(std::iter::repeat_n(
+                Rangef::new(size, next),
+                g.chars().count(),
+            ));
+            size = next;
+        }
+        let end = parts.peek().map_or(s.len(), |p| p.0);
+        let w = width(&s[start..end]);
+        let at = |v| {
+            let x = v * w / size.max(0.01);
+            left + if reverse { w - x } else { x }
+        };
+        for cell in &mut cells[base..] {
+            *cell = Rangef::new(at(cell.min), at(cell.max));
+        }
+        left += w;
+    }
+    cells
 }
 
 fn offset(g: &Galley, index: usize) -> f32 {
     g.pos_from_cursor(text::CCursor::new(index)).left()
+}
+
+// Use stable grapheme-aligned chunks when measuring past the viewport.
+// The shaper can reuse a repeated block. ASCII runs need no shaping.
+fn boundary(text: &str, size: usize) -> usize {
+    if text.len() <= size {
+        return text.len();
+    }
+    let end = text.floor_char_boundary(size - 1);
+    unicode_segmentation::GraphemeCursor::new(end, text.len(), true)
+        .next_boundary(text, 0)
+        .expect("complete string")
+        .unwrap_or(text.len())
+}
+
+fn prefix(painter: &Painter, raw: &str, target: f32, advance: f32) -> (usize, f32) {
+    let (mut bytes, mut x) = (0, 0.);
+    while bytes < raw.len() && x < target {
+        let block = &raw[bytes..];
+        let block = &block[..boundary(block, 512)];
+        let width = if block.is_ascii() {
+            columns(block) as f32 * advance
+        } else {
+            // ASCII IDs and numbers have fixed width. Normalize them in
+            // off-screen blocks so differing records share font layout.
+            let mut glyphs = String::with_capacity(block.len());
+            for ch in block.chars() {
+                match ch {
+                    '\t' => glyphs.push_str("    "),
+                    c if c.is_ascii_alphanumeric() => glyphs.push('M'),
+                    _ => glyphs.push(ch),
+                }
+            }
+            painter
+                .layout_no_wrap(glyphs, FontId::monospace(14.), CODE)
+                .size()
+                .x
+        };
+        if x + width > target {
+            break;
+        }
+        bytes += block.len();
+        x += width;
+    }
+    (bytes, x)
 }
 
 impl Strip {
@@ -42,20 +135,13 @@ impl Strip {
         let shape = |range| painter.layout_job(layout(line, range, spans));
         let mut first = 0;
         let mut left = 0.;
-        let mut measured = None;
-        if raw.len() > 256 {
-            if !raw.is_ascii() {
-                measured = Some(shape(bytes.clone()));
-            }
+        let galley = if raw.len() <= 256 {
+            shape(bytes.clone())
+        } else if raw.is_ascii() {
             // Round outward to stable blocks so a small scroll reuses the same galley.
-            let at = |x| {
-                measured
-                    .as_ref()
-                    .map_or_else(|| (x / advance) as usize, |g| column(g, x))
-            };
-            let start = at(dx).saturating_sub(32) / 64 * 64;
-            let end = (at(dx + clip.width()) + 32).next_multiple_of(64);
-            if measured.is_none() && !raw.contains('\t') {
+            let start = ((dx / advance) as usize).saturating_sub(32) / 64 * 64;
+            let end = (((dx + clip.width()) / advance) as usize + 32).next_multiple_of(64);
+            if !raw.contains('\t') {
                 bytes.end = bytes.start + end.min(raw.len());
                 first = start.min(raw.len());
                 bytes.start += first;
@@ -64,28 +150,36 @@ impl Strip {
                 bytes.start += byte_at(raw, start);
                 first = columns(&line.raw[piece.bytes.start..bytes.start]);
             }
-            left = measured
-                .as_ref()
-                .map_or_else(|| first as f32 * advance, |g| offset(g, first));
-        }
-        let galley = if bytes == piece.bytes
-            && let Some(full) = measured.take()
-        {
-            full
-        } else {
+            left = first as f32 * advance;
             shape(bytes.clone())
+        } else {
+            let (skip, x) = prefix(painter, raw, dx - 16., advance);
+            first = columns(&raw[..skip]);
+            left = x;
+            bytes.start += skip;
+            let mut size = 512;
+            loop {
+                bytes.end = bytes.start + boundary(&raw[skip..], size);
+                let visible = shape(bytes.clone());
+                if bytes.end == piece.bytes.end || left + visible.size().x > dx + clip.width() + 16.
+                {
+                    break visible;
+                }
+                size *= 2;
+            }
         };
         let origin = pos2(
             clip.left() + 4. + piece.indent as f32 * advance + (left - dx),
             clip.center().y - galley.size().y * 0.5,
         );
         Self {
+            cells: cells(painter, &galley, advance),
             galley,
             origin,
             bytes,
             first,
             advance,
-            measured,
+            left,
         }
     }
 
@@ -117,25 +211,89 @@ impl Strip {
         x >= self.origin.x && x < self.origin.x + self.galley.size().x
     }
 
-    pub fn column(&self, x: f32) -> usize {
-        self.first + column(&self.galley, x - self.origin.x)
+    // Carets snap to the nearest edge. Words and links target the
+    // grapheme under the pointer, even on its trailing half.
+    pub fn hit(&self, x: f32) -> (usize, usize) {
+        let x = x - self.origin.x;
+        if let Some((i, cell)) = self
+            .cells
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.as_positive().contains(x))
+        {
+            let mut end = i + 1;
+            while self.cells.get(end) == Some(cell) {
+                end += 1;
+            }
+            let edge = if (x - cell.min).abs() < (x - cell.max).abs() {
+                i
+            } else {
+                end
+            };
+            return (self.first + edge, self.first + i);
+        }
+        let col = usize::from(
+            self.galley
+                .cursor_from_pos(vec2(x, self.galley.size().y * 0.5))
+                .index,
+        );
+        let col = col.min(self.count());
+        let index = col.saturating_sub(usize::from(offset(&self.galley, col) > x));
+        (self.first + col, self.first + index)
+    }
+
+    pub fn span(&self, span: &Range<usize>) -> (f32, f32) {
+        if !self.cells.is_empty() && span.start < span.end {
+            let local = |v: usize| v.saturating_sub(self.first).min(self.cells.len());
+            let pixels = self.cells[local(span.start)..local(span.end)]
+                .iter()
+                .map(|r| r.as_positive())
+                .fold(Rangef::NOTHING, Rangef::union);
+            if pixels.min <= pixels.max {
+                return (self.origin.x + pixels.min, self.origin.x + pixels.max);
+            }
+        }
+        (self.x(span.start), self.x(span.end))
     }
 
     pub fn x(&self, index: usize) -> f32 {
         if index == usize::MAX {
             return self.origin.x + self.galley.size().x + 5.;
         }
-        // Jumps, End and Find must also place targets outside the slice.
-        if index >= self.first
-            && index - self.first <= self.galley.rows.first().map_or(0, |row| row.glyphs.len())
-        {
-            return self.origin.x + offset(&self.galley, index - self.first);
+        if self.measured(index) {
+            let local = index - self.first;
+            if !self.cells.is_empty() {
+                return self.origin.x
+                    + self
+                        .cells
+                        .get(local)
+                        .map_or(self.galley.size().x, |cell| cell.min);
+            }
+            return self.origin.x + offset(&self.galley, local);
         }
-        let dx = match &self.measured {
-            Some(g) => offset(g, index) - offset(g, self.first),
-            None => (index as f32 - self.first as f32) * self.advance,
-        };
-        self.origin.x + dx
+        self.origin.x + (index as f32 - self.first as f32) * self.advance
+    }
+
+    fn count(&self) -> usize {
+        if self.cells.is_empty() {
+            self.galley.rows.first().map_or(0, |row| row.glyphs.len())
+        } else {
+            self.cells.len()
+        }
+    }
+
+    fn measured(&self, index: usize) -> bool {
+        index >= self.first && index - self.first <= self.count()
+    }
+
+    // Only a jump needs the exact width of offscreen text. Painting a
+    // selection or change that crosses the viewport only needs its direction.
+    pub fn target(&self, painter: &Painter, raw: &str, index: usize) -> f32 {
+        if index == usize::MAX || self.measured(index) || raw.is_ascii() {
+            return self.x(index);
+        }
+        let before = &raw[..byte_at(raw, index)];
+        self.origin.x - self.left + prefix(painter, before, f32::INFINITY, self.advance).1
     }
 
     pub fn paint(self, code: &Painter, line: &Line, y: f32, spaces: bool, missing: bool) {

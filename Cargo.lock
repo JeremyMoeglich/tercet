@@ -3862,6 +3862,7 @@ dependencies = [
  "tar",
  "tempfile",
  "two-face",
+ "unicode-bidi",
  "unicode-segmentation",
  "unicode-width",
  "url",

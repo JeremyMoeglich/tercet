@@ -551,13 +551,14 @@ impl View {
                     let code = painter.with_clip_rect(clip);
                     let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
                     let x = |index| strip.x(index);
+                    let target = |index| strip.target(&code, &line.raw, index);
                     if !wrap
                         && self.anchor.jumping()
                         && self.selection.is_none()
                         && (t.page, i, side) == (current, self.anchor.row, self.anchor.side)
                         && self.anchor.column > 0
                     {
-                        let at = x(self.anchor.column);
+                        let at = target(self.anchor.column);
                         if at < clip.left() || at > clip.right() - 24. {
                             let context = if self.focus.is_some() {
                                 clip.width() / 3.
@@ -573,7 +574,7 @@ impl View {
                     if dx > 0. && strip.contains(clip.left() + 4.) {
                         let distance = (r.center().y - viewport.center().y).abs();
                         if horizontal.is_none_or(|(best, _)| distance < best) {
-                            let col = strip.column(clip.left() + 4.);
+                            let col = strip.hit(clip.left() + 4.).0;
                             horizontal =
                                 Some((distance, Selection::reading(t.page, Some(side), (i, col))));
                         }
@@ -631,16 +632,8 @@ impl View {
                             }
                         }
                     }
-                    let column = |p: Pos2| piece.start + strip.column(p.x);
-                    // A caret snaps to the nearest edge. Word selection
-                    // and symbol lookup need the glyph under the pointer.
-                    let glyph = |p: Pos2, col: usize| {
-                        if col > piece.start && x(col - piece.start) > p.x {
-                            col - 1
-                        } else {
-                            col
-                        }
-                    };
+                    let column = |p: Pos2| piece.start + strip.hit(p.x).0;
+                    let glyph = |p: Pos2| piece.start + strip.hit(p.x).1;
                     if pressing
                         && !over_link
                         && (response.is_pointer_button_down_on() || response.clicked())
@@ -682,8 +675,7 @@ impl View {
                                     column(ptr)
                                 },
                             );
-                            self.clicks
-                                .drag(sel, t, language, &line.raw, glyph(ptr, sel.head.1));
+                            self.clicks.drag(sel, t, language, &line.raw, glyph(ptr));
                         }
                     }
                     let right_click = active && response.secondary_clicked();
@@ -703,7 +695,7 @@ impl View {
                     let mut symbol = None;
                     if let Some(ptr) = pointer {
                         let col = column(ptr);
-                        let idx = glyph(ptr, col);
+                        let idx = glyph(ptr);
                         if right_click
                             && !self.selection.as_ref().is_some_and(|s| {
                                 s.range(t, i, side)
@@ -790,7 +782,7 @@ impl View {
                         let Some(span) = piece.local(range.clone()) else {
                             continue;
                         };
-                        let (a, b) = (x(span.start), x(span.end));
+                        let (a, b) = strip.span(&span);
                         if visible_mark.is_none()
                             && self.focus == Some(i)
                             && t.page == current
@@ -842,11 +834,10 @@ impl View {
                             break;
                         }
                         if let Some(span) = piece.local(range.clone()) {
-                            let a = x(span.start);
+                            let (a, b) = strip.span(&span);
                             if a > clip.right() {
                                 break;
                             }
-                            let b = x(span.end);
                             if b > clip.left() {
                                 code.rect_filled(
                                     Rect::from_x_y_ranges(a..=b, r.y_range()).shrink2(vec2(0., 1.)),
@@ -864,7 +855,7 @@ impl View {
                         let Some(span) = piece.local(start..end) else {
                             continue;
                         };
-                        let (a, b) = (x(span.start), x(span.end));
+                        let (a, b) = strip.span(&span);
                         let mark = Rect::from_x_y_ranges(a..=b.max(a + 2.), r.y_range())
                             .shrink2(vec2(0., 1.));
                         code.rect_filled(mark, 2, if active { CURRENT_MATCH } else { MATCH });
@@ -879,8 +870,11 @@ impl View {
                                 && (reveal || self.anchor.jumping() && self.focus == Some(i))
                                 && (a < clip.left() || b > clip.right())
                             {
-                                self.offset =
-                                    Some(vec2((dx + a - clip.left() - 24.).max(0.), self.scroll.y));
+                                let at = target(span.start);
+                                self.offset = Some(vec2(
+                                    (dx + at - clip.left() - 24.).max(0.),
+                                    self.scroll.y,
+                                ));
                                 ui.ctx().request_repaint();
                             }
                         }
@@ -898,11 +892,8 @@ impl View {
                         } else {
                             SELECTION
                         };
-                        code.rect_filled(
-                            Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
-                            0,
-                            fill,
-                        );
+                        let (a, b) = strip.span(&span);
+                        code.rect_filled(Rect::from_x_y_ranges(a..=b, r.y_range()), 0, fill);
                     }
                     // The picker can still own keyboard focus on the
                     // frame that positions the caret at a distant column.
@@ -934,7 +925,7 @@ impl View {
                                 || (sel.kind == SelectionKind::Dragging && !down && sel.empty()))
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
                         {
-                            let x = dx + cx - clip.left();
+                            let x = dx + target(sel.head.1) - clip.left();
                             let offset = if x <= clip.width() - 8. {
                                 0.
                             } else if cx < clip.left() + 2. {
