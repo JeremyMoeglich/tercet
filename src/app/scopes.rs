@@ -8,6 +8,7 @@ const RECENT: usize = 30;
 
 pub(super) enum Switch {
     Open,
+    Inspect,
     Compare,
     Preview(crate::remote::Preview),
 }
@@ -283,7 +284,10 @@ impl App {
         let edit = matches!(how, Switch::Compare);
         self.close();
         let project = self.review.worktree() != location.root();
-        if self.review.location == location && (self.review.s.is_some() || location.folder()) {
+        if self.inspection.is_none()
+            && self.review.location == location
+            && (self.review.s.is_some() || location.folder())
+        {
             return;
         }
         self.focus_after_scan = self
@@ -293,21 +297,24 @@ impl App {
             .filter(|h| edit && !project && !h.disk)
             .map(|h| Focus::File(Hit::file(&h.path)));
         let replace = edit
+            && self.inspection.is_none()
             && self.review.location.remote().is_none()
             && self.review.location.repository() == location.repository()
             && !self.scopes.pinned(&self.review);
-        self.scope_pending = Some(self.scopes.pending(if replace {
-            &self.review.location
-        } else {
-            &location
-        }));
+        self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| {
+            self.scopes.pending(if replace {
+                &self.review.location
+            } else {
+                &location
+            })
+        });
         self.edits.leave_file();
         self.jobs.reset_review();
         self.progress.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
         let temporary = self.inspection.take().is_some();
         self.recent
-            .switch(&mut self.review, location, !replace && !temporary);
+            .switch(&mut self.review, location, !replace && !temporary, &how);
         self.focus_filter = false;
         self.tree_nav = Default::default();
         self.loading = None;

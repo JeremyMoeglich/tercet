@@ -277,21 +277,25 @@ impl Recent {
         self.0.retain(|r| !scope.matches(r));
     }
 
-    pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool) {
-        if current.location.same_scope(&location) {
+    pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool, how: &Switch) {
+        if keep && current.location.same_scope(&location) {
             current.location = location;
             return;
         }
-        let prior = self
-            .0
-            .iter()
-            .position(|r| r.location.same_scope(&location))
-            .and_then(|i| self.0.remove(i));
+        // A temporary inspection starts at the requested line, even when
+        // this commit already has its own saved reading position.
+        let prior = if matches!(how, Switch::Inspect) {
+            None
+        } else {
+            self.0
+                .iter()
+                .position(|r| r.location.same_scope(&location))
+                .and_then(|i| self.0.remove(i))
+        };
         let mut next = if let Some(mut prior) = prior {
             prior.location = location;
             prior
         } else {
-            // Cold scopes still share the window's reading preferences.
             let mut next = Review::new(location);
             next.view.split = current.view.split;
             next
@@ -312,6 +316,7 @@ impl Recent {
             && old.paths() <= MAX_PATHS
         {
             old.suspend();
+            self.0.retain(|r| !r.location.same_scope(&old.location));
             self.0.push_front(old);
             // Bound both the number of open documents and the combined
             // size of repository listings, even with mass imports.
@@ -368,11 +373,16 @@ mod tests {
         active.view.anchor.row = 1;
         active.view.split = true;
         let snapshot = active.s.clone().unwrap();
-        recent.switch(&mut active, Location::local("second".into(), None), true);
+        recent.switch(
+            &mut active,
+            Location::local("second".into(), None),
+            true,
+            &Switch::Open,
+        );
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
         assert!(!active.filter.active());
         active.view.wrap = false;
-        recent.switch(&mut active, review("first").location, true);
+        recent.switch(&mut active, review("first").location, true, &Switch::Open);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
@@ -397,13 +407,19 @@ mod tests {
             &mut active,
             Location::local("repo".into(), commit.clone()),
             true,
+            &Switch::Open,
         );
         assert!(active.current.is_none());
         active.s = review("repo").s;
         active.filter.query = "tests".into();
-        recent.switch(&mut active, live, true);
+        recent.switch(&mut active, live, true, &Switch::Open);
         assert_eq!(active.filter.query, "main");
-        recent.switch(&mut active, Location::local("repo".into(), commit), true);
+        recent.switch(
+            &mut active,
+            Location::local("repo".into(), commit),
+            true,
+            &Switch::Open,
+        );
         assert_eq!(active.filter.query, "tests");
     }
 
@@ -417,6 +433,7 @@ mod tests {
                 &mut active,
                 Location::local(name.clone().into(), None),
                 true,
+                &Switch::Open,
             );
             active = review(&name);
         }
@@ -425,7 +442,7 @@ mod tests {
             recent.0.back().unwrap().location.root(),
             Some(Path::new("1"))
         );
-        recent.switch(&mut active, review("1").location, true);
+        recent.switch(&mut active, review("1").location, true, &Switch::Open);
         assert!(active.s.is_some());
         let next = Compare {
             base: "HEAD~3".into(),
@@ -435,6 +452,7 @@ mod tests {
             &mut active,
             Location::local("1".into(), Some(next.clone())),
             false,
+            &Switch::Open,
         );
         assert_eq!(active.location.comparison(), Some(&next));
         assert!(active.s.is_none() && active.current.is_none());

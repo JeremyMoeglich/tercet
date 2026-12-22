@@ -158,9 +158,7 @@ impl App {
             .inspection
             .as_ref()
             .map_or_else(|| self.review.location.clone(), |i| i.original.clone());
-        self.switch(ctx, location, Switch::Open);
-        // Drilling into history never grows the list of open scopes.
-        self.scope_pending = None;
+        self.switch(ctx, location, Switch::Inspect);
         self.inspection = Some(Inspection {
             original,
             subject: entry.subject,
