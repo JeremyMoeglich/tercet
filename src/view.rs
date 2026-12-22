@@ -390,6 +390,8 @@ impl View {
         let mut expand = None;
         let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
         let out = scroll.show_viewport(ui, |ui, area| {
+            // Vertical scrolling is ours, so egui clips only horizontally.
+            ui.shrink_clip_rect(viewport);
             ui.set_min_size(vec2(width, viewport.height()));
             let top = y;
             let visible = page_rows
