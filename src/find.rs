@@ -605,11 +605,71 @@ impl Find {
         }
     }
     pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
+        let bar = Bar {
+            hint: "Find in file",
+            focus: std::mem::take(&mut self.focus),
+            position: self
+                .results
+                .as_ref()
+                .map(|m| (self.target.unwrap_or(self.current), m.count)),
+            error: self.error.as_deref(),
+        };
+        let input = bar.show(
+            ui,
+            icons,
+            &mut self.pattern.query,
+            [
+                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
+                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
+                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
+            ],
+        );
+        if input.close {
+            jobs.cancel_find();
+            self.hide();
+            return;
+        }
+        if input.changed {
+            self.reset(match self.start {
+                Start::At(s) => Start::At(s),
+                _ => Start::Top,
+            });
+        }
+        if self.dirty {
+            jobs.find(t.clone(), split, self.pattern.clone());
+            self.dirty = false;
+        }
+        if let Some(back) = input.step {
+            self.step(back);
+        }
+    }
+}
+
+pub struct Bar<'a> {
+    pub hint: &'static str,
+    pub focus: bool,
+    pub position: Option<(usize, usize)>,
+    pub error: Option<&'a str>,
+}
+
+pub struct Input {
+    pub changed: bool,
+    pub step: Option<bool>,
+    pub close: bool,
+}
+
+impl Bar<'_> {
+    pub fn show<const N: usize>(
+        self,
+        ui: &mut Ui,
+        icons: &Icons,
+        query: &mut String,
+        options: [(&mut bool, Icon, &str); N],
+    ) -> Input {
         ui.horizontal(|ui| {
             ui.add_space(10.);
-            // Reserve enough room for both numbers even when stepping
-            // backwards from the first match to the last.
-            let count = self.results.as_ref().map_or(0, |m| m.count);
+            // Reserve enough room for both numbers even when stepping backwards.
+            let count = self.position.map_or(0, |(_, count)| count);
             let counter = (measure(ui, &format!("{count} of {count}")) + 4.).max(100.);
             let button = if ui.available_width() < 660. {
                 ui.spacing_mut().button_padding.x = 5.;
@@ -618,20 +678,17 @@ impl Find {
                 34.
             };
             ui.spacing_mut().item_spacing.x = 3.;
-            let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
+            let buttons = 3. + N as f32;
+            let controls = buttons * button + (buttons + 2.) * ui.spacing().item_spacing.x;
             let width = (ui.available_width() - controls - counter).clamp(44., 360.);
-            let edit = TextEdit::singleline(&mut self.pattern.query)
+            let edit = TextEdit::singleline(query)
                 .desired_width(width)
-                .hint_text("Find in file")
+                .hint_text(self.hint)
                 .return_key(None)
                 .margin(Margin::symmetric(8, 5));
-            let res = crate::theme::search_field(ui, edit, std::mem::take(&mut self.focus));
+            let res = crate::theme::search_field(ui, edit, self.focus);
             let mut changed = res.changed();
-            for (flag, icon, title) in [
-                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
-                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
-                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
-            ] {
+            for (flag, icon, title) in options {
                 if icons
                     .button(ui, icon, "", *flag)
                     .on_hover_text(title)
@@ -642,62 +699,53 @@ impl Find {
                     res.request_focus();
                 }
             }
-            if changed {
-                self.reset(match self.start {
-                    Start::At(s) => Start::At(s),
-                    _ => Start::Top,
-                });
-            }
-            if self.dirty {
-                jobs.find(t.clone(), split, self.pattern.clone());
-                self.dirty = false;
-            }
-            let count = self.results.as_ref().map_or(0, |m| m.count);
-            let status = if self.error.is_some() {
-                "Search failed".to_owned()
-            } else if self.pending.is_some() {
-                "Searching…".to_owned()
-            } else if count > 0 {
-                format!("{} of {count}", self.target.unwrap_or(self.current) + 1)
-            } else if self.pattern.query.is_empty() {
-                String::new()
-            } else {
-                "No results".to_owned()
+            let error = self.error.filter(|_| !changed);
+            let status = match self.position.filter(|_| !changed) {
+                _ if query.is_empty() => String::new(),
+                _ if error.is_some() => "Search failed".into(),
+                None => "Searching…".into(),
+                Some((_, 0)) => "No results".into(),
+                Some((i, count)) => format!("{} of {count}", i + 1),
             };
             let info = ui.add_sized(
                 [counter, 27.],
-                Label::new(label(
-                    status,
-                    if self.error.is_some() { MINUS } else { DIM },
-                ))
-                .truncate(),
+                Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
             );
-            if let Some(error) = &self.error {
+            if let Some(error) = error {
                 info.on_hover_text(error);
             }
-            let enter = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
-            let prev = icons
-                .button(ui, Icon::ArrowUp, "", false)
-                .on_hover_text("Previous match   Shift+Enter or Shift+F3")
-                .clicked();
-            let next = icons
-                .button(ui, Icon::ArrowDown, "", false)
-                .on_hover_text("Next match   Enter or F3")
-                .clicked();
-            if enter.is_some() || prev || next {
-                self.step(prev || enter == Some(true));
+            let mut step = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
+            for (icon, back, tip) in [
+                (
+                    Icon::ArrowUp,
+                    true,
+                    "Previous match   Shift+Enter or Shift+F3",
+                ),
+                (Icon::ArrowDown, false, "Next match   Enter or F3"),
+            ] {
+                if icons
+                    .button(ui, icon, "", false)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    step = Some(back);
+                }
+            }
+            if step.is_some() {
                 res.request_focus();
                 ui.ctx().request_repaint();
             }
-            if icons
+            let close = icons
                 .button(ui, Icon::X, "", false)
                 .on_hover_text("Close   Esc")
-                .clicked()
-            {
-                jobs.cancel_find();
-                self.hide();
+                .clicked();
+            Input {
+                changed,
+                step,
+                close,
             }
-        });
+        })
+        .inner
     }
 }
 

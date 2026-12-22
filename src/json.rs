@@ -3,7 +3,9 @@ pub mod format;
 mod index;
 pub mod input;
 mod preview;
+mod search;
 use self::index::{Index, snippet};
+use self::search::Search;
 use crate::icons::Icon;
 use crate::{
     icons::Icons,
@@ -13,7 +15,7 @@ use crate::{
     transfer::Transfer,
 };
 use eframe::egui::*;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 enum Part {
     Field(Box<str>),
@@ -93,145 +95,6 @@ impl Column {
                 .contains(&id)
                 .then(|| id - self.children.start),
         }
-    }
-}
-#[derive(Default)]
-struct Search {
-    query: String,
-    results: Arc<OnceLock<Vec<usize>>>,
-    current: Option<usize>,
-}
-
-impl Search {
-    fn start(&mut self, ctx: &Context, data: &Arc<Index>, changes_only: bool) {
-        self.current = None;
-        self.results = Arc::default();
-        if self.query.is_empty() {
-            return;
-        }
-        let output = Arc::downgrade(&self.results);
-        let ctx = ctx.clone();
-        let data = data.clone();
-        let query = self.query.clone();
-        std::thread::spawn(move || {
-            // Don't scan a large document on each keystroke.
-            if data.nodes.len() > 10000 {
-                std::thread::sleep(std::time::Duration::from_millis(80));
-            }
-            if output.strong_count() == 0 {
-                return;
-            }
-            // A copied pointer can designate different fields on either
-            // side if an object and array exchanged places.
-            let mut found = Vec::new();
-            for side in [1, 0] {
-                if let Some(id) = resolve(&data, &query, side)
-                    && (!changes_only || data.nodes[id].changed())
-                    && !found.contains(&id)
-                {
-                    found.push(id);
-                }
-            }
-            if found.is_empty()
-                && let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(&query))
-                    .case_insensitive(true)
-                    .build()
-            {
-                let paths = query.contains('/');
-                for (id, node) in data.nodes.iter().enumerate() {
-                    if id % 512 == 0 && output.strong_count() == 0 {
-                        return;
-                    }
-                    if changes_only && !node.changed() {
-                        continue;
-                    }
-                    if pattern.is_match(&data.key(id))
-                        || (paths && pattern.is_match(&data.pointer(id)))
-                        || !data.is_records(id)
-                            && (0..2).any(|s| {
-                                let raw = data.raw(id, s);
-                                !raw.starts_with(['[', '{'])
-                                    && (pattern.is_match(raw)
-                                        || raw.contains('\\')
-                                            && serde_json::from_str::<String>(raw)
-                                                .is_ok_and(|s| pattern.is_match(&s)))
-                            })
-                    {
-                        found.push(id);
-                    }
-                }
-            }
-            if let Some(output) = output.upgrade() {
-                let _ = output.set(found);
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    fn step(&mut self, back: bool) -> Option<usize> {
-        let found = self.results.get()?.as_slice();
-        let len = found.len();
-        if len == 0 {
-            return None;
-        }
-        let i = match (self.current, back) {
-            (None, false) => 0,
-            (None, true) => len - 1,
-            (Some(i), true) => (i + len - 1) % len,
-            (Some(i), false) => (i + 1) % len,
-        };
-        self.current = Some(i);
-        Some(found[i])
-    }
-
-    fn bar(
-        &mut self,
-        ui: &mut Ui,
-        icons: &Icons,
-        focus: bool,
-        data: &Arc<Index>,
-        changes: bool,
-    ) -> Option<usize> {
-        let edit = TextEdit::singleline(&mut self.query)
-            .id_salt("json-find")
-            .return_key(None)
-            .desired_width((ui.available_width() - 266.).clamp(90., 390.))
-            .margin(6)
-            .hint_text("Find key, value or /path");
-        let edit = search_field(ui, edit, focus);
-        if edit.changed() {
-            self.start(ui.ctx(), data, changes);
-        }
-        if self.query.is_empty() {
-            return None;
-        }
-        let enter = ui
-            .input(crate::keys::find_step)
-            .filter(|_| edit.has_focus());
-        let mut select = None;
-        if let Some(results) = self.results.get() {
-            let len = results.len();
-            if len == 0 {
-                ui.label(label("No matches", DIM));
-            } else {
-                let current = self.current.unwrap_or(0);
-                ui.label(label(format!("{} / {len}", current + 1), DIM));
-                let prev = icons
-                    .button(ui, Icon::ArrowUp, "", false)
-                    .on_hover_text("Previous match   Shift+F3")
-                    .clicked();
-                let next = icons
-                    .button(ui, Icon::ArrowDown, "", false)
-                    .on_hover_text("Next match   F3")
-                    .clicked();
-                if self.current.is_none() || prev || next || enter.is_some() {
-                    select = self.step(prev || enter == Some(true));
-                }
-            }
-        } else {
-            ui.spinner();
-        }
-        select
     }
 }
 
@@ -410,19 +273,12 @@ impl Explorer {
     }
 
     pub fn has_matches(&self) -> bool {
-        self.search
-            .as_ref()
-            .and_then(|s| s.results.get())
-            .is_some_and(|hits| !hits.is_empty())
+        self.search.as_ref().is_some_and(Search::has_matches)
     }
 
     pub fn step_match(&mut self, back: bool) {
-        let Some(search) = self.search.as_mut().filter(|s| !s.query.is_empty()) else {
+        if !self.search.as_mut().is_some_and(|s| s.step(back)) {
             self.focus_search = true;
-            return;
-        };
-        if let Some(id) = search.step(back) {
-            self.select(id);
         }
     }
 
@@ -475,7 +331,7 @@ impl Explorer {
         self.columns.truncate(keep);
     }
 
-    fn toggle_changes(&mut self, ctx: &Context) {
+    fn toggle_changes(&mut self) {
         self.changes_only = !self.changes_only;
         self.columns.clear();
         let mut id = self.selected;
@@ -484,7 +340,7 @@ impl Explorer {
         }
         self.select(id);
         if let Some(search) = &mut self.search {
-            search.start(ctx, &self.data, self.changes_only);
+            search.restart();
         }
     }
 
@@ -586,7 +442,7 @@ impl Explorer {
         }
         let mut only = self.changes_only;
         if ui.checkbox(&mut only, label("Changes only", FG)).changed() {
-            self.toggle_changes(ui.ctx());
+            self.toggle_changes();
         }
     }
 
@@ -692,25 +548,14 @@ impl Explorer {
             self.search.get_or_insert_default();
         }
         if let Some(search) = &mut self.search {
-            let close = ui
-                .horizontal(|ui| {
-                    ui.add_space(8.);
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    pick = search
-                        .bar(
-                            ui,
-                            icons,
-                            std::mem::take(&mut self.focus_search),
-                            &self.data,
-                            self.changes_only,
-                        )
-                        .or(pick);
-                    icons
-                        .button(ui, Icon::X, "", false)
-                        .on_hover_text("Close find   Esc")
-                        .clicked()
-                })
-                .inner;
+            let (field, close) = search.bar(
+                ui,
+                icons,
+                std::mem::take(&mut self.focus_search),
+                &self.data,
+                self.changes_only,
+            );
+            pick = field.or(pick);
             if close {
                 self.search = None;
             }
@@ -1101,7 +946,7 @@ mod tests {
         assert_eq!(e.source(1), (0, 1, 10));
         let path = e.take_location().unwrap();
         e.select(0);
-        e.toggle_changes(&Context::default());
+        e.toggle_changes();
         assert_eq!(e.columns[0].filtered, Some(vec![1]));
         e.restore(&path);
         assert_eq!(e.data.pointer(e.selected), "/gone");
