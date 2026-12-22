@@ -263,7 +263,7 @@ impl Source {
     // small_text has retained the complete input. Only admit a lossless,
     // regular file, never a link target, decoded preview or Git object.
     pub fn writable(&self, decoded: &str) -> bool {
-        matches!(&self.input,Input::File(file,_) if file.metadata().is_ok_and(|m| !m.permissions().readonly()))
+        matches!(&self.input, Input::File(file, _) if crate::files::edit_metadata(file).is_ok())
             && !decoded.contains('\0')
             && self
                 .prefix

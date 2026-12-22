@@ -190,20 +190,11 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     // Opening without truncating also respects write permissions in a
     // writable directory. Replacing a hard link would silently split it.
     let current = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-    let meta = current.metadata()?;
-    ensure!(
-        meta.is_file() && !meta.permissions().readonly(),
-        "Read-only file"
-    );
+    let meta = crate::files::edit_metadata(&current)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, fchown};
-        ensure!(meta.nlink() == 1, "Hard-linked files are read-only");
-        ensure!(
-            meta.mode() & 0o6000 == 0,
-            "Files with set-ID bits are read-only"
-        );
         let target = temp.as_file().metadata()?;
         ensure!(
             meta.uid() == target.uid(),

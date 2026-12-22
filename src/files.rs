@@ -2,6 +2,7 @@
 //! There is no directory index. Read the visible folders, or walk the
 //! filesystem on demand for a filter or search.
 use crate::git::Snapshot;
+use anyhow::ensure;
 use std::{
     borrow::Cow,
     fs,
@@ -128,6 +129,32 @@ pub fn entry_type(root: &Path, path: &Path) -> Option<fs::FileType> {
         }
     }
     None
+}
+
+// Use the same restrictions before offering Cut or Paste and at save
+// time. A hard link created since the file opened must still block a save.
+pub fn edit_metadata(file: &fs::File) -> anyhow::Result<fs::Metadata> {
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && !meta.permissions().readonly(),
+        "Read-only file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(meta.nlink() == 1, "Hard-linked files are read-only");
+        ensure!(
+            meta.mode() & 0o6000 == 0,
+            "Files with set-ID bits are read-only"
+        );
+        ensure!(
+            meta.uid() == rustix::process::geteuid().as_raw(),
+            "Replacing this file would change its owner"
+        );
+    }
+    #[cfg(windows)]
+    crate::windows_file::identity(file)?;
+    Ok(meta)
 }
 
 pub enum Walk {

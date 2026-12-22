@@ -36,6 +36,25 @@ impl FileExt for File {
     }
 }
 
+pub fn identity(file: &File) -> anyhow::Result<(u32, u32, u32)> {
+    use anyhow::ensure;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the File owns the live handle and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    ensure!(info.nNumberOfLinks == 1, "Hard-linked files are read-only");
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 // MoveFileEx would give the new file the directory's default ACL. ReplaceFile
 // transfers the original permissions and alternate streams along with its name.
 pub fn replace(
@@ -44,27 +63,8 @@ pub fn replace(
     temp: tempfile::NamedTempFile,
 ) -> anyhow::Result<()> {
     use anyhow::ensure;
-    use std::{
-        os::windows::{ffi::OsStrExt, io::AsRawHandle},
-        path::Path,
-        ptr,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, ReplaceFileW,
-    };
-    fn identity(file: &File) -> anyhow::Result<(u32, u32, u32)> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the File owns the live handle and info is writable.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        ensure!(info.nNumberOfLinks == 1, "Hard-linked files are read-only");
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
-    }
+    use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().chain([0]).collect()
     }
