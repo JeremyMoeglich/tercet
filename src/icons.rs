@@ -61,6 +61,7 @@ controls! {
     Table,
     Play,
     Pause,
+    VolumeX,
     Image,
     Binary,
     Braces,

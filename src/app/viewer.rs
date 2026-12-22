@@ -872,9 +872,9 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     if let Some(Document::Images(pics)) = &r.doc
         && let crate::document::Media::Video(player) = &pics.media
     {
-        for (name, description) in r.file_labels().into_iter().zip(player.details()) {
-            if let Some(value) = description {
-                ui.weak(format!("{name}    {value}"));
+        for (name, track) in r.file_labels().into_iter().zip(player.tracks()) {
+            if let Some(track) = track {
+                ui.weak(format!("{name}    {}", track.detail));
             }
         }
     }

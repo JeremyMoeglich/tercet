@@ -318,7 +318,7 @@ impl ImageView<'_> {
             zoom.pan += response.drag_delta();
         }
         let page = if let crate::document::Media::Video(player) = &mut self.images.media {
-            player.controls(ui, bar, icons, self.active)?;
+            video_bar(ui, icons, player, bar, self.names, self.active)?;
             None
         } else {
             self.bar(ui, icons, view, bar, fit)
@@ -372,25 +372,12 @@ impl ImageView<'_> {
                         }
                     },
                 };
-                let video = match &images.media {
-                    crate::document::Media::Video(player) => Some(player),
-                    _ => None,
-                };
                 layer.image(
                     id,
                     rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                     Color32::WHITE,
                 );
-                if video.is_some_and(|v| v.ended(i)) {
-                    layer.text(
-                        clip.left_top() + vec2(12., 18.),
-                        Align2::LEFT_BOTTOM,
-                        format!("{} ended", self.names[i]),
-                        FontId::proportional(12.),
-                        DIM,
-                    );
-                }
             }
         }
         if wipe {
@@ -418,6 +405,57 @@ impl ImageView<'_> {
         }
         Ok(page)
     }
+}
+
+fn video_bar(
+    ui: &mut Ui,
+    icons: &Icons,
+    player: &mut crate::document::video::Player,
+    bar: Rect,
+    names: [&str; 2],
+    active: bool,
+) -> anyhow::Result<()> {
+    let both = player.tracks().iter().all(Option::is_some);
+    let spare = (bar.width() - 274.).max(0.);
+    let width = if both {
+        (spare / 2.).min(193.)
+    } else {
+        spare.min(134.)
+    };
+    let (left, rest) = bar.split_left_right_at_x(bar.left() + if both { width } else { 0. });
+    let (center, right) = rest.split_left_right_at_x(bar.right() - width);
+    player.controls(ui, center, icons, active)?;
+    for (i, track) in player.tracks().into_iter().enumerate() {
+        let Some(track) = track else {
+            continue;
+        };
+        let end = i == 1 || !both;
+        let mut area = if end { right } else { left }.shrink2(vec2(9., 0.));
+        if track.audio && area.width() >= 16. {
+            let sound;
+            if end {
+                (area, sound) = area.split_left_right_at_x(area.right() - 20.);
+            } else {
+                (sound, area) = area.split_left_right_at_x(area.left() + 20.);
+            }
+            icons.paint(ui.painter(), Icon::VolumeX, sound.center(), 15., DIM);
+            ui.interact(sound, ui.scope_id().with(("audio", i)), Sense::hover())
+                .on_hover_text("Has audio. Tercet does not play or compare sound.");
+        }
+        let name = names[i];
+        let ended = format!("{name} ended");
+        let dim = track.dimensions.as_str();
+        let full = format!("{name}    {dim}");
+        let variants = if player.ended(i) {
+            [ended.as_str(), "Ended"]
+        } else if both {
+            [full.as_str(), name]
+        } else {
+            [dim, ""]
+        };
+        caption(ui, area, end, DIM, &variants, &track.detail);
+    }
+    Ok(())
 }
 
 fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], detail: &str) {

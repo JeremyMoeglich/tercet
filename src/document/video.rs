@@ -98,11 +98,27 @@ struct Info {
     duration: f64,
 }
 
-fn probe(file: &mut File, cancel: &dyn Fn() -> bool) -> Result<(Info, String)> {
+pub struct Track {
+    pub dimensions: String,
+    pub audio: bool,
+    pub detail: String,
+}
+
+fn probe(file: &mut File, cancel: &dyn Fn() -> bool) -> Result<(Info, Track)> {
     let mut cmd = input(&program("ffprobe")?, file)?;
-    cmd.args(["-select_streams","V:0","-show_entries",
-        "stream=codec_name,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,duration:format=duration:stream_side_data=rotation",
-        "-of","json","-i","fd:"]);
+    cmd.args([
+        "-show_entries",
+        concat!(
+            "stream=codec_type,codec_name,width,height,sample_aspect_ratio,",
+            "avg_frame_rate,r_frame_rate,duration",
+            ":stream_disposition=attached_pic,timed_thumbnails,still_image",
+            ":format=duration:stream_side_data=rotation",
+        ),
+        "-of",
+        "json",
+        "-i",
+        "fd:",
+    ]);
     let deadline = Instant::now() + Duration::from_secs(12);
     let response = process::collect(&mut cmd, None, 65536, || {
         cancel() || Instant::now() > deadline
@@ -112,7 +128,18 @@ fn probe(file: &mut File, cancel: &dyn Fn() -> bool) -> Result<(Info, String)> {
         return Err(failed(&response.stderr));
     }
     let data: serde_json::Value = serde_json::from_slice(&response.stdout)?;
-    let v = &data["streams"][0];
+    let streams = data["streams"].as_array().context("No tracks")?;
+    let audio = streams.iter().any(|s| s["codec_type"] == "audio");
+    // Match ffmpeg's V:0, excluding cover art, thumbnails and stills.
+    let v = streams
+        .iter()
+        .find(|s| {
+            s["codec_type"] == "video"
+                && ["attached_pic", "timed_thumbnails", "still_image"]
+                    .iter()
+                    .all(|&k| s["disposition"][k].as_u64().unwrap_or_default() == 0)
+        })
+        .context("No playable video track")?;
     let dimension = |key: &str| {
         v[key]
             .as_u64()
@@ -155,9 +182,19 @@ fn probe(file: &mut File, cancel: &dyn Fn() -> bool) -> Result<(Info, String)> {
         duration,
     };
     let codec = v["codec_name"].as_str().unwrap_or("Video").to_uppercase();
+    let dimensions = format!("{width} × {height}");
+    let sound = if audio { "   ·   Audio muted" } else { "" };
+    let detail = format!(
+        "{codec}   ·   {dimensions}   ·   {fps:.2} fps   ·   {}{sound}",
+        clock(duration)
+    );
     Ok((
         meta,
-        format!("{codec}   ·   {width} × {height}   ·   {fps:.2} fps"),
+        Track {
+            dimensions,
+            audio,
+            detail,
+        },
     ))
 }
 
@@ -235,7 +272,7 @@ struct Clip {
     worker: Option<std::thread::JoinHandle<()>>,
     texture: wgpu::Texture,
     info: Info,
-    description: String,
+    track: Track,
 }
 
 impl Drop for Clip {
@@ -255,7 +292,7 @@ impl Clip {
     ) -> Result<(Self, Arc<Picture>)> {
         let program = program("ffmpeg")?;
         let mut file = source.into_file(cancel)?;
-        let (info, description) = probe(&mut file, cancel)?;
+        let (info, track) = probe(&mut file, cancel)?;
         let texture = texture(gpu, info.width, info.height, wgpu::TextureUsages::COPY_DST);
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
@@ -284,7 +321,7 @@ impl Clip {
                 worker: Some(worker),
                 texture,
                 info,
-                description,
+                track,
             },
             picture,
         ))
@@ -366,11 +403,9 @@ impl Player {
     pub fn position(&self) -> usize {
         (self.target() as f64 * 1000. / self.fps).round() as usize
     }
-    pub fn details(&self) -> [Option<String>; 2] {
-        self.clips.each_ref().map(|c| {
-            c.as_ref()
-                .map(|c| format!("{}   ·   {}", c.description, clock(c.info.duration)))
-        })
+
+    pub fn tracks(&self) -> [Option<&Track>; 2] {
+        self.clips.each_ref().map(|c| c.as_ref().map(|c| &c.track))
     }
 
     fn seek(&mut self, frame: usize, play: bool) {
@@ -566,7 +601,7 @@ impl Player {
             };
             toggle |= icons
                 .button(ui, icon, "", false)
-                .on_hover_text(format!("{text}   Space\nVideo preview without audio"))
+                .on_hover_text(format!("{text}   Space"))
                 .clicked();
             let time = clock(self.frame as f64 / self.fps);
             ui.label(label(time, ACCENT).monospace())
@@ -596,8 +631,7 @@ impl Player {
             );
             ui.painter()
                 .circle_filled(pos2(x, track.center().y), 5., ACCENT);
-            ui.label(label(duration, DIM).monospace())
-                .on_hover_text("Video preview without audio");
+            ui.label(label(duration, DIM).monospace());
         });
         if toggle {
             play = !playing;
