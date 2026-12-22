@@ -438,10 +438,10 @@ impl App {
             };
             ui.label(RichText::new(title).size(20.));
             ui.add_space(8.);
-            if let Some((name, action)) = other
+            if let Some((name, action)) = &other
                 && button(ui, name, true).clicked()
             {
-                self.run(ui.ctx(), action);
+                self.run(ui.ctx(), *action);
                 return;
             }
             if empty && r.filter.active() {

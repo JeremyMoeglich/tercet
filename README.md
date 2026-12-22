@@ -77,7 +77,7 @@ For private Forgejo projects, configure an HTTPS Git credential helper with a to
 
 ## Choosing a comparison
 
-Open the comparison menu beside the project. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. **Branch changes** returns to the default branch comparison in one click. It appears when the worktree shares history with the default branch.
+Open the comparison menu beside the project. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. **Branch changes** uses the default branch's local and last-fetched refs. Tercet chooses whichever shares more recent history with your checkout, favoring the local ref on a tie. On the default branch itself, it uses the tracking ref so you can see your unpushed commits. No fetch runs. Without a distinct branch with shared history, a new view opens on **Uncommitted changes**.
 
 | View | Before | After | CLI |
 | --- | --- | --- | --- |
@@ -98,7 +98,7 @@ For example, **After HEAD~3** and **Through HEAD** shows the net change made by 
 
 **Local branches** lists branches in the repository. **Last fetched** lists the remote-tracking refs that Git has stored here. Neither contacts a server. The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
 
-- **Branch point with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. By default Tercet compares the working tree with its split from `main`, `master` or `origin/HEAD`, in that order. Without a default branch or a shared commit, a new working view starts with **Uncommitted changes**.
+- **Branch point with** a branch starts after the last commit shared with the target. Click its label to follow that split point, or click a commit row for an exact snapshot. Tercet recognizes `origin/HEAD` or a single remote default, then falls back to `main` or `master`.
 - A branch selected as the end follows its latest commit. Live branch comparisons refresh when either reference moves. To freeze an endpoint, choose a commit ID.
 - Opening a directory without revision flags restores its last comparison. Explicit Git flags ignore that history. `--target REF` alone starts at the split from the default branch. `--base BRANCH` follows that branch’s split point. Add `--direct` to use its tip instead. The CLI accepts direct comparisons in either direction.
 

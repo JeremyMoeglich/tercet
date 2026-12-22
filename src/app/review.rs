@@ -52,7 +52,7 @@ pub(super) struct Review {
     pub location: Location,
     pub inspection: Option<log::Inspection>,
     pub tracking: checkout::Tracking,
-    pub default_branch: Option<&'static str>,
+    pub default_branch: Option<String>,
     pub s: Option<Arc<Snapshot>>,
     // The last completed check belongs to this comparison, including
     // while it is suspended, being retried or shown alongside disk files.

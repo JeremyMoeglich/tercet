@@ -650,6 +650,25 @@ fn diverged_branch_and_worktree() -> Result<()> {
     Ok(())
 }
 #[test]
+fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("base"), "start")?;
+    commit(root);
+    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
+    let remote = "refs/remotes/origin/main";
+    run(root, &["update-ref", remote, "HEAD"]);
+    fs::write(root.join("local"), "new")?;
+    commit(root);
+    assert_eq!(Compare::default_for(root).base, remote);
+    run(root, &["switch", "-qc", "feature"]);
+    assert_eq!(Compare::default_for(root).base, "refs/heads/main");
+    run(root, &["update-ref", remote, "HEAD"]);
+    run(root, &["branch", "-f", "main", "HEAD^"]);
+    assert_eq!(Compare::default_for(root).base, remote);
+    Ok(())
+}
+#[test]
 fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<()> {
     use crate::revisions::{History, Kind};
     let dir = init();

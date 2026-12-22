@@ -209,11 +209,7 @@ fn main() -> Result<()> {
         } else {
             // An explicit target need not share the worktree's history.
             git::Compare {
-                base: base.unwrap_or_else(|| {
-                    git::default_branch(&root, &|| false)
-                        .unwrap_or("HEAD")
-                        .into()
-                }),
+                base: base.unwrap_or_else(|| git::Mainline::read(&root, &|| false).default_ref()),
                 target,
             }
         };

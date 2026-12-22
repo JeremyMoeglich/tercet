@@ -42,7 +42,7 @@ pub enum Event {
     CheckoutMatches(u64, bool),
     ServerTip(u64, Result<remote::Resolved, String>),
     Qualified(u64, crate::scope::Location),
-    DefaultBranch(u64, Option<&'static str>),
+    DefaultBranch(u64, Option<String>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<history::Page, String>),
@@ -855,19 +855,15 @@ impl Jobs {
         thread::spawn(move || {
             let stale = || current.load(Ordering::Relaxed) != id;
             let list = git::checkouts(&root, &stale).map_err(|e| e.to_string());
-            let paths: Vec<_> = list
-                .iter()
-                .flat_map(|l| &l.trees)
-                .map(|w| w.root.clone())
-                .collect();
+            let trees = list.as_ref().map(|l| l.trees.clone()).unwrap_or_default();
             emit(Event::Worktrees(id, list));
-            let base = git::default_branch(&root, &stale);
-            for path in paths {
+            let bases = git::Mainline::read(&root, &stale);
+            for tree in trees {
                 if stale() {
                     break;
                 }
-                if let Ok(status) = git::summary(&path, base, &stale) {
-                    emit(Event::Summary(id, path, status));
+                if let Ok(status) = git::summary(&tree, &bases, &stale) {
+                    emit(Event::Summary(id, tree.root, status));
                 }
             }
         });

@@ -1,11 +1,13 @@
 pub mod patch;
+mod worktree;
+pub use worktree::*;
 
 use crate::files::{git_paths, native};
 use crate::process::{capture, collect, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -161,37 +163,6 @@ impl Local {
     }
 }
 
-// Query the three candidates together. Prefer the local branch and fall
-// back to the remote-tracking default without contacting the server.
-pub fn default_branch(root: &Path, cancel: &dyn Fn() -> bool) -> Option<&'static str> {
-    let names = [
-        "refs/heads/main",
-        "refs/heads/master",
-        "refs/remotes/origin/HEAD",
-    ];
-    let refs = scan_output(
-        cancel,
-        git(root)
-            .args(["for-each-ref", "--format=%(refname)"])
-            .args(names),
-        None,
-    )
-    .ok()?;
-    names
-        .into_iter()
-        .find(|name| refs.split(|b| *b == b'\n').any(|r| r == name.as_bytes()))
-}
-
-// A worktree may have an unborn or unrelated branch, or a shallow
-// boundary. Only offer Branch changes when there is a fork to compare.
-fn shared(root: &Path, base: &str, cancel: &dyn Fn() -> bool) -> bool {
-    scan_output(cancel, git(root).args(["merge-base", base, "HEAD"]), None).is_ok()
-}
-
-pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<&'static str> {
-    default_branch(root, cancel).filter(|base| shared(root, base, cancel))
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
     // A target alone browses its tree. A base alone compares against disk.
@@ -202,7 +173,7 @@ pub struct Compare {
 }
 impl Compare {
     pub fn default_for(root: &Path) -> Self {
-        Self::since(working_base(root, &|| false).unwrap_or("HEAD"))
+        Self::since(working_base(root, &|| false).as_deref().unwrap_or("HEAD"))
     }
 
     pub fn since(base: &str) -> Self {
@@ -442,178 +413,6 @@ pub fn detached_head(root: &Path) -> Option<String> {
     info.strip_suffix("\nHEAD")
         .filter(|s| oid(s))
         .map(str::to_owned)
-}
-
-#[derive(Debug, Clone)]
-pub struct Worktree {
-    pub root: PathBuf,
-    pub head: String,
-    pub attached: bool,
-    pub locked: bool,
-    pub branch: String,
-    pub summary: String,
-}
-
-pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>> {
-    let raw = scan_output(
-        cancel,
-        git(root).args(["worktree", "list", "--porcelain", "-z"]),
-        None,
-    )?;
-    let mut result = Vec::<Worktree>::new();
-    for field in fields(&raw) {
-        if let Some(dir) = field.strip_prefix("worktree ") {
-            result.push(Worktree {
-                root: dir.into(),
-                head: String::new(),
-                attached: false,
-                locked: false,
-                branch: String::new(),
-                summary: String::new(),
-            });
-        } else if let Some(w) = result.last_mut() {
-            if let Some(b) = field.strip_prefix("branch refs/heads/") {
-                w.attached = true;
-                w.branch = b.into()
-            }
-            if let Some(hash) = field.strip_prefix("HEAD ") {
-                w.head = hash.into();
-                w.branch = format!("detached · {}", &hash[..8])
-            }
-            if field == "locked" || field.starts_with("locked ") {
-                w.locked = true;
-            }
-        }
-    }
-    result.retain(|w| !w.branch.is_empty() && w.root.exists());
-    Ok(result)
-}
-
-pub struct WorktreeLabel {
-    pub project: String,
-    pub branch: String,
-}
-pub type ProjectBranches = BTreeMap<PathBuf, WorktreeLabel>;
-
-// One listing identifies all linked worktrees of a project. Keep only the
-// requested rows. Opening the project menu never checks for file changes.
-pub fn project_branches(
-    mut roots: BTreeSet<PathBuf>,
-    cancel: &dyn Fn() -> bool,
-) -> ProjectBranches {
-    let mut labels = ProjectBranches::new();
-    while let Some(root) = roots.pop_first() {
-        if cancel() {
-            break;
-        }
-        let Ok(trees) = worktrees(&root, cancel) else {
-            continue;
-        };
-        let Some(name) = trees.first().and_then(|w| w.root.file_name()) else {
-            continue;
-        };
-        let project = name.to_string_lossy().into_owned();
-        for w in trees {
-            if w.root == root || roots.remove(&w.root) {
-                labels.insert(
-                    w.root,
-                    WorktreeLabel {
-                        project: project.clone(),
-                        branch: w.branch,
-                    },
-                );
-            }
-        }
-    }
-    labels
-}
-
-#[derive(Default)]
-pub struct Checkouts {
-    pub trees: Vec<Worktree>,
-    pub branches: Vec<(String, String)>,
-}
-
-// A checked-out branch has one destination. Only the remaining local
-// branches need a switch, and listing them doesn't need a history graph.
-pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
-    let mut trees = worktrees(root, cancel)?;
-    trees.sort_by_key(|w| w.root == root);
-    let open: HashSet<_> = trees
-        .iter()
-        .filter(|w| w.attached)
-        .map(|w| w.branch.as_str())
-        .collect();
-    let refs = scan_output(
-        cancel,
-        git(root).args([
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname:lstrip=2)%09%(subject)",
-            "refs/heads",
-        ]),
-        None,
-    )?;
-    let branches = refs
-        .split(|b| *b == b'\n')
-        .filter_map(|line| {
-            let i = line.iter().position(|b| *b == b'\t')?;
-            let name = std::str::from_utf8(&line[..i]).ok()?;
-            (!open.contains(name)).then(|| {
-                (
-                    name.to_owned(),
-                    String::from_utf8_lossy(&line[i + 1..]).into_owned(),
-                )
-            })
-        })
-        .collect();
-    Ok(Checkouts { trees, branches })
-}
-
-// A clean index says nothing about commits made on this branch.
-pub fn summary(root: &Path, base: Option<&str>, cancel: &dyn Fn() -> bool) -> Result<String> {
-    let status = scan_output(
-        cancel,
-        git(root).args([
-            "status",
-            "--porcelain",
-            "--no-renames",
-            "--untracked-files=all",
-            "-z",
-        ]),
-        None,
-    )?;
-    let changes = status.iter().filter(|&&b| b == 0).count();
-    let mut parts = vec![];
-    if let Some(base) = base
-        && let Ok(count) = scan_output(
-            cancel,
-            git(root).args([
-                "rev-list",
-                "--count",
-                "--max-count=101",
-                &format!("{base}..HEAD"),
-            ]),
-            None,
-        )
-        && let Ok(n) = std::str::from_utf8(&count)?.trim().parse::<usize>()
-        && n > 0
-        && shared(root, base, cancel)
-    {
-        let total = match n {
-            1 => "1 commit".to_owned(),
-            101 => "100+ commits".to_owned(),
-            _ => format!("{n} commits"),
-        };
-        parts.push(format!("{total} since {}", ref_label(base)));
-    }
-    if changes > 0 {
-        let noun = if changes == 1 { "change" } else { "changes" };
-        parts.push(format!("{changes} uncommitted {noun}"));
-    } else if parts.is_empty() {
-        parts.push("No uncommitted changes".into());
-    }
-    Ok(parts.join("  ·  "))
 }
 
 pub const SYMLINK: u16 = 0o120000;

@@ -312,7 +312,7 @@ impl App {
         use commands::Action::*;
         let mut picked = None;
         let mut local = false;
-        if let Some(base) = self.review.default_branch {
+        if let Some(base) = self.review.default_branch.as_deref() {
             local = cmp.live() && cmp.base == base;
             let info = format!("Since {} · includes edits", crate::git::ref_label(base));
             if ui

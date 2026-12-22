@@ -94,7 +94,7 @@ fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink
 }
 
 impl Review {
-    pub(super) fn empty_list(&self) -> (String, Option<(&'static str, commands::Action)>) {
+    pub(super) fn empty_list(&self) -> (String, Option<(String, commands::Action)>) {
         use commands::Action::*;
         let hidden = &self.tree.hidden;
         if hidden.count > 0 {
@@ -126,7 +126,7 @@ impl Review {
                     "Show matching files",
                 ),
             };
-            return (title, Some((button, ShowMatches)));
+            return (title, Some((button.into(), ShowMatches)));
         }
         let mut action = None;
         let title = if self.tree.warning.is_some() {
@@ -138,22 +138,24 @@ impl Review {
         } else if self.filter.all {
             "This snapshot is empty"
         } else {
-            let all = Some(("Uncommitted changes", Working(Local::All)));
+            let all = Some(("Uncommitted changes".into(), Working(Local::All)));
             match self
                 .location
                 .comparison()
                 .map(|c| (c.base.as_str(), c.target.as_str()))
             {
-                Some(("HEAD", "")) => {
-                    if let Some(base) = self.default_branch
-                        && self
-                            .s
-                            .as_ref()
-                            .is_some_and(|s| s.branch != crate::git::ref_label(base))
-                    {
-                        action = Some(("Branch changes", BranchChanges));
+                Some((base, "")) if base == "HEAD" || crate::git::branch_ref(base) => {
+                    if let Some(other) = self.default_branch.as_deref().filter(|d| *d != base) {
+                        action = Some((
+                            format!("Compare with {}", crate::git::ref_label(other)),
+                            BranchChanges,
+                        ));
                     }
-                    "No uncommitted changes"
+                    if base == "HEAD" {
+                        "No uncommitted changes"
+                    } else {
+                        "No changes in this comparison"
+                    }
                 }
                 Some(("HEAD", crate::git::INDEX)) => return ("No staged changes".into(), all),
                 Some((crate::git::INDEX, "")) => return ("No unstaged changes".into(), all),

@@ -382,7 +382,7 @@ impl App {
                     && matches!(&r.doc, Some(Document::Text(t)) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Document::Text(_))),
-            BranchChanges => r.default_branch.is_some_and(|base| {
+            BranchChanges => r.default_branch.as_deref().is_some_and(|base| {
                 r.location
                     .comparison()
                     .is_some_and(|c| !c.live() || c.base != base)
@@ -561,7 +561,7 @@ impl App {
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),
             BranchChanges => {
-                if let Some(base) = self.review.default_branch {
+                if let Some(base) = self.review.default_branch.as_deref() {
                     self.change_comparison(ctx, Compare::since(base));
                 }
             }
