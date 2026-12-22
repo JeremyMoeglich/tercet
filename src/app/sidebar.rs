@@ -1098,7 +1098,7 @@ impl Review {
         };
         if row.folder {
             if local {
-                action(ui, "Open folder as scope", Action::FolderScope);
+                action(ui, "Open this folder separately", Action::FolderScope);
             }
             action(ui, "Search in folder", Action::SearchFolder);
             action(ui, "Filter to folder", Action::OnlyFolder);

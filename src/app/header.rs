@@ -164,11 +164,7 @@ impl App {
                             }
                         });
                 if response.clicked() {
-                    if let Some(name) = member {
-                        ui.ctx().copy_text(name.to_owned());
-                    } else {
-                        action = Some(Action::CopyPath(false));
-                    }
+                    action = Some(Action::CopyPath(false));
                 }
                 response.context_menu(|ui| {
                     if !links.is_empty() {
@@ -176,20 +172,17 @@ impl App {
                             follow = move_list(ui, links);
                         });
                     }
-                    for (title, a) in [
-                        ("File history", Action::FileHistory),
-                        ("Reveal in tree", Action::Locate),
-                        (
-                            Desktop::DefaultApp.label(),
-                            Action::FileOnDisk(Desktop::DefaultApp),
-                        ),
-                        (Desktop::Reveal.label(), Action::FileOnDisk(Desktop::Reveal)),
-                        ("Copy relative path", Action::CopyPath(false)),
-                        ("Copy absolute path", Action::CopyPath(true)),
-                        ("Copy path and line", Action::CopyLocation),
-                        ("Copy file patch", Action::CopyFilePatch),
+                    for a in [
+                        Action::FileHistory,
+                        Action::Locate,
+                        Action::FileOnDisk(Desktop::DefaultApp),
+                        Action::FileOnDisk(Desktop::Reveal),
+                        Action::CopyPath(false),
+                        Action::CopyPath(true),
+                        Action::CopyLocation,
+                        Action::CopyFilePatch,
                     ] {
-                        if self.available(a) && ui.button(title).clicked() {
+                        if self.command_item(ui, a, None) {
                             action = Some(a);
                         }
                     }
@@ -515,18 +508,14 @@ impl App {
         let v = &self.review.view;
         if format.is_text() || format == Format::Hex {
             ui.separator();
-            for (title, mut on, a) in [
-                ("Wrap long lines", v.wrap, Action::Wrap),
-                ("Show minimap", v.minimap, Action::Minimap),
-                ("Show whitespace", v.whitespace, Action::Whitespace),
-                ("Collapse unchanged lines", v.collapse, Action::Collapse),
-                (
-                    "Ignore whitespace in diff",
-                    v.ignore_space,
-                    Action::IgnoreSpace,
-                ),
+            for (a, on) in [
+                (Action::Wrap, v.wrap),
+                (Action::Minimap, v.minimap),
+                (Action::Whitespace, v.whitespace),
+                (Action::Collapse, v.collapse),
+                (Action::IgnoreSpace, v.ignore_space),
             ] {
-                if self.available(a) && ui.checkbox(&mut on, title).changed() {
+                if self.command_item(ui, a, Some(on)) {
                     *action = Some(a);
                 }
             }

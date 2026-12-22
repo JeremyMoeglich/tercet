@@ -2,7 +2,7 @@ use super::*;
 use crate::lsp::Target;
 use std::borrow::Cow;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Open(Dialog),
     Working(Local),
@@ -60,26 +60,8 @@ pub(super) type Command<T = &'static str> = (T, Option<KeyboardShortcut>, Action
 
 const COMMANDS: &[Command] = &[
     ("Go to file", Some(keys::FILES), Open(Paths)),
-    ("Go to symbol in file", Some(keys::SYMBOLS), Open(Symbols)),
-    (
-        "Go to line, column or byte offset",
-        Some(keys::LINE),
-        Open(Line),
-    ),
     ("Search in files", Some(keys::SEARCH), Open(Content)),
     ("Find in file", Some(keys::FIND), Find),
-    ("Undo edit", Some(keys::UNDO), Undo(false)),
-    ("Redo edit", Some(keys::REDO), Undo(true)),
-    (
-        "Next changed JSON field",
-        Some(keys::JSON_NEXT),
-        JsonChange(false),
-    ),
-    (
-        "Previous changed JSON field",
-        Some(keys::JSON_PREV),
-        JsonChange(true),
-    ),
     (
         "Inspect JSON field in explorer",
         Some(keys::DEFINITION),
@@ -89,6 +71,47 @@ const COMMANDS: &[Command] = &[
         "Go to definition",
         Some(keys::DEFINITION),
         Symbol(Target::Definition),
+    ),
+    ("Next change", Some(keys::NEXT_CHANGE), StepChange(false)),
+    (
+        "Previous change",
+        Some(keys::PREVIOUS_CHANGE),
+        StepChange(true),
+    ),
+    ("Resume review", Some(keys::ADVANCE), ResumeReview),
+    (
+        "Mark reviewed and open next unreviewed file",
+        Some(keys::ADVANCE),
+        Mark(true),
+    ),
+    ("Mark file reviewed", Some(keys::REVIEWED), Mark(false)),
+    ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
+    (
+        "Previous file in list",
+        Some(keys::PREVIOUS_FILE),
+        StepFile(true),
+    ),
+    ("Undo edit", Some(keys::UNDO), Undo(false)),
+    ("Redo edit", Some(keys::REDO), Undo(true)),
+    ("Use split diff", None, Split),
+    ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
+    ("Wrap long lines", Some(keys::WRAP), Wrap),
+    ("Show whitespace", None, Whitespace),
+    ("Go to symbol in file", Some(keys::SYMBOLS), Open(Symbols)),
+    (
+        "Go to line, column or byte offset",
+        Some(keys::LINE),
+        Open(Line),
+    ),
+    (
+        "Next changed JSON field",
+        Some(keys::JSON_NEXT),
+        JsonChange(false),
+    ),
+    (
+        "Previous changed JSON field",
+        Some(keys::JSON_PREV),
+        JsonChange(true),
     ),
     (
         "Find references",
@@ -102,11 +125,7 @@ const COMMANDS: &[Command] = &[
         Some(keys::WORKTREES),
         Open(Trees),
     ),
-    (
-        "Switch scope or open project",
-        Some(keys::SCOPES),
-        Open(Scopes),
-    ),
+    ("Open project", Some(keys::SCOPES), Open(Scopes)),
     (
         "Browse pull requests, merge requests and branches",
         Some(keys::SERVER),
@@ -155,26 +174,7 @@ const COMMANDS: &[Command] = &[
         Some(keys::PREVIOUS_RESULT),
         StepResult(true),
     ),
-    ("Resume review", Some(keys::ADVANCE), ResumeReview),
-    (
-        "Mark reviewed and open next unreviewed file",
-        Some(keys::ADVANCE),
-        Mark(true),
-    ),
-    ("Mark file reviewed", Some(keys::REVIEWED), Mark(false)),
     ("Hide reviewed files", None, Unreviewed),
-    ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
-    (
-        "Previous file in list",
-        Some(keys::PREVIOUS_FILE),
-        StepFile(true),
-    ),
-    ("Next change", Some(keys::NEXT_CHANGE), StepChange(false)),
-    (
-        "Previous change",
-        Some(keys::PREVIOUS_CHANGE),
-        StepChange(true),
-    ),
     ("File history", Some(keys::FILE_HISTORY), FileHistory),
     (
         "Line origin · Show commit that changed this line",
@@ -202,19 +202,11 @@ const COMMANDS: &[Command] = &[
     ("Sort largest changes first", None, Sort(tree::Order::Size)),
     ("Collapse all folders", None, Fold(false)),
     ("Expand all folders", None, Fold(true)),
-    (
-        "Choose viewer or language",
-        Some(keys::VIEWER),
-        Open(Viewer),
-    ),
+    ("Open as…", Some(keys::VIEWER), Open(Viewer)),
     ("Show file diff", None, SetMode(Mode::Compare)),
     ("Show previous version", None, SetMode(Mode::Previous)),
     ("Show current version", None, SetMode(Mode::Current)),
-    ("Use split diff", None, Split),
-    ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
-    ("Enable word wrap", Some(keys::WRAP), Wrap),
-    ("Show whitespace and line endings", None, Whitespace),
-    ("Ignore whitespace in this comparison", None, IgnoreSpace),
+    ("Ignore whitespace in diff", None, IgnoreSpace),
     ("Show minimap", None, Minimap),
     (
         "Copy path and line",
@@ -231,11 +223,15 @@ const COMMANDS: &[Command] = &[
         FileOnDisk(Desktop::DefaultApp),
     ),
     (Desktop::Reveal.label(), None, FileOnDisk(Desktop::Reveal)),
-    ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
-    ("Pin current scope", None, PinScope),
-    ("Open worktree on disk as folder scope", None, FolderScope),
     (
-        "Reopen forgotten scope",
+        "Return to last project or comparison",
+        Some(keys::PREVIOUS_SCOPE),
+        PreviousScope,
+    ),
+    ("Pin this comparison", None, PinScope),
+    ("Open folder without Git", None, FolderScope),
+    (
+        "Reopen last removed project or comparison",
         Some(keys::REOPEN_SCOPE),
         ReopenScope,
     ),
@@ -291,7 +287,9 @@ impl App {
             Open(Server) => !r.location.folder(),
             Open(Scopes | Commands) | Sidebar => true,
             PreviousScope => self.has_previous(),
-            FolderScope => r.location.comparison().is_some(),
+            FolderScope => {
+                r.location.comparison().is_some() && (r.snapshot() || self.unavailable())
+            }
             ReopenScope => self.forgotten.is_some(),
             FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
                 r.archive.path.is_empty()
@@ -410,12 +408,17 @@ impl App {
                 .as_ref()
                 .map_or(name, log::Inspection::return_to),
             FolderScope if r.snapshot() && !self.unavailable() => "Open working copy on disk",
-            PinScope if self.review.inspection.is_some() => "Keep commit as pinned scope",
-            PinScope if self.scopes.pinned(r) => "Unpin current scope",
+            PinScope if r.inspection.is_some() => "Pin this commit",
+            PinScope if self.scopes.pinned(r) => "Unpin from project list",
+            PinScope if r.location.folder() => "Pin this folder",
+            CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
+            CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
+            CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
+            FileHistory if !r.archive.path.is_empty() => "Archive history",
             Sidebar if self.sidebar_hidden => "Show sidebar",
-            Wrap if r.view.wrap => "Disable word wrap",
-            Whitespace if r.view.whitespace => "Hide whitespace and line endings",
-            IgnoreSpace if r.view.ignore_space => "Include whitespace in this comparison",
+            Wrap if r.view.wrap => "Stop wrapping long lines",
+            Whitespace if r.view.whitespace => "Hide whitespace",
+            IgnoreSpace if r.view.ignore_space => "Include whitespace in diff",
             Minimap if r.view.minimap => "Hide minimap",
             Split if r.view.split => "Use unified diff",
             Collapse if r.view.collapse => "Show unchanged lines",
@@ -444,6 +447,29 @@ impl App {
             _ => name,
         };
         Cow::Borrowed(name)
+    }
+
+    pub(super) fn command_item(&self, ui: &mut Ui, action: Action, checked: Option<bool>) -> bool {
+        if !self.available(action) {
+            return false;
+        }
+        let Some(&(name, shortcut, _)) = COMMANDS.iter().find(|(_, _, a)| *a == action) else {
+            return false;
+        };
+        let hint = shortcut.map(|key| label(ui.ctx().format_shortcut(&key), DIM));
+        if let Some(mut on) = checked {
+            return if let Some(hint) = hint {
+                ui.checkbox(&mut on, (name, Atom::grow(), hint))
+            } else {
+                ui.checkbox(&mut on, name)
+            }
+            .changed();
+        }
+        let mut button = Button::new(self.command_name(action, name).as_ref());
+        if let Some(hint) = hint {
+            button = button.right_text(hint);
+        }
+        ui.add(button).clicked()
     }
 
     pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command<Cow<'static, str>>> {
@@ -481,26 +507,39 @@ impl App {
                     Open(Revisions(Pick::Commit)) => "single commit",
                     Open(Revisions(Pick::Range)) => "range",
                     Open(Revisions(Pick::After)) => "base",
-                    Open(Scopes) => "folder recent",
+                    Open(Scopes) => "switch scope folder recent projects",
+                    Open(Viewer) => "choose viewer language syntax highlighting",
+                    PinScope => "pin current scope keep pinned",
+                    PreviousScope => "previous scope switch back",
+                    ReopenScope => "forgotten scope",
+                    FolderScope => "worktree folder on disk",
+                    EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
                     Commits => "git history commits",
                     LineOrigin => "git blame",
                     FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
-                    Wrap => "wrapping",
+                    Wrap => "wrap wrapping word enable disable",
+                    IgnoreSpace => "ignore include comparison",
+                    Minimap | Unreviewed => "show hide",
+                    Whitespace => "show hide line endings",
+                    Collapse => "show collapse",
+                    SetMode(Mode::Compare) => "unified split compare",
                     Split => "split unified",
                     _ => "",
                 };
-                if title == query || terms.split_whitespace().any(|term| term == query) {
+                if title == query || title.split_whitespace().any(|term| term == query) {
                     0
-                } else if title.starts_with(query) {
+                } else if terms.split_whitespace().any(|term| term == query) {
                     1
+                } else if title.starts_with(query) {
+                    2
                 } else if query.split_whitespace().all(|q| {
                     title.contains(q)
                         || shortcut.contains(q)
                         || terms.split_whitespace().any(|term| term.starts_with(q))
                 }) {
-                    2
+                    3
                 } else {
                     continue;
                 }
@@ -666,12 +705,17 @@ impl App {
             }
             CopyLocation => self.copy_location(ctx),
             CopyPath(absolute) => {
-                let Some(hit) = &self.review.current else {
+                let r = &self.review;
+                let Some(hit) = &r.current else {
                     return;
                 };
-                let path = hit.path_on_side(self.review.s.as_deref(), self.review.active_base());
-                let root = self.review.location.root().filter(|_| absolute);
-                ctx.copy_text(crate::files::clipboard(path, root));
+                if !absolute && let Some(name) = r.archive.name() {
+                    self.copy_path(ctx, name.to_owned());
+                } else {
+                    let path = hit.path_on_side(r.s.as_deref(), r.active_base());
+                    let root = r.location.root().filter(|_| absolute);
+                    self.copy_path(ctx, crate::files::clipboard(path, root));
+                }
             }
         }
         ctx.request_repaint();

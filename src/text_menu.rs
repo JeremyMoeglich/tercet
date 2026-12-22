@@ -29,9 +29,9 @@ impl Action {
             Self::CopyHunk => ("Copy hunk as patch", None),
             Self::CopyLine => ("Copy line", Some(keys::COPY)),
             Self::Explore => ("Inspect JSON field", Some(keys::DEFINITION)),
-            Self::Origin => ("Show line origin", None),
+            Self::Origin => ("Show line origin", Some(keys::ORIGIN)),
             Self::Permalink => ("Copy permanent link", None),
-            Self::CopyLocation => ("Copy path and line", None),
+            Self::CopyLocation => ("Copy path and line", Some(keys::COPY_LOCATION)),
             Self::CopyFragment => ("Copy fragment", None),
             Self::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
             Self::Find => ("Find selection", Some(keys::FIND)),
@@ -68,7 +68,7 @@ pub fn show(response: &Response, groups: &[&[Option<Action>]]) -> Option<Action>
         .corner_radius(8);
     let mut action = None;
     Popup::context_menu(response).frame(frame).show(|ui| {
-        ui.set_width(if groups.len() == 1 { 158. } else { 190. });
+        ui.set_width(if groups.len() == 1 { 158. } else { 228. });
         ui.spacing_mut().item_spacing.y = 1.;
         ui.spacing_mut().button_padding = vec2(9., 3.);
         ui.visuals_mut().widgets.hovered.weak_bg_fill = SELECTION;

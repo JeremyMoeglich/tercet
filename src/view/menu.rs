@@ -5,6 +5,7 @@ use crate::{git::Snapshot, text_menu::Action};
 
 pub enum TextAction {
     Copy(Selection),
+    CopyPath(String),
     Edit(Event),
     Origin(usize, usize),
     CopyHunk(usize, usize),
@@ -129,10 +130,10 @@ impl View {
                     let lines = selection
                         .and_then(|sel| sel.source_lines(t, side, i))
                         .unwrap_or((line, line));
-                    ctx.copy_text(project.permalink(id, path, lines));
+                    return Some(TextAction::CopyPath(project.permalink(id, path, lines)));
                 } else {
                     let path = crate::files::clipboard(path, None);
-                    ctx.copy_text(format!("{path}:{}", line + 1));
+                    return Some(TextAction::CopyPath(format!("{path}:{}", line + 1)));
                 }
             }
             Action::SelectAll => self.select_all(ctx),

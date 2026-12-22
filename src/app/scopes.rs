@@ -240,7 +240,7 @@ impl App {
             .scopes
             .update(|list| Scopes::activate(list, scope, &requested))
         {
-            self.warn(format!("Could not save scopes · {e}"));
+            self.warn(format!("Could not save project list · {e}"));
         }
     }
 
@@ -444,7 +444,7 @@ impl App {
                 Scopes::trim(list, &scope.location);
             }
         }) {
-            self.warn(format!("Could not pin scope · {e}"));
+            self.warn(format!("Could not update pin · {e}"));
         }
     }
 
@@ -624,7 +624,11 @@ impl App {
                     && self
                         .icons
                         .button(ui, Icon::Undo2, "", false)
-                        .on_hover_text(hint(ui, "Reopen last forgotten scope", keys::REOPEN_SCOPE))
+                        .on_hover_text(hint(
+                            ui,
+                            "Reopen last removed project or comparison",
+                            keys::REOPEN_SCOPE,
+                        ))
                         .clicked()
                 {
                     pick = Some(Choice::Undo);
@@ -847,12 +851,12 @@ impl App {
                 let (icon, title) = if scope.pinned {
                     (Icon::PinOff, "Unpin · Return to Recent")
                 } else {
-                    (Icon::Pin, "Pin this scope to keep it")
+                    (Icon::Pin, "Keep in project list")
                 };
                 if action(49, icon, title) {
                     pick = Some(Choice::Pin(scope.clone()));
                 }
-                if action(17, Icon::X, "Forget this scope · Files are untouched") {
+                if action(17, Icon::X, "Remove from list · Files are untouched") {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
             }
@@ -860,7 +864,11 @@ impl App {
         if !home && self.has_previous() {
             ui.add_space(6.);
             ui.label(label(
-                hint(ui, "Switch to previous scope", keys::PREVIOUS_SCOPE),
+                hint(
+                    ui,
+                    "Return to last project or comparison",
+                    keys::PREVIOUS_SCOPE,
+                ),
                 DIM,
             ));
         }

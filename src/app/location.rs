@@ -38,7 +38,12 @@ impl App {
         }
     }
 
-    pub(super) fn copy_location(&self, ctx: &Context) {
+    pub(super) fn copy_path(&mut self, ctx: &Context, value: String) {
+        self.message(format!("Copied {value}"));
+        ctx.copy_text(value);
+    }
+
+    pub(super) fn copy_location(&mut self, ctx: &Context) {
         let r = &self.review;
         if let Some(Document::Text(t)) = &r.doc
             && let Some(hit) = &r.current
@@ -46,7 +51,7 @@ impl App {
         {
             let path = hit.path_on_side(r.s.as_deref(), side == 0);
             let path = crate::files::clipboard(path, None);
-            ctx.copy_text(format!("{path}:{}", line + 1));
+            self.copy_path(ctx, format!("{path}:{}", line + 1));
         }
     }
 

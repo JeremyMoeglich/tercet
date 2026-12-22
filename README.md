@@ -31,18 +31,18 @@ tercet . --snapshot origin/main
 tercet https://github.com/BurntSushi/ripgrep/pull/3672
 ```
 
-With no path, Tercet opens the current repository or shows **Open project** with your pinned and recent scopes. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory with no comparison.
+With no path, Tercet opens the current repository or shows **Open project** with your pinned and recent projects. Use **Open folder…**, drop a directory on the window or pass a directory on the command line. Tercet opens the containing worktree when it finds one. Other directories open in All files. Use `--folder` to browse the exact directory with no comparison.
 
-## Scopes
+## Projects and comparisons
 
-A scope can be a folder, a local snapshot or comparison, or a branch, review or commit on a server. New scopes enter **Recent** automatically. The oldest unpinned entries drop off as you work. Only scopes you explicitly pin stay in **Pinned**. Unpinning returns them to Recent. Click the project name or press Ctrl+O to switch scopes and filter by path or revision. Paste an absolute directory path, use `~/` for home or `./` and `../` relative to the active scope. For an explicit path, Enter opens its Git worktree when available and Shift+Enter browses the exact directory as a folder. Use Down to choose a matching saved scope instead. Ctrl+Tab returns to the previous scope.
+Click the project name or press Ctrl+O. Type a project, path or revision, or paste a directory or review link. Paths may start with `~/`, `./` or `../`. For a path, Enter opens its Git worktree when available. Shift+Enter opens the exact directory without a comparison. Right-click a folder and choose **Open this folder separately** for its own file tree and search.
 
-- Back and Forward retrace files, definitions and comparison changes within the worktree. Right-click either arrow to skip directly to the adjacent comparison. Right-click a directory and choose **Open folder as scope** to give it its own file tree and search. A folder and a comparison can share a root.
-- Each worktree remembers its most recent local comparison, including snapshots and ranges between commits. A comparison opened from a linked worktree stays with that directory. Deleting the directory leaves its saved entries unavailable.
-- Choose **Pin current scope** to keep another comparison in the switcher. A pinned branch still follows new commits. Use a commit ID to fix a revision.
-- Use the × on a row or middle-click it to forget a scope. Ctrl+Shift+T reopens the last one removed. Removing a scope leaves Git and the worktree untouched.
+- Ctrl+Tab returns to the previous project or comparison. Back and Forward retrace files, definitions and comparisons inside a worktree. Right-click either arrow to skip directly to the adjacent comparison.
+- Each worktree remembers its most recent local comparison. A snapshot or range opened from a linked worktree stays with that directory. Removing the directory makes those entries unavailable. A plain folder can share its path with a comparison.
+- New entries go to **Recent**. Choose **Pin this comparison** to keep an extra comparison in the list. A pinned branch still follows new commits. Use a commit ID to fix a revision.
+- Click × or middle-click a row to remove it from the list. Ctrl+Shift+T reopens the last one removed. Files and Git history stay untouched.
 
-The ordered list in `tercet/scopes.json` in the local configuration directory stores paths and revision choices for local scopes, or the provider, instance URL, project path and target for remote ones. A checked-out review records both the directory and hosted target along with the exact comparison. A pin adds a single flag. Tercet imports the old project and comparison lists when the scope file is absent. An entry with only a path represents a folder. The list keeps 30 recent unpinned scopes plus any pins. An empty `scopes.lock` beside it coordinates saves across windows.
+The local configuration file `tercet/scopes.json` keeps up to 30 recent entries plus pins. It stores paths and revisions for local work, provider and project URLs with targets for hosted reviews, and both for checked-out reviews. An empty `scopes.lock` coordinates saves across windows. Tercet imports the old project and comparison lists if the file is absent.
 
 Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and change entries. Each keeps its current file, filter, expanded folders and reading marks. File and comparison history share a limit of 256 steps. Small text files and diffs stay ready to display while Tercet rechecks their contents. Large files, images, PDFs and JSON explorers reopen on demand. Only the active review receives live updates. On return, the sidebar spinner shows when Git is checking for changes.
 
@@ -53,7 +53,7 @@ Click the branch next to the project name or press Ctrl+W to switch worktrees. W
 - **Open** returns to the last working comparison in that directory, or its saved review if the detached commit still matches. On a first visit, **Branch changes** includes both commits and local edits.
 - **Switch…** checks out a local branch in the directory you confirm and opens its branch changes. Just viewing a comparison or inspecting a commit leaves files on disk alone.
 
-For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Forgetting a scope leaves the directory in place. Use `git worktree list` to see them and `git worktree remove <path>` when finished.
+For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Use `git worktree list` to see them and `git worktree remove <path>` when finished.
 
 When the selected worktree is already detached at the requested commit, **Open review** reads the committed files without switching, even if you have local edits.
 
@@ -67,11 +67,11 @@ In a checkout, open **Pull requests & branches…** or **Merge requests & branch
 - To edit a checked-out file, open the comparison menu and choose **Uncommitted changes**. Tercet keeps the current file open when available. Use **Back to** in the same menu or Ctrl+Tab to return to the committed review.
 - **Preview only** opens the commit shown in the dialog in a read-only view. Command-line links and links without a matching remote in the active repository also open as previews. Previews share a temporary Git repository per project and start with 16 levels of history. When you select a review or branch from a matching clone, Tercet copies available commits for the initial preview from that clone and fetches the rest over HTTPS. If a commit list, file history or line origin reaches that limit, **Load older history** fetches 64 more levels into the preview. It never deepens your local clone.
 - **Changes** compares the merge base with the proposed head. **Snapshot** shows committed files at the head. Open the review title or branch menu for the head commit, its details and the server link. Hover to see the address and exact revisions.
-- Right-click a line or selection and choose **Copy permanent link** to share its exact revision and line numbers. Paste a permanent file link into Ctrl+O or pass it to `tercet`. If the commit is already on either side of the open review, Tercet selects the source there. Otherwise it opens a read-only commit preview. A directory link with a full commit ID opens **Snapshot** filtered to that folder. Paths and line selections stay out of the saved scope.
-- Active reviews and server branches check for updates once a minute. Returning to a preview or checkout keeps that schedule. Ctrl+R checks immediately. Previews follow the server automatically and can reopen files from the last loaded revision while offline. Returning from edits rechecks the worktree immediately. To advance a checkout, choose **Update** in the status bar and confirm the destination. Updating in the same worktree keeps the scope, filter and reading position. A full commit ID stays fixed.
-- If another checkout replaces the review, **Checkout changed** marks the saved comparison. **Check out again…** lets you choose where to put the current server version. Reopening the scope never switches the directory back. If the directory is gone, opening the saved review uses a preview.
+- Right-click a line or selection and choose **Copy permanent link** to share its exact revision and line numbers. Paste a permanent file link into Ctrl+O or pass it to `tercet`. If the commit is already on either side of the open review, Tercet selects the source there. Otherwise it opens a read-only commit preview. A directory link with a full commit ID opens **Snapshot** filtered to that folder. Paths and line selections stay out of the project list.
+- Active reviews and server branches check for updates once a minute. Returning to a preview or checkout keeps that schedule. Ctrl+R checks immediately. Previews follow the server automatically and can reopen files from the last loaded revision while offline. Returning from edits rechecks the worktree immediately. To advance a checkout, choose **Update** in the status bar and confirm the destination. Updating in the same worktree keeps the filter and reading position. A full commit ID stays fixed.
+- If another checkout replaces the review, **Checkout changed** marks the saved comparison. **Check out again…** lets you choose where to put the current server version. Reopening the review never switches the directory back. If the directory is gone, opening the saved review uses a preview.
 
-Public projects on github.com, gitlab.com and codeberg.org work without a vendor CLI. Tercet uses an existing `gh` or `glab` login for the selected instance when available. For a self-hosted GitHub or GitLab server, sign in with `gh auth login --hostname HOST` or `glab auth login --hostname HOST`. For an ambiguous clone URL, choose the provider. Tercet can reuse that choice for the same project URL from a recent listing or a saved scope. Click the provider name to change it. Tercet does not try several APIs to identify a host.
+Public projects on github.com, gitlab.com and codeberg.org work without a vendor CLI. Tercet uses an existing `gh` or `glab` login for the selected instance when available. For a self-hosted GitHub or GitLab server, sign in with `gh auth login --hostname HOST` or `glab auth login --hostname HOST`. For an ambiguous clone URL, choose the provider. Tercet can reuse that choice for the same project URL from a recent listing or a saved review. Click the provider name to change it. Tercet does not try several APIs to identify a host.
 
 For private Forgejo projects, configure an HTTPS Git credential helper with a token that can read the repository and reviews. Tercet reuses that login through Git, requires no OAuth application registration and saves no credentials. SSH-only access cannot list reviews. Hosts on a custom port or installation path also use the HTTPS helper and curl. When a GitLab URL could contain nested groups or an installation path, check the project path before connecting. Leave the field blank for a server at the root, or enter its prefix (for example `/gitlab`). On the command line use `--instance-path /gitlab`.
 
@@ -90,7 +90,7 @@ A partially staged file can appear in both layers. The staged view ignores subse
 
 **Snapshot** browses all files at a branch, tag or commit. Choose a branch to follow the local ref as it moves, or a commit row to stay at that exact revision. For example, `--snapshot origin/main` shows the last fetched version. Ctrl+Shift+G shows history leading to this snapshot.
 
-**One commit** inspects what the selected commit introduced. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch resolves its current commit once. Use `--commit REF` to open a commit directly as its own scope.
+**One commit** inspects what the selected commit introduced. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch resolves its current commit once. Use `--commit REF` to open a commit directly.
 
 **Compare revisions** asks for both ends before changing the view. Start with the last commit to leave out, then choose the final version to include. Click the start to revise it. Escape cancels the whole choice. To change just the start or end of the current comparison, press Ctrl+D or Ctrl+Shift+D.
 
@@ -106,7 +106,7 @@ For example, **After HEAD~3** and **Through HEAD** shows the net change made by 
 
 Right-click a commit in the range picker for its details. Ctrl+Shift+G lists the commits in a range or pull request. On a snapshot or single commit it shows history through that revision. In the uncommitted, staged and unstaged views it shows history through HEAD. Ctrl+Shift+H follows the file across renames, including staged moves. In a diff, file history, Go to Line and symbol lookup use the side with the caret, selection or active Find match. Filter either list by author, date, hash or message. Lists start with the latest 500 commits. **Show older commits** expands the list and keeps your filter and selection. Right-click a source line or press Alt+H for the commit that last changed it.
 
-Choosing **One commit** in the graph or **Inspect commit** in history leaves your saved comparison intact. Switching projects and back with Ctrl+Tab resumes the inspection while it is in memory. Restarting opens the saved comparison. Click the subject to read the full message. **Return** takes you straight back to the original review or snapshot. Back retraces each file and commit in order. Forward can revisit an inspection even after **Return**. To keep the commit in the switcher, open the commit menu and choose **Keep commit as pinned scope**.
+Choosing **One commit** in the graph or **Inspect commit** in history leaves your saved comparison intact. Switching projects and back with Ctrl+Tab resumes the inspection while it is in memory. Restarting opens the saved comparison. Click the subject to read the full message. **Return** takes you straight back to the original review or snapshot. Back retraces each file and commit in order. Forward can revisit an inspection even after **Return**. To keep the commit in the switcher, open the commit menu and choose **Pin this commit**.
 
 ## Controls
 
@@ -115,8 +115,8 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Key | Action |
 | --- | --- |
 | Ctrl+Shift+P or F1 | Search available actions and shortcuts |
-| Ctrl+O / Ctrl+Tab | Switch scopes or open a project / return to the last scope |
-| Ctrl+Shift+T | Reopen the last removed scope |
+| Ctrl+O / Ctrl+Tab | Open a project / return to the previous project or comparison |
+| Ctrl+Shift+T | Reopen the last removed entry |
 | Ctrl+Shift+R | Browse hosted reviews and live branches |
 | Ctrl+W | Find a worktree or switch local branches |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
@@ -166,9 +166,9 @@ The header checkmark or Ctrl+Enter marks the file reviewed and opens the next un
 
 Switch pickers with their shortcuts. For example, Ctrl+P goes straight from history to **Go to file**, and Ctrl+O opens the project menu. Press Ctrl+P again to select the file query. In a query, Ctrl+W deletes the previous word. F1 searches commands by name, shortcut or terms like `pr`, `blame` and `working tree`.
 
-Ctrl+P suggests recent files first, followed by changed files and other paths. On disk, suggestions start at the root and sample up to 32 folders, skipping hidden folders. Type a fuzzy name to search the entire tree, including hidden and ignored files on disk. The list shows up to 200 paths and matches either name of a rename. Exact paths win. For matching filenames, stems and prefixes, files under review come first in either list. In **Changes**, the picker always includes new and deleted paths, even when reading an older version. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
+Ctrl+P suggests recent files first, followed by changed files and other paths. On disk, suggestions start at the root and sample up to 32 folders, skipping hidden folders. Type a fuzzy name to search the entire tree, including hidden and ignored files on disk. The list shows up to 200 paths and matches either name of a rename. Exact paths win. For matching filenames, stems and prefixes, files under review come first in either list. In **Changes**, the picker always includes new and deleted paths, even when reading an older version. Absolute paths inside the project and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
 
-On Unix, both Git and disk views show invalid filename bytes as `\xFF` and double literal backslashes. Copied paths use their native spelling when possible. For names with invalid bytes or line breaks, Tercet copies a Git-quoted path such as `"src/ab-\211.rs":4`. Paste it directly into Ctrl+P. Project roots and saved scopes still require UTF-8.
+On Unix, both Git and disk views show invalid filename bytes as `\xFF` and double literal backslashes. Copied paths use their native spelling when possible. For names with invalid bytes or line breaks, Tercet copies a Git-quoted path such as `"src/ab-\211.rs":4`. Paste it directly into Ctrl+P. Project root paths still require UTF-8.
 
 Reopening a file restores your reading position unless you specify a line. When the layout changes Tercet uses the source line to find your place. With the same base revision, the open file and navigation history follow renames detected by Git. Click before editing at the new path. Files opened from disk follow their literal path. The picker can reuse up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 
@@ -215,7 +215,7 @@ An underline marks your reading position. You can move with the arrow keys, sele
 
 Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Edit the right pane in a split diff or context and added lines in a unified diff. A selection that includes a deletion is read-only.
 
-Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching scopes keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
+Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching projects keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
 
 Ctrl+Z undoes an edit in the open file. Ctrl+Shift+Z or Ctrl+Y redoes it. Both commands are on F1. Rapid typing or deletion on one line forms one undo step. Pasting stays separate. You can edit other files and come back. Undo history is held in memory across the window, up to 100 steps or 4 MiB of changed text. It only applies to matching contents. Checking out a revision clears it.
 

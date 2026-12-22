@@ -259,7 +259,7 @@ impl Files {
     fn resolve_path(&self, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
         let path = if path.is_absolute() {
             path.strip_prefix(self.root())
-                .context("Path is outside this scope")?
+                .context("Path is outside this project")?
         } else {
             path.strip_prefix(".").unwrap_or(path)
         };

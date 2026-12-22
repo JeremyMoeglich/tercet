@@ -811,6 +811,7 @@ impl App {
                         TextAction::Copy(selection) => {
                             self.transfer.start(ui.ctx(), t.clone(), selection)
                         }
+                        TextAction::CopyPath(path) => self.copy_path(ui.ctx(), path),
                         TextAction::Edit(event) => {
                             // Apply the menu command after it closes but
                             // before any further keys from the same frame.

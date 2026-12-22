@@ -256,9 +256,7 @@ impl App {
             {
                 picked = Some(CommitDetails);
             }
-            if self.review.inspection.is_some()
-                && ui.button("Keep commit as pinned scope").clicked()
-            {
+            if self.review.inspection.is_some() && ui.button("Pin this commit").clicked() {
                 picked = Some(PinScope);
             }
             ui.separator();
