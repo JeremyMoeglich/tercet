@@ -478,14 +478,16 @@ impl Find {
         };
         Some((hit.row, side, columns(&raw[..pos])))
     }
-    pub fn paint(
+    pub fn ranges(
         &self,
         t: &Text,
         row: usize,
         side: usize,
         n: usize,
-        mut mark: impl FnMut(usize, usize, bool),
+        visible: Range<usize>,
+        spans: &mut Vec<(usize, usize, bool)>,
     ) {
+        spans.clear();
         if !self.open {
             return;
         }
@@ -501,11 +503,21 @@ impl Find {
             None
         };
         let (mut last, mut col) = (0, 0);
-        let mut paint = |a, b, active| {
+        let mut paint = |a, b, active: bool| {
+            if b < visible.start {
+                return;
+            }
             let start = col + columns(&raw[last..a]);
             col = start + columns(&raw[a..b]);
             last = b;
-            mark(start, col, active);
+            if !active
+                && let Some((_, end, false)) = spans.last_mut()
+                && *end == start
+            {
+                *end = col;
+            } else {
+                spans.push((start, col, active));
+            }
         };
         if let Some(line) = matched
             && let Some(segment) = &line.segment
@@ -514,6 +526,9 @@ impl Find {
                 paint(0, segment.leading as usize, segment.id == self.current);
             }
             for (i, h) in segment.hits.iter().enumerate() {
+                if h.start as usize > visible.end {
+                    break;
+                }
                 paint(
                     h.start as usize,
                     h.end as usize,
@@ -536,7 +551,12 @@ impl Find {
                     paint(0, skip, sides[side].id == self.current);
                 }
             }
+            // Keep the full haystack for anchors, boundaries and matches
+            // that cross the viewport. Only produce visible highlights.
             for (i, hit) in m.expression.find_iter(raw).enumerate() {
+                if hit.start() > visible.end {
+                    break;
+                }
                 if hit.start() < skip {
                     continue;
                 }
@@ -671,11 +691,12 @@ fn occurrences_context_and_unicode_columns() {
         ..Default::default()
     };
     let mut spans = vec![];
-    f.paint(&t, 0, 1, 0, |a, b, on| spans.push((a, b, on)));
+    f.ranges(&t, 0, 1, 0, 0..usize::MAX, &mut spans);
     assert_eq!(spans, [(6, 9, false), (10, 13, true)]);
     assert_eq!(f.active(&t, &t.split), Some((0, 1, 10)));
     f.hide();
-    f.paint(&t, 0, 1, 0, |_, _, _| panic!("Hidden find painted"));
+    f.ranges(&t, 0, 1, 0, 0..usize::MAX, &mut spans);
+    assert!(spans.is_empty());
     f.step(false);
     assert_eq!(f.active(&t, &t.split), Some((1, 0, 0)));
     p.word = true;
@@ -808,11 +829,10 @@ fn find_uses_source_boundaries_across_rows_and_blocks() -> anyhow::Result<()> {
     };
     assert_eq!(find.active(&t, &t.unified), Some((0, 1, 2047)));
     let mut spans = vec![];
-    find.paint(&t, 1, 1, 1, |a, b, on| spans.push((a, b, on)));
+    find.ranges(&t, 1, 1, 1, 0..usize::MAX, &mut spans);
     assert_eq!(spans, [(0, 4, true)]);
     find.step(false);
-    spans.clear();
-    find.paint(&next, 0, 1, 0, |a, b, on| spans.push((a, b, on)));
+    find.ranges(&next, 0, 1, 0, 0..usize::MAX, &mut spans);
     assert_eq!(spans, [(0, 2, true)]);
     pattern.word = true;
     assert_eq!(pattern.scan(&t, false, || false).unwrap().count, 1);

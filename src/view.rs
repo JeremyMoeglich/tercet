@@ -1,11 +1,12 @@
 mod images;
+mod line;
 mod menu;
 pub use menu::TextAction;
 mod navigation;
 pub use images::{Background, ImageZoom, images};
 
 use crate::{
-    document::{Line, Mode, Text},
+    document::{Mode, Text},
     lsp::{Position, Target},
     moves::{self, Link},
     search::Hit,
@@ -235,8 +236,8 @@ impl View {
         } else {
             column + 19.
         };
+        let advance = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.), 'M'));
         let widths = if wrap {
-            let advance = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.), 'M'));
             let columns = |width: f32| ((width - gutter - 12.) / advance).floor().max(4.) as usize;
             if split {
                 [
@@ -351,26 +352,30 @@ impl View {
         let width = if wrap {
             w
         } else {
-            w + (gutter + 8. + max_width as f32 * 8.6 - pane_width).max(0.)
+            let margin = if self.whitespace && !hex { 40. } else { 8. };
+            w + (gutter + margin + max_width as f32 * advance - pane_width).max(0.)
         };
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
         let current = t.page;
         let mut expand = None;
+        let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
         let out = scroll.show_viewport(ui, |ui, area| {
             ui.set_min_size(vec2(width, viewport.height()));
             let top = y;
             let visible = page_rows
                 .into_iter()
-                .flatten()
-                .flat_map(|(page, rows, map, origin)| {
+                .zip(&styles)
+                .filter_map(|(page, styles)| Some((page?, styles)))
+                .flat_map(|((page, rows, map, origin), styles)| {
                     let first = ((top - origin) / HEIGHT).floor() as usize;
                     let end = ((top + area.height() - origin) / HEIGHT).ceil() as usize;
                     (first..end.min(map.start(rows.len()))).map(move |visual| {
                         let i = map.row(visual);
                         (
                             page,
+                            styles,
                             rows[i],
                             i,
                             origin + visual as f32 * HEIGHT,
@@ -382,7 +387,7 @@ impl View {
             let mut occurrences = [Vec::new(), Vec::new()];
             let mut marks = [Vec::new(), Vec::new()];
             let mut marked = [None, None];
-            for (t, row, i, start, map, part) in visible {
+            for (t, styles, row, i, start, map, part) in visible {
                 let painter = ui.painter();
                 let rect =
                     Rect::from_min_size(pos2(left, viewport.top() + start - top), vec2(w, HEIGHT));
@@ -471,13 +476,12 @@ impl View {
                     }
                     let line = &t.lines[side][n];
                     let piece = map.piece(i, side, part, line.raw.len());
-                    let styles = t.styles(language);
                     let spans = styles.as_ref().and_then(|s| s.lines[side][n].get());
-                    let galley = painter.layout_job(layout(line, piece.bytes.clone(), spans));
-                    let origin = pos2(
-                        r.left() + gutter + 4. - dx,
-                        r.center().y - galley.size().y * 0.5,
-                    );
+                    let mut clip = r;
+                    clip.min.x += gutter;
+                    let code = painter.with_clip_rect(clip);
+                    let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
+                    let x = |index| strip.x(index);
                     let response = ui
                         .interact(
                             r,
@@ -508,7 +512,7 @@ impl View {
                             if active
                                 && !popup_open
                                 && !down
-                                && (over_link || pointer.x < origin.x + galley.size().x)
+                                && (over_link || strip.contains(pointer.x))
                             {
                                 response.clone().on_hover_ui_at_pointer(|ui| {
                                     ui.set_max_width(ui.spacing().tooltip_width);
@@ -536,23 +540,11 @@ impl View {
                             }
                         }
                     }
-                    let column = |p: Pos2| -> usize {
-                        piece.start
-                            + usize::from(
-                                galley
-                                    .cursor_from_pos(vec2(p.x - origin.x, galley.size().y / 2.))
-                                    .index,
-                            )
-                    };
-                    // Caret placement snaps to the nearest edge. Word selection
+                    let column = |p: Pos2| piece.start + strip.column(p.x);
+                    // A caret snaps to the nearest edge. Word selection
                     // and symbol lookup need the glyph under the pointer.
                     let glyph = |p: Pos2, col: usize| {
-                        if col > piece.start
-                            && galley
-                                .pos_from_cursor(text::CCursor::new(col - piece.start))
-                                .left()
-                                > p.x - origin.x
-                        {
+                        if col > piece.start && x(col - piece.start) > p.x {
                             col - 1
                         } else {
                             col
@@ -637,10 +629,7 @@ impl View {
                             self.selection =
                                 Some(Selection::caret(t.page, split.then_some(side), (i, col)));
                         }
-                        if !hex
-                            && ptr.x >= (r.left() + gutter).max(origin.x)
-                            && ptr.x < origin.x + galley.size().x
-                        {
+                        if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
                             symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
                         }
                     }
@@ -670,16 +659,6 @@ impl View {
                             pointed = Some(p);
                         }
                     }
-                    let mut clip = r;
-                    clip.min.x += gutter;
-                    let code = painter.with_clip_rect(clip);
-                    let x = |index: usize| {
-                        if index == usize::MAX {
-                            origin.x + galley.size().x + 5.
-                        } else {
-                            origin.x + galley.pos_from_cursor(text::CCursor::new(index)).left()
-                        }
-                    };
                     for range in &line.highlights {
                         let Some(span) = piece.local(range.clone()) else {
                             continue;
@@ -698,10 +677,14 @@ impl View {
                             |p| page_at(p).map(|v| v.0),
                             &mut occurrences[side],
                         );
-                        marks[side].clear();
-                        self.find.paint(t, i, side, n, |start, end, active| {
-                            marks[side].push((start, end, active));
-                        });
+                        // Wrapped pieces share one pass. On a jump, include
+                        // the destination even when it is offscreen.
+                        let visible = if wrap || found.is_some_and(|(row, ..)| row == i) {
+                            0..line.raw.len()
+                        } else {
+                            strip.bytes.clone()
+                        };
+                        self.find.ranges(t, i, side, n, visible, &mut marks[side]);
                         marked[side] = Some((t.page, i));
                     }
                     let matches = &occurrences[side];
@@ -800,10 +783,7 @@ impl View {
                             ui.ctx().request_repaint();
                         }
                     }
-                    if self.whitespace && !hex {
-                        whitespace(&code, line, &piece, r.center().y, x);
-                    }
-                    code.galley(origin, galley, CODE);
+                    strip.paint(&code, line, r.center().y, self.whitespace && !hex);
                 }
             }
         });
@@ -856,14 +836,8 @@ impl View {
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));
             let (rail, content) = extent.minimap(track);
-            self.overview.paint(
-                ui,
-                content,
-                (t, t.styles(language).as_deref()),
-                split,
-                &flow,
-                extent,
-            );
+            self.overview
+                .paint(ui, content, (t, styles[1].as_deref()), split, &flow, extent);
             rail
         });
         self.paging.bar(ui, track, map, extent, y);
@@ -947,91 +921,6 @@ fn gap_button(ui: &Ui, rect: Rect, gap: &std::ops::Range<usize>, selected: bool)
     response.clicked()
 }
 
-fn whitespace(
-    p: &Painter,
-    line: &Line,
-    piece: &crate::wrap::Piece,
-    y: f32,
-    x: impl Fn(usize) -> f32,
-) {
-    let raw = &line.raw[piece.bytes.clone()];
-    let last = piece.bytes.end == line.raw.len();
-    let trailing = if last {
-        raw.trim_end_matches([' ', '\t']).len()
-    } else {
-        raw.len()
-    };
-    let mut col = 0;
-    for (i, ch) in raw.char_indices() {
-        let start = col;
-        col += if ch == '\t' { 4 } else { 1 };
-        if !matches!(ch, ' ' | '\t') {
-            continue;
-        }
-        let a = x(start);
-        if a > p.clip_rect().right() {
-            break;
-        }
-        let b = x(col);
-        if b < p.clip_rect().left() {
-            continue;
-        }
-        let color = if i >= trailing {
-            MINUS
-        } else {
-            GUTTER.gamma_multiply(0.75)
-        };
-        if ch == '\t' {
-            let right = pos2(b - 4., y);
-            p.line_segment([pos2(a + 4., y), right], Stroke::new(1., color));
-            for dy in [-3., 3.] {
-                p.line_segment([right, right + vec2(-4., dy)], Stroke::new(1., color));
-            }
-        } else {
-            p.circle_filled(pos2((a + b) * 0.5, y), 1.15, color);
-        }
-    }
-    if last && !line.ending.is_empty() {
-        let ending = if line.ending == "\r\n" { "CRLF" } else { "LF" };
-        p.text(
-            pos2(x(usize::MAX), y),
-            Align2::LEFT_CENTER,
-            ending,
-            FontId::monospace(9.5),
-            GUTTER,
-        );
-    }
-}
-
-fn layout(
-    line: &Line,
-    bytes: std::ops::Range<usize>,
-    spans: Option<&Vec<(usize, Color32)>>,
-) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let mut append = |s: &str, c: Color32| {
-        job.append(
-            &s.replace('\t', "    "),
-            0.,
-            TextFormat::simple(FontId::monospace(14.), c),
-        )
-    };
-    let mut start = bytes.start;
-    for &(end, color) in spans.into_iter().flatten() {
-        let end = end.min(bytes.end);
-        if start < end {
-            append(&line.raw[start..end], color);
-            start = end;
-        }
-        if start == bytes.end {
-            break;
-        }
-    }
-    if start < bytes.end || bytes.is_empty() {
-        append(&line.raw[start..bytes.end], CODE);
-    }
-    job
-}
 pub fn identifier(line: &str, index: usize) -> Option<(usize, String)> {
     let mut offset = 0;
     let (byte, c) = line.char_indices().find(|(_, c)| {
