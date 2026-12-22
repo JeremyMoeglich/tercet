@@ -418,6 +418,23 @@ fn expression(query: &str, kind: Kind) -> Result<String> {
 }
 
 impl crate::files::Files {
+    fn literal(&self, name: &str, mode: crate::document::Mode) -> Option<Hit> {
+        use crate::document::Mode;
+        match self {
+            Self::Folder(root) => Some(Hit {
+                disk: true,
+                ..Hit::file(crate::files::pasted(root, name)?)
+            }),
+            Self::Comparison(s) => Some(Hit {
+                base: [false, true].into_iter().find(|&base| {
+                    (mode == Mode::Compare || base == (mode == Mode::Previous))
+                        && s.path_key(name, base).is_some()
+                })?,
+                ..Hit::file(name)
+            }),
+        }
+    }
+
     pub fn paths(
         &self,
         query: &str,
@@ -439,26 +456,13 @@ impl crate::files::Files {
         let query = query.replace('\\', "/");
         // A pasted path should never silently substitute a different file.
         // On disk an exact match also avoids walking the dependency tree.
-        if explicit || query.contains(['/', ':']) {
-            use crate::document::Mode;
+        if explicit || query.contains(['/', ':', '\\']) {
             for (name, line, column) in locations(&query) {
-                if name.is_empty() {
-                    break;
-                }
-                let base = match self {
-                    Self::Folder(root) => crate::files::listed_file(root, name).then_some(false),
-                    Self::Comparison(s) => [false, true].into_iter().find(|&base| {
-                        (mode == Mode::Compare || base == (mode == Mode::Previous))
-                            && s.path_key(name, base).is_some()
-                    }),
-                };
-                if let Some(base) = base {
+                if let Some(hit) = self.literal(name, mode) {
                     return Ok(vec![Hit {
-                        disk: matches!(self, Self::Folder(_)),
-                        base,
                         line,
                         column,
-                        ..Hit::file(name)
+                        ..hit
                     }]);
                 }
             }

@@ -1650,6 +1650,12 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
         assert_eq!(rows.iter().filter(|r| *r.path == hit.path).count(), 1);
         assert_eq!(Source::disk(root, &hit.path)?.all()?, data.as_bytes());
     }
+    for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {
+        fs::write(root.join(name), "")?;
+        let key = files::pasted(root, name).unwrap();
+        assert_eq!(files::clipboard(&key, true), name);
+        assert_eq!(files::relative(&key, true).as_ref(), Path::new(name));
+    }
     Ok(())
 }
 

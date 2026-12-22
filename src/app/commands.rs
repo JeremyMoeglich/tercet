@@ -523,12 +523,12 @@ impl App {
                 let Some(hit) = &self.review.current else {
                     return;
                 };
-                let path = self.display_path(&hit.path);
+                let path = crate::files::clipboard(self.display_path(&hit.path), hit.disk);
                 ctx.copy_text(
                     if absolute && let Some(root) = self.review.location.root() {
-                        root.join(path).display().to_string()
+                        root.join(&*path).display().to_string()
                     } else {
-                        path.to_owned()
+                        path.into_owned()
                     },
                 );
             }

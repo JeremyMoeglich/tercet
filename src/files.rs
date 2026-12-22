@@ -87,6 +87,27 @@ pub fn relative(name: &str, disk: bool) -> Cow<'_, Path> {
     Cow::Borrowed(Path::new(name))
 }
 
+// Copy native spelling where possible. Keep the reversible display form
+// for names the text clipboard cannot represent.
+pub fn clipboard(name: &str, disk: bool) -> Cow<'_, str> {
+    if let Cow::Owned(path) = relative(name, disk)
+        && let Ok(s) = path.into_os_string().into_string()
+    {
+        return Cow::Owned(s);
+    }
+    Cow::Borrowed(name)
+}
+
+// Pasted paths come from the OS as well as Tercet. Resolve literal
+// backslashes before considering escapes for non-UTF-8 bytes.
+pub fn pasted(root: &Path, name: &str) -> Option<String> {
+    let path = Path::new(name);
+    if entry_type(root, path).is_some_and(|ty| !ty.is_dir()) {
+        return Some(display(path)?.into_owned());
+    }
+    (relative(name, true).to_str().is_none() && listed_file(root, name)).then(|| name.to_owned())
+}
+
 // A pasted or recently visited path can bypass walk(). Check the same
 // directory boundaries, including when a parent has become a symlink.
 pub fn listed_file(root: &Path, name: &str) -> bool {

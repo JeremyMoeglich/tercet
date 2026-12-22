@@ -52,6 +52,7 @@ impl App {
             } else {
                 &hit.path
             };
+            let path = crate::files::clipboard(path, hit.disk);
             ctx.copy_text(format!("{path}:{}", line + 1));
         }
     }

@@ -344,11 +344,12 @@ impl App {
                 .clicked()
         {
             let mut list = String::new();
+            let disk = self.review.disk_list();
             self.review.tree.visit(&mut |p| {
                 if !list.is_empty() {
                     list.push('\n');
                 }
-                list.push_str(p);
+                list.push_str(&crate::files::clipboard(p, disk));
             });
             ui.ctx().copy_text(list);
             ui.close();
@@ -965,14 +966,15 @@ impl Review {
         if ch.is_some_and(|c| c.has_patch(false)) {
             action(ui, "Copy file patch", Action::Patch);
         }
+        let path = crate::files::clipboard(&row.path, self.disk_list());
         for (name, value) in [
-            ("Copy relative path", Some(row.path.to_string())),
+            ("Copy relative path", Some(path.to_string())),
             (
                 "Copy absolute path",
                 self.location
                     .root()
                     .filter(|_| local)
-                    .map(|p| p.join(row.path.as_ref()).display().to_string()),
+                    .map(|p| p.join(&*path).display().to_string()),
             ),
             ("Copy previous path", ch.and_then(|c| c.old.clone())),
         ] {
