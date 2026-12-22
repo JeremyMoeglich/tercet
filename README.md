@@ -185,7 +185,7 @@ Ctrl+F starts at the selection or caret. It supports literal text and Rust regul
 
 Click the file path to copy it. Hover for source sizes, file modes and line endings. Sizes refer to the original files, including in formatted JSON.
 
-Right-click the path or a sidebar file for **Open with default app** or **Show in file manager**. The first opens the actual file on disk with your system association. It is also available from F1. Tercet does not hand off snapshots, previous versions, archive members, links or programs. Only open documents you trust in external apps. Their edits and any lock files they create appear like other changes on disk.
+Right-click a path or use F1 to **Show in file manager**. For common documents, media, design files and archives, **Open with default app** opens the actual working file in its associated application. For example, `.blend` can open in Blender and `.xlsx` in Excel. This requires a regular file on disk. Links, executables, snapshots, previous versions and archive members are excluded. Open only files you trust. Edits and lock files appear like other changes on disk.
 
 Drag to select text or double-click a word. Triple-click or click a line number to select a line, then drag or Shift+click another number to extend it. Ctrl+C copies the selection. With just a caret, it copies the line without its final line break. Right-click for **Find selection**, **Go to definition** or **Find references** where available.
 

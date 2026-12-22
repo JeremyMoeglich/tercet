@@ -32,23 +32,24 @@ impl Desktop {
     }
 }
 
-// File associations can also be launchers. Leave scripts, applications
-// and shortcuts to the file manager, even if an association exists.
+// The OS can run a program for an association, including a script or a
+// shortcut. Offer direct handoff for document types we recognize.
 pub fn document(path: &Path) -> bool {
-    const LAUNCHERS: &str = "desktop appimage app command scpt workflow webloc action pkg apk
-        exe com scr msi msix msp bat cmd ps1 psm1 psd1 hta lnk url inf ins msc reg cpl chm pif
-        appref-ms application gadget scf library-ms search-ms js jse vbs vbe wsf wsh sct wsc
-        py pyw pl rb jar jnlp sh bash fish zsh run";
-    if path
+    const DOCUMENTS: &str = "
+        txt log md rst rtf epub pdf csv tsv json xml yaml yml toml srt vtt
+        doc docx docm xls xlsx xlsm xltx xltm ppt pptx odt ods odp pages key numbers
+        jpg jpeg png apng webp gif bmp heic heif avif tiff tif ico svg raw exr hdr
+        psd ai kra xcf ora afphoto afdesign blend obj fbx 3ds stl 3mf gltf glb usd usdz
+        mkv webm mp4 m4v mov avi flv mpg mpeg ogv wmv m2ts
+        wav aif aiff mp3 flac m4a aac ogg opus wma mid midi
+        zip tar gz tgz bz2 xz zst zstd 7z rar";
+    path.extension().is_some_and(|ext| {
+        DOCUMENTS
+            .split_ascii_whitespace()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+    }) && path
         .components()
-        .any(|c| !matches!(c,std::path::Component::Normal(p) if !p.eq_ignore_ascii_case(".git")))
-    {
-        return false;
-    }
-    let ext = path.extension().unwrap_or_default();
-    !LAUNCHERS
-        .split_ascii_whitespace()
-        .any(|s| ext.eq_ignore_ascii_case(s))
+        .all(|c| matches!(c,std::path::Component::Normal(p) if !p.eq_ignore_ascii_case(".git")))
 }
 
 fn check(root: &Path, relative: &Path) -> Result<()> {
@@ -211,21 +212,29 @@ fn existing_and_deleted_targets() -> Result<()> {
     let root = dir.path();
     let folder = root.join("lib & utils");
     std::fs::create_dir(&folder)?;
-    let path = folder.join("name with 'quotes'.rs");
+    let path = folder.join("name with 'quotes'.BLEND");
     std::fs::write(&path, "")?;
     assert_eq!(target(root, &path)?, (path.as_path(), true));
     assert_eq!(target(root, &folder)?, (folder.as_path(), true));
     assert_eq!(
-        target(root, &folder.join("gone/test.rs"))?,
+        target(root, &folder.join("gone/test.xlsx"))?,
         (folder.as_path(), false)
     );
     assert!(target(root, &root.join("../outside")).is_err());
     check(root, path.strip_prefix(root)?)?;
-    assert!(check(root, Path::new("gone/test.rs")).is_err());
+    assert!(check(root, Path::new("gone/test.xlsx")).is_err());
     assert!(check(root, Path::new("../outside")).is_err());
     assert!(check(root, Path::new("lib & utils")).is_err());
-    assert!(!document(Path::new("chart.pdf.LnK")));
-    assert!(!document(Path::new("example.bat")));
+    for name in [
+        "chart.pdf.LnK",
+        "example.bat",
+        "tool.pyz",
+        "task.terminal",
+        "readme",
+        ".git/icon.png",
+    ] {
+        assert!(!document(Path::new(name)), "{name}");
+    }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&path, root.join("link.xlsx"))?;
