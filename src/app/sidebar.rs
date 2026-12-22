@@ -764,9 +764,7 @@ impl App {
             self.review.reset_scroll = false;
         }
         if let Some(i) = self.review.scroll_to.take() {
-            let id = ui.make_persistent_id(IdSalt::new(salt));
-            let offset =
-                scroll_area::State::load(ui.ctx(), id).map_or(0., |s| s.clamped_offset().y);
+            let offset = scroll_top(ui, salt);
             let y = i as f32 * ROW;
             let height = ui.available_height().max(ROW);
             if reset || y < offset || y + ROW > offset + height {

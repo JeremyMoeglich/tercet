@@ -591,11 +591,10 @@ impl App {
             list_step(ui, (room / ROW) as usize),
             ui.input(keys::enter),
         );
-        let height = ROW * (room / ROW).floor().min(count as f32);
         let mut target = None;
         let list = picker_list(
             ui,
-            height,
+            room,
             ROW,
             count,
             &mut self.chosen,

@@ -710,8 +710,8 @@ impl App {
         let mut hover = None;
         let mut inspect = None;
         let count = picker.matches.len();
-        let center = (reset || step != 0).then_some(picker.selected.unwrap_or_default());
-        let area = picker_scroll(ui, height, HEIGHT, center).id_salt("range-list");
+        let reveal = (reset || step != 0).then_some(picker.selected.unwrap_or_default());
+        let area = picker_scroll(ui, height, HEIGHT, reveal);
         area.show_rows(ui, HEIGHT, count, |ui, range| {
             for j in range {
                 let (hit, clicked, details) =

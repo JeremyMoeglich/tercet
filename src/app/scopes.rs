@@ -704,8 +704,11 @@ impl App {
         }
 
         let reveal = reset || field.changed() || step != 0;
-        let list = picker_scroll(ui, height, ROW, None)
-            .id_salt("scope-list")
+        ui.spacing_mut().item_spacing.y = 0.;
+        let list = ScrollArea::vertical()
+            .min_scrolled_height(height)
+            .max_height(height)
+            .animated(false)
             .auto_shrink([false, true]);
         if enter {
             return Some(Choice::Open(items[self.chosen - first].clone()));
@@ -726,7 +729,7 @@ impl App {
                 let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
                 let selected = self.chosen == i + first;
                 if reveal && selected {
-                    ui.scroll_to_rect(row, Some(Align::Center));
+                    ui.scroll_to_rect(row, None);
                 }
                 if !ui.is_rect_visible(row) {
                     continue;

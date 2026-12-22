@@ -373,7 +373,6 @@ impl App {
                 list_step(ui, (room / height) as usize),
                 !Popup::is_any_open(ctx) && ctx.input(keys::enter),
             );
-            let list_height = height * (room / height).floor().min(count as f32);
             let message = if !self.search_error.is_empty() {
                 Some(label(&self.search_error, MINUS))
             } else if symbols && count == 0 && !self.searching && self.query.is_empty() {
@@ -386,15 +385,14 @@ impl App {
             // Keep the search field stationary while async results change.
             let list = picker_list(
                 ui,
-                list_height,
+                room,
                 height,
                 count,
                 &mut self.chosen,
                 reset || keys.enter || keys.reveal,
                 keys.step,
             )
-            .auto_shrink([false, false])
-            .id_salt(("hits", d));
+            .auto_shrink([false, false]);
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
                     let (rect, response) =

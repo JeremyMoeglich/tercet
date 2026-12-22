@@ -304,7 +304,7 @@ impl App {
             let count = log.matches.len();
             let available =
                 (ctx.content_rect().height() - list_top(ctx) - if filter { 190. } else { 140. })
-                    .min(410.);
+                    .min(8. * ROW_HEIGHT);
             let step = if filter {
                 list_step(ui, (available / ROW_HEIGHT) as usize)
             } else {
@@ -436,7 +436,7 @@ fn commits(
 ) -> bool {
     let mut inspect = false;
     let count = log.matches.len();
-    let list = area.id_salt("commits").auto_shrink([false, false]);
+    let list = area.auto_shrink([false, false]);
     list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
         for i in range {
             let row = &log.page.rows[log.matches[i]];

@@ -473,8 +473,7 @@ impl App {
                     &mut self.chosen,
                     first || edit.changed(),
                     step,
-                )
-                .id_salt("views");
+                );
                 if ctx.input(keys::enter) {
                     picked = Some(choices[self.chosen]);
                 }

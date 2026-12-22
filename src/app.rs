@@ -179,17 +179,13 @@ fn list_step(ui: &Ui, page: usize) -> isize {
 
 // Use the full available height in the first frame. Otherwise egui starts
 // from the previous popup size and grows the list a few rows per frame.
-fn picker_scroll(ui: &mut Ui, height: f32, row: f32, center: Option<usize>) -> ScrollArea {
+fn picker_scroll(ui: &mut Ui, height: f32, row: f32, reveal: Option<usize>) -> ScrollArea {
     ui.spacing_mut().item_spacing.y = 0.;
-    let list = ScrollArea::vertical()
+    let height = (height / row).floor() * row;
+    row_list(ui, "results", row, height, reveal)
         .min_scrolled_height(height)
         .max_height(height)
-        .animated(false);
-    if let Some(i) = center {
-        list.vertical_scroll_offset(((i as f32 + 0.5) * row - height / 2.).max(0.))
-    } else {
-        list
-    }
+        .animated(false)
 }
 
 // Two-line destinations share the same clipping and full-name tooltip.
@@ -231,6 +227,7 @@ fn picker_list(
     *chosen = chosen
         .saturating_add_signed(step)
         .min(count.saturating_sub(1));
+    let height = height.min(count as f32 * row);
     picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 

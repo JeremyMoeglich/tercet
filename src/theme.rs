@@ -176,6 +176,31 @@ pub fn label(t: impl Into<String>, c: Color32) -> RichText {
     RichText::new(t).color(c).size(13.)
 }
 
+// ScrollArea hashes its salt before passing it to make_persistent_id.
+pub fn scroll_top(ui: &Ui, salt: impl AsIdSalt) -> f32 {
+    let id = ui.make_persistent_id(IdSalt::new(salt));
+    scroll_area::State::load(ui.ctx(), id).map_or(0., |s| s.clamped_offset().y)
+}
+
+// Reveal the selected row without moving its neighbours unnecessarily.
+// Wheel scrolling remains independent of the selection.
+pub fn row_list(
+    ui: &Ui,
+    salt: impl AsIdSalt,
+    height: f32,
+    viewport: f32,
+    reveal: Option<usize>,
+) -> ScrollArea {
+    let list = ScrollArea::vertical().id_salt(&salt);
+    let Some(row) = reveal else {
+        return list;
+    };
+    let offset = scroll_top(ui, salt);
+    let top = row as f32 * height;
+    let room = (viewport - height).max(0.);
+    list.vertical_scroll_offset(offset.clamp((top - room).max(0.), top))
+}
+
 // Opening Find or a picker selects its seed. A quick replacement should
 // work the same from the keyboard in each of these fields.
 pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {

@@ -141,21 +141,6 @@ fn short(s: &str, n: usize) -> String {
     text
 }
 
-// Scroll only when navigating, so the wheel can still move a column
-// independently of its selection. Both lists use contiguous, fixed-height rows.
-fn row_list(ui: &Ui, salt: impl AsIdSalt, height: f32, reveal: Option<usize>) -> ScrollArea {
-    let list = ScrollArea::vertical().id_salt(&salt);
-    let Some(row) = reveal else {
-        return list;
-    };
-    // ScrollArea hashes its salt before passing it to make_persistent_id.
-    let id = ui.make_persistent_id(IdSalt::new(salt));
-    let offset = scroll_area::State::load(ui.ctx(), id).map_or(0., |s| s.clamped_offset().y);
-    let top = row as f32 * height;
-    let room = (ui.available_height() - height).max(0.);
-    list.vertical_scroll_offset(offset.clamp((top - room).max(0.), top))
-}
-
 impl Explorer {
     pub fn parse(
         data: [Option<String>; 2],
@@ -669,7 +654,7 @@ impl Explorer {
         let reveal = selected
             .filter(|_| self.reveal)
             .and_then(|id| column.position(id));
-        let list = row_list(ui, "fields", H, reveal);
+        let list = row_list(ui, "fields", H, ui.available_height(), reveal);
         let mut pick = None;
         list.show_rows(ui, H, column.len(), |ui, range| {
             for i in range {
@@ -788,7 +773,13 @@ impl Explorer {
         ui.spacing_mut().item_spacing.y = 0.;
         const H: f32 = 29.;
         let reveal = self.reveal.then_some(path[level + 1] - siblings.start);
-        let related = row_list(ui, ("related", path[level]), H, reveal);
+        let related = row_list(
+            ui,
+            ("related", path[level]),
+            H,
+            ui.available_height(),
+            reveal,
+        );
         related.show_rows(ui, H, siblings.len(), |ui, range| {
             for i in range {
                 let item = siblings.start + i;
@@ -890,7 +881,7 @@ mod tests {
             };
             ctx.run_ui(input, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                let mut area = row_list(ui, "fields", 32., reveal);
+                let mut area = row_list(ui, "fields", 32., ui.available_height(), reveal);
                 if let Some(y) = manual {
                     area = area.vertical_scroll_offset(y);
                 }
