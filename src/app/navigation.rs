@@ -27,7 +27,7 @@ impl App {
         let room = ui.available_width();
         const DROPDOWN: f32 = 70.;
         let mut branch = None;
-        let repo = if self.inspection.is_some() {
+        let repo = if self.review.inspection.is_some() {
             fit(ui, &name, room * 0.25)
         } else if location.folder() {
             fit(ui, &name, room * 0.72)
@@ -80,7 +80,7 @@ impl App {
                 }
             });
         self.scope_button = project.rect;
-        if self.inspection.is_some() {
+        if self.review.inspection.is_some() {
             self.inspection_controls(ui, compact);
             return project;
         }
@@ -233,7 +233,9 @@ impl App {
             {
                 picked = Some(CommitDetails);
             }
-            if self.inspection.is_some() && ui.button("Keep commit as pinned scope").clicked() {
+            if self.review.inspection.is_some()
+                && ui.button("Keep commit as pinned scope").clicked()
+            {
                 picked = Some(PinScope);
             }
             ui.separator();
@@ -252,7 +254,7 @@ impl App {
             if location.comparison().is_some() {
                 ui.separator();
             }
-        } else if self.inspection.is_none()
+        } else if self.review.inspection.is_none()
             && let Some(remote) = self.previous_checkout()
         {
             let title = format!("Back to {} · {}", remote.project.name(), remote.label());

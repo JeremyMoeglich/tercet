@@ -46,6 +46,7 @@ impl From<Jump> for Arrival {
 // round trip. Only the active review has a watcher and language servers.
 pub(super) struct Review {
     pub location: Location,
+    pub inspection: Option<log::Inspection>,
     pub tracking: checkout::Tracking,
     pub default_branch: Option<&'static str>,
     pub s: Option<Arc<Snapshot>>,
@@ -84,6 +85,7 @@ impl Review {
         let all = !location.empty() && !location.has_comparison();
         Self {
             location,
+            inspection: None,
             tracking: Default::default(),
             default_branch: None,
             s: None,
@@ -122,6 +124,14 @@ impl Review {
             forward: Default::default(),
             pending: None,
         }
+    }
+
+    // Inspecting a commit is a stop inside the project. Its original
+    // comparison is still the one to show and remember in Recent.
+    pub fn origin(&self) -> &Location {
+        self.inspection
+            .as_ref()
+            .map_or(&self.location, |i| &i.original)
     }
 
     // Counts finish with the scan. Move detection runs independently
@@ -318,7 +328,7 @@ impl Recent {
     }
 
     pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool, how: &Switch) {
-        if keep && current.location.same_scope(&location) {
+        if current.inspection.is_none() && keep && current.location.same_scope(&location) {
             current.location = location;
             return;
         }
@@ -329,11 +339,16 @@ impl Recent {
         } else {
             self.0
                 .iter()
-                .position(|r| r.location.same_scope(&location))
+                .position(|r| match &r.inspection {
+                    None => r.location.same_scope(&location),
+                    Some(i) => matches!(how, Switch::Recent) && i.original == location,
+                })
                 .and_then(|i| self.0.remove(i))
         };
         let mut next = if let Some(mut prior) = prior {
-            prior.location = location;
+            if prior.inspection.is_none() {
+                prior.location = location;
+            }
             prior
         } else {
             let mut next = Review::new(location);
@@ -355,7 +370,10 @@ impl Recent {
             && old.paths() <= MAX_PATHS
         {
             old.suspend();
-            self.0.retain(|r| !r.location.same_scope(&old.location));
+            self.0.retain(|r| {
+                r.inspection.is_some() != old.inspection.is_some()
+                    || !r.origin().same_scope(old.origin())
+            });
             self.0.push_front(old);
             // Bound both the number of open documents and the combined
             // size of repository listings, even with mass imports.

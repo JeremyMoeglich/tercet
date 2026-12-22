@@ -22,10 +22,10 @@ impl History {
         self.files.is_empty() && self.comparisons.is_empty()
     }
 
-    fn cross(&mut self, app: &App, current: Option<Visit>) {
+    fn cross(&mut self, review: &Review, current: Option<Visit>) {
         self.comparisons.push_back(Comparison {
-            location: app.review.location.clone(),
-            inspection: app.inspection.clone(),
+            location: review.location.clone(),
+            inspection: review.inspection.clone(),
             current,
             files: std::mem::take(&mut self.files),
         });
@@ -404,12 +404,12 @@ impl App {
     }
 
     pub(super) fn compare_to(&mut self, ctx: &Context, location: Location, how: Switch) {
-        if self.review.location == location && self.inspection.is_none() {
+        if self.review.location == location && self.review.inspection.is_none() {
             self.close();
             return;
         }
         let mut history = std::mem::take(&mut self.review.history);
-        history.cross(self, self.review.visit());
+        history.cross(&self.review, self.review.visit());
         self.review.forward = History::default();
         self.switch(ctx, location, how);
         self.review.history = history;
@@ -447,7 +447,7 @@ impl App {
         let target = from.comparisons.pop_back().unwrap();
         from.files = target.files;
         let (from, mut to) = (std::mem::take(from), std::mem::take(to));
-        to.cross(self, current);
+        to.cross(&self.review, current);
         let how = if target.inspection.is_some() {
             Switch::Inspect
         } else if target.location.remote().is_some() || target.location.folder() {
@@ -457,7 +457,7 @@ impl App {
         };
         self.switch(ctx, target.location, how);
         self.focus_after_scan = None;
-        self.inspection = target.inspection;
+        self.review.inspection = target.inspection;
         let r = &mut self.review;
         (r.history, r.forward) = if forward { (to, from) } else { (from, to) };
         if let Some(visit) = target.current
@@ -489,7 +489,7 @@ impl App {
                 ui.label(label(v.hit.location(r.s.as_deref()), FG));
             } else if let Some(c) = comparison {
                 ui.label(c.location.label());
-            } else if let Some(i) = &self.inspection {
+            } else if let Some(i) = &self.review.inspection {
                 ui.label(i.return_to());
             }
             ui.label(label("Right-click for history", DIM));

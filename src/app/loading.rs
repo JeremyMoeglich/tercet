@@ -67,7 +67,7 @@ impl App {
                 .is_some_and(|h| !h.disk && h.path == hit.path)
             && (s.changes.contains_key(&hit.path)
                 || (s.right.is_none()
-                    || self.inspection.is_some()
+                    || self.review.inspection.is_some()
                     || self.review.location.snapshot_only())
                     && s.files.binary_search(&hit.path).is_ok())
         {

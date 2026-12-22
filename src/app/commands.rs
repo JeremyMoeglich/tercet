@@ -284,7 +284,7 @@ impl App {
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Document::Text(_))) && self.loading.is_none(),
-            EndInspection => self.inspection.is_some(),
+            EndInspection => self.review.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
             CopyHunk => {
                 r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
@@ -298,7 +298,7 @@ impl App {
                 if forward {
                     !r.forward.is_empty()
                 } else {
-                    !r.history.is_empty() || self.inspection.is_some()
+                    !r.history.is_empty() || self.review.inspection.is_some()
                 }
             }
             ResumeReview => self.loading.is_none() && r.interrupted().is_some(),
@@ -358,7 +358,7 @@ impl App {
                 .comparison()
                 .is_some_and(|c| *c != layer.comparison()),
             Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
-            PinScope if self.inspection.is_some() => r.s.is_some(),
+            PinScope if self.review.inspection.is_some() => r.s.is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
             CommitDetails => r.toolbar_commit().is_some(),
@@ -371,10 +371,11 @@ impl App {
         let name = match action {
             Commits => r.commit_list().0,
             EndInspection => self
+                .review
                 .inspection
                 .as_ref()
                 .map_or(name, log::Inspection::return_to),
-            PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
+            PinScope if self.review.inspection.is_some() => "Keep commit as pinned scope",
             PinScope if self.scopes.pinned(r) => "Unpin current scope",
             Sidebar if self.sidebar_hidden => "Show sidebar",
             Wrap if r.view.wrap => "Disable word wrap",

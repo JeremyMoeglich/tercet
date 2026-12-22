@@ -283,7 +283,6 @@ pub struct App {
     pending_input: Vec<eframe::egui::Event>,
     queued_changes: isize,
     log: log::Log,
-    inspection: Option<log::Inspection>,
     focus_after_scan: Option<Focus>,
     revisions: picker::Picker,
     revision_button: Rect,
@@ -347,7 +346,6 @@ impl App {
             pending_input: vec![],
             queued_changes: 0,
             log: Default::default(),
-            inspection: None,
             focus_after_scan: source.map(Focus::Source),
             revisions: Default::default(),
             revision_button: Rect::NOTHING,
@@ -521,7 +519,7 @@ impl App {
                 Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(Some(location)) => self.switch(ctx, location, Switch::Open),
+                        Ok(Some(location)) => self.switch(ctx, location, Switch::Recent),
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
                             self.search_error = e;

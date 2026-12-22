@@ -8,6 +8,7 @@ const RECENT: usize = 30;
 
 pub(super) enum Switch {
     Open,
+    Recent,
     Inspect,
     Compare,
     Preview(crate::remote::Preview),
@@ -35,7 +36,7 @@ impl Scope {
         }
     }
     pub fn matches(&self, review: &Review) -> bool {
-        self.location.same_scope(&review.location)
+        self.location.same_scope(review.origin())
     }
     fn same(&self, other: &Self) -> bool {
         self.location.same_scope(&other.location)
@@ -234,7 +235,7 @@ impl App {
         let Some(requested) = self.scope_pending.take() else {
             return;
         };
-        let scope = Scope::new(self.review.location.clone());
+        let scope = Scope::new(self.review.origin().clone());
         if let Err(e) = self
             .scopes
             .update(|list| Scopes::activate(list, scope, &requested))
@@ -299,7 +300,7 @@ impl App {
         let edit = matches!(how, Switch::Compare);
         self.close();
         let project = self.review.location.root() != location.root();
-        if self.inspection.is_none()
+        if self.review.inspection.is_none()
             && self.review.location == location
             && (self.review.s.is_some() || location.folder())
         {
@@ -316,11 +317,12 @@ impl App {
         self.jobs.reset_review();
         self.progress.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
-        let temporary = self.inspection.take().is_some();
+        let keep = self.review.inspection.is_none()
+            || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
+                && !self.review.origin().same_scope(&location);
         // Replacing an unpinned menu entry must not throw away the
         // review in memory. Carry a file only on the first visit.
-        self.recent
-            .switch(&mut self.review, location, !temporary, &how);
+        self.recent.switch(&mut self.review, location, keep, &how);
         self.focus_after_scan = follow.filter(|_| self.review.current.is_none());
         self.focus_filter = false;
         self.tree_nav = Default::default();
@@ -330,7 +332,7 @@ impl App {
         }
         match how {
             Switch::Preview(preview) => self.scan(Some(preview)),
-            Switch::Open
+            Switch::Open | Switch::Recent
                 if self.review.location.preview()
                     && let Some(s) = self.review.s.clone() =>
             {
@@ -380,12 +382,16 @@ impl App {
             self.search_error = "Project folder is no longer available".into();
             return;
         }
-        self.switch(ctx, scope.location, Switch::Open);
+        if self.review.inspection.is_some() && scope.matches(&self.review) {
+            self.end_inspection(ctx);
+        } else {
+            self.switch(ctx, scope.location, Switch::Recent);
+        }
         ctx.request_discard("Switched scope");
     }
 
     pub(super) fn toggle_pin(&mut self) {
-        if self.inspection.is_some() && self.review.s.is_some() {
+        if self.review.inspection.is_some() && self.review.s.is_some() {
             let mut scope = Scope::new(self.review.location.clone());
             scope.pinned = true;
             if let Err(e) = self
@@ -394,7 +400,7 @@ impl App {
             {
                 self.warn(format!("Could not keep commit · {e}"));
             } else {
-                self.inspection = None;
+                self.review.inspection = None;
             }
         } else if let Some(current) = self
             .scopes
@@ -474,7 +480,6 @@ impl App {
         self.busy = false;
         self.loading = None;
         self.scope_pending = None;
-        self.inspection = None;
         self.focus_after_scan = None;
         ctx.send_viewport_cmd(ViewportCommand::Title("Tercet".into()));
         self.dialog(Dialog::Scopes);
