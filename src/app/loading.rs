@@ -233,10 +233,11 @@ impl App {
         let arrival = self.review.pending.take();
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.
-        if let Some(Loading::Match(page)) = loading
-            && self.review.view.find.destination() != Some(page)
-        {
-            return;
+        if let Some(Loading::Match(page)) = loading {
+            if self.review.view.find.destination() != Some(page) {
+                return;
+            }
+            self.review.remember_find();
         }
         // Wrapping to the first or last hunk in a paged diff crosses
         // a file boundary when there are more files to review.

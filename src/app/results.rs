@@ -123,11 +123,36 @@ fn locate(hit: &Hit, hits: &[Hit]) -> Option<usize> {
 }
 
 impl Review {
+    // A definition jump can also highlight text. Only continue a search
+    // when the reader is still on its result, or is waiting for it.
+    fn current_result(&self) -> Option<usize> {
+        let i = self.search.active?;
+        let h = self.search.hits.get(i)?;
+        let f = self.current.as_ref()?;
+        if f.path_on_side(self.s.as_deref(), h.base) != h.path {
+            return None;
+        }
+        let v = &self.view;
+        let here = match (&self.doc, v.selection) {
+            (None, _) => f.mark.is_some() && f.line == h.line && f.column == h.column,
+            (Some(Document::Text(t)), Some(s)) => {
+                s.kind == SelectionKind::Search
+                    && s.head_page == t.page
+                    && v.source_position(t)
+                        .is_some_and(|(_, line, col)| h.line == Some(line) && h.column == col)
+            }
+            (Some(Document::Text(_)), None) => v.find.following_result(v.focus),
+            _ => false,
+        };
+        here.then_some(i)
+    }
+
     pub(super) fn step_match(&mut self, back: bool) {
         if let Some(Document::Json(e)) = &mut self.doc {
             e.step_match(back);
             return;
         }
+        let result = self.current_result();
         let v = &mut self.view;
         let search = &self.search;
         if !v.find.open
@@ -135,16 +160,8 @@ impl Review {
             && v.selection
                 .is_some_and(|s| s.kind == SelectionKind::Search && s.head_page == t.page)
         {
-            // Search selections can also come from a definition jump. Use
-            // search options only for the result that actually landed here.
-            if let Some(h) = search.active.and_then(|i| search.hits.get(i))
-                && self
-                    .current
-                    .as_ref()
-                    .is_some_and(|f| f.path_on_side(self.s.as_deref(), h.base) == h.path)
-                && v.source_position(t)
-                    .is_some_and(|(_, line, col)| h.line == Some(line) && h.column == col)
-            {
+            if let Some(i) = result {
+                let h = &search.hits[i];
                 let query = match (&h.mark, search.options.kind) {
                     (Some(span), Kind::Fuzzy) => &h.preview[span.clone()],
                     _ => &search.query,
@@ -502,6 +519,13 @@ impl App {
     }
 
     fn advance_result(&mut self, step: isize) {
+        // Shift+F4 retraces results. Back returns to the departure point,
+        // unless the reader has since moved somewhere else.
+        let previous = if self.review.current_result().is_some() {
+            None
+        } else {
+            self.review.visit()
+        };
         let saved = &mut self.review.search;
         let count = saved.hits.len();
         let start = saved.active.unwrap_or(if step > 0 { count - 1 } else { 0 });
@@ -510,7 +534,7 @@ impl App {
         saved.chosen = index;
         let hit = saved.hits[index].clone();
         let mode = saved.result_mode(self.review.preferred_mode);
-        self.open(hit, mode);
+        self.open_from(hit, mode, None, previous);
         self.result_message(index);
     }
     fn result_message(&mut self, index: usize) {

@@ -372,8 +372,17 @@ enum Start {
     KeepScroll,
 }
 
+#[derive(Default, PartialEq)]
+enum History {
+    #[default]
+    Initial,
+    InFile,
+    FromResults,
+}
+
 #[derive(Default)]
 pub struct Find {
+    history: History,
     pattern: Pattern,
     pub open: bool,
     focus: bool,
@@ -400,6 +409,7 @@ impl Find {
         }
         self.open = true;
         self.focus = true;
+        self.history = History::Initial;
         self.reset(origin.map_or(Start::Top, Start::At));
     }
     pub fn follow_result(
@@ -409,11 +419,42 @@ impl Find {
         origin: Option<Selection>,
     ) {
         self.show(Some(query.to_owned()), origin);
+        self.history = History::FromResults;
         self.pattern.case = options.case;
         self.pattern.word = options.word;
         self.pattern.regex = options.kind == crate::search::Kind::Regex;
     }
+    // Only the first jump away earns a Back entry. A failed search,
+    // a selection finding itself, or a refresh hasn't moved the reader.
+    pub fn first_jump(&mut self, t: &Text, rows: &[Row], focus: Option<usize>) -> bool {
+        if self.history != History::Initial || self.target.is_none() {
+            return false;
+        }
+        if self.destination().is_none()
+            && let Some((row, _, column)) = self.active(t, rows)
+            && Some(row) == focus
+            && match self.start {
+                Start::At(s) => s.anchor.min(s.head) == (row, column),
+                _ => column == 0,
+            }
+        {
+            return false;
+        }
+        self.history = History::InFile;
+        true
+    }
+
+    pub fn following_result(&self, focus: Option<usize>) -> bool {
+        self.history == History::FromResults
+            && self
+                .results
+                .as_ref()
+                .and_then(|m| m.active(self.current))
+                .is_some_and(|h| Some(h.row) == focus)
+    }
+
     pub fn close(&mut self) {
+        self.history = History::Initial;
         self.open = false;
         self.invalidate();
     }
@@ -644,6 +685,9 @@ impl Find {
             return;
         }
         if input.changed {
+            if self.history == History::FromResults {
+                self.history = History::Initial;
+            }
             self.reset(match self.start {
                 Start::At(s) => Start::At(s),
                 _ => Start::Top,

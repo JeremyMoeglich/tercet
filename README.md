@@ -172,12 +172,12 @@ Ctrl+Shift+F searches across files. Select text or start from an open Find bar t
 
 Plain text and regex searches show individual matching lines in path order. Above 300 lines, each matching file gets one row with its first match and a line count. Tercet keeps up to 3,000 matching files in path order and puts known changed files first within that set. A **300+** line count means there are more matches in that file. Fuzzy search ranks up to 3,000 candidate lines. When they exceed 300 rows, the top match from each file comes before repeats.
 
-F4 and Shift+F4 step through the list even after you switch sidebar tabs. With grouped results they move between files. F3 and Shift+F3 continue within the open file using the same case, whole-word and regex settings. For fuzzy results, F3 uses the highlighted text. Ctrl+C copies the match and Ctrl+F finds the selected text. Click in the file to edit a result.
+F4 and Shift+F4 step through the list even after you switch sidebar tabs. Back returns to where you were before opening the first result. With grouped results they move between files. F3 and Shift+F3 continue within the open file using the same case, whole-word and regex settings. For fuzzy results, F3 uses the highlighted text. Ctrl+C copies the match and Ctrl+F finds the selected text. Click in the file to edit a result.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
 - **Changes** lets you choose either version. **Project files** searches tracked and non-ignored untracked files in the working tree. **Entire revision** searches a snapshot. Restrict results to **Changed files**, **Added lines** or **Removed lines** using the menu beside the version. Line filtering uses the exact comparison, including whitespace. Regex mode uses Git extended regular expressions.
 
-Ctrl+F starts at the selection or caret. It supports literal text and Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences. Click in the working file to edit while Find stays open.
+Ctrl+F starts at the selection or caret. It supports literal text and Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences. Back returns to where you started looking. Click in the working file to edit while Find stays open.
 
 Click the file path to copy it. Right-click for history, location and copy actions. Hover for source sizes, file modes and line endings. Sizes refer to the original files, including in formatted JSON.
 

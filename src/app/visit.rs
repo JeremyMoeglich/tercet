@@ -88,6 +88,16 @@ impl Review {
         self.history.iter().rev().chain(self.forward.iter().rev())
     }
 
+    pub fn remember_find(&mut self) {
+        let v = &mut self.view;
+        if let Some(Document::Text(t)) = &self.doc
+            && v.find.first_jump(t, v.rows(t), v.focus)
+            && let Some(previous) = self.visit()
+        {
+            self.remember(previous);
+        }
+    }
+
     pub fn remember(&mut self, visit: Visit) {
         if self.history.len() >= 256 {
             self.history.pop_front();
@@ -122,7 +132,17 @@ impl App {
     pub(super) fn open(&mut self, hit: Hit, mode: Mode) {
         self.open_at(hit, mode, None);
     }
-    pub(super) fn open_at(&mut self, mut hit: Hit, mode: Mode, jump: Option<Jump>) {
+    pub(super) fn open_at(&mut self, hit: Hit, mode: Mode, jump: Option<Jump>) {
+        self.open_from(hit, mode, jump, self.review.visit());
+    }
+
+    pub(super) fn open_from(
+        &mut self,
+        mut hit: Hit,
+        mode: Mode,
+        jump: Option<Jump>,
+        previous: Option<Visit>,
+    ) {
         let mode = if hit.disk {
             Mode::Current
         } else if hit.base {
@@ -143,7 +163,6 @@ impl App {
         } else {
             mode
         };
-        let previous = self.review.visit();
         let snapshot = self.review.s.as_deref();
         let same_file = |v: &Visit| {
             v.hit.path == hit.path

@@ -745,17 +745,20 @@ impl App {
                 .find
                 .bar(ui, &self.icons, &mut self.jobs, t, split);
         }
-        if let Some(Document::Text(t)) = &self.review.doc
-            && let Some(book) = &t.book
-            && let Some(page) = self.review.view.find.destination()
-            && match self.loading {
-                None => true,
-                Some(Loading::Match(p)) => p != page,
-                Some(Loading::File | Loading::Page) => false,
+        if let Some(page) = self.review.view.find.destination() {
+            if let Some(Document::Text(t)) = &self.review.doc
+                && let Some(book) = &t.book
+                && match self.loading {
+                    None => true,
+                    Some(Loading::Match(p)) => p != page,
+                    Some(Loading::File | Loading::Page) => false,
+                }
+            {
+                self.load(Some(Page::Text(book.clone(), page)));
+                self.loading = Some(Loading::Match(page));
             }
-        {
-            self.load(Some(Page::Text(book.clone(), page)));
-            self.loading = Some(Loading::Match(page));
+        } else {
+            self.review.remember_find();
         }
         let names = self.review.file_labels();
         match &mut self.review.doc {
