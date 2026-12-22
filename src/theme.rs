@@ -46,6 +46,8 @@ pub const SELECTED: RowInk = RowInk {
 
 pub const CODE: Color32 = rgb(0xdaddee);
 pub const GUTTER: Color32 = rgb(0x84869f);
+pub const MOVED: Color32 = rgb(0x151b27);
+pub const MOVE_INK: Color32 = rgb(0x9eb7d5);
 pub const LINE_FOCUS: Color32 = Color32::from_rgba_premultiplied(16, 16, 23, 23);
 pub const CARET: Color32 = rgb(0xf3edff);
 pub const OCCURRENCE: Color32 = rgb(0x263954);

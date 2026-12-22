@@ -1249,6 +1249,10 @@ fn split_and_merge_across_revisions() -> Result<()> {
     let first = &links["source.rs"][0];
     assert_eq!((first.here.clone(), first.there.clone()), (0..6, 1..7));
     assert!(first.edited);
+    assert!(!first.edited_at(1));
+    assert!(first.edited_at(2));
+    assert!(links["one.rs"][0].edited_at(3));
+    assert!(!links["one.rs"][0].edited_at(4));
     assert_eq!(first.destination(2), 3);
     assert_eq!(first.destination(4), 5);
     assert_eq!(links["one.rs"][0].destination(3), 2);

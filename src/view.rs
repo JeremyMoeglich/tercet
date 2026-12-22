@@ -342,7 +342,7 @@ impl View {
                 .flatten()
                 .find(|(text, _, _, _)| text.page == page)
         };
-        let moved = self.move_cursor(ui, keys, extent, last_page, page_at);
+        let cursor_moved = self.move_cursor(ui, keys, extent, last_page, page_at);
         let mut offset = self.offset.take().unwrap_or(self.scroll);
         if let Some(position) = self.paging.landing.take() {
             offset.y = extent.offset(position);
@@ -448,17 +448,21 @@ impl View {
                         rect
                     };
                     let link = n
-                        .filter(|_| !hex && (row.changed || self.mode != Mode::Compare))
-                        .and_then(|n| moves::at(links, side, t.number(side, n)));
-                    let changed = row.changed || (link.is_some() && self.gutter.is_none());
-                    if changed {
+                        .filter(|_| row.changed || self.mode != Mode::Compare)
+                        .map(|n| t.number(side, n))
+                        .and_then(|line| moves::at(links, side, line).map(|link| (link, line)));
+                    // Preserve normal diff colors. For a file displayed on its own,
+                    // distinguish lines carried over intact from edits within a move.
+                    let carried = !row.changed && link.is_some_and(|(l, line)| !l.edited_at(line));
+                    let changed =
+                        row.changed || (!carried && link.is_some() && self.gutter.is_none());
+                    if carried {
+                        painter.rect_filled(r, 0, MOVED);
+                    } else if changed {
                         painter.rect_filled(
                             r,
                             0,
-                            match (n, side) {
-                                (None, _) => PANEL,
-                                (_, side) => DIFF[side].line,
-                            },
+                            if n.is_some() { DIFF[side].line } else { PANEL },
                         );
                     }
                     if current == t.page && (change.contains(&i) || self.focus == Some(i)) {
@@ -495,7 +499,13 @@ impl View {
                                 Align2::RIGHT_CENTER,
                                 (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
-                                if changed { DIFF[side].number } else { GUTTER },
+                                if carried {
+                                    MOVE_INK
+                                } else if changed {
+                                    DIFF[side].number
+                                } else {
+                                    GUTTER
+                                },
                             );
                         }
                     }
@@ -529,49 +539,43 @@ impl View {
                             CursorIcon::Text
                         });
                     let mut over_link = false;
-                    if let Some(link) = link {
-                        let color = DIFF[side].sign;
-                        painter.vline(
-                            r.left() + if self.gutter.is_some() { 10. } else { 6. },
-                            r.y_range(),
-                            Stroke::new(2., color),
-                        );
-                        if let Some(pointer) = response.hover_pos() {
-                            let line = t.number(side, n);
-                            over_link = pointer.x < r.left() + gutter;
-                            if over_link {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                if response.clicked() {
-                                    action = Some(TextAction::Follow(
-                                        link.clone(),
-                                        link.destination(line),
-                                    ));
-                                }
-                            }
-                            if hover && (over_link || strip.contains(pointer.x)) {
-                                response.clone().on_hover_ui_at_pointer(|ui| {
-                                    ui.set_max_width(ui.spacing().tooltip_width);
-                                    let direction = if side == 0 { "to" } else { "from" };
-                                    ui.label(label(
-                                        format!(
-                                            "Moved {direction} {}:{}",
-                                            link.path,
-                                            link.destination(line) + 1
-                                        ),
-                                        color,
-                                    ));
-                                    ui.label(label(
-                                        format!(
-                                            "Lines {}–{} {direction} {}–{}{}",
-                                            link.here.start + 1,
-                                            link.here.end,
-                                            link.there.start + 1,
-                                            link.there.end,
-                                            if link.edited { "  · edited" } else { "" }
-                                        ),
-                                        DIM,
-                                    ));
-                                });
+                    if let Some((link, number)) = link {
+                        let bar = if self.gutter.is_some() { 10. } else { 6. };
+                        painter.vline(r.left() + bar, r.y_range(), Stroke::new(2., MOVE_INK));
+                        let first =
+                            number == link.here.start && t.position(side, n).1 == 0 && part == 0;
+                        let title = if carried && first {
+                            strip.move_label(&code, link, r.center().y)
+                        } else {
+                            Rect::NOTHING
+                        };
+                        over_link = response.hover_pos().is_some_and(|p| {
+                            p.x < r.left() + bar + 2.
+                                || (p.x >= clip.left() - 15. && p.x < clip.left())
+                                || title.contains(p)
+                        });
+                        if carried && (first || over_link) {
+                            painter.text(
+                                at(gutter - 10.),
+                                Align2::CENTER_CENTER,
+                                "↗",
+                                FontId::monospace(14.),
+                                MOVE_INK,
+                            );
+                        }
+                        if over_link {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            if response.clicked() {
+                                action = Some(TextAction::Follow(
+                                    link.clone(),
+                                    link.destination(number),
+                                ));
+                            } else if hover {
+                                response.clone().on_hover_text_at_pointer(format!(
+                                    "{}\nGo to line {}",
+                                    link.label(),
+                                    link.destination(number) + 1
+                                ));
                             }
                         }
                     }
@@ -818,7 +822,7 @@ impl View {
                             );
                         }
                         if !wrap
-                            && (moved
+                            && (cursor_moved
                                 || self.anchor.jumping()
                                 || (sel.kind == SelectionKind::Dragging && !down && sel.empty()))
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
@@ -862,7 +866,7 @@ impl View {
             self.anchor.row = self.anchor.row.min(row);
             self.layouts.reveal(t, row);
             ui.ctx().request_repaint();
-        } else if moved
+        } else if cursor_moved
             && let Some(row) = self.focus
             && flow.hidden(row).is_some()
         {

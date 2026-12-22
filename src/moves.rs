@@ -26,6 +26,19 @@ pub struct Link {
     rows: Arc<[(u32, Option<u32>)]>,
 }
 impl Link {
+    // Blank lines are deliberately absent from the correspondence.
+    pub fn edited_at(&self, line: usize) -> bool {
+        self.edited
+            && self
+                .rows
+                .binary_search_by_key(&(line as u32), |r| r.0)
+                .is_ok_and(|i| self.rows[i].1.is_none())
+    }
+
+    pub fn direction(&self) -> &'static str {
+        if self.side == 0 { "to" } else { "from" }
+    }
+
     pub fn destination(&self, line: usize) -> usize {
         let n = self.rows.partition_point(|r| r.0 <= line as u32);
         self.rows[..n]
@@ -41,7 +54,7 @@ impl Link {
             "L{}–{}   {}   {}:{}–{}{}",
             self.here.start + 1,
             self.here.end,
-            if self.side == 0 { "to" } else { "from" },
+            self.direction(),
             self.path,
             self.there.start + 1,
             self.there.end,

@@ -54,7 +54,7 @@ pub(super) fn links<'a>(
     hit: &Hit,
     format: Format,
 ) -> &'a [crate::moves::Link] {
-    if format == Format::JsonFormatted {
+    if format != Format::Text {
         &[]
     } else {
         moves

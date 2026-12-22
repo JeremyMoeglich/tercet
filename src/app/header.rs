@@ -53,39 +53,6 @@ impl App {
             if !missing {
                 (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
             }
-            if !links.is_empty() && ui.available_width() > 216. {
-                ui.menu_button(label(format!("Moves {}", links.len()), ACCENT), |ui| {
-                    let width =
-                        links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 220.;
-                    ui.set_width(
-                        width
-                            .clamp(290., 620.)
-                            .min(ui.ctx().content_rect().width() - 24.),
-                    );
-                    ScrollArea::vertical().max_height(420.).show_rows(
-                        ui,
-                        25.,
-                        links.len(),
-                        |ui, range| {
-                            for link in &links[range] {
-                                let title = link.label();
-                                if ui
-                                    .add(
-                                        Button::new(&title)
-                                            .min_size(vec2(ui.available_width(), 25.))
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(title)
-                                    .clicked()
-                                {
-                                    follow = Some(link.clone());
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                });
-            }
             if !missing
                 && ui.available_width() > 254.
                 && let Some((icon, title, new_format, language)) =
@@ -161,6 +128,11 @@ impl App {
                     action = Some(Action::CopyPath(false));
                 }
                 response.context_menu(|ui| {
+                    if !links.is_empty() {
+                        ui.menu_button(format!("Moved code ({})", links.len()), |ui| {
+                            follow = move_list(ui, links);
+                        });
+                    }
                     for (title, a) in [
                         ("File history", Action::FileHistory),
                         ("Reveal in tree", Action::Locate),
@@ -378,7 +350,13 @@ impl App {
             } else {
                 let pad = ui.spacing().button_padding.x;
                 ui.add_space(pad);
-                let status = ui.label(label(if unchanged { "No changes" } else { version }, DIM));
+                let state = match r.change().map(|c| c.kind) {
+                    _ if unchanged => "No changes",
+                    Some('A') if !r.location.snapshot_only() => "New file",
+                    Some('D') => "Deleted file",
+                    _ => version,
+                };
+                let status = ui.label(label(state, DIM));
                 if r.in_comparison() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
@@ -466,6 +444,37 @@ impl App {
             }
         }
     }
+}
+
+fn move_list(ui: &mut Ui, links: &[crate::moves::Link]) -> Option<crate::moves::Link> {
+    let mut follow = None;
+    let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 220.;
+    ui.set_width(
+        width
+            .clamp(290., 620.)
+            .min(ui.ctx().content_rect().width() - 24.),
+    );
+    ScrollArea::vertical()
+        .max_height(420.)
+        .show_rows(ui, 25., links.len(), |ui, range| {
+            for link in &links[range] {
+                let title = link.label();
+                if ui
+                    .add(
+                        Button::new(&title)
+                            .min_size(vec2(ui.available_width(), 25.))
+                            .truncate(),
+                    )
+                    .on_hover_text(title)
+                    .clicked()
+                {
+                    follow = Some(link.clone());
+                    ui.close();
+                }
+            }
+        });
+
+    follow
 }
 
 // The basename gets first claim on the available width.

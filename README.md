@@ -238,9 +238,9 @@ Image and PDF comparisons share zoom and pan. Scroll over the image to zoom arou
 
 ## Following moved code
 
-A thin bar beside the line numbers marks moved code. Hover over the code or its line number to see where a deletion went or where an addition came from. The tooltip shows the other file, the corresponding line and both ranges. Click the line number to follow the move. Alt+Left returns to the previous view.
+A thin blue bar beside the line numbers marks code moved between files. Click the bar or the sign beside a line to follow it. Click the number itself to select the line. Alt+Left returns to the previous view. Right-click the filename and choose **Moved code** to browse the linked ranges.
 
-The tree marks files with linked ranges and keeps Git’s original counts and rename pairs. Open **Moves** in the header to browse all linked ranges, including those edited during the move.
+In a diff, additions and deletions keep their usual colors. When viewing one version, a blue-gray background marks lines carried over intact. In a new or deleted file, green or red marks edits within a moved block. A link beside the first line names the other file when space permits.
 
 Tercet matches distinctive lines and three-line sequences across changed text files, ignoring indentation and blank lines. A range needs at least three matching content lines. One file can contribute to several files and receive ranges from several others. Repeated text, retained copies and extensive rewrites can prevent a match. Links are inferred from the two snapshots.
 
