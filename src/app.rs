@@ -259,6 +259,7 @@ struct Visit {
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
     caret: crate::track::Caret,
+    context: Option<crate::track::LineContext>,
     mode: Mode,
     split: bool,
     options: Options,

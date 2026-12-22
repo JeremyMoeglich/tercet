@@ -291,23 +291,12 @@ impl View {
                     self.mark_result(t, side, line, column, word);
                 }
             }
-            Jump::History {
-                page,
-                line,
-                base,
-                column,
-                caret,
-            } => {
-                if self.resume(t, page) {
-                    self.place(t, line, base, column);
-                    self.check_caret(t, caret);
-                }
-            }
-            Jump::Version {
+            Jump::Restore {
                 side,
                 line,
                 column,
                 caret,
+                ..
             } => {
                 self.place(t, line, side == 0, column);
                 self.offset = None;

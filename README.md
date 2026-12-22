@@ -252,7 +252,7 @@ Tercet matches distinctive lines and three-line sequences across changed text fi
 
 Ctrl+Shift+O lists the file’s symbols in source order. Filter by name, kind or container, then press Enter to jump. In a diff, choose which version to search. Live sources use the local language server when available. **From syntax** means the outline comes from the displayed version’s grammar. This also works for historical files, Markdown headings and TOML sections. The outline is limited to 10,000 entries and 16 MiB. Syntax lookup skips lines over 4 KiB.
 
-Ctrl+click a name or press F12 to follow its definition. F12 and Shift+F12 use the selected identifier, the name at the caret or the active Find match. Press Alt+Left or the mouse Back button to return to the call site. Back restores a single-line selection for copying. Click before replacing it. Alt+Right goes forward again.
+Ctrl+click a name or press F12 to follow its definition. F12 and Shift+F12 use the selected identifier, the name at the caret or the active Find match. Press Alt+Left or the mouse Back button to return to the call site. Alt+Right goes forward again. If the file changed during the jump, Back uses the surrounding lines to find a moved call. It keeps the old line number when the match is ambiguous. A restored selection is ready to copy. Click before replacing it.
 
 Hover over a live Rust or JavaScript/TypeScript identifier for a syntax-highlighted type or signature and documentation. Opening a live source file starts the local language server in the background. The bottom bar shows startup and indexing progress when available. Switching worktrees closes the old servers.
 

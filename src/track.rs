@@ -8,7 +8,10 @@ use crate::{
 };
 use anyhow::Result;
 use imara_diff::{Hunk, InternedInput};
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 #[derive(Clone)]
 pub struct Reading {
@@ -31,8 +34,8 @@ pub enum Caret {
     None,
     ReadOnly,
     Range {
-        anchor: usize,
-        line: u64,
+        extent: isize,
+        content: u64,
         search: bool,
     },
     Edit(u64),
@@ -47,23 +50,16 @@ impl View {
                     && s.head_page == self.reading_page
                     && s.head == (self.reading.row, self.reading.column)
             })
-            .map_or(Caret::None, |s| self.caret(t, s))
+            .map_or(Caret::None, |s| Self::caret(t, s))
     }
 
-    fn caret(&self, t: &Text, s: Selection) -> Caret {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
+    fn caret(t: &Text, s: Selection) -> Caret {
         let mut hash = DefaultHasher::new();
-        if s.single_line()
-            && s.head_page == t.page
-            && let Some(row) = self.rows(t).get(s.head.0)
-            && let side = s.pane.unwrap_or(row.side())
-            && let Some(n) = row.line(side)
-        {
-            t.lines[side][n].raw.hash(&mut hash);
+        if s.single_line() && s.head_page == t.page {
+            s.text(t).hash(&mut hash);
             return Caret::Range {
-                anchor: s.anchor.1,
-                line: hash.finish(),
+                extent: s.anchor.1 as isize - s.head.1 as isize,
+                content: hash.finish(),
                 search: s.kind == SelectionKind::Search,
             };
         }
@@ -89,17 +85,17 @@ impl View {
         } else {
             // A restored range is for reading and copying. Returning to
             // an identifier shouldn't let a stray key replace it.
-            if let Caret::Range { anchor, search, .. } = expected
+            if let Caret::Range { extent, search, .. } = expected
                 && let Some(s) = &mut self.selection
             {
-                s.anchor.1 = anchor;
+                s.anchor.1 = s.head.1.saturating_add_signed(extent);
                 s.kind = if search {
                     SelectionKind::Search
                 } else {
                     SelectionKind::Reading
                 };
             }
-            self.selection = self.selection.filter(|s| self.caret(t, *s) == expected);
+            self.selection = self.selection.filter(|s| Self::caret(t, *s) == expected);
         }
     }
 
@@ -121,9 +117,7 @@ impl View {
     }
 
     pub fn reading_position(&self, t: &Arc<Text>) -> Option<(usize, usize, usize)> {
-        let Reading { text, point, line } = self.capture_reading(t)?;
-        let (line, column) = text.source_position(point.side, line, point.column);
-        Some((point.side, line, column))
+        Some(self.capture_reading(t)?.position())
     }
 
     // Keep the visible caret, or the center of the viewport when reading.
@@ -152,7 +146,8 @@ impl View {
         } else {
             text.source_position(point.side, line, point.column)
         };
-        Some(Jump::Version {
+        Some(Jump::Restore {
+            context: None,
             side,
             line,
             column,
@@ -341,7 +336,138 @@ impl Remap {
     }
 }
 
+// Back can outlive the source text. Fingerprint just enough of a call
+// site to distinguish the same statement in neighboring functions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LineContext {
+    window: [u64; 5],
+    indent: usize,
+}
+
+impl LineContext {
+    fn fingerprint(l: Option<&Line>) -> u64 {
+        let Some(l) = l else { return 0 };
+        let mut h = DefaultHasher::new();
+        l.raw.trim().hash(&mut h);
+        h.finish()
+    }
+
+    fn indent(raw: &str) -> usize {
+        raw[..raw.len() - raw.trim_start().len()]
+            .encode_utf16()
+            .count()
+    }
+
+    fn window(lines: &[Line], n: usize) -> [u64; 5] {
+        std::array::from_fn(|i| Self::fingerprint(lines.get((n + i).wrapping_sub(2))))
+    }
+
+    fn locate(&self, t: &Text, side: usize, line: usize, column: usize) -> Option<usize> {
+        let lines = &t.lines[side];
+        let index = if t.book.is_some() {
+            t.positions[side]
+                .partition_point(|&p| p <= (line, column))
+                .saturating_sub(1)
+        } else {
+            line
+        };
+        if index < lines.len() && Self::window(lines, index) == self.window {
+            return Some(index);
+        }
+        // Only accept a unique best match. The call itself can change
+        // (e.g. a new argument) between two surviving neighbors.
+        let mut best = 0;
+        let mut found = None;
+        let mut window = Self::window(lines, 0);
+        for i in 0..lines.len() {
+            let same = |j: usize| window[j] != 0 && window[j] == self.window[j];
+            if same(2) || same(1) && same(3) {
+                let score = (0..5).filter(|&j| same(j)).count();
+                if score > best {
+                    best = score;
+                    found = Some(i);
+                } else if score == best {
+                    found = None;
+                }
+            }
+            window.rotate_left(1);
+            window[4] = Self::fingerprint(lines.get(i + 3));
+        }
+        found
+    }
+
+    fn follow(
+        &self,
+        text: &mut Arc<Text>,
+        side: usize,
+        line: usize,
+        column: usize,
+        cancel: impl Fn() -> bool,
+    ) -> Option<usize> {
+        if let Some(i) = self.locate(text, side, line, column) {
+            return Some(i);
+        }
+        // A small insertion can carry the call across a page boundary.
+        let book = text.book.as_ref()?;
+        for page in [text.page.checked_sub(1), Some(text.page + 1)]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(other) = book.page(page, &cancel)
+                && let Some(i) = self.locate(&other, side, line, column)
+            {
+                *text = Arc::new(other);
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+impl Jump {
+    pub fn follow(&mut self, t: &mut Arc<Text>, cancel: impl Fn() -> bool) {
+        let Self::Restore {
+            side,
+            line,
+            column,
+            caret,
+            context: Some(near),
+        } = self
+        else {
+            return;
+        };
+        let Some(i) = near.follow(t, *side, *line, *column, cancel) else {
+            *caret = Caret::ReadOnly;
+            return;
+        };
+        let target = t.number(*side, i);
+        let indent = LineContext::indent(&t.lines[*side][i].raw);
+        if (target != *line || indent != near.indent) && matches!(caret, Caret::Edit(_)) {
+            *caret = Caret::ReadOnly;
+        }
+        *line = target;
+        if *column >= near.indent {
+            *column = *column - near.indent + indent;
+        }
+    }
+}
+
 impl Reading {
+    pub fn position(&self) -> (usize, usize, usize) {
+        let (line, column) =
+            self.text
+                .source_position(self.point.side, self.line, self.point.column);
+        (self.point.side, line, column)
+    }
+
+    pub fn context(&self) -> Option<LineContext> {
+        let lines = &self.text.lines[self.point.side];
+        (!self.text.book.as_ref().is_some_and(|b| b.hex)).then(|| LineContext {
+            window: LineContext::window(lines, self.line),
+            indent: LineContext::indent(&lines[self.line].raw),
+        })
+    }
+
     // A diff is order-preserving, so a moved function can look like a
     // deletion. Only override it for a distinct match, using nearby lines
     // to tell repeated statements and closing braces apart.
@@ -513,6 +639,33 @@ mod tests {
         let (after, map) = reading.reload(new, || false).unwrap();
         view.track(&after, &map);
         after
+    }
+
+    #[test]
+    fn history_follows_the_call_even_if_another_one_still_has_the_old_argument() {
+        let old = current("first\nfn net() {\n    rate(1)\n}\nlast\n");
+        let mut v = View::default();
+        v.reading.row = 2;
+        v.reading.side = 1;
+        let mut jump = Jump::Restore {
+            side: 1,
+            line: 2,
+            column: 5,
+            caret: Caret::Edit(0),
+            context: v.capture_reading(&old).unwrap().context(),
+        };
+        let mut new =
+            current("intro\nfirst\nfn net() {\n\trate(2)\n}\nlast\nfn tax() {\n    rate(1)\n}");
+        jump.follow(&mut new, || false);
+        assert!(matches!(
+            jump,
+            Jump::Restore {
+                line: 3,
+                column: 2,
+                caret: Caret::ReadOnly,
+                ..
+            }
+        ));
     }
 
     #[test]

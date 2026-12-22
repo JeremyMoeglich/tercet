@@ -352,8 +352,15 @@ impl Flow {
         height: f32,
     ) -> Vec2 {
         let mut target = self.resolve(anchor);
-        if matches!(anchor.placement, Placement::Scroll | Placement::Restore) {
+        // Preserve the call site's screen position unless a resize
+        // would put it below the new viewport.
+        if anchor.placement == Placement::Scroll
+            || anchor.placement == Placement::Restore && HEIGHT - anchor.offset.y <= height
+        {
             return target;
+        }
+        if anchor.placement == Placement::Restore {
+            target.y -= anchor.offset.y;
         }
         let end = if change.contains(&anchor.row) {
             self.start(change.end) as f32 * HEIGHT

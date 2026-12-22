@@ -208,7 +208,7 @@ impl Jobs {
                 let seek = |book: &crate::pages::Book, page, jump| match jump {
                     Some(
                         Jump::Line { side, line, column }
-                        | Jump::Version {
+                        | Jump::Restore {
                             side, line, column, ..
                         },
                     ) => book.page_for(side, (line, column), cancel),
@@ -217,9 +217,7 @@ impl Jobs {
                         book.page_for(side, (first, 0), cancel)
                     }
                     Some(Jump::Change { back }) => book.change_page(page, back, cancel),
-                    None | Some(Jump::History { .. }) if opening => {
-                        book.available_page(page, cancel)
-                    }
+                    None if opening => book.available_page(page, cancel),
                     _ => Ok(page),
                 };
                 let result = if let Some(Page::Text(book, page)) = &r.page {
@@ -236,9 +234,10 @@ impl Jobs {
                 } else {
                     loader.load(&mut r, cancel)
                 };
-                let jump = r.jump;
+                let mut jump = r.jump;
                 let mut remap = None;
-                let result = if let (Some(reading), Ok(Document::Text(t))) = (&r.reading, &result)
+                let mut result = if let (Some(reading), Ok(Document::Text(t))) =
+                    (&r.reading, &result)
                     && jump.is_none()
                     && !Arc::ptr_eq(&reading.text, t)
                 {
@@ -272,6 +271,9 @@ impl Jobs {
                 } else {
                     result
                 };
+                if let (Some(jump), Ok(Document::Text(t))) = (&mut jump, &mut result) {
+                    jump.follow(t, cancel);
+                }
                 if let Ok(Document::Text(t)) = &result
                     && r.files.comparison().is_some()
                     && t.cacheable()
@@ -287,7 +289,6 @@ impl Jobs {
                     }),
                     _ => None,
                 };
-                let mut jump = jump;
                 if let Some(Jump::Line {
                     side: 1,
                     line,

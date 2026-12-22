@@ -64,11 +64,23 @@ impl Review {
         let view = &self.view;
         let mut block = self.block;
         let mut position = (view.anchor, view.focus);
-        let mut caret = Caret::None;
-        if let Some(Document::Text(t)) = &self.doc {
-            caret = view.visible_caret(t);
+        let pending = self.pending.as_ref().map(|a| a.jump);
+        let (mut caret, mut context) = (Caret::None, None);
+        if let Some(Jump::Restore {
+            caret: saved,
+            context: near,
+            ..
+        }) = pending
+        {
+            (caret, context) = (saved, near);
+        } else if let Some(Document::Text(t)) = &self.doc {
             hit.line = None;
-            if let Some((side, line, column)) = view.reading_position(t) {
+            if let Some(reading) = view.capture_reading(t) {
+                let (side, line, column) = reading.position();
+                caret = view.visible_caret(&reading.text);
+                if caret != Caret::None {
+                    context = reading.context();
+                }
                 hit.line = Some(line);
                 hit.column = column;
                 hit.base = side == 0;
@@ -86,12 +98,9 @@ impl Review {
             hit,
             via_result: self.via_result,
             caret,
+            context,
             json: self.json.clone(),
-            viewport: matches!(
-                self.pending.as_ref().map(|a| a.jump),
-                None | Some(Jump::History { .. })
-            )
-            .then_some(position),
+            viewport: matches!(pending, None | Some(Jump::Restore { .. })).then_some(position),
             mode: self.file_mode,
             split: view.split,
             options: view.options,
@@ -123,13 +132,13 @@ impl Review {
                 return false;
             }
             hit.path = name.into();
-            // The new path can carry our reading position, never an
-            // implicit typing target.
-            hit.line = None;
             true
         };
         for visit in self.history.files.iter_mut().chain(&mut self.forward.files) {
-            follow(&mut visit.hit);
+            // A rename carries the reading position, never edit focus.
+            if follow(&mut visit.hit) && matches!(visit.caret, crate::track::Caret::Edit(_)) {
+                visit.caret = crate::track::Caret::ReadOnly;
+            }
         }
         if !self.current.as_mut().is_some_and(follow) {
             return false;
@@ -288,7 +297,8 @@ impl App {
             if v.mode == mode && (mode != Mode::Compare || v.split == split) {
                 return None;
             }
-            Some(Jump::Version {
+            Some(Jump::Restore {
+                context: None,
                 side: usize::from(mode == Mode::Current || mode == Mode::Compare && !v.hit.base),
                 line: v.hit.line?,
                 column: v.hit.column,
@@ -299,6 +309,7 @@ impl App {
             via_result: hit.mark.is_some(),
             hit,
             caret: Default::default(),
+            context: None,
             json: prior.and_then(|v| v.json.clone()),
             viewport: resume.and_then(|v| v.viewport),
             mode,
@@ -345,10 +356,10 @@ impl App {
                     return hit
                         .line
                         .filter(|_| visit.caret != crate::track::Caret::None)
-                        .map(|line| Jump::History {
-                            page: visit.block,
+                        .map(|line| Jump::Restore {
+                            context: visit.context,
                             line,
-                            base: hit.base,
+                            side: usize::from(!hit.base),
                             column,
                             caret: visit.caret,
                         });
