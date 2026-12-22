@@ -36,6 +36,7 @@ mod view;
 mod watch;
 #[cfg(windows)]
 mod windows_file;
+mod work;
 mod wrap;
 #[cfg(target_os = "linux")]
 mod xclipboard;

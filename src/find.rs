@@ -1,3 +1,6 @@
+mod lookup;
+pub use lookup::Lookup;
+
 use crate::{
     document::{Row, Text},
     icons::{Icon, Icons},
@@ -659,15 +662,25 @@ impl Find {
             }
         }
     }
-    pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
+    fn position(&self) -> Option<(usize, usize)> {
+        self.results
+            .as_ref()
+            .map(|m| (self.target.unwrap_or(self.current), m.count))
+    }
+
+    pub fn bar(
+        &mut self,
+        ui: &mut Ui,
+        icons: &Icons,
+        jobs: &Jobs,
+        t: &Arc<Text>,
+        split: bool,
+        top: usize,
+    ) {
         let bar = Bar {
             hint: "Find in file",
             focus: std::mem::take(&mut self.focus),
-            position: self
-                .results
-                .as_ref()
-                .map(|m| (self.target.unwrap_or(self.current), m.count)),
-            error: self.error.as_deref(),
+            position: self.position(),
         };
         let input = bar.show(
             ui,
@@ -694,29 +707,66 @@ impl Find {
             });
         }
         if self.dirty {
-            jobs.find(t.clone(), split, self.pattern.clone());
             self.dirty = false;
+            let rows = if split { &t.split } else { &t.unified };
+            // Only a short literal over bounded, resident text is safe
+            // here. Paging, regex compilation and larger scans stay off the UI.
+            if !self.pattern.query.is_empty()
+                && self.pattern.query.len() <= 16
+                && !self.pattern.regex
+                && !self.pattern.word
+                && t.book.is_none()
+                && rows.len() <= 256
+                && t.lines.iter().flatten().map(|l| l.raw.len()).sum::<usize>() <= 8192
+            {
+                jobs.cancel_find();
+                self.receive(self.pattern.scan(t, split, || false), t, rows, top);
+            } else {
+                jobs.find(t.clone(), split, self.pattern.clone());
+            }
         }
         if let Some(back) = input.step {
             self.step(back);
         }
+        if !self.pattern.query.is_empty() {
+            input.status(ui, self.position(), self.error.as_deref());
+        }
     }
 }
 
-pub struct Bar<'a> {
+pub struct Bar {
     pub hint: &'static str,
     pub focus: bool,
     pub position: Option<(usize, usize)>,
-    pub error: Option<&'a str>,
 }
 
 pub struct Input {
     pub changed: bool,
     pub step: Option<bool>,
     pub close: bool,
+    counter: Rect,
 }
 
-impl Bar<'_> {
+impl Input {
+    // The match under the cursor and the count must refer to the same keystroke.
+    fn status(&self, ui: &mut Ui, position: Option<(usize, usize)>, error: Option<&str>) {
+        let status = match position {
+            _ if error.is_some() => "Search failed".into(),
+            None => "Searching…".into(),
+            Some((_, 0)) => "No results".into(),
+            Some((i, count)) => format!("{} of {count}", i + 1),
+        };
+        let info = ui.place(
+            self.counter,
+            Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
+        );
+        if let Some(error) = error {
+            info.on_hover_text(error);
+        }
+    }
+}
+
+impl Bar {
     pub fn show<const N: usize>(
         self,
         ui: &mut Ui,
@@ -757,21 +807,7 @@ impl Bar<'_> {
                     res.request_focus();
                 }
             }
-            let error = self.error.filter(|_| !changed);
-            let status = match self.position.filter(|_| !changed) {
-                _ if query.is_empty() => String::new(),
-                _ if error.is_some() => "Search failed".into(),
-                None => "Searching…".into(),
-                Some((_, 0)) => "No results".into(),
-                Some((i, count)) => format!("{} of {count}", i + 1),
-            };
-            let info = ui.add_sized(
-                [counter, 27.],
-                Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
-            );
-            if let Some(error) = error {
-                info.on_hover_text(error);
-            }
+            let (_, counter) = ui.allocate_space(vec2(counter, 27.));
             let mut step = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
             for (icon, back, tip) in [
                 (
@@ -798,6 +834,7 @@ impl Bar<'_> {
                 .on_hover_text("Close   Esc")
                 .clicked();
             Input {
+                counter,
                 changed,
                 step,
                 close,

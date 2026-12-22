@@ -8,12 +8,10 @@ use crate::{
     text_menu::{self, Action},
     theme::*,
     transfer::Transfer,
+    work::Work,
 };
 use eframe::egui::{text::LayoutJob, *};
-use std::{
-    ops::Range,
-    sync::{Arc, OnceLock, Weak, mpsc},
-};
+use std::{ops::Range, sync::Arc};
 
 struct Code {
     text: Arc<String>,
@@ -228,50 +226,10 @@ impl FragmentSelection {
     }
 }
 
-type Output = [OnceLock<Result<Code, String>>; 2];
-struct Request {
-    ctx: Context,
-    source: [Arc<String>; 2],
-    ranges: [Option<Range<usize>>; 2],
-    records: bool,
-    output: Weak<Output>,
-}
-
-// Start a worker only when a large fragment is selected. Rapid navigation
-// supersedes queued fragments and dropping the explorer closes the channel.
-fn worker() -> mpsc::Sender<Request> {
-    let (send, rx) = mpsc::channel::<Request>();
-    std::thread::spawn(move || {
-        while let Ok(request) = rx.recv() {
-            let request = rx.try_iter().last().unwrap_or(request);
-            for side in [1, 0] {
-                if request.output.strong_count() == 0 {
-                    break;
-                }
-                let Some(range) = &request.ranges[side] else {
-                    continue;
-                };
-                let result = Code::new(
-                    &request.source[side][range.clone()],
-                    request.records,
-                    || request.output.strong_count() == 0,
-                )
-                .map_err(|e| e.to_string());
-                if let Some(output) = request.output.upgrade() {
-                    let _ = output[side].set(result);
-                    request.ctx.request_repaint();
-                }
-            }
-        }
-    });
-    send
-}
-
 #[derive(Default)]
 pub(super) struct Preview {
-    send: Option<mpsc::Sender<Request>>,
     id: Option<usize>,
-    output: Arc<Output>,
+    output: [Work<Result<Code, String>>; 2],
     selection: FragmentSelection,
 }
 
@@ -298,30 +256,25 @@ impl Preview {
         }
         self.id = Some(id);
         self.selection = Default::default();
-        self.output = Arc::default();
+        self.output = Default::default();
 
         // Ordinary selections must be ready for the very first paint. A
         // JSONL root needs a separate Oxc invocation for each record.
         let records = data.is_records(id);
-        let mut ranges = [None, None];
         for side in sides.clone() {
             let range = data.fragment(id, side);
-            let raw = &data.source[side][range.clone()];
-            if raw.len() > 16 * 1024 || (records && raw.lines().nth(512).is_some()) {
-                ranges[side] = Some(range);
-            } else {
-                let result = Code::new(raw, records, || false).map_err(|e| e.to_string());
-                let _ = self.output[side].set(result);
-            }
-        }
-        if ranges.iter().any(Option::is_some) {
-            let _ = self.send.get_or_insert_with(worker).send(Request {
-                ctx: ctx.clone(),
-                source: data.source.clone(),
-                ranges,
-                records,
-                output: Arc::downgrade(&self.output),
-            });
+            let source = &data.source[side];
+            let raw = &source[range.clone()];
+            let format = move |text: &str, cancel: &dyn Fn() -> bool| {
+                Code::new(text, records, cancel).map_err(|e| e.to_string())
+            };
+            self.output[side] =
+                if raw.len() > 16 * 1024 || (records && raw.lines().nth(512).is_some()) {
+                    let source = source.clone();
+                    Work::background(ctx, move |cancel| format(&source[range], cancel))
+                } else {
+                    Work::Ready(format(raw, &|| false))
+                };
         }
         sides
     }
@@ -442,7 +395,7 @@ mod tests {
             let code = preview.output[1].get().unwrap().as_ref().unwrap();
             assert_eq!(*code.text, format!("{{\n  \"id\": {i}\n}}"));
         }
-        assert!(preview.send.is_none());
+        assert!(matches!(preview.output[1], Work::Ready(_)));
         Ok(())
     }
 
@@ -457,26 +410,18 @@ mod tests {
             false,
             &|| false,
         )?;
-        let (send, rx) = mpsc::channel();
-        let mut preview = Preview {
-            send: Some(send),
-            ..Default::default()
-        };
+        let mut preview = Preview::default();
         let ctx = Context::default();
         assert_eq!(preview.prepare(&ctx, &data, 1), 0..2);
-        let pending = rx.try_recv().unwrap();
-        assert_eq!(pending.ranges, [None, Some(data.fragment(1, 1))]);
+        assert!(matches!(preview.output[1], Work::Pending(_)));
         assert_eq!(
             *preview.output[0].get().unwrap().as_ref().unwrap().text,
             "true"
         );
-        assert!(preview.output[1].get().is_none());
         assert_eq!(preview.prepare(&ctx, &data, 2), 0..2);
-        assert!(pending.output.upgrade().is_none());
         for (side, expected) in preview.output.iter().zip(["1", "2"]) {
             assert_eq!(*side.get().unwrap().as_ref().unwrap().text, expected);
         }
-        assert!(rx.try_recv().is_err());
         Ok(())
     }
 

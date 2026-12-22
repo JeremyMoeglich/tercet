@@ -270,7 +270,7 @@ impl Explorer {
     }
 
     pub fn has_matches(&self) -> bool {
-        self.search.as_ref().is_some_and(Search::has_matches)
+        self.search.as_ref().is_some_and(|s| !s.hits().is_empty())
     }
 
     pub fn step_match(&mut self, back: bool) {

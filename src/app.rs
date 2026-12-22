@@ -748,10 +748,9 @@ impl App {
             && let Some(Document::Text(t)) = &self.review.doc
         {
             let split = self.review.view.split && self.review.view.mode == Mode::Compare;
-            self.review
-                .view
-                .find
-                .bar(ui, &self.icons, &mut self.jobs, t, split);
+            let view = &mut self.review.view;
+            view.find
+                .bar(ui, &self.icons, &self.jobs, t, split, view.top());
         }
         if let Some(page) = self.review.view.find.destination() {
             if let Some(Document::Text(t)) = &self.review.doc
