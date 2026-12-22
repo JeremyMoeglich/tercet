@@ -98,7 +98,7 @@ def package(tag):
     if output(exe.resolve(), "--version") != f"tercet {version}":
         sys.exit("Wrong version in packaged executable")
     summary = output(exe.resolve(), ".", "--base", "HEAD", "--target", "HEAD", "--inspect")
-    if not re.match(r"^\d+ files, 0 changes,", summary):
+    if not re.match(r"^\d+ Git paths, 0 changes,", summary):
         sys.exit(f"Packaged Git scan failed: {summary}")
     for doc in ("LICENSE-APACHE", "LICENSE-MIT", "README.md"):
         shutil.copy(doc, destination)
