@@ -1,7 +1,7 @@
 //! Short-lived, read-only views of Git history. Resolve paths on the side
 //! that was actually opened, including the original path of a renamed line.
 use crate::git::{self, Compare, Snapshot};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
 pub const LIMIT: usize = 500;
@@ -76,19 +76,36 @@ fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> 
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn path_on_side<'a>(s: &'a Snapshot, path: &'a str, base: bool) -> &'a str {
-    let Some(change) = s.changes.get(path) else {
-        return path;
+// Porcelain blame quotes unusual filenames like C strings even with -z.
+// The octal escapes describe bytes, including those in a UTF-8 character.
+fn blame_path(value: &str) -> Option<String> {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return Some(value.to_owned());
     };
-    if let Some(old) = &change.old
-        && (base
-            || (matches!(s.right.as_deref(), None | Some(git::INDEX))
-                && git::size(&s.root, Some("HEAD"), path).is_err()))
-    {
-        old
-    } else {
-        path
+    let mut bytes = quoted.strip_suffix('"')?.bytes();
+    let mut path = Vec::with_capacity(quoted.len());
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            path.push(b);
+            continue;
+        }
+        path.push(match bytes.next()? {
+            c @ (b'"' | b'\\') => c,
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            c @ b'0'..=b'3' => {
+                let digits = [c, bytes.next()?, bytes.next()?];
+                u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 8).ok()?
+            }
+            _ => return None,
+        });
     }
+    String::from_utf8(path).ok()
 }
 
 fn blame(
@@ -102,17 +119,15 @@ fn blame(
     let num = line + 1;
     let source = s.revision(base);
     let rev = source.filter(|r| *r != git::INDEX);
-    let current = path;
-    let path = path_on_side(s, path, base);
-    if rev.is_none() && git::size(&s.root, Some("HEAD"), path).is_err() {
-        bail!("This file has no committed version yet");
-    }
-    c.args(["-c", "core.quotePath=false", "blame"]);
+    let current = s.path_on_side(path, base);
+    let path = s
+        .history_path(path, base, cancel)?
+        .context("This file has no committed version yet")?;
+    c.args(["-c", "core.quotePath=true", "blame"]);
     let mut blob = None;
     if source == Some(git::INDEX) {
-        let name = if base { path } else { current };
         let mut reader = git::git(&s.root)
-            .args(["cat-file", "blob", &format!("{}:{name}", git::INDEX)])
+            .args(["cat-file", "blob", &format!("{}:{current}", git::INDEX)])
             .stdout(Stdio::piped())
             .spawn()?;
         c.arg("--contents=-").stdin(reader.stdout.take().unwrap());
@@ -122,7 +137,7 @@ fn blame(
     }
     c.args(["--line-porcelain", "-L", &format!("{num},{num}")])
         .args(rev)
-        .args(["--", path]);
+        .args(["--", &path]);
     let result = capture(&mut c, cancel);
     drop(c);
     if let Some(mut blob) = blob {
@@ -143,12 +158,8 @@ fn blame(
     let filename = data
         .lines()
         .find_map(|s| s.strip_prefix("filename "))
-        .unwrap_or(path);
-    let path = if filename.starts_with('"') {
-        serde_json::from_str(filename).context("Could not decode original path")?
-    } else {
-        filename.to_owned()
-    };
+        .unwrap_or(&path);
+    let path = blame_path(filename).context("Could not decode original path")?;
     Ok((id.into(), path, original))
 }
 
@@ -201,14 +212,13 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
                 .revision(base)
                 .filter(|r| *r != git::INDEX)
                 .unwrap_or("HEAD");
-            if rev == "HEAD" && git::resolve(&s.root, rev).is_err() {
+            let Some(name) = s.history_path(&path, base, &cancel)? else {
                 return Ok(Page::default());
-            }
-            let name = path_on_side(s, &path, base);
+            };
             command
                 .arg(format!("-{LIMIT}"))
-                .args(["--follow", "--name-status", rev, "--", name]);
-            file = Some(name.to_string());
+                .args(["--follow", "--name-status", rev, "--", &name]);
+            file = Some(name);
         }
     }
     let log = capture(&mut command, &cancel)?;

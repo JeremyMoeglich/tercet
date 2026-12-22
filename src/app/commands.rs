@@ -584,13 +584,10 @@ impl App {
     }
 
     pub(super) fn display_path<'a>(&'a self, path: &'a str) -> &'a str {
-        if self.review.view.mode == Mode::Previous
-            && let Some(s) = &self.review.s
-            && let Some(old) = s.changes.get(path).and_then(|c| c.old.as_deref())
-        {
-            return old;
+        match &self.review.s {
+            Some(s) => s.path_on_side(path, self.review.view.mode == Mode::Previous),
+            None => path,
         }
-        path
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {

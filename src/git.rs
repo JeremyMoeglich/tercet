@@ -693,6 +693,51 @@ impl Snapshot {
         }
     }
 
+    pub fn path_on_side<'a>(&'a self, key: &'a str, base: bool) -> &'a str {
+        if base && let Some(old) = self.changes.get(key).and_then(|c| c.old.as_deref()) {
+            return old;
+        }
+        key
+    }
+
+    // Blame and --follow have to start from a committed name. An index
+    // rename can be invisible in an unstaged diff, and an older base can
+    // show a name that has already changed again by HEAD.
+    pub fn history_path(
+        &self,
+        key: &str,
+        base: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<String>> {
+        let rev = self.revision(base);
+        let name = self.path_on_side(key, base || self.left == INDEX);
+        if rev.is_some_and(|r| r != INDEX) || size(&self.root, Some("HEAD"), name).is_ok() {
+            return Ok(Some(name.into()));
+        }
+        let Ok(head) = resolve(&self.root, "HEAD") else {
+            return Ok(None);
+        };
+        if self.left == head
+            && let Some(old) = self.changes.get(key).and_then(|c| c.old.clone())
+        {
+            return Ok(Some(old));
+        }
+        let indexed = rev == Some(INDEX) || size(&self.root, Some(INDEX), name).is_ok();
+        let mut cmd = diff(
+            &self.root,
+            &head,
+            indexed.then_some(INDEX),
+            &["--raw", "--diff-filter=R"],
+        );
+        let _index = if indexed {
+            None
+        } else {
+            with_untracked(&self.root, &[name.into()], &mut cmd, cancel)?
+        };
+        let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, None, None)?;
+        Ok(renamed.remove(name).and_then(|c| c.old))
+    }
+
     // File lists and documents use the right-hand key, even for renames.
     pub fn path_key<'a>(&'a self, path: &'a str, base: bool) -> Option<&'a str> {
         let present = || {
@@ -797,7 +842,7 @@ fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
     c.arg("--");
 }
 
-fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
+fn diff(root: &Path, left: &str, right: Option<&str>, format: &[&str]) -> Command {
     let mut c = git(root);
     c.args([
         "diff",
@@ -807,8 +852,8 @@ fn diff(root: &Path, left: &str, right: Option<&str>, format: &str) -> Command {
         "-M",
         "-l250",
         "--no-abbrev",
-        format,
-    ]);
+    ])
+    .args(format);
     diff_sides(&mut c, left, right);
     c
 }
@@ -1033,7 +1078,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         } else {
             others.unwrap().join().unwrap()?
         };
-        let mut cmd = diff(root, &left, right.as_deref(), "--raw");
+        let mut cmd = diff(root, &left, right.as_deref(), &["--raw"]);
         let temp = if right.is_none() {
             with_untracked(root, &files, &mut cmd, cancel)?
         } else {
@@ -1330,7 +1375,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
     let all = paths.len() == s.changes.len() && (s.right.is_some() || paths.len() >= 128);
     let mut remaining = paths.as_slice();
     while !remaining.is_empty() {
-        let mut c = diff(&s.root, &s.left, s.right.as_deref(), "--numstat");
+        let mut c = diff(&s.root, &s.left, s.right.as_deref(), &["--numstat"]);
         if let Some(dir) = &s.temp {
             c.env("GIT_INDEX_FILE", dir.path().join("index"));
         }

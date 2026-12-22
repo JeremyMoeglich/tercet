@@ -438,6 +438,40 @@ fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
 }
 
 #[test]
+fn unstaged_history_crosses_a_staged_rename() -> Result<()> {
+    use crate::{
+        git::Local,
+        history::{self, Request},
+    };
+    let t = init();
+    let root = t.path();
+    let old = if cfg!(windows) {
+        "résumé.txt"
+    } else {
+        "résumé\x1b.txt"
+    };
+    fs::write(root.join(old), "original\n")?;
+    commit(root);
+    run(root, &["mv", old, RENAMED]);
+    fs::write(root.join(RENAMED), "edit\noriginal\n")?;
+    let s = git::index(root, &Local::Unstaged.comparison())?;
+    for base in [true, false] {
+        let path = RENAMED.to_string();
+        let file = history::load(&s, Request::File(path.clone(), base), || false)?;
+        assert_eq!(file.rows[0].path.as_deref(), Some(old));
+        let req = Request::Line {
+            path,
+            base,
+            line: usize::from(!base),
+        };
+        let line = history::load(&s, req, || false)?;
+        assert_eq!(line.rows[0].path.as_deref(), Some(old));
+        assert_eq!(line.rows[0].line, Some(0));
+    }
+    Ok(())
+}
+
+#[test]
 fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<()> {
     use crate::history::{Request, load};
     let t = sample();

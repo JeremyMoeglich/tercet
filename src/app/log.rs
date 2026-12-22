@@ -87,18 +87,11 @@ impl App {
                 format!("History through {}", crate::git::ref_label(s.history_tip()))
             }
             Request::File(path, base) => {
-                let name = if *base { self.display_path(path) } else { path };
+                let name = s.path_on_side(path, *base);
                 format!("File history   ·   {name}")
             }
             Request::Line { path, base, line } => {
-                let name = if *base {
-                    s.changes
-                        .get(path)
-                        .and_then(|c| c.old.as_ref())
-                        .unwrap_or(path)
-                } else {
-                    path
-                };
+                let name = s.path_on_side(path, *base);
                 format!("Line origin   ·   {name}:{}", line + 1)
             }
             Request::Commit(_) => "Commit details".into(),
