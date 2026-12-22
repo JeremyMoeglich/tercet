@@ -189,7 +189,9 @@ impl App {
                     {
                         view.change_split(t, paired)
                     }
-                    _ if matches!(format, Format::Image | Format::Pdf) => view.wipe = paired,
+                    _ if matches!(format, Format::Image | Format::Pdf | Format::Video) => {
+                        view.wipe = paired
+                    }
                     _ if format.is_text() || format == Format::Hex => view.split = paired,
                     _ => {}
                 }
@@ -310,7 +312,7 @@ impl App {
             Format::Text | Format::JsonFormatted | Format::Hex => {
                 ("Unified", "Split", r.view.split)
             }
-            Format::Image | Format::Pdf => ("Side by side", "Wipe", r.view.wipe),
+            Format::Image | Format::Pdf | Format::Video => ("Side by side", "Wipe", r.view.wipe),
             _ => ("Compare", "", false),
         };
         // The last hunk can disappear while reading or editing. Keep its
@@ -324,9 +326,12 @@ impl App {
             Mode::Compare if paired => second,
             Mode::Compare => first,
         };
-        let can_compare = r.only().is_none() && (mode == Mode::Compare || r.change().is_some());
+        let entry = r.entry_only();
+        let selectable = r.only().is_none() && entry.is_none();
+        let can_compare = selectable && (mode == Mode::Compare || r.change().is_some());
         let compact = ui.available_width() < 480.;
-        let tabs = !compact && !unchanged && mode == Mode::Compare && !second.is_empty();
+        let tabs =
+            can_compare && !compact && !unchanged && mode == Mode::Compare && !second.is_empty();
         let title = match info.1 {
             Format::JsonFormatted => "Formatted",
             Format::JsonExplorer => "Explorer",
@@ -353,11 +358,8 @@ impl App {
             });
         let mut picked = None;
         Popup::menu(&menu).show(|ui| {
-            if r.only().is_none() {
+            if selectable {
                 let mut choose = |name: &str, choice: Mode, flag: bool| {
-                    if !r.version_exists(choice) {
-                        return;
-                    }
                     let selected = mode == choice && (choice != Mode::Compare || paired == flag);
                     if ui
                         .selectable_label(selected, name)
@@ -406,6 +408,8 @@ impl App {
                 let pad = ui.spacing().button_padding.x;
                 ui.add_space(pad);
                 let state = match r.change().map(|c| c.kind) {
+                    _ if entry == Some(Mode::Current) => "New entry",
+                    _ if entry == Some(Mode::Previous) => "Deleted entry",
                     _ if unchanged => "No changes",
                     Some('A') if !r.location.snapshot_only() => "New file",
                     Some('D') => "Deleted file",

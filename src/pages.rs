@@ -13,7 +13,7 @@ use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::{
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Cursor, Read, Write},
+    io::{self, Cursor, Read, Seek, Write},
     path::Path,
     process::{Child, Stdio},
     sync::{Arc, Mutex, Weak},
@@ -55,6 +55,7 @@ pub enum Format {
     Compressed,
     Archive,
     Image,
+    Video,
     Pdf,
     JsonExplorer,
     JsonFormatted,
@@ -220,6 +221,19 @@ pub struct Source {
     pub original_encoding: Option<&'static str>,
 }
 impl Source {
+    // Archive directories and video decoders need random access. Use an
+    // existing regular file directly, including large worktree files.
+    pub fn into_file(self, cancel: &dyn Fn() -> bool) -> Result<File> {
+        let mut file = if let Input::File(file, _) = &self.input {
+            file.try_clone()?
+        } else {
+            let mut reader = compressed::Limited::new(Cursor::new(self.prefix).chain(self.input));
+            spool(&mut reader, cancel)?
+        };
+        file.rewind()?;
+        Ok(file)
+    }
+
     pub fn from_git(
         root: &Path,
         rev: Option<&str>,
@@ -341,6 +355,9 @@ impl Source {
         }
         if b.starts_with(b"%PDF-") {
             return Format::Pdf;
+        }
+        if crate::document::video::detect(b) {
+            return Format::Video;
         }
         if image::guess_format(b).is_ok() || is_svg(b) {
             return Format::Image;
@@ -467,6 +484,19 @@ struct Side {
     direct: Option<u64>,
     index: Arc<Mutex<Index>>,
 }
+fn spool(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<File> {
+    let mut file = scratch()?;
+    let mut buffer = vec![0; 65536];
+    loop {
+        ensure!(!cancel(), "Cancelled");
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(file);
+        }
+        file.write_all(&buffer[..n])?;
+    }
+}
+
 pub fn scratch() -> Result<File> {
     let dir = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)

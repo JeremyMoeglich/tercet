@@ -885,7 +885,17 @@ impl App {
                     &mut self.vectors,
                     &self.icons,
                 );
-                if let (Some(page), Some(pdf)) = (page, &pics.pdf) {
+                let page = match page {
+                    Ok(page) => page,
+                    Err(error) => {
+                        self.review.doc = Some(Document::Error(error));
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                };
+                if let crate::document::Media::Video(player) = &pics.media {
+                    self.review.block = player.position();
+                } else if let (Some(page), Some(pdf)) = (page, pics.pdf()) {
                     self.review.block = page;
                     // If the file changed during navigation, read it afresh
                     // at the requested page instead of reviving stale bytes.

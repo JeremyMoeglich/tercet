@@ -33,15 +33,7 @@ impl Review {
                 },
             ),
             Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
-            Some(Document::Images(images)) => (
-                images.file_info,
-                if images.pdf.is_some() {
-                    Format::Pdf
-                } else {
-                    Format::Image
-                },
-                "",
-            ),
+            Some(Document::Images(images)) => (images.file_info, images.format(), ""),
             Some(Document::Json(tree)) => {
                 let (file, encoding) = tree.info();
                 (file, Format::JsonExplorer, encoding)
@@ -78,6 +70,7 @@ pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Hex => "Hex",
         Format::Compressed => "Compressed bytes",
         Format::Archive => "Archive",
+        Format::Video => "Video",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
         Format::JsonFormatted => "Formatted JSON",
@@ -176,6 +169,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     for format in [
         Format::Image,
         Format::Pdf,
+        Format::Video,
         Format::Archive,
         Format::JsonExplorer,
     ] {
@@ -206,6 +200,10 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
             let aliases: &[&str] = match choice.format {
                 Format::Image => &[
                     "svg", "png", "jpeg", "jpg", "gif", "webp", "bmp", "ico", "preview",
+                ],
+                Format::Video => &[
+                    "mp4", "mkv", "webm", "mov", "avi", "mpeg", "h264", "hevc", "vp9", "av1",
+                    "movie",
                 ],
                 Format::Hex => &["binary", "bytes"],
                 Format::Compressed => &["raw", "gzip", "zstd"],
@@ -270,7 +268,10 @@ impl App {
                     format: Format::Compressed,
                     ..Default::default()
                 });
-            } else if (format == Format::Archive
+            } else if (matches!(format, Format::Archive | Format::Video)
+                || error
+                    .downcast_ref::<crate::document::video::Problem>()
+                    .is_some()
                 || error
                     .downcast_ref::<crate::pages::archive::Kind>()
                     .is_some())
@@ -633,6 +634,10 @@ impl App {
                                 self.icons.file(&p, "x.zip", icon, ink.dim);
                                 "ZIP, tar"
                             }
+                            Format::Video => {
+                                self.icons.file(&p, "x.mp4", icon, ink.dim);
+                                "FFmpeg"
+                            }
                             Format::Pdf => {
                                 self.icons.file(&p, "x.pdf", icon, ink.dim);
                                 ""
@@ -724,6 +729,7 @@ impl FileInfo {
     pub(super) fn for_path(path: &str) -> Self {
         Self {
             format: match extension(path).as_str() {
+                "mp4" | "webm" | "mkv" | "mov" | "avi" | "mpeg" => Format::Video,
                 "pdf" => Format::Pdf,
                 "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
                 _ => Format::Text,
@@ -775,7 +781,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
         ui.weak(summary);
     }
     if let Some(Document::Images(pics)) = &r.doc
-        && let Some(pdf) = &pics.pdf
+        && let Some(pdf) = pics.pdf()
     {
         let names = r.file_labels();
         for (i, count) in pdf.counts.into_iter().enumerate() {
@@ -789,6 +795,15 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
                 .map(|p| format!("   ·   {} × {} pt", p.size.x, p.size.y))
                 .unwrap_or_default();
             ui.weak(format!("{name}    {count} {unit}{size}"));
+        }
+    }
+    if let Some(Document::Images(pics)) = &r.doc
+        && let crate::document::Media::Video(player) = &pics.media
+    {
+        for (name, description) in r.file_labels().into_iter().zip(player.details()) {
+            if let Some(value) = description {
+                ui.weak(format!("{name}    {value}"));
+            }
         }
     }
     if format != Format::Text

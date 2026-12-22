@@ -130,7 +130,7 @@ impl ImageZoom {
 }
 
 pub struct ImageView<'a> {
-    pub images: &'a Pictures,
+    pub images: &'a mut Pictures,
     pub names: [&'static str; 2],
     pub target: usize,
     pub active: bool,
@@ -192,7 +192,7 @@ impl ImageView<'_> {
         bar: Rect,
         fit: f32,
     ) -> Option<usize> {
-        let pdf = self.images.pdf.as_ref();
+        let pdf = self.images.pdf();
         let backgrounds = pdf.is_none();
         let mut page = None;
         let mut start = bar.left();
@@ -274,15 +274,14 @@ impl ImageView<'_> {
         svg: &mut crate::document::svg::Refiner,
         vectors: &mut crate::document::svg::Vectors,
         icons: &Icons,
-    ) -> Option<usize> {
+    ) -> anyhow::Result<Option<usize>> {
         use crate::document::Pixels;
         use emath::GuiRounding;
-        let images = self.images;
-        let pics = &images.pics;
+        let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
         if r.width() < 1. || r.height() < 1. {
-            return None;
+            return Ok(None);
         }
         let ppp = ui.pixels_per_point();
         let both = pics.iter().all(Option::is_some);
@@ -297,7 +296,7 @@ impl ImageView<'_> {
             .map(|pic| pic.size)
             .fold(Vec2::ZERO, Vec2::max);
         if size.x <= 0. || size.y <= 0. {
-            return None;
+            return Ok(None);
         }
         let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
         let zoom = &mut view.zoom;
@@ -318,7 +317,14 @@ impl ImageView<'_> {
         } else if response.dragged() {
             zoom.pan += response.drag_delta();
         }
-        let page = self.bar(ui, icons, view, bar, fit);
+        let page = if let crate::document::Media::Video(player) = &mut self.images.media {
+            player.controls(ui, bar, icons, self.active, response.clicked())?;
+            None
+        } else {
+            self.bar(ui, icons, view, bar, fit)
+        };
+        let images = self.images;
+        let pics = &images.pics;
         let zoom = &mut view.zoom;
         let scale = zoom.scale.unwrap_or(fit) / ppp;
         let limit = (size * (scale - fit / ppp) * 0.5).max(Vec2::ZERO);
@@ -346,7 +352,7 @@ impl ImageView<'_> {
             let clip = if wipe { pane(cell, x, i) } else { cell };
             let layer = p.with_clip_rect(clip);
             if crop.is_positive() {
-                if images.pdf.is_none() {
+                if matches!(images.media, crate::document::Media::Image) {
                     view.background.paint(&layer, icons, crop, 20.);
                 }
                 let (id, rect) = match &pic.pixels {
@@ -366,12 +372,29 @@ impl ImageView<'_> {
                         }
                     },
                 };
+                let video = match &images.media {
+                    crate::document::Media::Video(player) => Some(player),
+                    _ => None,
+                };
                 layer.image(
                     id,
                     rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
+                    if video.is_some_and(|v| v.loading()) {
+                        Color32::from_gray(142)
+                    } else {
+                        Color32::WHITE
+                    },
                 );
+                if video.is_some_and(|v| v.ended(i)) {
+                    layer.text(
+                        clip.left_top() + vec2(12., 18.),
+                        Align2::LEFT_BOTTOM,
+                        format!("{} ended", self.names[i]),
+                        FontId::proportional(12.),
+                        DIM,
+                    );
+                }
             }
         }
         if wipe {
@@ -397,7 +420,7 @@ impl ImageView<'_> {
         } else if split {
             divider(ui, r, split_at, &mut view.split_fraction);
         }
-        page
+        Ok(page)
     }
 }
 

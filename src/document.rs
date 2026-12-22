@@ -1,4 +1,5 @@
 pub mod svg;
+pub mod video;
 
 use crate::diff::Highlights;
 use crate::{
@@ -53,7 +54,35 @@ pub enum Document {
 pub struct Pictures {
     pub pics: [Option<Arc<Picture>>; 2],
     pub file_info: FileInfo,
-    pub pdf: Option<Pagination>,
+    pub media: Media,
+}
+pub enum Media {
+    Image,
+    Pdf(Pagination),
+    Video(Box<video::Player>),
+}
+impl Pictures {
+    pub fn pdf(&self) -> Option<&Pagination> {
+        if let Media::Pdf(p) = &self.media {
+            Some(p)
+        } else {
+            None
+        }
+    }
+    pub fn format(&self) -> Format {
+        match self.media {
+            Media::Image => Format::Image,
+            Media::Pdf(_) => Format::Pdf,
+            Media::Video(_) => Format::Video,
+        }
+    }
+    pub fn position(&self) -> usize {
+        match &self.media {
+            Media::Image => 0,
+            Media::Pdf(p) => p.page,
+            Media::Video(v) => v.position(),
+        }
+    }
 }
 
 pub struct Pagination {
@@ -129,17 +158,21 @@ fn rgba(
     usage: wgpu::TextureUsages,
 ) -> wgpu::TextureView {
     let texture = texture(gpu, w, h, wgpu::TextureUsages::COPY_DST | usage);
-    gpu.queue.write_texture(
+    upload(&gpu.queue, &texture, pixels);
+    texture.create_view(&Default::default())
+}
+
+fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
+    queue.write_texture(
         texture.as_image_copy(),
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(4 * w),
+            bytes_per_row: Some(4 * texture.width()),
             rows_per_image: None,
         },
         texture.size(),
     );
-    texture.create_view(&Default::default())
 }
 
 #[derive(Clone)]
@@ -305,7 +338,7 @@ impl Loader {
         Ok(Document::Images(Pictures {
             pics,
             file_info: pdf.file_info,
-            pdf: Some(Pagination {
+            media: Media::Pdf(Pagination {
                 page,
                 counts,
                 source: pdf.clone(),
@@ -346,7 +379,7 @@ impl Loader {
             Ok(Document::Images(Pictures {
                 pics,
                 file_info,
-                pdf: None,
+                media: Media::Image,
             }))
         }
     }
@@ -455,6 +488,11 @@ impl Loader {
             file_info.language = Language::PLAIN;
         }
         let mut format = options.resolve(file_info);
+        if format == Format::Video {
+            return video::Player::open(&self.textures.gpu, sources, file_info, block, &cancelled)
+                .map(Document::Images)
+                .context(video::Problem);
+        }
         if format == Format::Archive {
             let dir = crate::pages::archive::Directory::open(sources, file_info, &cancelled)?;
             archives.push(dir.clone());

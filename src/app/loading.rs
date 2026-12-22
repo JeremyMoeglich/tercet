@@ -202,8 +202,8 @@ impl App {
         self.close();
         let r = &mut self.review;
         r.pending = match &r.doc {
-            // PDF page numbers are shared by the two revisions.
-            Some(Document::Images(pics)) if pics.pdf.is_some() => None,
+            // Page numbers and playback time are shared by both revisions.
+            Some(Document::Images(_)) => None,
             Some(Document::Text(t)) => Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start)),
             _ => Some(Jump::Start),
         }
@@ -289,7 +289,7 @@ impl App {
         };
         let (text, block) = match &mut doc {
             Document::Text(t) => (Some(&*t), t.page),
-            Document::Images(pics) => (None, pics.pdf.as_ref().map_or(0, |p| p.page)),
+            Document::Images(pics) => (None, pics.position()),
             Document::Json(explorer) => {
                 if let Some(path) = &r.json {
                     explorer.restore(path);

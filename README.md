@@ -247,10 +247,13 @@ Arrays keep their order. The explorer aligns records with unique string or numer
 
 Formatting and the explorer accept line comments, block comments, trailing commas and up to 128 levels per document or record. The explorer requires unique object keys. If one version fails, open the other version on its own or press F12 to show the problem in the source. Both views run in memory on a worker. Use source for larger or deeper files.
 
-Image and PDF comparisons share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. Click the percentage to see 100%. Double-click the image or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
+Images, PDFs and videos share zoom and pan. Scroll to zoom around the pointer, drag to pan and double-click to fit. In a comparison, drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 
-- For PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews, **1:1** maps each source pixel to a physical display pixel. The swatches beside **Fit** change the background to inspect transparency. Choose **XML** for SVG source or **SVG preview** for the drawing.
-- For PDFs, use Page Up and Page Down to turn pages, Home and End to jump to the first and last pages, or enter a page number. Comparisons pair pages by number. Hover over the filename for page counts and dimensions.
+- For PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews, **1:1** maps each source pixel to a physical display pixel. The swatches change the background. Choose **XML** for SVG source or **SVG preview** for the drawing.
+- For PDFs, use Page Up and Page Down to turn pages, Home and End to jump to the first and last pages, or enter a page number. Comparisons pair pages by number.
+- For videos, click the image or press Space to play or pause without audio. Drag the timeline to seek. Left and Right step through preview frames, Shift skips five seconds, and Home and End jump to the ends. Both revisions share a clock. The shorter one holds its last frame. Hover over the filename for codec, dimensions and duration.
+
+Video previews use an optional local [FFmpeg](https://ffmpeg.org/download.html) installation. Put `ffprobe` and `ffmpeg` with `fd` input support on PATH. On macOS, Tercet also checks the standard Homebrew locations. MP4, MOV, WebM, Matroska and AVI support depends on the codecs in that installation. Tercet passes a file handle to the decoder and limits previews to 1920 × 1080 (1080 × 1920 in portrait) and 60 frames per second. Variable frame rates are sampled at a fixed rate.
 
 ## Following moved code
 

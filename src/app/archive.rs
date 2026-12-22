@@ -383,15 +383,15 @@ fn detail(row: &Row) -> String {
 }
 
 impl Review {
-    pub(super) fn version_exists(&self, mode: Mode) -> bool {
-        if self.view.mode != Mode::Compare || self.archive.path.is_empty() || mode == Mode::Compare
-        {
-            return true;
+    pub(super) fn entry_only(&self) -> Option<Mode> {
+        if self.view.mode != Mode::Compare || self.archive.path.is_empty() {
+            return None;
         }
-        let Some(hit) = &self.current else {
-            return true;
-        };
-        self.file_info(&hit.path).0.bytes[usize::from(mode == Mode::Current)].is_some()
+        match self.file_info(&self.current.as_ref()?.path).0.bytes {
+            [Some(_), None] => Some(Mode::Previous),
+            [None, Some(_)] => Some(Mode::Current),
+            _ => None,
+        }
     }
 
     // Alt+Down enters changed archives. Alt+Page Down walks the

@@ -312,7 +312,7 @@ impl App {
             SetMode(mode) => {
                 r.current.is_some()
                     && !matches!(r.doc, Some(Document::Missing))
-                    && r.version_exists(mode)
+                    && r.entry_only().is_none()
                     && r.view.mode != mode
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())

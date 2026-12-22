@@ -58,6 +58,8 @@ controls! {
     ListFilter,
     ListTree,
     Check,
+    Play,
+    Pause,
     Image,
     Binary,
     Braces,

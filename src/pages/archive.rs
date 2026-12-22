@@ -3,12 +3,12 @@
 use super::{
     FileInfo, Input, SMALL_FILE, Source,
     compressed::{LIMIT, Limited},
-    scratch,
+    spool,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
-    io::{BufReader, Cursor, Read, Seek, SeekFrom, Write},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
 };
 
@@ -223,28 +223,16 @@ impl Directory {
     }
 }
 
-// Git pipes and compressed streams cannot seek to a ZIP's directory. Keep
-// small inputs in memory and spill larger ones to an anonymous file. Use
-// the same path for a selected member borrowed from the archive reader.
+// Members borrow their container, so detach the bytes before releasing
+// the reader. A large member goes straight into an anonymous file.
 fn collect(reader: impl Read, cancel: &dyn Fn() -> bool) -> Result<Source> {
     let mut reader = Limited::new(reader);
-    let mut buffer = super::compressed::sample(&mut reader, cancel)?;
-    if buffer.len() as u64 <= SMALL_FILE {
-        return Ok(Source::bytes(buffer));
+    let prefix = super::compressed::sample(&mut reader, cancel)?;
+    if prefix.len() as u64 <= SMALL_FILE {
+        return Ok(Source::bytes(prefix));
     }
-    let mut file = scratch()?;
-    file.write_all(&buffer)?;
-    let mut size = buffer.len() as u64;
-    loop {
-        ensure!(!cancel(), "Cancelled");
-        let n = reader.read(&mut buffer[..65536])?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buffer[..n])?;
-        size += n as u64;
-    }
-    file.rewind()?;
+    let file = spool(&mut Cursor::new(prefix).chain(reader), cancel)?;
+    let size = file.metadata()?.len();
     Source::from_input(Input::File(file, 0), size)
 }
 
@@ -270,17 +258,10 @@ impl Source {
     }
 
     fn seekable(self, cancel: &dyn Fn() -> bool) -> Result<InputFile> {
-        match &self.input {
-            Input::File(file, _) => {
-                let mut input = file.try_clone()?;
-                input.rewind()?;
-                Ok(Box::new(BufReader::new(input)))
-            }
-            Input::Empty => Ok(Box::new(Cursor::new(self.prefix))),
-            _ => {
-                let reader = Cursor::new(self.prefix).chain(self.input);
-                collect(reader, cancel)?.seekable(cancel)
-            }
+        if matches!(self.input, Input::Empty) {
+            Ok(Box::new(Cursor::new(self.prefix)))
+        } else {
+            Ok(Box::new(BufReader::new(self.into_file(cancel)?)))
         }
     }
 
@@ -387,6 +368,7 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
         ("same", "unchanged"),
     ] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        use std::io::Write;
         zip.write_all(data.as_bytes())?;
     }
     let before = Source::bytes(zip.finish()?.into_inner());
