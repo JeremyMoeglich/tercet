@@ -136,6 +136,9 @@ impl View {
             s.anchor = anchor;
             s.head_page = after.page;
             s.anchor_page = after.page;
+            if s.fragments != [None; 2] {
+                s.include_segments(after);
+            }
             Some(s)
         });
         self.focus = self.focus.and_then(|row| {
@@ -426,7 +429,7 @@ mod tests {
             .unwrap();
         reload(&mut view, &old, &new);
         let s = view.selection.unwrap();
-        assert_eq!(s.text(&new, &new.unified), "word");
+        assert_eq!(s.text(&new), "word");
         assert_eq!(s.head, (3, 17));
         assert_eq!(view.focus, Some(3));
         assert_eq!(
@@ -450,7 +453,7 @@ mod tests {
             .unwrap();
         reload(&mut view, &old, &moved);
         assert_eq!(view.anchor.row, 9);
-        assert_eq!(view.selection.unwrap().text(&moved, &moved.unified), "run");
+        assert_eq!(view.selection.unwrap().text(&moved), "run");
         view.reading = view.anchor;
         reload(&mut view, &moved, &current(rest));
         assert_eq!(view.anchor.row, 7);

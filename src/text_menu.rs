@@ -27,7 +27,7 @@ impl Action {
             Self::Cut => ("Cut", Some(Key::X)),
             Self::Paste => ("Paste", Some(Key::V)),
             Self::CopyHunk => ("Copy hunk as patch", None),
-            Self::CopyLine => ("Copy line", None),
+            Self::CopyLine => ("Copy line", Some(Key::C)),
             Self::Explore => ("Inspect JSON field", Some(Key::F12)),
             Self::Origin => ("Show line origin", None),
             Self::Permalink => ("Copy permanent link", None),
@@ -57,7 +57,7 @@ impl Action {
         ui.add(button).clicked()
             || pressed
             || ui.input(|input| match self {
-                Self::Copy => input.events.contains(&Event::Copy),
+                Self::Copy | Self::CopyLine => input.events.contains(&Event::Copy),
                 Self::Cut => input.events.contains(&Event::Cut),
                 Self::Paste => input.events.iter().any(|e| matches!(e, Event::Paste(_))),
                 _ => false,

@@ -891,12 +891,9 @@ impl App {
                 );
                 if let Some(action) = action {
                     match action {
-                        TextAction::Copy(selection) => self.transfer.start(
-                            ui.ctx(),
-                            t.clone(),
-                            selection,
-                            self.review.view.split && self.review.view.mode == Mode::Compare,
-                        ),
+                        TextAction::Copy(selection) => {
+                            self.transfer.start(ui.ctx(), t.clone(), selection)
+                        }
                         TextAction::Edit(event) => {
                             // Apply the menu command after it closes but
                             // before any further keys from the same frame.

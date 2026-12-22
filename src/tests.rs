@@ -1441,11 +1441,11 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
         click(&mut view, pos2(85., 11.), PointerButton::Secondary);
         let (idle, button) = frame(&mut view, vec![], action);
         assert!(idle.is_none());
-        assert_eq!(view.selection.unwrap().text(&text, &text.split), "sunshine");
+        assert_eq!(view.selection.unwrap().text(&text), "sunshine");
         let jump = click(&mut view, button.unwrap(), PointerButton::Primary);
         match (action, jump) {
             ("Copy", Some(TextAction::Copy(selection))) => {
-                assert_eq!(selection.text(&text, &text.split), "sunshine")
+                assert_eq!(selection.text(&text), "sunshine")
             }
             ("Go to definition", Some(TextAction::Navigate(p, lsp::Target::Definition))) => {
                 assert!(p.base);
@@ -1572,10 +1572,7 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
         ],
     );
     frame(&mut view, vec![Event::PointerMoved(pos2(52., 250.))]);
-    assert_eq!(
-        view.selection.unwrap().text(&text, &text.unified),
-        "example"
-    );
+    assert_eq!(view.selection.unwrap().text(&text), "example");
 }
 
 #[test]

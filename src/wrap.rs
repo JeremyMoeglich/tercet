@@ -430,27 +430,13 @@ mod tests {
         let mut caret = Selection::caret(0, Some(1), (0, 0));
         let mut goal = None;
         for pos in [(0, 8), (1, 0)] {
-            caret.move_key(
-                &t,
-                &t.split,
-                Key::ArrowDown,
-                Modifiers::SHIFT,
-                (5, &flow),
-                &mut goal,
-            );
+            caret.move_key(&t, Key::ArrowDown, Modifiers::SHIFT, (5, &flow), &mut goal);
             assert_eq!(caret.head, pos);
         }
-        assert_eq!(caret.text(&t, &t.split), "123456789\n");
+        assert_eq!(caret.text(&t), "123456789\n");
         let mut left = Selection::caret(0, Some(0), (0, 2));
-        left.move_key(
-            &t,
-            &t.split,
-            Key::PageDown,
-            Modifiers::SHIFT,
-            (2, &flow),
-            &mut None,
-        );
-        assert_eq!(left.text(&t, &t.split), "cdefghijkl");
+        left.move_key(&t, Key::PageDown, Modifiers::SHIFT, (2, &flow), &mut None);
+        assert_eq!(left.text(&t), "cdefghijkl");
     }
 
     #[test]
@@ -464,21 +450,16 @@ mod tests {
             let movement = cursor
                 .move_key(
                     &next,
-                    &next.unified,
                     Key::PageUp,
                     Modifiers::SHIFT,
                     (height, &next_flow),
                     &mut None,
                 )
                 .unwrap();
-            assert!(
-                cursor
-                    .enter(&previous, &previous.unified, &flow, movement)
-                    .is_none()
-            );
+            assert!(cursor.enter(&previous, &flow, movement).is_none());
             assert_eq!((cursor.head_page, cursor.head), (0, (1, col)));
             assert_eq!((cursor.anchor_page, cursor.anchor), (1, (1, 1)));
-            assert_eq!(cursor.text(&previous, &previous.unified), expected);
+            assert_eq!(cursor.text(&previous), expected);
         }
     }
 

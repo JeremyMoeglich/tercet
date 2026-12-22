@@ -27,32 +27,25 @@ enum Request {
     Text {
         text: Arc<Text>,
         selection: Selection,
-        split: bool,
     },
     Raw(Arc<String>, std::ops::Range<usize>),
     Patch(Arc<crate::git::Snapshot>, String, Option<(usize, usize)>),
 }
 impl Request {
     fn write(&self, out: &mut (impl Write + Send), cancel: impl Fn() -> bool) -> Result<()> {
-        let (text, s, split) = match self {
+        let (text, s) = match self {
             Self::Patch(s, path, hunk) => {
                 return crate::git::patch::write(s, path, *hunk, out, cancel);
             }
             Self::Raw(data, range) => return Ok(out.write_all(data[range.clone()].as_bytes())?),
-            Self::Text {
-                text,
-                selection,
-                split,
-            } => (text, selection, *split),
+            Self::Text { text, selection } => (text, selection),
         };
         if let Some(book) = &text.book
             && let Some(side) = s.whole
         {
             return book.write_side(side, out, &cancel);
         }
-        let lo = s.anchor_page.min(s.head_page);
-        let hi = s.anchor_page.max(s.head_page);
-        for page in lo..=hi {
+        for page in s.pages(text, &cancel)? {
             ensure!(!cancel(), "Cancelled");
             let other;
             let t = if page == text.page {
@@ -65,7 +58,7 @@ impl Request {
                     .page(page, &cancel)?;
                 &other
             };
-            s.write_page(t, if split { &t.split } else { &t.unified }, out)?;
+            s.write_page(t, out)?;
         }
         Ok(())
     }
@@ -188,17 +181,12 @@ impl Transfer {
         }
     }
 
-    pub fn start(&mut self, ctx: &Context, text: Arc<Text>, selection: Selection, split: bool) {
-        let rows = if split { &text.split } else { &text.unified };
-        let resident = |page| (page == text.page).then_some((text.as_ref(), rows.as_slice()));
+    pub fn start(&mut self, ctx: &Context, text: Arc<Text>, selection: Selection) {
+        let resident = |page| (page == text.page).then_some(text.as_ref());
         if let Some(value) = selection.small_text(resident, &mut [0; SMALL_TEXT_LIMIT]) {
             return self.copy_now(ctx, value.to_owned());
         }
-        let request = Request::Text {
-            text,
-            selection,
-            split,
-        };
+        let request = Request::Text { text, selection };
         self.spawn(ctx, move |stop| {
             request.prepare(|| stop.load(Ordering::Relaxed))
         });
@@ -427,7 +415,6 @@ mod tests {
                 head: (1023, 1),
                 ..Default::default()
             },
-            split: false,
         };
         let Prepared::Small(part) = req.clone().prepare(|| false)? else {
             panic!()
@@ -443,6 +430,14 @@ mod tests {
         let mut result = String::new();
         file.read_to_string(&mut result)?;
         assert_eq!(result, source);
+
+        // A single row can extend in both directions from the visible block.
+        let text = Arc::new(book.page(2, || false)?);
+        let mut selection = Selection::caret(2, None, (1, 0)).line();
+        selection.include_segments(&text);
+        let mut out = Vec::new();
+        Request::Text { text, selection }.write(&mut out, || false)?;
+        assert!(out == source.lines().last().unwrap().as_bytes());
         Ok(())
     }
     #[test]
@@ -467,10 +462,10 @@ mod tests {
             let req = Request::Text {
                 text: text.clone(),
                 selection: Selection {
+                    pane: (side == 0).then_some(side),
                     whole: Some(side),
                     ..Default::default()
                 },
-                split: side == 0,
             };
             let Prepared::Small(part) = req.prepare(|| false)? else {
                 panic!()

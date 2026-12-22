@@ -1,5 +1,5 @@
 use crate::document::{Row, Text};
-use eframe::egui::{Id, Key, Modifiers, Pos2, Ui};
+use eframe::egui::{Id, Key, Modifiers, Pos2, Response};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -86,24 +86,46 @@ pub struct Clicks {
 }
 
 impl Clicks {
-    pub fn press(&mut self, ui: &Ui, id: Id, position: Pos2) {
-        let now = ui.input(|s| s.time);
-        let count = if let Some((prev, at, time, count)) = self.last
-            && id == prev
+    pub fn press(
+        &mut self,
+        hit: &Response,
+        position: Pos2,
+        number: bool,
+        previous: Option<Selection>,
+        mut start: Selection,
+    ) -> Selection {
+        let (now, shift) = hit.ctx.input(|s| (s.time, s.modifiers.shift));
+        if shift && let Some(sel) = previous.filter(|s| s.pane == start.pane) {
+            start.anchor_page = sel.anchor_page;
+            start.anchor = sel.anchor;
+            if number {
+                start.fragments[0] = sel.fragments[0];
+            }
+        }
+        let count = if number {
+            3
+        } else if !shift
+            && let Some((prev, at, time, count)) = self.last
+            && hit.id == prev
             && count < 3
-            && ui.ctx().options(|o| {
+            && hit.ctx.options(|o| {
                 now - time < o.input_options.max_double_click_delay
                     && at.distance(position) < o.input_options.max_click_dist
-            }) {
+            })
+        {
             count + 1
         } else {
             1
         };
-        self.last = Some((id, position, now, count));
-        self.unit = None;
+        self.last = Some((hit.id, position, now, count));
+        // A line-number click is a triple click. Shift extends from the
+        // original row, including all of it even when dragging backwards.
+        self.unit = (number && shift)
+            .then(|| Selection::caret(start.anchor_page, start.pane, start.anchor).line());
+        start
     }
 
-    pub fn drag(&mut self, sel: &mut Selection, raw: &str, glyph: usize) {
+    pub fn drag(&mut self, sel: &mut Selection, t: &Text, raw: &str, glyph: usize) {
         let Some((_, _, _, count @ (2 | 3))) = self.last else {
             return;
         };
@@ -111,8 +133,7 @@ impl Clicks {
         if count == 2 {
             unit.word(raw);
         } else {
-            unit.anchor.1 = 0;
-            unit.head.1 = usize::MAX;
+            unit = unit.line();
         }
         let start = *self.unit.get_or_insert(unit);
         if (unit.head_page, unit.anchor) < (start.head_page, start.anchor) {
@@ -122,6 +143,9 @@ impl Clicks {
             sel.anchor = start.anchor;
             sel.head = unit.head;
         }
+        if count == 3 {
+            sel.include_segments(t);
+        }
     }
 }
 
@@ -130,6 +154,9 @@ pub struct Selection {
     pub anchor_page: usize,
     pub head_page: usize,
     pub whole: Option<usize>,
+    // At most the two end rows of a line selection may continue beyond
+    // the displayed segments. Remember source coordinates only for those.
+    pub fragments: [Option<(bool, usize)>; 2],
     // Unified view follows the displayed rows. Split view stays in one pane.
     pub pane: Option<usize>,
     pub anchor: Point,
@@ -158,6 +185,16 @@ impl PageMove {
 }
 
 impl Selection {
+    // A pane belongs only to split selections. Keep the same interpretation
+    // of row indices for painting, navigation, editing and background copies.
+    fn rows<'a>(&self, t: &'a Text) -> &'a [Row] {
+        if self.pane.is_some() {
+            &t.split
+        } else {
+            &t.unified
+        }
+    }
+
     // A permalink always opens a single side. Resolve both endpoints, even
     // when the last line is in a later block, and land on the first one.
     pub fn lines(start: &Text, end: &Text, side: usize, first: usize, last: usize) -> Option<Self> {
@@ -183,6 +220,7 @@ impl Selection {
             head_page: page,
             anchor_page: page,
             whole: None,
+            fragments: [None; 2],
             head: point,
             anchor: point,
             dragging: false,
@@ -192,13 +230,14 @@ impl Selection {
     pub fn move_key(
         &mut self,
         t: &Text,
-        rows: &[Row],
         key: Key,
         mods: Modifiers,
         (height, flow): (usize, &crate::wrap::Flow),
         preferred: &mut Option<usize>,
     ) -> Option<PageMove> {
+        let rows = self.rows(t);
         self.whole = None;
+        self.fragments = [None; 2];
         let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
         let line = |row: usize| {
             let r = rows.get(row)?;
@@ -336,11 +375,36 @@ impl Selection {
             ..Self::caret(page, pane, point)
         }
     }
+    pub fn include_segments(&mut self, t: &Text) {
+        let rows = self.rows(t);
+        let fragment = |i| {
+            let row: &Row = rows.get(i)?;
+            let side = self.pane.unwrap_or(row.side());
+            let n = row.line(side)?;
+            let &(line, col) = t.positions[side].get(n)?;
+            let lines = &t.lines[side];
+            let continues = lines[n].ending.is_empty()
+                && (n + 1 < lines.len() || !t.book.as_ref()?.at_end(side, t.page));
+            (col != 0 || continues).then_some((side == 1, line))
+        };
+        if self.anchor_page == t.page {
+            self.fragments[0] = fragment(self.anchor.0);
+        }
+        if self.head_page == t.page {
+            self.fragments[1] = fragment(self.head.0);
+        }
+    }
+    pub fn line(mut self) -> Self {
+        self.anchor.1 = 0;
+        self.head.1 = usize::MAX;
+        self
+    }
     pub fn empty(&self) -> bool {
         self.whole.is_none() && self.anchor_page == self.head_page && self.anchor == self.head
     }
     pub fn single_line(&self) -> bool {
         self.whole.is_none()
+            && self.fragments == [None; 2]
             && self.head_page == self.anchor_page
             && self.head.0 == self.anchor.0
             && self.head != self.anchor
@@ -348,10 +412,10 @@ impl Selection {
     pub fn enter(
         &mut self,
         t: &Text,
-        rows: &[Row],
         flow: &crate::wrap::Flow,
         movement: PageMove,
     ) -> Option<PageMove> {
+        let rows = self.rows(t);
         let PageMove {
             bottom,
             extend,
@@ -379,6 +443,7 @@ impl Selection {
         self.head_page = t.page;
         self.head = (i, columns(&raw[..byte_at(raw, target)]));
         self.whole = None;
+        self.fragments = [None; 2];
         if !extend {
             self.anchor = self.head;
             self.anchor_page = t.page;
@@ -388,7 +453,6 @@ impl Selection {
         }
         self.move_key(
             t,
-            rows,
             if bottom { Key::PageUp } else { Key::PageDown },
             Modifiers {
                 shift: extend,
@@ -400,13 +464,8 @@ impl Selection {
     }
     // A permalink points at one revision. A unified selection containing
     // both added and deleted lines falls back to the clicked line.
-    pub fn source_lines(
-        self,
-        t: &Text,
-        rows: &[Row],
-        side: usize,
-        row: usize,
-    ) -> Option<(usize, usize)> {
+    pub fn source_lines(self, t: &Text, side: usize, row: usize) -> Option<(usize, usize)> {
+        let rows = self.rows(t);
         if let Some(all) = self.whole {
             let last = t.lines[side].len().checked_sub(1)?;
             return (side == all && t.book.is_none()).then(|| (0, t.number(side, last)));
@@ -433,7 +492,8 @@ impl Selection {
         ))
     }
 
-    pub fn editable_range(self, t: &Text, rows: &[Row]) -> Option<Range<usize>> {
+    pub fn editable_range(self, t: &Text) -> Option<Range<usize>> {
+        let rows = self.rows(t);
         let line_start = |n| {
             t.lines[1][..n]
                 .iter()
@@ -480,18 +540,31 @@ impl Selection {
         self.anchor.1 = columns(&raw[..a]);
         self.head.1 = columns(&raw[..b]);
     }
-    pub fn range(&self, page: usize, row: usize, side: usize) -> Option<Range<usize>> {
+    // A changed line can share a prefix with the other revision in
+    // unified view. Read those segments from the selected version too.
+    fn fragment_side(&self, t: &Text, i: usize) -> Option<usize> {
+        self.fragments.iter().flatten().find_map(|&(right, line)| {
+            let side = usize::from(right);
+            let n = self.rows(t).get(i)?.line(side)?;
+            (t.number(side, n) == line).then_some(side)
+        })
+    }
+
+    pub fn range(&self, t: &Text, row: usize, side: usize) -> Option<Range<usize>> {
         if let Some(which) = self.whole {
             return (which == side).then_some(0..usize::MAX);
         }
+        if self.pane.is_some_and(|s| s != side) {
+            return None;
+        }
+        if self.fragment_side(t, row).is_some() {
+            return Some(0..usize::MAX);
+        }
+        let page = t.page;
         let a = (self.anchor_page, self.anchor);
         let b = (self.head_page, self.head);
         let ((ap, (ar, ac)), (bp, (br, bc))) = (a.min(b), a.max(b));
-        if self.pane.is_some_and(|s| s != side)
-            || (page, row) < (ap, ar)
-            || (page, row) > (bp, br)
-            || a == b
-        {
+        if (page, row) < (ap, ar) || (page, row) > (bp, br) || a == b {
             return None;
         }
         Some(
@@ -502,12 +575,24 @@ impl Selection {
             }),
         )
     }
-    pub fn write_page(
+    pub fn pages(
         &self,
         t: &Text,
-        rows: &[Row],
-        out: &mut impl std::io::Write,
-    ) -> std::io::Result<()> {
+        cancel: impl Fn() -> bool,
+    ) -> anyhow::Result<std::ops::RangeInclusive<usize>> {
+        let mut lo = self.anchor_page.min(self.head_page);
+        let mut hi = self.anchor_page.max(self.head_page);
+        if let Some(book) = &t.book {
+            for &(right, line) in self.fragments.iter().flatten() {
+                let side = usize::from(right);
+                lo = lo.min(book.page_for(side, (line, 0), &cancel)?);
+                hi = hi.max(book.page_for(side, (line, usize::MAX), &cancel)?);
+            }
+        }
+        Ok(lo..=hi)
+    }
+    pub fn write_page(&self, t: &Text, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        let rows = self.rows(t);
         if let Some(side) = self.whole {
             for l in &t.lines[side] {
                 out.write_all(l.raw.as_bytes())?;
@@ -518,18 +603,26 @@ impl Selection {
         let a = (self.anchor_page, self.anchor.0);
         let b = (self.head_page, self.head.0);
         let (first, last) = (a.min(b), a.max(b));
-        let from = if first.0 == t.page { first.1 } else { 0 };
-        let end = if last.0 == t.page {
+        let segments = self.fragments != [None; 2];
+        let from = if !segments && first.0 == t.page {
+            first.1
+        } else {
+            0
+        };
+        let end = if !segments && last.0 == t.page {
             last.1 + 1
         } else {
             rows.len()
         };
         for (i, row) in rows.iter().enumerate().take(end).skip(from) {
-            let side = self.pane.unwrap_or(row.side());
+            let side = self
+                .pane
+                .or_else(|| self.fragment_side(t, i))
+                .unwrap_or(row.side());
             let Some(n) = row.line(side) else {
                 continue;
             };
-            let Some(range) = self.range(t.page, i, side) else {
+            let Some(range) = self.range(t, i, side) else {
                 continue;
             };
             let line = &t.lines[side][n];
@@ -555,24 +648,24 @@ impl Selection {
     // to highlight it or to put a short selection on the clipboard.
     pub fn small_text<'a, 'b>(
         &self,
-        page: impl Fn(usize) -> Option<(&'a Text, &'a [Row])>,
+        page: impl Fn(usize) -> Option<&'a Text>,
         buf: &'b mut [u8],
     ) -> Option<&'b str> {
         let mut out = &mut *buf;
-        for p in self.anchor_page.min(self.head_page)..=self.anchor_page.max(self.head_page) {
-            let (text, rows) = page(p)?;
-            if self.whole.is_some() && text.book.is_some() {
-                return None;
-            }
-            self.write_page(text, rows, &mut out).ok()?;
+        let head = page(self.head_page)?;
+        if self.whole.is_some() && head.book.is_some() {
+            return None;
+        }
+        for p in self.pages(head, || true).ok()? {
+            self.write_page(page(p)?, &mut out).ok()?;
         }
         let left = out.len();
         std::str::from_utf8(&buf[..buf.len() - left]).ok()
     }
 
-    pub fn text(&self, t: &Text, rows: &[Row]) -> String {
+    pub fn text(&self, t: &Text) -> String {
         let mut buf = vec![];
-        self.write_page(t, rows, &mut buf).unwrap();
+        self.write_page(t, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
     }
 }
@@ -591,7 +684,7 @@ impl Occurrences {
     pub fn update<'a>(
         &mut self,
         selection: Option<Selection>,
-        page: impl Fn(usize) -> Option<(&'a Text, &'a [Row])>,
+        page: impl Fn(usize) -> Option<&'a Text>,
     ) -> bool {
         let selection = selection.filter(|s| !s.empty() && s.whole.is_none());
         if self.selection == selection {
@@ -692,13 +785,13 @@ mod tests {
             head: (0, 1),
             ..Default::default()
         };
-        assert_eq!(s.text(&t, &t.split), "ne\n\tβeta\nen");
+        assert_eq!(s.text(&t), "ne\n\tβeta\nen");
         let mut s = Selection::start(0, None, (1, 5));
         s.word("\tβeta");
-        assert_eq!(s.text(&t, &t.unified), "βeta");
-        assert_eq!(s.range(0, 1, 1), Some(4..8));
+        assert_eq!(s.text(&t), "βeta");
+        assert_eq!(s.range(&t, 1, 1), Some(4..8));
         let mut matches = Occurrences::default();
-        matches.update(Some(s), |_| Some((&t, &t.unified)));
+        matches.update(Some(s), |_| Some(&t));
         let mut spans = vec![];
         matches.ranges(&t, 0, 1, |_| None, &mut spans);
         assert_eq!(spans.len(), 1);
@@ -712,40 +805,12 @@ fn keyboard_skips_split_gaps_and_keeps_visual_column() {
     let mut s = Selection::caret(0, Some(0), (1, 0));
     let mut col = None;
     let flow = crate::wrap::Flow::default();
-    s.move_key(
-        &t,
-        &t.split,
-        Key::ArrowRight,
-        Modifiers::NONE,
-        (10, &flow),
-        &mut col,
-    );
+    s.move_key(&t, Key::ArrowRight, Modifiers::NONE, (10, &flow), &mut col);
     assert_eq!(s.head, (1, 4));
-    s.move_key(
-        &t,
-        &t.split,
-        Key::ArrowRight,
-        Modifiers::SHIFT,
-        (10, &flow),
-        &mut col,
-    );
-    assert_eq!(s.text(&t, &t.split), "β");
-    s.move_key(
-        &t,
-        &t.split,
-        Key::ArrowDown,
-        Modifiers::NONE,
-        (10, &flow),
-        &mut col,
-    );
+    s.move_key(&t, Key::ArrowRight, Modifiers::SHIFT, (10, &flow), &mut col);
+    assert_eq!(s.text(&t), "β");
+    s.move_key(&t, Key::ArrowDown, Modifiers::NONE, (10, &flow), &mut col);
     assert_eq!(s.head, (3, 3));
-    s.move_key(
-        &t,
-        &t.split,
-        Key::ArrowUp,
-        Modifiers::NONE,
-        (10, &flow),
-        &mut col,
-    );
+    s.move_key(&t, Key::ArrowUp, Modifiers::NONE, (10, &flow), &mut col);
     assert_eq!(s.head, (1, 5));
 }

@@ -184,7 +184,7 @@ impl App {
                     && s.single_line()
                     && s.head.1.abs_diff(s.anchor.1) <= 512 =>
             {
-                Some(s.text(t, r.view.rows(t)))
+                Some(s.text(t))
             }
             _ => None,
         };

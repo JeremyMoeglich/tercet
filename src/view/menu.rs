@@ -14,8 +14,18 @@ pub enum TextAction {
 }
 
 impl View {
+    pub(super) fn copy(&self, t: &Text) -> Option<TextAction> {
+        let mut s = self.selection?;
+        if s.empty() {
+            s = s.line();
+            s.include_segments(self.source_cell(t, false)?.0);
+        }
+        Some(TextAction::Copy(s))
+    }
+
     pub(super) fn select_all(&mut self, ctx: &Context) {
         if let Some(s) = &mut self.selection {
+            s.fragments = [None; 2];
             s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
             s.dragging = false;
             ctx.request_repaint();
@@ -51,7 +61,7 @@ impl View {
             && t.editable
             && self
                 .selection
-                .is_some_and(|s| s.editable_range(t, rows).is_some());
+                .is_some_and(|s| s.editable_range(t).is_some());
         let patch = git
             && change.is_some_and(|c| c.has_patch(true))
             && t.comparison != crate::document::Comparison::Same
@@ -100,12 +110,7 @@ impl View {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
             }
-            Action::Copy => return selection.map(TextAction::Copy),
-            Action::CopyLine => {
-                let mut selected = Selection::caret(t.page, Some(side), (i, 0));
-                selected.head.1 = usize::MAX;
-                return Some(TextAction::Copy(selected));
-            }
+            Action::Copy | Action::CopyLine => return self.copy(t),
             Action::Explore => return Some(TextAction::Explore),
             Action::Origin => return Some(TextAction::Origin(side, line)),
             Action::CopyHunk => return Some(TextAction::CopyHunk(side, line)),
@@ -114,7 +119,7 @@ impl View {
                 if action == Action::Permalink {
                     let (project, id) = hosted?;
                     let lines = selection
-                        .and_then(|sel| sel.source_lines(t, rows, side, i))
+                        .and_then(|sel| sel.source_lines(t, side, i))
                         .unwrap_or((line, line));
                     ctx.copy_text(project.permalink(id, path, lines));
                 } else {

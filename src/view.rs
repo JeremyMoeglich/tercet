@@ -145,7 +145,7 @@ impl View {
         let origin = self.selection.take().filter(|s| s.whole.is_none());
         let seed = origin
             .filter(|s| s.single_line() && s.head_page == t.page)
-            .map(|s| s.text(t, self.rows(t)));
+            .map(|s| s.text(t));
         self.find.show(seed, origin);
     }
     pub fn json_source(&self, t: &Text) -> bool {
@@ -403,7 +403,7 @@ impl View {
                 if let Some(gap) = map.hidden(i) {
                     let chosen = self
                         .selection
-                        .is_some_and(|s| (0..2).any(|side| s.range(t.page, i, side).is_some()));
+                        .is_some_and(|s| (0..2).any(|side| s.range(t, i, side).is_some()));
                     if gap_button(ui, rect, gap, chosen) {
                         expand = Some(gap.start);
                     }
@@ -491,13 +491,18 @@ impl View {
                     let code = painter.with_clip_rect(clip);
                     let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
                     let x = |index| strip.x(index);
+                    let on_number = |p: Pos2| !hex && p.x < clip.left() - 15.;
                     let response = ui
                         .interact(
                             r,
                             ui.scope_id().with((t.page, i, part, side)),
                             Sense::click_and_drag(),
                         )
-                        .on_hover_cursor(CursorIcon::Text);
+                        .on_hover_cursor(if pointer.is_some_and(on_number) {
+                            CursorIcon::Default
+                        } else {
+                            CursorIcon::Text
+                        });
                     let mut over_link = false;
                     if let Some(link) = link {
                         let color = DIFF[side].sign;
@@ -563,20 +568,13 @@ impl View {
                     {
                         self.focus = (current == t.page).then_some(i);
                         self.preferred_column = None;
-                        if ui.input(|s| s.modifiers.shift)
-                            && let Some(sel) = &mut self.selection
-                            && sel.pane == split.then_some(side)
-                        {
-                            self.clicks = Default::default();
-                            sel.dragging = true;
-                        } else {
-                            self.clicks.press(ui, response.id, ptr);
-                            self.selection = Some(Selection::start(
-                                t.page,
-                                split.then_some(side),
-                                (i, column(ptr)),
-                            ));
-                        }
+                        self.selection = Some(self.clicks.press(
+                            &response,
+                            ptr,
+                            on_number(ptr),
+                            self.selection,
+                            Selection::start(t.page, split.then_some(side), (i, column(ptr))),
+                        ));
                     }
                     if let Some(sel) = &mut self.selection
                         && sel.dragging
@@ -603,7 +601,7 @@ impl View {
                                     column(ptr)
                                 },
                             );
-                            self.clicks.drag(sel, &line.raw, glyph(ptr, sel.head.1));
+                            self.clicks.drag(sel, t, &line.raw, glyph(ptr, sel.head.1));
                         }
                     }
                     let right_click = active && response.secondary_clicked();
@@ -626,7 +624,7 @@ impl View {
                         let idx = glyph(ptr, col);
                         if right_click
                             && !self.selection.as_ref().is_some_and(|s| {
-                                s.range(t.page, i, side)
+                                s.range(t, i, side)
                                     .is_some_and(|range| range.contains(&idx))
                             })
                         {
@@ -742,7 +740,7 @@ impl View {
                     if let Some(span) = self
                         .selection
                         .as_ref()
-                        .and_then(|s| s.range(t.page, i, side))
+                        .and_then(|s| s.range(t, i, side))
                         .and_then(|range| piece.local(range))
                     {
                         code.rect_filled(
@@ -882,13 +880,14 @@ impl View {
         if keys && ui.input(text_menu::select_all) {
             self.select_all(ui.ctx());
         }
-        if self.occurrences.update(self.selection, |p| {
-            page_at(p).map(|(t, rows, _, _)| (t, rows))
-        }) {
+        if self
+            .occurrences
+            .update(self.selection, |p| page_at(p).map(|(t, ..)| t))
+        {
             ui.ctx().request_repaint();
         }
         if keys && ui.input(|i| i.events.contains(&Event::Copy)) {
-            action = self.selection.filter(|s| !s.empty()).map(TextAction::Copy);
+            action = self.copy(t);
         }
         if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
             self.hover = pointed.map(|target| Hover {

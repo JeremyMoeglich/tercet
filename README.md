@@ -132,7 +132,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+F / F4 / Shift+F4 | Search files / next result / previous result |
 | Ctrl+F / F3 / Shift+F3 | Find in this file / next occurrence / previous occurrence |
 | Arrows, Home, End, Page Up, Page Down | Move the caret. Hold Shift to select or Ctrl with Left/Right to move by word |
-| Ctrl+C / Ctrl+A | Copy selected text / select the entire active side (the right-hand version in a unified diff) |
+| Ctrl+C / Ctrl+A | Copy the selection or current line / select the entire active side (the right-hand version in a unified diff) |
 | Ctrl+click or F12 | Jump to a symbol definition. F12 in JSON switches between a source position and its field |
 | Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward. Right-click either arrow to jump through history |
@@ -167,7 +167,11 @@ Ctrl+Shift+F searches across files. Select text first to seed the query. Right-c
 
 Ctrl+F starts at the selection or caret. It supports literal text and Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences. Click in the working file to edit while Find stays open.
 
-Click a file path in the header to copy it, or right-click for history, location and copy actions. Drag to select text or double-click a word. Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. This uses only visible text and up to 16 KiB of selected text. Larger selections and Select all skip highlighting. Right-click a selection for **Copy** and **Select all**. The file viewer also offers **Find selection** for a single line and **Go to definition** or **Find references** on identifiers. Without a selection, use **Copy line** in the file viewer or **Copy fragment** in the JSON inspector.
+Click the file path to copy it. Right-click for history, location and copy actions.
+
+Drag to select text or double-click a word. Triple-click or click a line number to select a line, then drag or Shift+click another number to extend it. A colored move marker makes the number a link to the other file. Ctrl+C copies the selection. With just a caret, it copies the line without its final line break. Right-click for **Find selection**, **Go to definition** or **Find references** where available.
+
+Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. Tercet checks visible text for selections of up to 16 KiB. Larger selections and Select all skip highlighting.
 
 Open **View** and choose **Show whitespace** to see spaces, tabs and line endings. Trailing spaces stand out in red. Use **Ignore whitespace in diff** in the same menu to ignore whitespace changes. This affects the text diff, minimap, change navigation and the right-hand gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
 

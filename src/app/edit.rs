@@ -500,7 +500,7 @@ impl App {
             // Esc clears the caret, but undo still belongs to this file.
             None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
             None => return,
-            Some(sel) => sel.editable_range(t, r.view.rows(t)),
+            Some(sel) => sel.editable_range(t),
         };
         let Some(range) =
             range.filter(|_| t.editable && !r.snapshot() && r.view.mode != Mode::Previous)

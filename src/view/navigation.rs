@@ -25,7 +25,7 @@ impl View {
         Some((side, line, column))
     }
 
-    fn source_cell<'a>(
+    pub(super) fn source_cell<'a>(
         &'a self,
         t: &'a Text,
         implicit: bool,
@@ -304,7 +304,7 @@ impl View {
         });
         if let Some(PagePosition::Caret(movement)) = self.paging.landing {
             self.paging.target = cursor
-                .enter(t, rows, flow, movement)
+                .enter(t, flow, movement)
                 .and_then(|next| PageTarget::adjacent(t.page, count, next));
             self.focus = Some(cursor.head.0);
         }
@@ -338,14 +338,13 @@ impl View {
             {
                 let edge = modifiers.command && matches!(key, Key::Home | Key::End);
                 if page_at(cursor.head_page).is_none() || (cursor.head_page != t.page && edge) {
-                    cursor.enter(t, rows, flow, PageMove::edge(false, modifiers.shift));
+                    cursor.enter(t, flow, PageMove::edge(false, modifiers.shift));
                 }
-                let Some((text, lines, map, _)) = page_at(cursor.head_page) else {
+                let Some((text, _, map, _)) = page_at(cursor.head_page) else {
                     continue;
                 };
                 let movement = cursor.move_key(
                     text,
-                    lines,
                     key,
                     modifiers,
                     (visible, map),
@@ -363,10 +362,9 @@ impl View {
                 } else if let Some(movement) = movement
                     && let Some(target) = PageTarget::adjacent(text.page, count, movement)
                 {
-                    self.paging.target = if let Some((dest, rows, layout, _)) = page_at(target.page)
-                    {
+                    self.paging.target = if let Some((dest, _, layout, _)) = page_at(target.page) {
                         cursor
-                            .enter(dest, rows, layout, movement)
+                            .enter(dest, layout, movement)
                             .and_then(|next| PageTarget::adjacent(dest.page, count, next))
                     } else {
                         Some(target)
