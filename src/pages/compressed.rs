@@ -122,15 +122,21 @@ impl Source {
         })
     }
 
+    pub fn buffer_up_to(&mut self, max: u64) -> Result<()> {
+        self.input
+            .by_ref()
+            .take((max + 1).saturating_sub(self.prefix.len() as u64))
+            .read_to_end(&mut self.prefix)?;
+        self.size = self.size.max(self.prefix.len() as u64);
+        Ok(())
+    }
+
     pub fn buffer(&mut self) -> Result<()> {
         if matches!(self.input, Input::Stream(_)) {
             const MAX: u64 = 64 << 20;
-            self.input
-                .by_ref()
-                .take(MAX + 1 - self.prefix.len() as u64)
-                .read_to_end(&mut self.prefix)?;
+            self.buffer_up_to(MAX)?;
             ensure!(
-                self.prefix.len() as u64 <= MAX,
+                self.size <= MAX,
                 "Expanded preview exceeds 64 MiB. Choose source or Hex."
             );
             self.input = Input::Empty;

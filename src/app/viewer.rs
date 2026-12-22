@@ -32,6 +32,7 @@ impl Review {
                     t.encoding
                 },
             ),
+            Some(Document::Table(table)) => (table.info, Format::Table, table.encoding),
             Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
             Some(Document::Images(images)) => (images.file_info, images.format(), ""),
             Some(Document::Json(tree)) => {
@@ -70,6 +71,7 @@ pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Hex => "Hex",
         Format::Compressed => "Compressed bytes",
         Format::Archive => "Archive",
+        Format::Table => "Table",
         Format::Video => "Video",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
@@ -86,6 +88,18 @@ pub(super) fn alternative(
 ) -> Option<(Icon, &'static str, Format, Option<Language>)> {
     let source = options.language.unwrap_or(file.language);
     match (actual, file.format) {
+        (Format::Table, Format::Archive) => {
+            Some((Icon::File, "Browse workbook parts", Format::Archive, None))
+        }
+        (Format::Table, _) => Some((
+            Icon::CodeXml,
+            "Show this cell in the source   Enter",
+            Format::Text,
+            Some(file.language),
+        )),
+        (Format::Text | Format::Archive, _) if file.table.is_some() => {
+            Some((Icon::Table, "View cells as a table", Format::Table, None))
+        }
         (Format::Image, _) if file.language == Language::XML => Some((
             Icon::CodeXml,
             "Read SVG source",
@@ -132,6 +146,9 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
         }
     };
     add(Format::Auto, None);
+    if file.table.is_some() {
+        add(Format::Table, None);
+    }
     if file.format != Format::Text {
         add(file.format, None);
     }
@@ -170,6 +187,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
         Format::Image,
         Format::Pdf,
         Format::Video,
+        Format::Table,
         Format::Archive,
         Format::JsonExplorer,
     ] {
@@ -204,6 +222,16 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                 Format::Video => &[
                     "mp4", "mkv", "webm", "mov", "avi", "mpeg", "h264", "hevc", "vp9", "av1",
                     "movie",
+                ],
+                Format::Table => &[
+                    "spreadsheet",
+                    "excel",
+                    "csv",
+                    "tsv",
+                    "xlsx",
+                    "xlsm",
+                    "workbook",
+                    "cells",
                 ],
                 Format::Hex => &["binary", "bytes"],
                 Format::Compressed => &["raw", "gzip", "zstd"],
@@ -261,6 +289,21 @@ impl App {
         let format = r.view.options.format;
         if !matches!(format, Format::JsonExplorer | Format::JsonFormatted) {
             ui.label(label(format!("{error:#}"), MINUS));
+            if let Some(crate::table::Problem(kind)) = error.downcast_ref::<crate::table::Problem>()
+            {
+                let (title, alternative) = if *kind == crate::table::Input::Workbook {
+                    ("Browse archive", Format::Archive)
+                } else {
+                    ("Show source", Format::Text)
+                };
+                if button(ui, title, false).clicked() {
+                    self.interpret(Options {
+                        format: alternative,
+                        ..r.view.options
+                    });
+                    return;
+                }
+            }
             let raw = format != Format::Compressed
                 && error.downcast_ref::<crate::pages::Compression>().is_some();
             let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
@@ -444,18 +487,31 @@ impl App {
         self.interpret(options);
     }
 
-    // Follow the same field whether the user chose F12, the viewer picker
-    // or a header action. The loader maps formatted positions.
-    fn navigate_json(&mut self, options: Options) -> Option<()> {
+    // Follow the same field between source, table and JSON views.
+    fn navigate_format(&mut self, options: Options) -> Option<()> {
         let r = &self.review;
         let view = &r.view;
         let translate = (view.options.format == Format::JsonFormatted)
             != (options.format == Format::JsonFormatted);
         let doc = r.doc.as_ref()?;
-        let text = options
-            .resolve(r.file_info(&r.current.as_ref()?.path).0)
-            .is_text();
+        let target = options.resolve(r.file_info(&r.current.as_ref()?.path).0);
+        let text = target.is_text();
         let position = match doc {
+            Document::Table(t) if text => t.source(),
+            Document::Text(t) if target == Format::Table && t.file_info.table.is_some() => {
+                // In a diff, the initial scroll is to a changed row,
+                // not necessarily its first changed column.
+                if view.selection.is_some()
+                    || view.mode != Mode::Compare
+                        && (view.scroll != Vec2::ZERO || view.reading_page != 0)
+                {
+                    view.reading_position(t)
+                } else {
+                    None
+                }
+            }
+            Document::Table(_) if target == Format::Archive => None,
+            Document::Archive(_) if target == Format::Table => None,
             Document::Text(t)
                 if view.json_text(t)
                     && (options.format == Format::JsonExplorer || text && translate) =>
@@ -483,7 +539,7 @@ impl App {
         visit.hit.line = None;
         let jump = position.map(|(side, line, column)| {
             visit.hit.base = side == 0;
-            visit.json = None;
+            visit.bookmark = None;
             if translate {
                 Jump::JsonField { side, line, column }
             } else {
@@ -496,7 +552,7 @@ impl App {
     }
 
     pub(super) fn interpret(&mut self, options: Options) {
-        if self.review.current.is_none() || self.navigate_json(options).is_some() {
+        if self.review.current.is_none() || self.navigate_format(options).is_some() {
             return;
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);
@@ -632,7 +688,7 @@ impl App {
                         let detail = match c.format {
                             Format::Auto => {
                                 self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
-                                name(file.format, file.language, svg)
+                                name(file.automatic(), file.language, svg)
                             }
                             Format::Image => {
                                 self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
@@ -641,6 +697,10 @@ impl App {
                             Format::Hex | Format::Compressed => {
                                 self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
                                 "Binary"
+                            }
+                            Format::Table => {
+                                self.icons.paint(&p, Icon::Table, icon, 15., ink.dim);
+                                "CSV, TSV, XLSX"
                             }
                             Format::Archive => {
                                 self.icons.file(&p, "x.zip", icon, ink.dim);

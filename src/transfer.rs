@@ -29,6 +29,7 @@ enum Request {
         selection: Selection,
     },
     Raw(Arc<String>, std::ops::Range<usize>),
+    Cells(crate::table::Cells),
     Patch(Arc<crate::git::Snapshot>, String, Option<(usize, usize)>),
 }
 impl Request {
@@ -37,6 +38,7 @@ impl Request {
             Self::Patch(s, path, hunk) => {
                 return crate::git::patch::write(s, path, *hunk, out, cancel);
             }
+            Self::Cells(cells) => return cells.write(out, cancel),
             Self::Raw(data, range) => return Ok(out.write_all(data[range.clone()].as_bytes())?),
             Self::Text { text, selection } => (text, selection),
         };
@@ -64,7 +66,7 @@ impl Request {
     }
     fn prepare(self, cancel: impl Fn() -> bool) -> Result<Prepared> {
         let size = match &self {
-            Self::Patch(..) => None,
+            Self::Patch(..) | Self::Cells(_) => None,
             Self::Raw(_, range) => Some(range.len() as u64),
             Self::Text {
                 text, selection, ..
@@ -208,6 +210,16 @@ impl Transfer {
         }
         self.spawn(ctx, move |stop| {
             Request::Raw(data, range).prepare(|| stop.load(Ordering::Relaxed))
+        });
+    }
+    pub fn cells(&mut self, ctx: &Context, cells: crate::table::Cells) {
+        if let Some(text) = cells.single()
+            && text.len() <= SMALL_TEXT_LIMIT
+        {
+            return self.copy_now(ctx, text.to_owned());
+        }
+        self.spawn(ctx, move |stop| {
+            Request::Cells(cells).prepare(|| stop.load(Ordering::Relaxed))
         });
     }
     pub fn json_string(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {

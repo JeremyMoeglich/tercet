@@ -260,6 +260,7 @@ impl Review {
     }
     fn has_matches(&self) -> bool {
         match &self.doc {
+            Some(Document::Table(t)) => t.has_matches(),
             Some(Document::Json(e)) => e.has_matches(),
             _ => self.view.find.has_matches(),
         }
@@ -356,7 +357,10 @@ impl App {
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find if matches!(r.doc, Some(Document::Archive(_))) => true,
             StepMatch(_) | Find => {
-                matches!(&r.doc, Some(Document::Text(_) | Document::Json(_)))
+                matches!(
+                    &r.doc,
+                    Some(Document::Text(_) | Document::Json(_) | Document::Table(_))
+                )
             }
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
@@ -622,6 +626,7 @@ impl App {
                 }
             }
             Find => match &mut self.review.doc {
+                Some(Document::Table(t)) => t.find(),
                 Some(Document::Archive(dir)) => dir.focus_search = true,
                 Some(Document::Json(explorer)) => explorer.focus_search = true,
                 Some(Document::Text(t)) => self.review.view.open_find(t),
@@ -718,10 +723,14 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(ctx, true, 1);
-        } else if matches!(&self.review.doc,Some(Document::Json(e)) if e.handles_escape())
-            && ctx.input(|i| i.key_pressed(Key::Escape))
+        } else if ctx.input(|i| i.key_pressed(Key::Escape))
+            && match &self.review.doc {
+                Some(Document::Json(e)) => e.handles_escape(),
+                Some(Document::Table(t)) => t.search_open(),
+                _ => false,
+            }
         {
-            // Let the explorer clear its selection or search.
+            // The active viewer clears its selection or search.
         } else if pressed(keys::ESCAPE) {
             if self.review.view.find.open {
                 self.review.view.find.hide();

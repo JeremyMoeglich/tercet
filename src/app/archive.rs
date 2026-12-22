@@ -482,7 +482,7 @@ impl App {
             visit.archive.path.push(name);
         }
         visit.options = Options::default();
-        visit.json = None;
+        visit.bookmark = None;
         visit.caret = Default::default();
         visit.context = None;
         visit.viewport = None;

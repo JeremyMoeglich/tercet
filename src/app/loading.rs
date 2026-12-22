@@ -204,7 +204,16 @@ impl App {
         r.pending = match &r.doc {
             // Page numbers and playback time are shared by both revisions.
             Some(Document::Images(_)) => None,
-            Some(Document::Text(t)) => Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start)),
+            Some(Document::Table(_)) => {
+                r.view.options.format = Format::Table;
+                None
+            }
+            Some(Document::Text(t)) => {
+                if r.view.options.format == Format::Auto && t.file_info.table.is_some() {
+                    r.view.options.format = Format::Text;
+                }
+                Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start))
+            }
             _ => Some(Jump::Start),
         }
         .map(Into::into);
@@ -290,8 +299,16 @@ impl App {
         let (text, block) = match &mut doc {
             Document::Text(t) => (Some(&*t), t.page),
             Document::Images(pics) => (None, pics.position()),
+            Document::Table(table) => {
+                let saved = match r.bookmark.as_deref() {
+                    Some(Bookmark::Table(t)) => Some(t),
+                    _ => None,
+                };
+                table.restore(jump, saved);
+                (None, 0)
+            }
             Document::Json(explorer) => {
-                if let Some(path) = &r.json {
+                if let Some(Bookmark::Json(path)) = r.bookmark.as_deref() {
                     explorer.restore(path);
                 }
                 (None, 0)

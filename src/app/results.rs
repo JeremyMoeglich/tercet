@@ -146,6 +146,10 @@ impl Review {
     }
 
     pub(super) fn step_match(&mut self, back: bool) {
+        if let Some(Document::Table(t)) = &mut self.doc {
+            t.step_match(back);
+            return;
+        }
         if let Some(Document::Json(e)) = &mut self.doc {
             e.step_match(back);
             return;

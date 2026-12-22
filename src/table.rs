@@ -1,0 +1,576 @@
+//! A read-only view over records. Keep original row and column coordinates,
+//! even across embedded newlines or large gaps in a sparse worksheet.
+mod compare;
+mod read;
+mod view;
+
+use crate::{
+    document::Jump,
+    pages::{FileInfo, Format, Source},
+};
+use anyhow::{Result, ensure};
+use compare::Headers;
+use indexmap::IndexMap;
+use std::{collections::BTreeMap, sync::Arc};
+use unicode_width::UnicodeWidthStr;
+
+pub use read::{NotWorkbook, SIZE};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    Csv,
+    Tsv,
+    Workbook,
+}
+impl Input {
+    pub fn of(info: FileInfo) -> Self {
+        info.table.unwrap_or(if info.format == Format::Archive {
+            Self::Workbook
+        } else {
+            Self::Csv
+        })
+    }
+    pub fn detect(name: &str, format: Format) -> Option<Self> {
+        match (format, crate::document::extension(name).as_str()) {
+            (Format::Text, "csv") => Some(Self::Csv),
+            (Format::Text, "tsv" | "tab") => Some(Self::Tsv),
+            (Format::Archive, "xlsx" | "xlsm" | "xltx" | "xltm") => Some(Self::Workbook),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Problem(pub Input);
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Cannot show table")
+    }
+}
+
+#[derive(Hash, Eq, PartialEq)]
+enum Kind {
+    Text,
+    Number,
+    Date,
+    Bool,
+    Error,
+}
+
+#[derive(Hash, Eq, PartialEq)]
+struct Value {
+    kind: Kind,
+    text: Box<str>,
+    formula: Option<Box<str>>,
+}
+impl Value {
+    fn new(kind: Kind, text: Box<str>, formula: Option<Box<str>>) -> Self {
+        Self {
+            kind,
+            text,
+            formula,
+        }
+    }
+    fn display(&self, formula: bool) -> &str {
+        if self.text.is_empty() || formula && self.formula.is_some() {
+            self.formula.as_deref().unwrap_or("")
+        } else {
+            &self.text
+        }
+    }
+}
+#[derive(Hash, Eq, PartialEq)]
+struct Cell {
+    col: u16,
+    value: Value,
+    change: Option<Change>,
+}
+#[derive(Hash, Eq, PartialEq, Clone, Copy)]
+struct Change {
+    prefix: u32,
+    formula: bool,
+}
+
+impl Cell {
+    fn display(&self) -> &str {
+        self.value.display(self.change.is_some_and(|c| c.formula))
+    }
+}
+
+struct Row {
+    number: u32,
+    source: [Box<[(u32, u32)]>; 2],
+    cells: Vec<Cell>,
+    side: usize,
+    changed: bool,
+    paired: bool,
+}
+impl Row {
+    fn new(number: u32) -> Self {
+        Self {
+            number,
+            source: Default::default(),
+            cells: vec![],
+            side: 1,
+            changed: false,
+            paired: false,
+        }
+    }
+    fn push(&mut self, col: usize, value: Value) {
+        self.cells.push(Cell {
+            col: col as u16,
+            value,
+            change: None,
+        });
+    }
+    fn cell(&self, col: u16) -> Option<&Cell> {
+        self.cells
+            .binary_search_by_key(&col, |c| c.col)
+            .ok()
+            .map(|i| &self.cells[i])
+    }
+}
+
+type SheetData = IndexMap<String, Vec<Row>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Point {
+    sheet: usize,
+    row: usize,
+    col: usize,
+}
+
+#[derive(PartialEq)]
+pub struct Location {
+    sheet: Arc<str>,
+    row: u32,
+    col: u16,
+    side: usize,
+    offset: eframe::egui::Vec2,
+}
+
+struct Column {
+    index: u16,
+    x: f32,
+    width: f32,
+}
+
+struct Sheet {
+    name: Arc<str>,
+    rows: Vec<Row>,
+    columns: Vec<Column>,
+    frozen: usize,
+    headers: Option<Headers>,
+    change: Option<usize>,
+}
+
+impl Sheet {
+    fn layout(rows: &[Row]) -> (Vec<Column>, usize) {
+        let mut widths = BTreeMap::<u16, usize>::new();
+        for row in rows {
+            for c in &row.cells {
+                let text = c.display();
+                let width = text[..text.floor_char_boundary(text.len().min(160))]
+                    .width()
+                    .clamp(7, 38);
+                let current = widths.entry(c.col).or_default();
+                *current = (*current).max(width);
+            }
+        }
+        let mut x = 0.;
+        let mut next = 0;
+        let columns = widths
+            .into_iter()
+            .map(|(index, w)| {
+                let width = w as f32 * 8.4 + 24.;
+                if index > next {
+                    x += 10.;
+                }
+                next = index + 1;
+                let col = Column { index, x, width };
+                x += width;
+                col
+            })
+            .collect::<Vec<_>>();
+        let frozen = rows.iter().take_while(|r| r.number == 1).count();
+        (columns, frozen)
+    }
+}
+
+#[derive(Default)]
+struct Find {
+    open: bool,
+    focus: bool,
+    case: bool,
+    lookup: crate::find::Lookup<Point>,
+}
+
+pub struct Table {
+    pub info: FileInfo,
+    pub encoding: &'static str,
+    sheets: Arc<[Sheet]>,
+    edits: Vec<Point>,
+    compare: bool,
+    workbook: bool,
+    parts: usize,
+    macros: bool,
+    selection: Point,
+    anchor: Point,
+    reveal: bool,
+    find: Find,
+    updated: bool,
+    offset: eframe::egui::Vec2,
+}
+
+impl Table {
+    pub fn load(
+        inputs: &mut [Option<Source>; 2],
+        info: FileInfo,
+        encoding: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        let kind = Input::of(info);
+        let workbook = kind == Input::Workbook;
+        let compare = inputs.iter().all(Option::is_some);
+        let mut encoding_name = "";
+        let mut sheets = IndexMap::<String, [Option<Vec<Row>>; 2]>::new();
+        let mut parts = read::Parts::default();
+        for side in [1, 0] {
+            let Some(s) = &mut inputs[side] else { continue };
+            ensure!(s.size <= read::SIZE, "Input exceeds 32 MiB");
+            let enc = s.encoding(encoding);
+            // A stream has no known end. Read one byte past the table
+            // budget at most, leaving the rest available to the pager.
+            s.buffer_up_to(read::SIZE)?;
+            let bytes = &s.prefix;
+            ensure!(bytes.len() as u64 <= read::SIZE, "Input exceeds 32 MiB");
+            let data = if workbook {
+                if bytes.is_empty() && compare {
+                    continue;
+                }
+                read::workbook(bytes, cancel, &mut parts, side)?
+            } else {
+                encoding_name = enc.name();
+                let (text, failed) = enc.decode_with_bom_removal(bytes);
+                ensure!(
+                    !failed && !text.contains('\0'),
+                    "Not delimited text in {encoding_name}"
+                );
+                read::delimited(&text, kind == Input::Tsv, side, cancel)?
+            };
+            for (name, rows) in data {
+                sheets.entry(name).or_default()[side] = Some(rows);
+            }
+        }
+        ensure!(!sheets.is_empty(), "No worksheets found");
+        let sheets: Arc<[Sheet]> = sheets
+            .into_iter()
+            .map(|(name, data)| Sheet::new(name, data, compare, workbook))
+            .collect();
+        let mut edits = Vec::new();
+        if compare {
+            for (i, s) in sheets.iter().enumerate() {
+                s.edits(i, &mut edits);
+            }
+            edits.dedup();
+        }
+        parts.retain(|_, [a, b]| a != b);
+        let mut table = Self {
+            macros: parts.keys().any(|name| {
+                name.rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("vbaProject.bin"))
+            }),
+            parts: parts.len(),
+            info,
+            edits,
+            encoding: encoding_name,
+            sheets,
+            compare,
+            workbook,
+            selection: Point::default(),
+            anchor: Point::default(),
+            reveal: true,
+            find: Find::default(),
+            updated: true,
+            offset: Default::default(),
+        };
+        table.edge(false);
+        Ok(table)
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    fn sheet_edits(&self, sheet: usize) -> &[Point] {
+        let from = self.edits.partition_point(|p| p.sheet < sheet);
+        &self.edits[from..self.edits.partition_point(|p| p.sheet <= sheet)]
+    }
+
+    fn edit_key(&self) -> Point {
+        let mut p = self.selection;
+        let s = &self.sheets[p.sheet];
+        if s.change.is_some() {
+            p.row = 0;
+            p.col = 0;
+        } else if let Some(r) = s.rows.get(p.row)
+            && r.changed
+        {
+            if r.paired {
+                p.row -= r.side;
+            } else {
+                p.col = 0;
+            }
+        }
+        p
+    }
+    fn go(&mut self, mut p: Point) {
+        let s = &self.sheets[p.sheet];
+        if let Some(r) = s.rows.get(p.row) {
+            if r.changed && !r.paired {
+                p.col = s.columns.partition_point(|c| c.index < r.cells[0].col);
+            } else if r.paired && r.cell(s.columns[p.col].index).is_none() {
+                p.row += 1;
+            }
+        }
+        self.select(p, false);
+    }
+    fn edge(&mut self, back: bool) -> bool {
+        let Some(&next) = (if back {
+            self.edits.last()
+        } else {
+            self.edits.first()
+        }) else {
+            return false;
+        };
+        self.go(next);
+        true
+    }
+
+    pub fn step(&mut self, back: bool, wrap: bool) -> bool {
+        let key = self.edit_key();
+        let i = self
+            .edits
+            .partition_point(|p| *p < key || !back && *p == key);
+        let (before, after) = self.edits.split_at(i);
+        if let Some(&next) = if back { before.last() } else { after.first() } {
+            self.go(next);
+            true
+        } else {
+            wrap && self.edge(back)
+        }
+    }
+
+    fn select(&mut self, p: Point, extend: bool) {
+        if self.selection.sheet != p.sheet {
+            self.offset = Default::default()
+        }
+        self.selection = p;
+        if !extend || self.anchor.sheet != p.sheet {
+            self.anchor = p;
+        }
+        self.updated = true;
+        self.reveal = true;
+    }
+
+    pub fn take_location(&mut self) -> Option<Location> {
+        if !std::mem::take(&mut self.updated) {
+            return None;
+        }
+        let p = self.selection;
+        let s = &self.sheets[p.sheet];
+        let r = s.rows.get(p.row);
+        Some(Location {
+            sheet: s.name.clone(),
+            row: r.map_or(0, |r| r.number),
+            side: r.map_or(1, |r| r.side),
+            col: s.columns.get(p.col).map_or(0, |c| c.index),
+            offset: self.offset,
+        })
+    }
+
+    pub fn source(&self) -> Option<(usize, usize, usize)> {
+        if self.workbook {
+            return None;
+        }
+        let row = self.sheets[0].rows.get(self.selection.row)?;
+        let at = row
+            .cells
+            .partition_point(|c| usize::from(c.col) < self.selection.col);
+        let &(line, col) = row.source[row.side]
+            .get(at)
+            .or_else(|| row.source[row.side].last())?;
+        Some((row.side, line as usize, col as usize))
+    }
+
+    pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Location>) {
+        match jump {
+            Some(Jump::Change { back }) => {
+                self.edge(back);
+            }
+            Some(
+                Jump::Line { side, line, column }
+                | Jump::Restore {
+                    side, line, column, ..
+                },
+            ) if !self.workbook => {
+                let at = (line as u32, column as u32);
+                if let Some((row, r)) = self.sheets[0]
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, r)| r.source[side].first().is_some_and(|start| *start <= at))
+                {
+                    let mut col = r.source[side].partition_point(|p| *p <= at) - 1;
+                    if let Some(h) = &self.sheets[0].headers
+                        && side == h.narrow
+                    {
+                        col = h.slots[col] as usize;
+                    }
+                    self.select(Point { sheet: 0, row, col }, false);
+                }
+            }
+            _ => {
+                if let Some(location) = saved
+                    && let Some(sheet) = self.sheets.iter().position(|s| s.name == location.sheet)
+                {
+                    let s = &self.sheets[sheet];
+                    let row = s
+                        .rows
+                        .iter()
+                        .position(|r| {
+                            r.number == location.row && (!r.changed || r.side == location.side)
+                        })
+                        .unwrap_or_default();
+                    let col = s
+                        .columns
+                        .iter()
+                        .position(|c| c.index == location.col)
+                        .unwrap_or_default();
+                    self.select(Point { sheet, row, col }, false);
+                    self.offset = location.offset;
+                    self.reveal = false;
+                }
+            }
+        }
+    }
+}
+
+// Large selections go through the same bounded, cancellable clipboard
+// path as source. Sparse worksheets can have many more intersections
+// than actual cells, even after omitting unused rows and columns.
+#[derive(Clone)]
+pub struct Cells {
+    sheets: Arc<[Sheet]>,
+    a: Point,
+    b: Point,
+}
+
+impl Cells {
+    fn value(&self, row: usize, col: usize) -> &str {
+        let s = &self.sheets[self.a.sheet];
+        s.rows[row]
+            .cell(s.columns[col].index)
+            .map_or("", Cell::display)
+    }
+    pub fn single(&self) -> Option<&str> {
+        (self.a == self.b).then(|| self.value(self.a.row, self.a.col))
+    }
+    pub fn write(&self, out: &mut impl std::io::Write, cancel: impl Fn() -> bool) -> Result<()> {
+        if let Some(value) = self.single() {
+            return Ok(out.write_all(value.as_bytes())?);
+        }
+        let rows = between(self.a.row, self.b.row);
+        let cols = between(self.a.col, self.b.col);
+        ensure!(
+            rows.clone().count().saturating_mul(cols.clone().count()) <= 1_000_000,
+            "Select at most a million cells to copy"
+        );
+        for r in rows {
+            ensure!(!cancel(), "Cancelled");
+            if r != self.a.row.min(self.b.row) {
+                out.write_all(b"\n")?
+            }
+            for c in cols.clone() {
+                if c != *cols.start() {
+                    out.write_all(b"\t")?
+                }
+                let v = self.value(r, c);
+                if v.contains(['\t', '\n', '\r', '"']) {
+                    write!(out, "\"{}\"", v.replace('"', "\"\""))?;
+                } else {
+                    out.write_all(v.as_bytes())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
+    a.min(b)..=a.max(b)
+}
+
+fn search(
+    ctx: &eframe::egui::Context,
+    sheets: Arc<[Sheet]>,
+    query: &str,
+    case: bool,
+) -> crate::work::Work<Vec<Point>> {
+    let (mut sheet, mut row, mut index) = (0, 0, 0);
+    crate::find::Lookup::scan(ctx, query, case, move |found, re, slice| {
+        while let Some(s) = sheets.get(sheet) {
+            while let Some(r) = s.rows.get(row) {
+                while let Some(cell) = r.cells.get(index) {
+                    let v = &cell.value;
+                    if slice.checkpoint(index, || {
+                        v.text.len() > 4096 || v.formula.as_ref().is_some_and(|f| f.len() > 4096)
+                    }) {
+                        return false;
+                    }
+                    if re.is_match(&v.text) || v.formula.as_ref().is_some_and(|v| re.is_match(v)) {
+                        let col = s.columns.partition_point(|c| c.index < cell.col);
+                        found.push(Point { sheet, row, col });
+                    }
+                    index += 1;
+                }
+                index = 0;
+                row += 1;
+            }
+            row = 0;
+            sheet += 1;
+        }
+        true
+    })
+}
+
+#[test]
+fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
+    // The edit follows a quoted separator, line break and a non-BMP character.
+    let mut inputs = [
+        "sep=;\r\nId;Name;Units\r\n1;\"Crème;\r\n🦀\";9\r\n2;Tea;5\r\n",
+        "sep=;\r\nId;Note;Name;Units\r\n1;A;\"Crème;\r\n🦀\";4\r\n2;B;Tea;5\r\n",
+    ]
+    .map(|s| Some(Source::bytes(s.as_bytes().to_vec())));
+    let info = FileInfo::detect("stock.csv", &inputs, 0);
+    let mut grid = Table::load(&mut inputs, info, 0, &|| false)?;
+    assert_eq!(grid.edits.len(), 2);
+    assert_eq!(grid.source(), Some((1, 1, 3)));
+    assert!(grid.step(false, false));
+    assert_eq!(grid.source(), Some((0, 3, 4)));
+    grid.restore(
+        Some(Jump::Line {
+            side: 1,
+            line: 3,
+            column: 4,
+        }),
+        None,
+    );
+    assert_eq!(grid.source(), Some((1, 3, 4)));
+    assert!(!grid.step(false, false));
+    assert!(grid.step(true, false));
+    assert_eq!(grid.source(), Some((1, 1, 3)));
+    Ok(())
+}

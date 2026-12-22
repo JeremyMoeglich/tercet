@@ -253,11 +253,17 @@ enum Focus {
     Source(crate::remote::Source),
 }
 
+#[derive(PartialEq)]
+enum Bookmark {
+    Json(crate::json::Location),
+    Table(crate::table::Location),
+}
+
 #[derive(Clone, PartialEq)]
 struct Visit {
     hit: Hit,
     via_result: bool,
-    json: Option<Arc<crate::json::Location>>,
+    bookmark: Option<Arc<Bookmark>>,
     archive: archive::Place,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
@@ -863,12 +869,26 @@ impl App {
                     return;
                 }
             }
+            Some(Document::Table(table)) => {
+                let active = self.dialog.is_none() && !self.transfer.modal();
+                let open = table.show(ui, &self.icons, &mut self.transfer, active);
+                if let Some(location) = table.take_location() {
+                    self.review.bookmark = Some(Arc::new(Bookmark::Table(location)));
+                }
+                if let Some(format) = open {
+                    self.interpret(Options {
+                        format,
+                        language: None,
+                        ..self.review.view.options
+                    });
+                }
+            }
             Some(Document::Json(explorer)) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
                 explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
                 field = explorer.schema_request();
                 if let Some(location) = explorer.take_location() {
-                    self.review.json = Some(Arc::new(location));
+                    self.review.bookmark = Some(Arc::new(Bookmark::Json(location)));
                 }
             }
             Some(Document::Images(pics)) => {

@@ -99,7 +99,7 @@ impl Review {
             via_result: self.via_result,
             caret,
             context,
-            json: self.json.clone(),
+            bookmark: self.bookmark.clone(),
             archive: self.archive.clone(),
             viewport: matches!(pending, None | Some(Jump::Restore { .. })).then_some(position),
             mode: self.file_mode,
@@ -194,6 +194,8 @@ impl Review {
     fn visit_row(&self, ui: &mut Ui, visit: &Visit) -> Response {
         let [before, after] = self.side_labels();
         let version = match self.only_for(&visit.hit).unwrap_or(visit.mode) {
+            _ if visit.options.format == Format::Archive => "Archive",
+            _ if matches!(visit.bookmark.as_deref(), Some(Bookmark::Table(_))) => "Table",
             _ if visit.options.format == Format::JsonExplorer => "Explorer",
             _ if !self.location.has_comparison() => "",
             _ if !visit.hit.in_comparison(self.s.as_deref()) => "On disk",
@@ -312,7 +314,7 @@ impl App {
             hit,
             caret: Default::default(),
             context: None,
-            json: prior.and_then(|v| v.json.clone()),
+            bookmark: prior.and_then(|v| v.bookmark.clone()),
             archive: prior.map(|v| v.archive.clone()).unwrap_or_default(),
             viewport: resume.and_then(|v| v.viewport),
             mode,
@@ -401,7 +403,7 @@ impl App {
         if self.review.via_result && self.review.interrupted().is_none() {
             self.review.via_result = false;
         }
-        self.review.json = visit.json;
+        self.review.bookmark = visit.bookmark;
         self.review.archive = visit.archive;
         self.review.reveal = true;
         if self.review.expand_disk_path() {

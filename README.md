@@ -225,6 +225,8 @@ Editing works on writable, unpaged UTF-8 text up to 2 MiB. It preserves the byte
 
 Choose **View → Open as** (Ctrl+Shift+L) and search by language or extension. **Automatic** uses the filename, first line and byte signature. Highlighting works offline, including CSS, HTML, YAML, XML, WGSL, Nix and `.env` files. Choose **Plain Text** to turn it off or **Hex** to inspect bytes. Use **Encoding** to override the detected encoding. Changing the language keeps your cursor, selection and scroll position. Navigation history remembers the viewer for each file and version.
 
+### Compressed files and archives
+
 Gzip and Zstandard streams open read-only, including files with no extension. Tercet detects the header, decompresses one layer and uses the inner name for highlighting. Diffs compare the decoded versions. Choose **Hex** to inspect decoded bytes or **Compressed bytes** for the original stream. Large text streams open as they are indexed. Each side can expand to 1 GiB, with a 64 MiB limit for previews that need all expanded bytes in memory. An incomplete stream leaves its readable pages available with a warning.
 
 ZIP and tar archives open as a list in the viewer. Tercet detects headers, including ZIP-based formats such as JAR and DOCX and compressed tarballs such as .tgz and .tar.zst. Ctrl+F filters paths with the same terms as the sidebar. Click or press Enter to read a member, including a nested archive. Back restores the list, filter and scroll position. Click a parent name in the header to return there.
@@ -232,6 +234,20 @@ ZIP and tar archives open as a list in the viewer. Tercet detects headers, inclu
 A comparison pairs paths and checks sizes, CRC32, links and executable flags. It ignores compression and timestamps. Alt+Down and Alt+Up follow changed entries. Alt+Page Down and Alt+Page Up step through files in the surrounding list. Ctrl+Enter in a member returns to the outer list. Marking that list reviewed covers the whole archive.
 
 Tercet never extracts files into the project or follows member links. The active viewer uses temporary files for large streams. Lists support up to 100,000 entries and nesting up to six levels. ZIP supports stored, deflate and Zstandard entries. Encrypted entries are listed but cannot be opened. File search stays outside archives.
+
+### Tables
+
+**CSV and TSV** open as a read-only table when viewing one version. A two-version diff starts in source so changes to quoting, separators and line endings stay visible. Choose **Table** to compare cells. Press Enter or double-click a cell to jump to its field in **Source**, where ordinary editing rules apply. Row numbers refer to source lines, including line breaks inside quoted fields.
+
+**Excel workbooks** (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) open as tables. Pick a sheet by name. Gaps mark omitted blank rows and columns. Tercet shows saved values and formulas without calculating formulas or running macros. Choose **Archive** to inspect other parts, including styles, charts and macros.
+
+- Use the arrows to move, Shift or drag to select, Ctrl+A for the displayed sheet and Ctrl+C to copy. Multiple cells copy as tab-separated text.
+- Ctrl+F searches across sheets. Alt+Down and Alt+Up follow changed cells. A new or removed row or sheet counts as one stop.
+- When the row count changes, Tercet can align records by a unique, mostly shared first column. Otherwise it compares worksheet addresses or aligns CSV records by content. A column added to or removed from a rectangular CSV counts once if the remaining headings are unique and stay in order. Changed formula text counts even if the result stayed the same.
+
+Each side supports up to 500,000 cells and 32 MiB each of input and cell text. Workbooks can contain up to 256 worksheets and 64 MiB of expanded parts. Larger delimited files open in the text reader.
+
+### JSON
 
 JSON opens as highlighted source. Choose **View → Formatted JSON** for a read-only preview. Tercet formats each revision locally with Oxc, preserving comments and literal spelling and omitting trailing commas. Ctrl+G counts the displayed lines. Choose **Formatted → JSON source** for original line numbers, move links and editing.
 
@@ -248,6 +264,8 @@ In Compare, **Changes only** shows changed fields and their parents. Ctrl+Up and
 Arrays keep their order. The explorer aligns records with unique string or numeric `id` fields. Otherwise it uses unchanged entries as anchors and compares equal-length stretches between them by position. Unequal stretches appear as removals and additions. A path like `37 → 38` shows both indices. **JSON Lines** (`.jsonl` and `.ndjson`) uses the same rules, skipping blank and comment-only lines. Records start at `/0`. Formatted JSON expands each record independently. Both views also recognize newline-separated records in other files.
 
 Formatting and the explorer accept line comments, block comments, trailing commas and up to 128 levels per document or record. The explorer requires unique object keys. If one version fails, open the other version on its own or press F12 to show the problem in the source. Both views run in memory on a worker. Use source for larger or deeper files.
+
+### Images, PDFs and videos
 
 Images, PDFs and videos share zoom and pan. Scroll to zoom around the pointer, drag to pan and double-click to fit. In a comparison, drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 

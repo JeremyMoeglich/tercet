@@ -59,7 +59,7 @@ impl App {
                 (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
             }
             if !missing
-                && ui.available_width() > 254.
+                && ui.available_width() > 125.
                 && let Some((icon, title, new_format, language)) =
                     viewer::alternative(&self.review, file, format, options)
                 && self
@@ -67,12 +67,18 @@ impl App {
                     .button(
                         ui,
                         icon,
-                        match new_format {
-                            Format::JsonExplorer => "Explore",
-                            Format::JsonFormatted => "Formatted",
-                            Format::Image => "Preview",
-                            Format::Text => "Source",
-                            _ => "PDF",
+                        if ui.available_width() < 204. {
+                            ""
+                        } else {
+                            match new_format {
+                                Format::JsonExplorer => "Explore",
+                                Format::JsonFormatted => "Formatted",
+                                Format::Image => "Preview",
+                                Format::Text => "Source",
+                                Format::Archive => "Archive",
+                                Format::Table => "Table",
+                                _ => "PDF",
+                            }
                         },
                         false,
                     )
@@ -341,6 +347,7 @@ impl App {
             Format::JsonExplorer => "Explorer",
             Format::Hex => "Hex",
             Format::Archive => "Archive",
+            Format::Table => "Table",
             _ if compact && can_compare && !unchanged => version,
             _ => "View",
         };
@@ -386,7 +393,9 @@ impl App {
             }
             self.display_menu(ui, info, options, action);
         });
-        if title != version && !(mode == Mode::Compare && info.1 == Format::Archive) {
+        if title != version
+            && !(mode == Mode::Compare && matches!(info.1, Format::Archive | Format::Table))
+        {
             ui.separator();
             if tabs {
                 for (title, flag) in [(second, true), (first, false)] {
@@ -452,7 +461,7 @@ impl App {
         {
             *action = Some(Action::Open(Dialog::Viewer));
         }
-        if format.has_encoding() {
+        if format.has_encoding() || format == Format::Table && !encoding.is_empty() {
             let selected = if encoding.is_empty() {
                 ENCODINGS[options.encoding]
             } else {

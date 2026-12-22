@@ -166,6 +166,9 @@ impl App {
         let r = &self.review;
         // The explorer has its own field controls. Alt+Up/Down follows
         // the selected field between records, even in a multi-file diff.
+        if matches!(&r.doc,Some(Document::Table(t)) if t.has_changes()) {
+            return true;
+        }
         if matches!(r.doc, Some(Document::Json(_))) {
             return false;
         }
@@ -218,6 +221,15 @@ impl App {
 
     fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
+        if let Some(Document::Table(t)) = &mut r.doc {
+            if !t.step(back, false)
+                && !self.cross_file(back)
+                && let Some(Document::Table(t)) = &mut self.review.doc
+            {
+                t.step(back, true);
+            }
+            return;
+        }
         let Some(Document::Text(t)) = r
             .doc
             .as_ref()

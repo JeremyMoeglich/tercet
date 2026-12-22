@@ -27,6 +27,7 @@ mod scope;
 mod scroll;
 mod search;
 mod selection;
+mod table;
 mod text_menu;
 mod theme;
 mod track;

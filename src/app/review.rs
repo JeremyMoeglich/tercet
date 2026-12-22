@@ -80,7 +80,7 @@ pub(super) struct Review {
     pub block: usize,
     pub pending: Option<Arrival>,
     pub history: visit::History,
-    pub json: Option<Arc<crate::json::Location>>,
+    pub bookmark: Option<Arc<Bookmark>>,
     pub archive: archive::Place,
     pub archives: crate::pages::archive::Stack,
     pub forward: visit::History,
@@ -126,7 +126,7 @@ impl Review {
                 ..Default::default()
             },
             history: Default::default(),
-            json: None,
+            bookmark: None,
             archive: Default::default(),
             archives: Vec::new(),
             forward: Default::default(),

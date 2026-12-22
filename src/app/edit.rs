@@ -499,6 +499,21 @@ impl App {
             return;
         }
         let r = &mut self.review;
+        if let Some(Document::Table(table)) = &r.doc
+            && ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Input::Text(_) | Input::Cut | Input::Paste(_)))
+            })
+        {
+            let text = if table.info.format == Format::Archive {
+                "Workbook preview is read-only"
+            } else {
+                "Table is read-only · Enter opens this field in Source"
+            };
+            self.message(text.into());
+            return;
+        }
         let Some(Document::Text(t)) = &r.doc else {
             return;
         };

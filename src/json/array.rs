@@ -115,33 +115,5 @@ pub(super) fn align<'a>(
         "Too many JSON array items"
     );
     let gaps = gaps(&arrays);
-    let len = if arrays[1].is_empty() {
-        arrays[0].len()
-    } else {
-        arrays[1].len() + gaps.iter().map(|h| h.before.len()).sum::<usize>()
-    };
-    let mut gaps = gaps.into_iter().peekable();
-    let mut at = [0u32; 2];
-    let mut items = arrays.map(Vec::into_iter);
-    Ok((0..len).map(move |_| {
-        let key = Part::Item(at);
-        let mut pair = [None; 2];
-        if gaps.peek().is_some_and(|h| h.before.contains(&at[0])) {
-            pair[0] = items[0].next();
-        } else if gaps.peek().is_some_and(|h| h.after.contains(&at[1])) {
-            pair[1] = items[1].next();
-        } else {
-            pair = items.each_mut().map(Iterator::next);
-        }
-        for i in 0..2 {
-            at[i] += u32::from(pair[i].is_some());
-        }
-        if gaps
-            .peek()
-            .is_some_and(|h| at == [h.before.end, h.after.end])
-        {
-            gaps.next();
-        }
-        (key, pair)
-    }))
+    Ok(crate::diff::align(arrays, gaps).map(|(at, pair)| (Part::Item(at), pair)))
 }

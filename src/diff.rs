@@ -66,6 +66,43 @@ impl Comparison {
     }
 }
 
+// A gap holds unpaired items on either side. Match the rest in order,
+// consuming the two sequences without a third list of aligned records.
+pub fn align<T>(
+    arrays: [Vec<T>; 2],
+    gaps: Vec<imara_diff::Hunk>,
+) -> impl ExactSizeIterator<Item = ([u32; 2], [Option<T>; 2])> {
+    let len = if arrays[1].is_empty() {
+        arrays[0].len()
+    } else {
+        arrays[1].len() + gaps.iter().map(|h| h.before.len()).sum::<usize>()
+    };
+    let mut gaps = gaps.into_iter().peekable();
+    let mut at = [0u32; 2];
+    let mut items = arrays.map(Vec::into_iter);
+    (0..len).map(move |_| {
+        let key = at;
+        let mut pair = [None, None];
+        if gaps.peek().is_some_and(|h| h.before.contains(&at[0])) {
+            pair[0] = items[0].next();
+        } else if gaps.peek().is_some_and(|h| h.after.contains(&at[1])) {
+            pair[1] = items[1].next();
+        } else {
+            pair = items.each_mut().map(Iterator::next);
+        }
+        for i in 0..2 {
+            at[i] += u32::from(pair[i].is_some());
+        }
+        if gaps
+            .peek()
+            .is_some_and(|h| at == [h.before.end, h.after.end])
+        {
+            gaps.next();
+        }
+        (key, pair)
+    })
+}
+
 pub(crate) type Highlights = Box<[Range<usize>]>;
 
 // Keep common runs intact within a changed pair. Trim the ends first so

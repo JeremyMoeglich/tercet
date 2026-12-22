@@ -58,6 +58,7 @@ controls! {
     ListFilter,
     ListTree,
     Check,
+    Table,
     Play,
     Pause,
     Image,

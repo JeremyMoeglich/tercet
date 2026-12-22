@@ -54,6 +54,7 @@ pub enum Format {
     Hex,
     Compressed,
     Archive,
+    Table,
     Image,
     Video,
     Pdf,
@@ -76,6 +77,7 @@ pub struct FileInfo {
     pub bytes: [Option<u64>; 2],
     pub packed: [Option<Compression>; 2],
     pub member: bool,
+    pub table: Option<crate::table::Input>,
     pub format: Format,
     pub language: Language,
 }
@@ -89,7 +91,7 @@ pub struct Options {
 impl Options {
     pub fn resolve(self, detected: FileInfo) -> Format {
         match self.format {
-            Format::Auto => detected.format,
+            Format::Auto => detected.automatic(),
             Format::Compressed => Format::Hex,
             format => format,
         }
@@ -97,6 +99,24 @@ impl Options {
 }
 
 impl FileInfo {
+    // Keep quoting, delimiters and line endings visible in CSV diffs.
+    pub fn automatic(self) -> Format {
+        match self.table {
+            Some(crate::table::Input::Workbook) => Format::Table,
+            Some(_)
+                if self.bytes.contains(&None)
+                    && self
+                        .bytes
+                        .iter()
+                        .flatten()
+                        .all(|n| *n <= crate::table::SIZE) =>
+            {
+                Format::Table
+            }
+            _ => self.format,
+        }
+    }
+
     pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
         let bytes = sources.each_ref().map(|s| {
             s.as_ref()
@@ -111,6 +131,7 @@ impl FileInfo {
                 bytes,
                 packed,
                 member: false,
+                table: crate::table::Input::detect(path, Format::Text),
                 format: Format::Text,
                 language: Language::detect(path, ""),
             };
@@ -145,6 +166,7 @@ impl FileInfo {
             bytes,
             packed,
             member: false,
+            table: crate::table::Input::detect(path, format),
             format,
             language,
         }
@@ -317,10 +339,7 @@ impl Source {
         if self.size > SMALL_FILE {
             return Ok(None);
         }
-        self.input
-            .by_ref()
-            .take((SMALL_FILE + 1).saturating_sub(self.prefix.len() as u64))
-            .read_to_end(&mut self.prefix)?;
+        self.buffer_up_to(SMALL_FILE)?;
         if self.prefix.len() as u64 > SMALL_FILE {
             return Ok(None);
         }

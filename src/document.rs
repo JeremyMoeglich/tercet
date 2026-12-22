@@ -49,6 +49,7 @@ pub enum Document {
     Images(Pictures),
     Json(Box<crate::json::Explorer>),
     Archive(crate::pages::archive::Listing),
+    Table(Box<crate::table::Table>),
 }
 
 pub struct Pictures {
@@ -420,7 +421,11 @@ impl Loader {
         };
         let depth = request.members.len();
         let archives = &mut request.archives;
-        let browse = matches!(options.format, Format::Archive | Format::Auto);
+        let browse = options.format == Format::Archive
+            || (options.format == Format::Auto
+                && archives
+                    .get(depth)
+                    .is_none_or(|dir| dir.info.automatic() == Format::Archive));
         archives.truncate(depth + usize::from(browse));
         if let Some(dir) = archives.get(depth) {
             return Ok(Document::Archive(dir.listing()));
@@ -486,8 +491,29 @@ impl Loader {
             && file_info.format == Format::Text
         {
             file_info.language = Language::PLAIN;
+            file_info.table = None;
         }
         let mut format = options.resolve(file_info);
+        if format == Format::Table {
+            let kind = crate::table::Input::of(file_info);
+            match crate::table::Table::load(&mut sources, file_info, options.encoding, &cancelled) {
+                Ok(table) => return Ok(Document::Table(Box::new(table))),
+                Err(e) if options.format == Format::Auto && e.is::<crate::table::NotWorkbook>() => {
+                    file_info.table = None;
+                    format = Format::Archive;
+                }
+                // Files that exceed the table limits still have the ordinary
+                // paged text reader. Explicit Table requests explain the limit.
+                Err(e)
+                    if options.format == Format::Auto
+                        && kind != crate::table::Input::Workbook
+                        && !e.is::<std::io::Error>() =>
+                {
+                    format = Format::Text;
+                }
+                Err(e) => return Err(e.context(crate::table::Problem(kind))),
+            }
+        }
         if format == Format::Video {
             return video::Player::open(&self.textures.gpu, sources, file_info, block, &cancelled)
                 .map(Document::Images)
