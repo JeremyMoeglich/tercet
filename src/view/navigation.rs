@@ -195,16 +195,44 @@ impl View {
     pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
         if let Some(line) = line {
             self.place(t, line, base, column);
+            self.offset = None;
+            self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
+            self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
+            self.anchor.column = self.selection.map_or(0, |s| s.head.1);
         } else {
-            self.focus = self.rows(t).iter().position(|r| r.changed);
-            self.selection = None;
-            self.preferred_column = None;
+            self.land_change(t, self.rows(t).iter().position(|r| r.changed));
         }
-        self.offset = None;
-        self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
-        self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
-        self.anchor.column = self.selection.map_or(0, |s| s.head.1);
     }
+
+    fn land_change(&mut self, t: &Text, row: Option<usize>) {
+        self.focus = row;
+        self.selection = None;
+        self.preferred_column = None;
+        self.offset = None;
+        self.anchor = crate::wrap::Anchor::near(row.unwrap_or(0), 0.);
+        let Some(row) = row else { return };
+        // A single line can span many screens. Prefer the actual edit,
+        // including a pure insertion marked only on the following + row.
+        let rows = self.rows(t);
+        for i in row..=(row + 1).min(rows.len() - 1) {
+            let r = rows[i];
+            if i != row && (!r.changed || r.a.is_some() || rows[row].b.is_some()) {
+                break;
+            }
+            for side in [1, 0] {
+                if let Some(n) = r.line(side)
+                    && let Some(mark) = t.lines[side][n].highlights.first()
+                {
+                    self.focus = Some(i);
+                    self.anchor.row = i;
+                    self.anchor.side = side;
+                    self.anchor.column = mark.start;
+                    return;
+                }
+            }
+        }
+    }
+
     // Mark the whole change when navigating without a caret. Only a
     // screenful on either side can be visible, even in a huge rewrite.
     pub(super) fn focused_change(&self, t: &Text, height: f32) -> std::ops::Range<usize> {
@@ -228,7 +256,17 @@ impl View {
 
     pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
         let rows = self.rows(t);
-        let pos = self.focus.unwrap_or(self.top()).min(rows.len());
+        let mut pos = self.focus.unwrap_or(self.top()).min(rows.len());
+        // We may have landed on an added line after its deleted counterpart.
+        if back
+            && !from_edge
+            && self.selection.is_none()
+            && rows.get(pos).is_some_and(|r| r.changed)
+        {
+            while pos > 0 && rows[pos - 1].changed {
+                pos -= 1;
+            }
+        }
         let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
         let start =
             |&i: &usize| rows[i].changed && if i == 0 { first } else { !rows[i - 1].changed };
@@ -242,15 +280,70 @@ impl View {
         let Some(row) = row else {
             return false;
         };
-        self.focus = Some(row);
-        self.selection = None;
-        self.preferred_column = None;
-        self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+        self.land_change(t, Some(row));
         if !from_edge {
             self.anchor.step();
         }
-        self.offset = None;
         true
+    }
+
+    pub(super) fn remember_position(
+        &mut self,
+        height: f32,
+        pages: [Option<Layout<'_>>; 3],
+        visible: Option<Selection>,
+    ) {
+        // Follow a visible selection or hunk before falling back to the
+        // middle of the viewport. The point can be in an adjacent page.
+        let current_page = pages[1].unwrap();
+        let current = current_page.0.page;
+        let point = self
+            .selection
+            .filter(|s| s.head_page != current || self.focus.is_some() || !s.empty())
+            .or(visible)
+            .or_else(|| {
+                self.focus
+                    .map(|row| Selection::reading(current, None, (row, 0)))
+            });
+        let caret = point.and_then(|s| {
+            if s.whole.is_some() {
+                return None;
+            }
+            let (_, lines, layout, origin) = pages
+                .into_iter()
+                .flatten()
+                .find(|(t, ..)| t.page == s.head_page)?;
+            let (row, column) = s.head;
+            let r = lines.get(row)?;
+            let side = s.pane.unwrap_or(r.side());
+            let top = self.scroll - vec2(0., origin);
+            let point = layout.caret_anchor(top, height, row, side, column)?;
+            Some((s.head_page, point))
+        });
+        (self.reading_page, self.reading) = caret.unwrap_or_else(|| {
+            let middle = self.scroll.y + height * 0.5;
+            let (page, lines, layout, origin) = pages
+                .into_iter()
+                .flatten()
+                .find(|(_, lines, layout, origin)| {
+                    middle >= *origin
+                        && middle < *origin + layout.start(lines.len()) as f32 * HEIGHT
+                })
+                .unwrap_or(current_page);
+            let top = self.scroll - vec2(0., origin);
+            let mut center = layout.center_anchor(top, height, lines);
+            // Toggling wrap after a horizontal pan should keep the exact
+            // column, even when it falls in the middle of a wrapped row.
+            if self.wrap
+                && page.page == self.reading_page
+                && (center.row, center.side) == (self.reading.row, self.reading.side)
+                && layout.visual(center.row, center.side, self.reading.column)
+                    == layout.visual(center.row, center.side, center.column)
+            {
+                center.column = self.reading.column;
+            }
+            (page.page, center)
+        });
     }
 
     pub fn change_page(&mut self, old: &Arc<Text>, new: &Text) {

@@ -813,6 +813,33 @@ fn split_and_unified_keep_line_numbers() {
 }
 
 #[test]
+fn change_navigation_reaches_edits_inside_a_long_line() {
+    let prefix = "\t🚲e\u{301}".repeat(900);
+    let middle = ", value".repeat(512);
+    let doc =
+        |a: &str, b: &str, more: &str| format!("{prefix}{a}{middle}, {b}\nsame\n{prefix}{more}!\n");
+    let t = Text::new(&doc("red", "old", ""), &doc("blue", "new", "added"), "txt");
+    let start = crate::selection::columns(&prefix);
+    let last = start + 4 + middle.len() + 2;
+    assert_eq!(
+        &*t.lines[1][0].highlights,
+        &[start..start + 4, last..last + 3]
+    );
+    for split in [false, true] {
+        let mut view = crate::view::View {
+            split,
+            ..Default::default()
+        };
+        view.jump(&t, None, false, 0);
+        assert_eq!(view.anchor.column, start);
+        assert!(view.step(&t, false, false));
+        assert_eq!((view.anchor.side, view.anchor.column), (1, start));
+        assert!(view.step(&t, true, false));
+        assert_eq!(view.anchor.row, 0);
+    }
+}
+
+#[test]
 fn split_aligns_wrapped_statements_and_only_emphasizes_the_edit() {
     let t = Text::new(
         "\tlog_order();\n\tlet 总和 = 1;\n\tfinish();\nend\n    sleep(5);\n",

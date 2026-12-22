@@ -98,6 +98,14 @@ impl View {
         self.clicks = Default::default();
     }
 
+    pub fn restore_reading(&mut self, t: &Text) {
+        if self.reading_page == t.page {
+            self.anchor = self.reading;
+        }
+        self.anchor.restore();
+        self.offset = None;
+    }
+
     pub fn change_split(&mut self, t: &Text, split: bool) {
         let before = self.rows(t);
         let after = if split { &t.split } else { &t.unified };
@@ -107,13 +115,10 @@ impl View {
             let n = row.line(side)?;
             after.iter().position(|r| r.line(side) == Some(n))
         };
-        if self.reading_page == t.page {
-            self.anchor = self.reading;
-        }
+        self.restore_reading(t);
         self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
             .or_else(|| remap(self.anchor.row, None))
             .unwrap_or_default();
-        self.anchor.restore();
         self.focus = self
             .focus
             .and_then(|i| remap(i, self.selection.and_then(|s| s.pane)));
@@ -300,7 +305,18 @@ impl View {
             self.preferred_column = None;
         }
         let change = self.focused_change(t, viewport.height());
-        self.scroll = flow.position(self.anchor, &change, self.scroll.y, viewport.height());
+        // Preserve the line under review when the sidebar reflows the
+        // text or a message takes the last row of the viewport.
+        let anchor = if !self.anchor.jumping()
+            && self.reading_page == t.page
+            && self.focus == Some(self.reading.row)
+            && flow.hidden(self.reading.row).is_none()
+        {
+            self.reading.visible(viewport.height())
+        } else {
+            self.anchor
+        };
+        self.scroll = flow.position(anchor, &change, self.scroll.y, viewport.height());
         if wrap {
             self.scroll.x = 0.;
         }
@@ -397,6 +413,8 @@ impl View {
         let current = t.page;
         let mut expand = None;
         let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
+        let mut visible_mark = None;
+        let mut horizontal = None::<(f32, Selection)>;
         let out = scroll.show_viewport(ui, |ui, area| {
             // Vertical scrolling is ours, so egui clips only horizontally.
             ui.shrink_clip_rect(viewport);
@@ -533,6 +551,33 @@ impl View {
                     let code = painter.with_clip_rect(clip);
                     let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
                     let x = |index| strip.x(index);
+                    if !wrap
+                        && self.anchor.jumping()
+                        && self.selection.is_none()
+                        && (t.page, i, side) == (current, self.anchor.row, self.anchor.side)
+                        && self.anchor.column > 0
+                    {
+                        let at = x(self.anchor.column);
+                        if at < clip.left() || at > clip.right() - 24. {
+                            let context = if self.focus.is_some() {
+                                clip.width() / 3.
+                            } else {
+                                4.
+                            };
+                            self.offset = Some(vec2((dx + at - clip.left() - context).max(0.), y));
+                            ui.ctx().request_discard("Reveal reading position");
+                        }
+                    }
+                    // If the reader panned sideways, carry the first visible
+                    // column of the nearest actual line into the wrapped view.
+                    if dx > 0. && strip.contains(clip.left() + 4.) {
+                        let distance = (r.center().y - viewport.center().y).abs();
+                        if horizontal.is_none_or(|(best, _)| distance < best) {
+                            let col = strip.column(clip.left() + 4.);
+                            horizontal =
+                                Some((distance, Selection::reading(t.page, Some(side), (i, col))));
+                        }
+                    }
                     let on_number = |p: Pos2| !hex && p.x < clip.left() - 15.;
                     let response = ui
                         .interact(
@@ -745,8 +790,20 @@ impl View {
                         let Some(span) = piece.local(range.clone()) else {
                             continue;
                         };
+                        let (a, b) = (x(span.start), x(span.end));
+                        if visible_mark.is_none()
+                            && self.focus == Some(i)
+                            && t.page == current
+                            && clip.x_range().contains(a)
+                        {
+                            visible_mark = Some(Selection::reading(
+                                current,
+                                Some(side),
+                                (i, piece.start + span.start),
+                            ));
+                        }
                         code.rect_filled(
-                            Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
+                            Rect::from_x_y_ranges(a..=b, r.y_range()),
                             2,
                             DIFF[side].word,
                         );
@@ -932,40 +989,8 @@ impl View {
                     && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
             });
         }
-        // Follow a visible selection or hunk before falling back to the
-        // middle of the viewport. The point can be in an adjacent page.
-        let point = self.selection.or_else(|| {
-            self.focus
-                .map(|row| Selection::reading(current, None, (row, 0)))
-        });
-        let caret = point.and_then(|s| {
-            if s.whole.is_some() || (s.head_page == current && self.focus.is_none() && s.empty()) {
-                return None;
-            }
-            let (_, lines, layout, origin) = page_at(s.head_page)?;
-            let (row, column) = s.head;
-            let r = lines.get(row)?;
-            let side = s.pane.unwrap_or(r.side());
-            let top = self.scroll - vec2(0., origin);
-            let point = layout.caret_anchor(top, viewport.height(), row, side, column)?;
-            Some((s.head_page, point))
-        });
-        (self.reading_page, self.reading) = caret.unwrap_or_else(|| {
-            let middle = self.scroll.y + viewport.height() * 0.5;
-            let (page, lines, layout, origin) = page_rows
-                .into_iter()
-                .flatten()
-                .find(|(_, lines, layout, origin)| {
-                    middle >= *origin
-                        && middle < *origin + layout.start(lines.len()) as f32 * HEIGHT
-                })
-                .unwrap_or((t, rows, &flow, 0.));
-            let top = self.scroll - vec2(0., origin);
-            (
-                page.page,
-                layout.center_anchor(top, viewport.height(), lines),
-            )
-        });
+        let visible = visible_mark.or_else(|| horizontal.map(|(_, point)| point));
+        self.remember_position(viewport.height(), page_rows, visible);
         let map = self.minimap.then(|| {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()

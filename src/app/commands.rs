@@ -680,14 +680,16 @@ impl App {
                 Some(Document::Text(t)) => self.review.view.open_find(t),
                 _ => {}
             },
-            Wrap => self.review.view.wrap ^= true,
             Whitespace => self.review.view.whitespace ^= true,
             IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.review.view.minimap ^= true,
-            Split | Collapse => {
+            Wrap | Split | Collapse => {
                 if let Some(Document::Text(t)) = &self.review.doc {
                     let view = &mut self.review.view;
-                    if matches!(action, Collapse) {
+                    if matches!(action, Wrap) {
+                        view.wrap ^= true;
+                        view.restore_reading(t);
+                    } else if matches!(action, Collapse) {
                         view.toggle_context(t);
                     } else {
                         view.change_split(t, !view.split);

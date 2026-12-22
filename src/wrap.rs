@@ -36,6 +36,11 @@ impl Anchor {
         self.placement != Placement::Scroll
     }
 
+    pub fn visible(mut self, height: f32) -> Self {
+        self.offset.y = self.offset.y.max(HEIGHT - height);
+        self
+    }
+
     pub fn restore(&mut self) {
         self.placement = Placement::Restore;
     }
