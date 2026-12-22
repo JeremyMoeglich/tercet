@@ -151,7 +151,7 @@ fn main() -> Result<()> {
         let remote = link.remote(&prefix)?;
         if inspect {
             let session = remote::Session::default();
-            let s = session.load(&remote, None, || false)?.unwrap();
+            let s = session.load(&remote, None, None, || false)?.unwrap();
             if let Some(source) = &link.source {
                 anyhow::ensure!(
                     s.files.binary_search(&source.path).is_ok(),

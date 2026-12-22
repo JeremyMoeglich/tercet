@@ -61,7 +61,7 @@ impl App {
             // A pasted URL for an unrelated project has no local destination.
             Ok(None) => {
                 if let Some(Goal::Hosted(remote)) = picker.goal.take() {
-                    self.switch(ctx, Location::Remote { remote }, false);
+                    self.switch(ctx, Location::Remote { remote }, Switch::Open);
                 }
             }
             Err(e) => self.search_error = e,
@@ -115,10 +115,10 @@ impl App {
                     .as_ref()
                     .filter(|_| self.review.worktree() == location.root())
                     .map(|hit| Hit::file(&hit.path));
-                self.switch(ctx, location, false);
+                self.switch(ctx, location, Switch::Open);
                 self.edits = Default::default();
                 if same {
-                    self.scan();
+                    self.scan(None);
                 } else {
                     self.focus_after_scan = file.map(Focus::File);
                 }
@@ -139,7 +139,7 @@ impl App {
         };
         let hosted = matches!(goal, Goal::Hosted(_));
         let mut close = false;
-        let mut preview = false;
+        let mut preview = None;
         let mut open = None;
         let mut retry = false;
         let modal = picker_modal(Id::unique("checkout")).show(ctx, |ui| {
@@ -294,10 +294,12 @@ impl App {
             }
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                if hosted {
-                    preview = button(ui, "Preview only", false)
+                if hosted
+                    && button(ui, "Preview only", false)
                         .on_hover_text("Open read-only without changing any worktree")
-                        .clicked();
+                        .clicked()
+                {
+                    preview = Some(plan.resolved.clone());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let title = match picker.selected {
@@ -326,8 +328,10 @@ impl App {
             self.close();
         } else if let Some(path) = open {
             self.open_worktree(ctx, path);
-        } else if preview && let Goal::Hosted(remote) = goal {
-            self.switch(ctx, Location::Remote { remote }, false);
+        } else if let Some(resolved) = preview
+            && let Goal::Hosted(remote) = goal
+        {
+            self.switch(ctx, Location::Remote { remote }, Switch::Preview(resolved));
         } else if retry {
             let path = std::mem::take(&mut picker.path);
             self.start_checkout(goal, None);

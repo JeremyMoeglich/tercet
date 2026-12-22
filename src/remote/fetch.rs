@@ -380,13 +380,17 @@ impl Session {
         &self,
         remote: &Remote,
         previous: Option<&Snapshot>,
+        preview: Option<Resolved>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Option<Index>> {
         let old = previous.and_then(|s| s.remote.as_deref());
         let Resolved {
             comparison: cmp,
             review,
-        } = remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?;
+        } = match preview {
+            Some(resolved) => resolved,
+            None => remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?,
+        };
         if previous.is_some_and(|s| s.right.as_ref() == Some(&cmp.target))
             && old.is_some_and(|s| s.review == review)
         {

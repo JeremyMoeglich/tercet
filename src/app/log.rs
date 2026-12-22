@@ -114,7 +114,7 @@ impl App {
             .inspection
             .as_ref()
             .map_or_else(|| self.review.location.clone(), |i| i.original.clone());
-        self.switch(ctx, location, false);
+        self.switch(ctx, location, Switch::Open);
         // Drilling into history never grows the list of open scopes.
         self.scope_pending = None;
         self.inspection = Some(Inspection {
@@ -127,7 +127,7 @@ impl App {
 
     pub(super) fn end_inspection(&mut self, ctx: &Context) {
         if let Some(i) = &self.inspection {
-            self.switch(ctx, i.original.clone(), false);
+            self.switch(ctx, i.original.clone(), Switch::Open);
         }
     }
 

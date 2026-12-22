@@ -6,6 +6,7 @@ struct Scan {
     id: u64,
     location: Location,
     previous: Option<Arc<Snapshot>>,
+    preview: Option<remote::Resolved>,
 }
 
 pub(super) struct Scanner {
@@ -85,7 +86,12 @@ impl Scanner {
         *self.analysis.lock().unwrap() = None;
     }
 
-    pub fn submit(&mut self, location: Location, previous: Option<Arc<Snapshot>>) {
+    pub fn submit(
+        &mut self,
+        location: Location,
+        previous: Option<Arc<Snapshot>>,
+        preview: Option<remote::Resolved>,
+    ) {
         // Parallel Git readers share the same generation as the UI. Closing
         // the channel also wakes a sleeping watcher immediately.
         let id = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -93,6 +99,7 @@ impl Scanner {
             id,
             location,
             previous,
+            preview,
         };
         let (tx, rx) = mpsc::channel();
         let mut analysis = self.analysis.lock().unwrap();
@@ -112,6 +119,7 @@ impl Worker {
             id,
             mut location,
             mut previous,
+            mut preview,
         } = scan;
         let stale = || self.generation.load(Ordering::Relaxed) != id;
         if stale() {
@@ -134,7 +142,10 @@ impl Worker {
                     comparison,
                 } => remote.index(root, comparison, &stale).map(Some),
                 Location::Remote { remote } => {
-                    self.session.load(remote, previous.as_deref(), stale)
+                    // The first preview uses the commit shown in the picker.
+                    // Later refreshes follow the review or branch normally.
+                    self.session
+                        .load(remote, previous.as_deref(), preview.take(), stale)
                 }
                 Location::Local {
                     root,
@@ -274,17 +285,17 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     }));
     let location = Location::local(root.into(), Some(cmp));
     let timeout = Duration::from_secs(10);
-    scanner.submit(location.clone(), Some(previous.clone()));
+    scanner.submit(location.clone(), Some(previous.clone()), None);
     assert_eq!(rx.recv_timeout(timeout).unwrap().0, 1);
     std::fs::write(root.join("file"), "other").unwrap();
-    scanner.submit(location.clone(), Some(previous.clone()));
+    scanner.submit(location.clone(), Some(previous.clone()), None);
     let (id, fresh, changes, tree_changed) = rx.recv_timeout(timeout).unwrap();
     release.send(()).unwrap();
     assert_eq!(id, 2);
     assert!(!tree_changed);
     assert!(changes.affects(&previous, &fresh, "file"));
     std::fs::write(root.join("new"), "new").unwrap();
-    scanner.submit(location.clone(), Some(previous.clone()));
+    scanner.submit(location.clone(), Some(previous.clone()), None);
     let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);

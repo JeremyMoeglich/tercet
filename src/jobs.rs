@@ -519,13 +519,18 @@ impl Jobs {
     pub fn stop_scan(&mut self) {
         self.scan.stop();
     }
-    pub fn scan(&mut self, location: crate::scope::Location, previous: Option<Arc<Snapshot>>) {
+    pub fn scan(
+        &mut self,
+        location: crate::scope::Location,
+        previous: Option<Arc<Snapshot>>,
+        preview: Option<remote::Resolved>,
+    ) {
         // The shortcut to the default branch should never hold up a diff.
         let local = match &location {
             crate::scope::Location::Local { root, .. } => Some(root.clone()),
             _ => None,
         };
-        self.scan.submit(location, previous);
+        self.scan.submit(location, previous, preview);
         if let Some(root) = local {
             self.background(&self.scan.generation, move |id, stale| {
                 Event::DefaultBranch(id, git::default_branch(&root, stale))

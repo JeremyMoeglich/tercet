@@ -189,7 +189,7 @@ impl App {
         } else if self.review.location.comparison().is_some() {
             self.start_checkout(crate::checkout::Goal::Hosted(remote), None);
         } else {
-            self.switch(ctx, Location::Remote { remote }, false);
+            self.switch(ctx, Location::Remote { remote }, Switch::Open);
         }
     }
 
@@ -207,7 +207,7 @@ impl App {
             self.read_source(source, s.right.as_ref() != Some(id));
             return;
         }
-        self.switch(ctx, Location::Remote { remote }, false);
+        self.switch(ctx, Location::Remote { remote }, Switch::Open);
         if self.review.s.is_some() {
             self.read_source(source, false);
         } else {

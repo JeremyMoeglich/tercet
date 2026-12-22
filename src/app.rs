@@ -33,6 +33,7 @@ use crate::{
 };
 use eframe::egui::{Frame, *};
 use review::{Recent, Review};
+use scopes::Switch;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -412,7 +413,7 @@ impl App {
         if a.review.location.empty() {
             a.clear_review(&cc.egui_ctx);
         } else {
-            a.scan()
+            a.scan(None)
         }
         Ok(a)
     }
@@ -436,7 +437,7 @@ impl App {
             self.reload_folder();
         } else {
             self.review.tracking.refresh();
-            self.scan();
+            self.scan(None);
         }
     }
     fn reload_folder(&mut self) {
@@ -450,14 +451,14 @@ impl App {
             self.review.search.changed();
         }
     }
-    fn scan(&mut self) {
+    fn scan(&mut self, preview: Option<crate::remote::Resolved>) {
         self.problem.clear();
         self.review.tracking.resume();
         self.reload_folder();
         self.busy = !self.review.location.folder();
         if self.busy {
             self.jobs
-                .scan(self.review.location.clone(), self.review.s.clone());
+                .scan(self.review.location.clone(), self.review.s.clone(), preview);
         } else {
             self.jobs.stop_scan();
         }
@@ -540,7 +541,7 @@ impl App {
                 Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(Some(location)) => self.switch(ctx, location, false),
+                        Ok(Some(location)) => self.switch(ctx, location, Switch::Open),
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
                             self.search_error = e;

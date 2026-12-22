@@ -6,6 +6,12 @@ use std::fs;
 
 const RECENT: usize = 30;
 
+pub(super) enum Switch {
+    Open,
+    Compare,
+    Preview(crate::remote::Resolved),
+}
+
 fn config() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -251,7 +257,7 @@ impl App {
                 None
             }
         });
-        self.switch(ctx, Location::local(root, None), false);
+        self.switch(ctx, Location::local(root, None), Switch::Open);
         if let Some(hit) = file {
             self.open(hit, Mode::Current);
         }
@@ -262,7 +268,7 @@ impl App {
             && let Some(location) = self.scopes.checked_out(w)
             && location != &self.review.location
         {
-            self.switch(ctx, location.clone(), false);
+            self.switch(ctx, location.clone(), Switch::Open);
             return;
         }
         let cmp = self
@@ -271,16 +277,21 @@ impl App {
             .find(|c| c.live() || c.target == crate::git::INDEX)
             .cloned()
             .unwrap_or_else(|| Local::All.comparison());
-        self.switch(ctx, Location::local(root, Some(cmp)), false);
+        self.switch(ctx, Location::local(root, Some(cmp)), Switch::Open);
     }
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
         if let Some(root) = self.review.worktree() {
-            self.switch(ctx, Location::local(root.to_owned(), Some(cmp)), true);
+            self.switch(
+                ctx,
+                Location::local(root.to_owned(), Some(cmp)),
+                Switch::Compare,
+            );
         }
     }
 
-    pub(super) fn switch(&mut self, ctx: &Context, location: Location, edit: bool) {
+    pub(super) fn switch(&mut self, ctx: &Context, location: Location, how: Switch) {
+        let edit = matches!(how, Switch::Compare);
         self.close();
         let project = self.review.worktree() != location.root();
         if self.review.location == location && (self.review.s.is_some() || location.folder()) {
@@ -314,7 +325,10 @@ impl App {
         if self.review.filtering && !self.review.disk_list() {
             self.filter();
         }
-        self.scan();
+        self.scan(match how {
+            Switch::Preview(resolved) => Some(resolved),
+            _ => None,
+        });
         ctx.request_repaint();
     }
 
@@ -341,7 +355,7 @@ impl App {
     pub(super) fn select_scope(&mut self, ctx: &Context, scope: Scope) {
         if scope.location.root().is_some_and(|p| !p.is_dir()) {
             if let Location::Checkout { remote, .. } = scope.location {
-                self.switch(ctx, Location::Remote { remote }, false);
+                self.switch(ctx, Location::Remote { remote }, Switch::Open);
                 return;
             }
             if self.dialog != Some(Dialog::Scopes) {
@@ -350,7 +364,7 @@ impl App {
             self.search_error = "Project folder is no longer available".into();
             return;
         }
-        self.switch(ctx, scope.location, false);
+        self.switch(ctx, scope.location, Switch::Open);
         ctx.request_discard("Switched scope");
     }
 
