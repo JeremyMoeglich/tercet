@@ -577,7 +577,7 @@ pub fn grep(
         c.arg(&options.folder);
     }
 
-    let results = git::stream(&mut c, &cancel, |out| {
+    let results = git::stream(&mut c, &cancel, true, |out| {
         let mut blobs = None;
         let mut current: Option<(&str, ChangedLines)> = None;
         let accept = |name: &str, line: usize| {

@@ -3,7 +3,6 @@
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
 use std::{
-    io::Read,
     process::Command,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -140,16 +139,10 @@ impl Project {
             cmd.args(["HEAD", "refs/heads/*"]);
         }
         let start = Instant::now();
-        let data = git::stream(
-            &mut cmd,
-            || cancel() || start.elapsed() > Duration::from_secs(30),
-            |out| {
-                let mut s = String::new();
-                out.take(32 << 20).read_to_string(&mut s)?;
-                ensure!(s.len() < 32 << 20, "Too many branch names");
-                Ok((s, false))
-            },
-        )
+        let data = git::read(&mut cmd, 32 << 20, || {
+            cancel() || start.elapsed() > Duration::from_secs(30)
+        })
+        .and_then(|bytes| Ok(String::from_utf8(bytes)?))
         .map_err(|_| {
             anyhow::anyhow!(
                 "Could not read branches · Check HTTPS Git access to {}",
@@ -272,14 +265,9 @@ impl Project {
     fn download(&self, mut cmd: Command, ids: &[&str], cancel: impl Fn() -> bool) -> Result<()> {
         cmd.arg(format!("{}.git", self.url())).args(ids);
         let start = Instant::now();
-        git::stream(
-            &mut cmd,
-            || cancel() || start.elapsed() > Duration::from_secs(150),
-            |out| {
-                std::io::copy(&mut out.take(1024), &mut std::io::sink())?;
-                Ok(((), false))
-            },
-        )
+        git::read(&mut cmd, 1024, || {
+            cancel() || start.elapsed() > Duration::from_secs(150)
+        })
         .map_err(|_| {
             anyhow::anyhow!(
                 "Could not fetch the selected commits · Check HTTPS Git access to {}",

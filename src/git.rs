@@ -54,12 +54,18 @@ pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
     checked(out)
 }
 
+fn check_status(status: ExitStatus, stderr: &[u8]) -> Result<()> {
+    if !status.success() {
+        let message = String::from_utf8_lossy(stderr);
+        let message = message.trim();
+        ensure!(!message.is_empty(), "Git failed ({status})");
+        bail!("{message}");
+    }
+    Ok(())
+}
+
 fn checked(out: Output) -> Result<Vec<u8>> {
-    ensure!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
+    check_status(out.status, &out.stderr)?;
     Ok(out.stdout)
 }
 
@@ -72,22 +78,24 @@ fn scan_output(
     checked(capture(command, stdin, u64::MAX, cancel)?)
 }
 
-/// Keep draining stderr even on large repositories. A consumer can stop
-/// at a result budget, and cancellation works while Git is still silent.
+// A result limit or hunk boundary can stop the reader before Git exits.
+// Only grep treats a silent exit with status 1 as an empty result.
 pub fn stream<T: Send>(
     command: &mut Command,
     cancel: impl Fn() -> bool,
+    allow_no_match: bool,
     read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
 ) -> Result<T> {
     let (value, stopped, status, stderr) = pipe(command, None, cancel, read)?;
-    // grep exits with 1 and no diagnostic when nothing matched.
-    let message = String::from_utf8_lossy(&stderr);
-    let message = message.trim();
-    if !(stopped || status.success() || (status.code() == Some(1) && message.is_empty())) {
-        ensure!(!message.is_empty(), "Git failed ({status})");
-        bail!("{message}");
+    if !(stopped || (allow_no_match && status.code() == Some(1) && stderr.is_empty())) {
+        check_status(status, &stderr)?;
     }
     Ok(value)
+}
+
+// Preserve the input pipe for git blame --contents=-.
+pub fn read(command: &mut Command, limit: u64, cancel: impl Fn() -> bool) -> Result<Vec<u8>> {
+    checked(collect(command, None, limit, cancel)?)
 }
 
 /// Also interrupt provider CLIs and credential helpers, including while
@@ -103,6 +111,15 @@ pub fn capture(
     } else {
         Stdio::null()
     });
+    collect(command, input, limit, cancel)
+}
+
+fn collect(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Output> {
     let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
         let mut bytes = vec![];
         out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
@@ -127,7 +144,6 @@ fn pipe<T: Send>(
     // them with the parent so readers can finish even during a stalled fetch.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
-    // Keep an existing pipe, e.g. git cat-file into git blame --contents=-.
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -135,30 +151,46 @@ fn pipe<T: Send>(
     let out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     std::thread::scope(|scope| {
+        // EOF on stdout doesn't mean the command or its helpers have exited.
+        // Keep cancellation active until all pipes close and the child exits.
+        let (tx, rx) = mpsc::channel();
         if let Some(data) = input {
+            let writing = tx.clone();
             let mut stdin = child.stdin.take().unwrap();
             scope.spawn(move || {
                 let _ = stdin.write_all(&data);
+                drop(writing);
             });
         }
+        let draining = tx.clone();
         let error = scope.spawn(move || {
             let mut buf = vec![];
             let _ = err.by_ref().take(4096).read_to_end(&mut buf);
             let _ = std::io::copy(&mut err, &mut std::io::sink());
+            drop(draining);
             buf
         });
-        let (tx, rx) = mpsc::channel();
         scope.spawn(move || {
             let _ = tx.send(read(out));
         });
+        let mut complete = None;
+        let mut delay = Duration::from_micros(25);
         let result = loop {
             if cancel() {
                 break Err(anyhow::anyhow!("Cancelled"));
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(Ok((value, false))) => complete = Some(value),
                 Ok(result) => break result,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err(anyhow::anyhow!("Command reader stopped"));
+                    if child.try_wait()?.is_some() {
+                        break complete
+                            .map(|value| (value, false))
+                            .context("Command reader stopped");
+                    }
+                    // Rarely, a command closes all its descriptors early.
+                    std::thread::sleep(delay);
+                    delay = (delay * 4).min(Duration::from_millis(40));
                 }
                 Err(_) => {}
             }

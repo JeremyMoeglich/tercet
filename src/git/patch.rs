@@ -47,7 +47,7 @@ pub fn write(
     } else {
         None
     };
-    stream(&mut cmd, cancel, |input| {
+    stream(&mut cmd, cancel, false, |input| {
         let mut reader = BufReader::new(input);
         // A pathspec can also match a directory replacing the file. Verify
         // the NUL-delimited raw record before copying any patch bytes.

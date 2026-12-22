@@ -2,10 +2,7 @@
 //! that was actually opened, including the original path of a renamed line.
 use crate::git::{self, Compare, Snapshot};
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    io::Read,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 pub const LIMIT: usize = 500;
 
@@ -75,13 +72,8 @@ impl Commit {
 }
 
 fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> {
-    git::stream(command, cancel, |out| {
-        let mut bytes = vec![];
-        const MAX: u64 = 16 << 20;
-        out.take(MAX + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= MAX, "Git history exceeds 16 MiB");
-        Ok((String::from_utf8_lossy(&bytes).into_owned(), false))
-    })
+    let bytes = git::read(command, 16 << 20, cancel)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn path_on_side<'a>(s: &'a Snapshot, path: &'a str, base: bool) -> &'a str {
