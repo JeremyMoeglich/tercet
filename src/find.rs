@@ -1,10 +1,9 @@
-use crate::icons::Icon;
 use crate::{
     document::{Row, Text},
-    icons::Icons,
+    icons::{Icon, Icons},
     jobs::Jobs,
     selection::{Selection, byte_at, columns},
-    theme::{DIM, MINUS, label},
+    theme::{DIM, MINUS, label, measure},
 };
 use eframe::egui::*;
 use regex::RegexBuilder;
@@ -608,8 +607,19 @@ impl Find {
     pub fn bar(&mut self, ui: &mut Ui, icons: &Icons, jobs: &mut Jobs, t: &Arc<Text>, split: bool) {
         ui.horizontal(|ui| {
             ui.add_space(10.);
+            // Reserve enough room for both numbers even when stepping
+            // backwards from the first match to the last.
+            let count = self.results.as_ref().map_or(0, |m| m.count);
+            let counter = (measure(ui, &format!("{count} of {count}")) + 4.).max(100.);
+            let button = if ui.available_width() < 660. {
+                ui.spacing_mut().button_padding.x = 5.;
+                28.
+            } else {
+                34.
+            };
             ui.spacing_mut().item_spacing.x = 3.;
-            let width = (ui.available_width() - 329.).clamp(60., 360.);
+            let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
+            let width = (ui.available_width() - controls - counter).clamp(44., 360.);
             let enter = ui.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     Event::Key {
@@ -666,7 +676,7 @@ impl Find {
                 "No results".to_owned()
             };
             let info = ui.add_sized(
-                [100., 27.],
+                [counter, 27.],
                 Label::new(label(
                     status,
                     if self.error.is_some() { MINUS } else { DIM },
