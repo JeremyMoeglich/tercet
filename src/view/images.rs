@@ -318,7 +318,7 @@ impl ImageView<'_> {
             zoom.pan += response.drag_delta();
         }
         let page = if let crate::document::Media::Video(player) = &mut self.images.media {
-            player.controls(ui, bar, icons, self.active, response.clicked())?;
+            player.controls(ui, bar, icons, self.active)?;
             None
         } else {
             self.bar(ui, icons, view, bar, fit)
@@ -380,11 +380,7 @@ impl ImageView<'_> {
                     id,
                     rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    if video.is_some_and(|v| v.loading()) {
-                        Color32::from_gray(142)
-                    } else {
-                        Color32::WHITE
-                    },
+                    Color32::WHITE,
                 );
                 if video.is_some_and(|v| v.ended(i)) {
                     layer.text(

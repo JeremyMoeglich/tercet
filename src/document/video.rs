@@ -300,6 +300,7 @@ struct Session {
     frames: [Option<Frames>; 2],
     play: bool,
     next: usize,
+    pending: Option<usize>,
     started: Option<(Instant, usize)>,
     waiting: Instant,
 }
@@ -313,7 +314,6 @@ pub struct Player {
     fps: f64,
     last: usize,
     duration: f64,
-    last_seek: Instant,
 }
 
 impl Player {
@@ -347,7 +347,6 @@ impl Player {
             fps,
             last,
             duration,
-            last_seek: Instant::now(),
         };
         player.seek((ms as f64 * fps / 1000.).round() as usize, false);
         Ok(Pictures {
@@ -357,8 +356,15 @@ impl Player {
         })
     }
 
+    fn target(&self) -> usize {
+        self.session
+            .as_ref()
+            .filter(|s| s.started.is_none())
+            .map_or(self.frame, |s| s.pending.unwrap_or(s.next))
+    }
+
     pub fn position(&self) -> usize {
-        (self.frame as f64 * 1000. / self.fps).round() as usize
+        (self.target() as f64 * 1000. / self.fps).round() as usize
     }
     pub fn details(&self) -> [Option<String>; 2] {
         self.clips.each_ref().map(|c| {
@@ -368,8 +374,16 @@ impl Player {
     }
 
     fn seek(&mut self, frame: usize, play: bool) {
-        self.frame = frame.min(self.last);
-        self.last_seek = Instant::now();
+        let frame = frame.min(self.last);
+        // Keep the first pair in flight. Rapid drags or repeated arrow keys
+        // replace only the destination, so decoding can still make progress.
+        if let Some(s) = &mut self.session
+            && s.started.is_none()
+            && s.play == play
+        {
+            s.pending = (s.next != frame).then_some(frame);
+            return;
+        }
         let live = Arc::new(());
         let frames = self.clips.each_ref().map(|clip| {
             let clip = clip.as_ref()?;
@@ -377,7 +391,7 @@ impl Player {
             // session also releases a decoder blocked on a full channel.
             let (output, stream) = mpsc::sync_channel(2);
             let _ = clip.commands.as_ref()?.send(Decode {
-                at: self.frame as f64 / self.fps,
+                at: frame as f64 / self.fps,
                 fps: self.fps,
                 play,
                 live: Arc::downgrade(&live),
@@ -392,7 +406,8 @@ impl Player {
             _live: live,
             frames,
             play,
-            next: self.frame,
+            next: frame,
+            pending: None,
             started: None,
             waiting: Instant::now(),
         });
@@ -402,10 +417,6 @@ impl Player {
         self.clips[side]
             .as_ref()
             .is_some_and(|clip| self.frame as f64 / self.fps >= clip.info.duration)
-    }
-
-    pub fn loading(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.started.is_none())
     }
 
     fn tick(&mut self) -> Result<Option<Duration>> {
@@ -451,7 +462,7 @@ impl Player {
                 }
             }
             self.frame = s.next;
-            if !s.play || self.frame >= self.last {
+            if s.pending.is_some() || !s.play || self.frame >= self.last {
                 done = true;
                 break;
             }
@@ -465,7 +476,12 @@ impl Player {
             }
         }
         if done {
+            let (pending, play) = (s.pending, s.play);
             self.session = None;
+            if let Some(frame) = pending {
+                self.seek(frame, play);
+                return Ok(Some(Duration::ZERO));
+            }
             return Ok(None);
         }
         if s.next <= target {
@@ -499,7 +515,6 @@ impl Player {
         bar: eframe::egui::Rect,
         icons: &crate::icons::Icons,
         active: bool,
-        mut toggle: bool,
     ) -> Result<()> {
         use crate::{
             icons::Icon,
@@ -510,7 +525,8 @@ impl Player {
             ui.ctx().request_repaint_after(delay);
         }
         let playing = self.session.as_ref().is_some_and(|s| s.play);
-        let mut target = self.frame;
+        let mut toggle = false;
+        let mut target = self.target();
         let mut play = playing;
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
             ui.input(|i| {
@@ -538,7 +554,6 @@ impl Player {
                 }
             });
         }
-        let mut dragging = false;
         let row = UiBuilder::new()
             .max_rect(bar.shrink2(vec2(8., 0.)))
             .layout(Layout::left_to_right(Align::Center));
@@ -563,8 +578,7 @@ impl Player {
             let frame = |at: Pos2| {
                 (remap_clamp(at.x, track.x_range(), 0.0..=1.) * self.last as f32).round() as usize
             };
-            dragging = seek.dragged();
-            if (dragging || seek.drag_stopped() || seek.clicked())
+            if (seek.dragged() || seek.drag_stopped() || seek.clicked())
                 && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
             {
                 target = frame(pos);
@@ -585,18 +599,13 @@ impl Player {
             ui.label(label(duration, DIM).monospace())
                 .on_hover_text("Video preview without audio");
         });
-        // Move the thumb on every drag event. Only start a few preview
-        // decodes per second, always resolving the release immediately.
-        if dragging && self.last_seek.elapsed() < Duration::from_millis(140) {
-            return Ok(());
-        }
         if toggle {
             play = !playing;
             if play && target == self.last {
                 target = 0;
             }
         }
-        if target != self.frame || play != playing {
+        if target != self.target() || play != playing {
             if target == self.frame
                 && !play
                 && self.session.as_ref().is_some_and(|s| s.started.is_some())
