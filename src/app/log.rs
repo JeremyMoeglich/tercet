@@ -202,11 +202,13 @@ impl App {
         let mut dismiss = false;
         let modal = list_modal(ctx, Id::unique("log")).show(ctx, |ui| {
             let log = &mut self.log;
-            let list = matches!(
+            let history = matches!(
                 log.request,
                 Request::Range | Request::History | Request::File(..)
             );
-            let width = (ctx.content_rect().width() - 92.).min(if list { 880. } else { 575. });
+            let filter = history
+                && (self.searching || log.rows.len() > 1 || !self.query.is_empty() || log.shallow);
+            let width = (ctx.content_rect().width() - 92.).min(if filter { 880. } else { 620. });
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -225,7 +227,7 @@ impl App {
                             {
                                 self.search_error.clear();
                                 self.searching = true;
-                                self.focus = list;
+                                self.focus = filter;
                                 self.jobs.log(s.clone(), &log.request, true);
                             }
                         } else {
@@ -243,14 +245,13 @@ impl App {
             });
             ui.add_space(6.);
             let mut reset = std::mem::take(&mut self.focus);
-            if list {
-                let field = ui.add(
+            if filter {
+                let field = search_field(
+                    ui,
                     query_field(&mut self.query)
-                        .hint_text("Filter commits by message, author, date, path or ID"),
+                        .hint_text("Filter by message, author, date or commit ID"),
+                    reset,
                 );
-                if reset {
-                    field.request_focus();
-                }
                 if field.changed() {
                     self.picker_keys = ListKeys::default();
                     log.filter(&self.query);
@@ -263,8 +264,10 @@ impl App {
                 ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
             }
             let count = log.matches.len();
-            let available = (ctx.content_rect().height() - list_top(ctx) - 190.).min(410.);
-            let step = if list {
+            let available =
+                (ctx.content_rect().height() - list_top(ctx) - if filter { 190. } else { 140. })
+                    .min(410.);
+            let step = if filter {
                 list_step(ui, (available / ROW_HEIGHT) as usize)
             } else {
                 0
@@ -274,7 +277,7 @@ impl App {
                     .read(self.searching && count == 0, step, ctx.input(keys::enter));
             if count == 0 {
                 if !self.searching && self.search_error.is_empty() {
-                    let message = if log.shallow && !list {
+                    let message = if log.shallow && !history {
                         "This line may be older than the available history"
                     } else if log.shallow && log.rows.is_empty() {
                         "No changes in the available history"
@@ -293,13 +296,11 @@ impl App {
                 }
                 return;
             }
-            let height = if list {
-                available.min((ROW_HEIGHT * count as f32).max(155.))
-            } else {
-                available
-            };
+            // One result is already selected. Give its message the full width,
+            // keeping an active filter in place as results narrow.
             let mut inspect = keys.enter;
-            if list {
+            if count > 1 {
+                let height = available.min((ROW_HEIGHT * count as f32).max(268.));
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
                     ui.allocate_ui_with_layout(
@@ -326,16 +327,17 @@ impl App {
                         },
                     );
                     ui.separator();
-                    ui.vertical(|ui| details(ui, &log.rows[log.matches[self.chosen]], height));
+                    ui.vertical(|ui| details(ui, log, self.chosen, height));
                 });
             } else {
-                details(ui, &log.rows[log.matches[0]], height);
+                self.chosen = 0;
+                details(ui, log, 0, available);
             }
             let entry = &log.rows[log.matches[self.chosen]];
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
-                if list {
+                if filter {
                     let limit = if log.rows.len() == LIMIT {
                         "  ·  latest 500"
                     } else if log.shallow && log.preview.is_some() {
@@ -343,14 +345,19 @@ impl App {
                     } else {
                         ""
                     };
-                    ui.label(label(format!("{} of {count}{limit}", self.chosen + 1), DIM));
+                    let status = if count == 1 {
+                        "1 match".to_string()
+                    } else {
+                        format!("{} of {count}", self.chosen + 1)
+                    };
+                    ui.label(label(format!("{status}{limit}"), DIM));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     inspect |= button(ui, "Inspect commit   Enter", true).clicked();
                     if self
                         .icons
-                        .button(ui, Icon::Copy, "Copy ID", false)
-                        .on_hover_text(&entry.id)
+                        .button(ui, Icon::Copy, crate::git::ref_label(&entry.id), false)
+                        .on_hover_text(format!("Copy full commit ID\n{}", entry.id))
                         .clicked()
                     {
                         ui.ctx().copy_text(entry.id.clone());
@@ -422,40 +429,41 @@ fn commits(
     inspect
 }
 
-fn details(ui: &mut Ui, entry: &Commit, height: f32) {
+fn details(ui: &mut Ui, log: &Log, index: usize, height: f32) {
+    let entry = &log.rows[log.matches[index]];
+
     ScrollArea::vertical()
         .id_salt(("detail", &entry.id))
         .max_height(height)
         .show(ui, |ui| {
             ui.style_mut().interaction.selectable_labels = true;
             ui.label(RichText::new(&entry.subject).strong().size(16.));
-            ui.label(label(
-                format!("{}    ·    {}", entry.author, entry.date),
-                DIM,
-            ));
-            ui.label(RichText::new(&entry.id).monospace().size(12.).color(ACCENT));
-            if let Some(path) = &entry.path {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label(
+                    format!("{}    ·    {}", entry.author, entry.date),
+                    DIM,
+                ));
+                let base = crate::git::ref_label(&entry.base);
+                let kind = match entry.parent_count {
+                    0 => "Initial commit".to_owned(),
+                    1 => format!("Parent {base}"),
+                    _ => format!("Merge · First parent {base}"),
+                };
+                ui.label(label(format!("·    {kind}"), DIM))
+                    .on_hover_text(&entry.base);
+            });
+            let requested = match &log.request {
+                Request::File(path, _) => Some((path, None)),
+                Request::Line { path, line, .. } => Some((path, Some(*line))),
+                _ => None,
+            };
+            if let Some(path) = &entry.path
+                && Some((path, entry.line)) != requested
+            {
                 let at = entry
                     .line
                     .map_or_else(String::new, |l| format!(":{}", l + 1));
-                ui.label(label(format!("{path}{at}"), FG));
-            }
-            if entry.parent_count == 0 {
-                ui.label(label(
-                    "Initial commit   ·   Compared with the empty tree",
-                    DIM,
-                ));
-            } else {
-                let name = if entry.parent_count > 1 {
-                    "Merge   ·   First parent"
-                } else {
-                    "Parent"
-                };
-                ui.label(label(
-                    format!("{name}   {}", crate::git::ref_label(&entry.base)),
-                    DIM,
-                ))
-                .on_hover_text(&entry.base);
+                ui.label(label(format!("Original location   {path}{at}"), FG));
             }
             if !entry.body.is_empty() {
                 ui.add_space(5.);
