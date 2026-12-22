@@ -291,11 +291,23 @@ impl Index {
         ids
     }
 
+    pub fn append_key(&self, path: &mut String, id: usize) {
+        use std::fmt::Write;
+        path.push('/');
+        let node = &self.nodes[id];
+        match &node.key {
+            None => write!(path, "{}", id - self.items(node.parent).start).unwrap(),
+            Some(key) if key.contains(['~', '/']) => {
+                path.push_str(&key.replace('~', "~0").replace('/', "~1"))
+            }
+            Some(key) => path.push_str(key),
+        }
+    }
+
     pub fn pointer(&self, id: usize) -> String {
         let mut path = String::new();
         for n in self.path(id).into_iter().skip(1) {
-            path.push('/');
-            path.push_str(&self.key(n).replace('~', "~0").replace('/', "~1"));
+            self.append_key(&mut path, n);
         }
         path
     }

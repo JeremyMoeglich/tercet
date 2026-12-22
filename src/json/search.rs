@@ -6,6 +6,67 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn scan(data: &Index, query: &str, changes_only: bool, cancel: impl Fn() -> bool) -> Vec<usize> {
+    // A copied pointer can designate different fields on either side if
+    // an object and array exchanged places. Exact pointers take priority.
+    let mut found = Vec::new();
+    for side in [1, 0] {
+        if let Some(id) = resolve(data, query, side)
+            && (!changes_only || data.nodes[id].changed())
+            && !found.contains(&id)
+        {
+            found.push(id);
+        }
+    }
+    if !found.is_empty() || cancel() {
+        return found;
+    }
+    let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+    else {
+        return found;
+    };
+    let scalar = |raw: &str| {
+        !raw.starts_with(['[', '{'])
+            && (pattern.is_match(raw)
+                || raw.contains('\\')
+                    && serde_json::from_str::<String>(raw).is_ok_and(|s| pattern.is_match(&s)))
+    };
+    // Index stores siblings together. Walk in document order instead,
+    // reusing a single pointer buffer only when the query needs it.
+    let paths = query.contains('/');
+    let mut path = String::new();
+    let mut levels = vec![(0..1, 0)];
+    while let Some((siblings, start)) = levels.last_mut() {
+        let Some(id) = siblings.next() else {
+            levels.pop();
+            continue;
+        };
+        if id % 512 == 0 && cancel() {
+            break;
+        }
+        let node = &data.nodes[id];
+        if changes_only && !node.changed() {
+            continue;
+        }
+        if paths && id != 0 {
+            path.truncate(*start);
+            data.append_key(&mut path, id);
+        }
+        if pattern.is_match(&data.key(id))
+            || (paths && pattern.is_match(&path))
+            || !data.is_records(id) && (0..2).any(|s| scalar(data.raw(id, s)))
+        {
+            found.push(id);
+        }
+        if !node.children.is_empty() {
+            levels.push((node.children.clone(), path.len()));
+        }
+    }
+    found
+}
+
 #[derive(Default)]
 pub(super) struct Search {
     query: String,
@@ -37,46 +98,7 @@ impl Search {
         let data = data.clone();
         let query = self.query.clone();
         std::thread::spawn(move || {
-            // A copied pointer can designate different fields on either
-            // side if an object and array exchanged places.
-            let mut found = Vec::new();
-            for side in [1, 0] {
-                if let Some(id) = resolve(&data, &query, side)
-                    && (!changes_only || data.nodes[id].changed())
-                    && !found.contains(&id)
-                {
-                    found.push(id);
-                }
-            }
-            if found.is_empty()
-                && let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(&query))
-                    .case_insensitive(true)
-                    .build()
-            {
-                let paths = query.contains('/');
-                for (id, node) in data.nodes.iter().enumerate() {
-                    if id % 512 == 0 && output.strong_count() == 0 {
-                        return;
-                    }
-                    if changes_only && !node.changed() {
-                        continue;
-                    }
-                    if pattern.is_match(&data.key(id))
-                        || (paths && pattern.is_match(&data.pointer(id)))
-                        || !data.is_records(id)
-                            && (0..2).any(|s| {
-                                let raw = data.raw(id, s);
-                                !raw.starts_with(['[', '{'])
-                                    && (pattern.is_match(raw)
-                                        || raw.contains('\\')
-                                            && serde_json::from_str::<String>(raw)
-                                                .is_ok_and(|s| pattern.is_match(&s)))
-                            })
-                    {
-                        found.push(id);
-                    }
-                }
-            }
+            let found = scan(&data, &query, changes_only, || output.strong_count() == 0);
             if let Some(output) = output.upgrade() {
                 let _ = output.set(found);
                 ctx.request_repaint();
