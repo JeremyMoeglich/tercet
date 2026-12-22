@@ -1,5 +1,5 @@
-//! Keep a file request and its eventual display together. A refresh can
-//! supersede a read without superseding the user's navigation.
+//! Apply snapshots and file reads without losing the user's place.
+//! A refresh can supersede a read without superseding a navigation.
 use super::*;
 use crate::{
     document::{Request, Text},
@@ -7,6 +7,84 @@ use crate::{
 };
 
 impl App {
+    pub(super) fn apply_snapshot(
+        &mut self,
+        s: Arc<Snapshot>,
+        changes: crate::watch::Changes,
+        tree_changed: bool,
+    ) {
+        self.problem.clear();
+        self.activate_scope();
+        let r = &mut self.review;
+        let renamed = tree_changed && r.follow_renames(&s);
+        if renamed {
+            self.edits.leave_file();
+        }
+        let old = r.s.as_deref();
+        let reload = renamed
+            || r.current.as_ref().is_some_and(|hit| {
+                !hit.disk && old.is_none_or(|old| changes.affects(old, &s, &hit.path))
+            });
+        let text_changed = old.is_none_or(|old| r.search.affected(old, &s, tree_changed));
+        let marks_changed = r.update_marks(&s, &changes);
+        if s.right.is_none() {
+            self.sources_changed(changes);
+        }
+        if tree_changed {
+            self.review.stats = Default::default();
+            self.review.moves.clear();
+        }
+        self.review.s = Some(s.clone());
+        if tree_changed || (marks_changed && self.review.filter.unreviewed) {
+            self.filter();
+        }
+        self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);
+        // A fresh review worktree has no changes yet. Carry the
+        // selected file across so the first edit can start there.
+        let focus = self.focus_after_scan.take();
+        if let Some(Focus::Source(source)) = focus {
+            self.read_source(source, false);
+        } else if let Some(Focus::File(hit)) = focus
+            && !self
+                .review
+                .current
+                .as_ref()
+                .is_some_and(|h| !h.disk && h.path == hit.path)
+            && (s.changes.contains_key(&hit.path)
+                || (s.right.is_none()
+                    || self.inspection.is_some()
+                    || self.review.location.snapshot_only())
+                    && s.files.binary_search(&hit.path).is_ok())
+        {
+            let mode = if s.changes.contains_key(&hit.path) {
+                Mode::Compare
+            } else {
+                Mode::Current
+            };
+            self.open(hit, mode);
+        } else if self.review.current.is_none() && !self.review.filter.all {
+            let first = s
+                .changes
+                .iter()
+                .find(|(p, c)| {
+                    !c.deferred
+                        && c.kind == 'M'
+                        && matches!(
+                            extension(p).as_str(),
+                            "rs" | "ts" | "cpp" | "py" | "js" | "c" | "go" | "tsx"
+                        )
+                })
+                .or_else(|| s.changes.iter().find(|(_, c)| !c.deferred));
+            if let Some((p, _)) = first
+                && self.dialog.is_none()
+            {
+                self.open(Hit::file(p), self.preferred_mode);
+            }
+        } else if reload {
+            self.load(None);
+        }
+    }
+
     pub(super) fn load(&mut self, page: Option<Page>) {
         let r = &mut self.review;
         let Some(hit) = &r.current else { return };

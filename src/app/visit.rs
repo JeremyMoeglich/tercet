@@ -28,6 +28,48 @@ impl Review {
             block: self.block,
         })
     }
+
+    // Anchor a series of renames (or an undo) to the same file on
+    // the left. A still valid path takes precedence over a rename.
+    pub(super) fn follow_renames(&mut self, next: &Snapshot) -> bool {
+        let Some(old) = &self.s else { return false };
+        if old.left != next.left
+            || !(old.statuses.contains_key(&'R') || next.statuses.contains_key(&'R'))
+        {
+            return false;
+        }
+        let follow = |hit: &mut Hit| {
+            if hit.disk
+                || next.changes.contains_key(&hit.path)
+                || next.path_key(&hit.path, false).is_some()
+            {
+                return false;
+            }
+            let original = old.path_on_side(&hit.path, true);
+            let Some(name) = next.path_key(original, true) else {
+                return false;
+            };
+            if name == hit.path {
+                return false;
+            }
+            hit.path = name.into();
+            // The new path can carry our reading position, never an
+            // implicit typing target.
+            hit.line = None;
+            true
+        };
+        for visit in self.history.iter_mut().chain(&mut self.forward) {
+            follow(&mut visit.hit);
+        }
+        if !self.current.as_mut().is_some_and(follow) {
+            return false;
+        }
+        self.view.selection = None;
+        self.pending_jump = None;
+        self.reveal = true;
+        true
+    }
+
     pub fn visits(&self) -> impl Iterator<Item = &Visit> {
         self.history.iter().rev().chain(self.forward.iter().rev())
     }

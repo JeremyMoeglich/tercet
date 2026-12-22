@@ -644,78 +644,7 @@ impl App {
                     changes,
                     tree_changed,
                 } if id == self.jobs.generation() => {
-                    self.problem.clear();
-                    self.activate_scope();
-                    let reload = self.review.current.as_ref().is_some_and(|hit| {
-                        !hit.disk
-                            && self
-                                .review
-                                .s
-                                .as_ref()
-                                .is_none_or(|old| changes.affects(old, &s, &hit.path))
-                    });
-                    let text_changed = self
-                        .review
-                        .s
-                        .as_ref()
-                        .is_none_or(|old| self.review.search.affected(old, &s, tree_changed));
-                    let marks_changed = self.review.update_marks(&s, &changes);
-                    if s.right.is_none() {
-                        self.sources_changed(changes);
-                    }
-                    if tree_changed {
-                        self.review.stats = Default::default();
-                        self.review.moves.clear();
-                    }
-                    self.review.s = Some(s.clone());
-                    if tree_changed || (marks_changed && self.review.filter.unreviewed) {
-                        self.filter();
-                    }
-                    self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);
-                    // A fresh review worktree has no changes yet. Carry the
-                    // selected file across so the first edit can start there.
-                    let focus = self.focus_after_scan.take();
-                    if let Some(Focus::Source(source)) = focus {
-                        self.read_source(source, false);
-                    } else if let Some(Focus::File(hit)) = focus
-                        && !self
-                            .review
-                            .current
-                            .as_ref()
-                            .is_some_and(|h| !h.disk && h.path == hit.path)
-                        && (s.changes.contains_key(&hit.path)
-                            || (s.right.is_none()
-                                || self.inspection.is_some()
-                                || self.review.location.snapshot_only())
-                                && s.files.binary_search(&hit.path).is_ok())
-                    {
-                        let mode = if s.changes.contains_key(&hit.path) {
-                            Mode::Compare
-                        } else {
-                            Mode::Current
-                        };
-                        self.open(hit, mode);
-                    } else if self.review.current.is_none() && !self.review.filter.all {
-                        let first = s
-                            .changes
-                            .iter()
-                            .find(|(p, c)| {
-                                !c.deferred
-                                    && c.kind == 'M'
-                                    && matches!(
-                                        extension(p).as_str(),
-                                        "rs" | "ts" | "cpp" | "py" | "js" | "c" | "go" | "tsx"
-                                    )
-                            })
-                            .or_else(|| s.changes.iter().find(|(_, c)| !c.deferred));
-                        if let Some((p, _)) = first
-                            && self.dialog.is_none()
-                        {
-                            self.open(Hit::file(p), self.preferred_mode);
-                        }
-                    } else if reload {
-                        self.load(None);
-                    }
+                    self.apply_snapshot(s, changes, tree_changed);
                 }
                 Event::Moves(snapshot, links)
                     if self
