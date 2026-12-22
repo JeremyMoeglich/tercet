@@ -8,6 +8,7 @@ mod location;
 mod log;
 mod navigation;
 mod picker;
+mod results;
 mod review;
 mod scopes;
 mod server;
@@ -272,10 +273,10 @@ struct Visit {
     block: usize,
 }
 
-struct Lookup {
-    word: String,
-    since: Instant,
-    message: Option<String>,
+enum Lookup {
+    Definition(String),
+    Step(isize),
+    Message(String),
 }
 
 pub struct App {
@@ -304,7 +305,7 @@ pub struct App {
     // only, and added/deleted files can further restrict the visible mode.
     preferred_mode: Mode,
     viewer_button: Rect,
-    lookup: Option<Lookup>,
+    lookup: Option<(Instant, Lookup)>,
     progress: BTreeMap<String, (Instant, String)>,
     wheel: Vec2,
     loading: bool,
@@ -426,7 +427,7 @@ impl App {
             self.load(None);
         }
         if self.review.search.disk {
-            self.review.search.invalidate();
+            self.review.search.changed();
         }
     }
     fn scan(&mut self) {
@@ -454,7 +455,7 @@ impl App {
             search.hits = std::mem::take(&mut self.hits);
             search.chosen = self.chosen;
             if self.searching {
-                search.invalidate();
+                search.changed();
             }
         }
         self.picker_keys = ListKeys::default();
@@ -757,35 +758,7 @@ impl App {
                 Event::Results(id, hits, origin)
                     if id == self.jobs.query.load(Ordering::Relaxed) =>
                 {
-                    self.searching = false;
-                    let definition = origin == Origin::Definition;
-                    if self.dialog == Some(Dialog::Content) {
-                        self.review.search.origin = origin;
-                    }
-                    match hits {
-                        Ok(mut h) if definition && h.len() == 1 => {
-                            self.open(h.pop().unwrap(), self.review.file_mode)
-                        }
-                        Ok(h) if definition && !h.is_empty() => {
-                            let word = self.lookup.take().map(|n| n.word).unwrap_or_default();
-                            self.dialog(Dialog::Definition);
-                            self.query = word;
-                            self.hits = h;
-                        }
-                        result if definition => {
-                            if let Some(note) = self.lookup.as_mut() {
-                                note.since = Instant::now();
-                                note.message = Some(result.err().unwrap_or_else(|| {
-                                    format!("No definition found for {}", note.word)
-                                }));
-                            }
-                        }
-                        Ok(h) => self.results(ctx, h),
-                        Err(e) => {
-                            self.hits.clear();
-                            self.search_error = e;
-                        }
-                    }
+                    self.search_results(ctx, origin, hits);
                 }
                 Event::Prepared(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.checkout_ready(ctx, result)
@@ -871,7 +844,7 @@ impl App {
                     },
                     self.dialog.is_none() && !self.transfer.modal(),
                 ) {
-                    self.navigate_symbol(ui.ctx(), pos, target);
+                    self.navigate_symbol(pos, target);
                 } else {
                     if was_hovering && !self.review.view.hover.as_ref().is_some_and(|h| h.requested)
                     {
@@ -969,10 +942,16 @@ impl App {
     }
 
     fn status(&mut self, ui: &mut Ui) {
-        let lookup = self
-            .lookup
-            .as_ref()
-            .filter(|n| n.message.is_some() || n.since.elapsed() >= Duration::from_millis(140));
+        let lookup = self.lookup.as_ref().and_then(|(since, note)| {
+            if !matches!(note, Lookup::Message(_)) {
+                let wait = Duration::from_millis(140).saturating_sub(since.elapsed());
+                if !wait.is_zero() {
+                    ui.ctx().request_repaint_after(wait);
+                    return None;
+                }
+            }
+            Some(note)
+        });
         let indexing = match &self.review.doc {
             Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| b.count()),
             _ => None,
@@ -1031,13 +1010,18 @@ impl App {
                         ui.add(Spinner::new().size(12.));
                         ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
                     } else if let Some(note) = lookup {
-                        if let Some(message) = &note.message {
+                        if let Lookup::Message(message) = note {
                             ui.add(Label::new(label(message, DIM)).truncate())
                                 .on_hover_text(message);
                         } else {
                             ui.add(Spinner::new().size(12.));
                             ui.label(label(
-                                format!("Finding {}   ·   Esc to cancel", short(&note.word, 24)),
+                                match note {
+                                    Lookup::Definition(word) => {
+                                        format!("Finding {}   ·   Esc to cancel", short(word, 24))
+                                    }
+                                    _ => "Updating search   ·   Esc to cancel".to_owned(),
+                                },
                                 ACCENT,
                             ));
                         }
@@ -1169,10 +1153,8 @@ impl eframe::App for App {
             self.jobs.folder(Folder::Open(path));
         }
         self.transfer.receive(&ctx);
-        if let Some(note) = &self.lookup
-            && note.message.is_some()
-        {
-            let remaining = Duration::from_secs(3).saturating_sub(note.since.elapsed());
+        if let Some((since, Lookup::Message(_))) = &self.lookup {
+            let remaining = Duration::from_secs(3).saturating_sub(since.elapsed());
             if remaining.is_zero() {
                 self.lookup = None;
             } else {

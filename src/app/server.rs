@@ -221,11 +221,7 @@ impl App {
         if s.path_key(&path, base).is_none() {
             let message = format!("File missing at this commit · {path}");
             if self.review.current.is_some() {
-                self.lookup = Some(Lookup {
-                    word: String::new(),
-                    message: Some(message),
-                    since: Instant::now(),
-                });
+                self.message(message);
             } else {
                 self.problem = message;
             }

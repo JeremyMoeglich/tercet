@@ -480,11 +480,7 @@ impl App {
             } else {
                 "This file is read-only"
             };
-            self.lookup = Some(Lookup {
-                word: String::new(),
-                message: Some(reason.into()),
-                since: Instant::now(),
-            });
+            self.message(reason.into());
             return;
         };
         match self.edits.apply(ctx, r, t, range, actions) {
@@ -506,7 +502,7 @@ impl App {
                     .row
                     .min(view.rows(&after).len().saturating_sub(1));
                 view.reveal_caret = true;
-                r.search.invalidate();
+                r.search.changed();
                 self.jobs.highlight(
                     &after,
                     view.options.language.unwrap_or(after.file_info.language),

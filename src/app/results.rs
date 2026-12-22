@@ -1,0 +1,452 @@
+use super::*;
+use crate::search::{self, Area, Kind};
+
+#[derive(Default)]
+pub(super) struct Search {
+    pub query: String,
+    pub origin: Origin,
+    pub hits: Vec<Hit>,
+    pub chosen: usize,
+    active: Option<usize>,
+    stale: bool,
+    pub base: bool,
+    pub disk: bool,
+    pub options: search::Options,
+}
+
+impl Search {
+    pub fn invalidate(&mut self) {
+        self.origin = Origin::Search;
+        self.hits.clear();
+        self.active = None;
+        self.stale = false;
+    }
+
+    // Leave closed searches alone until F4 or Ctrl+Shift+F needs them.
+    // The old matches are anchors, never destinations after a change.
+    pub fn changed(&mut self) {
+        if self.origin == Origin::Search {
+            self.stale = !self.hits.is_empty();
+        } else {
+            self.invalidate();
+        }
+    }
+
+    fn content(&self, query: &str, delay: Duration) -> Query {
+        Query::Content(
+            query.to_owned(),
+            self.options.clone(),
+            self.base,
+            Instant::now() + delay,
+        )
+    }
+
+    fn refreshed_step(&mut self, hits: Vec<Hit>, mut step: isize) -> isize {
+        let old = std::mem::replace(&mut self.hits, hits);
+        self.stale = false;
+        if let Some(start) = self.active.take() {
+            // If the current match disappeared, the first survivor in the
+            // requested direction is already one step away.
+            let dir = step.signum();
+            for distance in 0..old.len() as isize {
+                let i = (start as isize + dir * distance).rem_euclid(old.len() as isize);
+                let hit = &old[i as usize];
+                if let Some(next) = locate(hit, &self.hits)
+                    && self.hits[next].preview == hit.preview
+                {
+                    self.active = Some(next);
+                    if distance != 0 {
+                        step -= dir;
+                    }
+                    break;
+                }
+            }
+        }
+        step
+    }
+
+    pub fn affected(&self, old: &Snapshot, next: &Snapshot, tree_changed: bool) -> bool {
+        if self.disk {
+            return false;
+        }
+        let left_changed = old.left != next.left || next.left == crate::git::INDEX;
+        let right_changed = matches!(next.right.as_deref(), None | Some(crate::git::INDEX))
+            || old.right != next.right;
+        let side_changed = if self.base {
+            left_changed
+        } else {
+            right_changed
+        };
+        match self.options.area {
+            Area::All => side_changed,
+            Area::ChangedFiles => side_changed || tree_changed,
+            Area::ChangedLines => left_changed || right_changed || tree_changed,
+        }
+    }
+
+    fn result_mode(&self, preferred: Mode) -> Mode {
+        if self.base && (preferred != Mode::Compare || self.options.area != Area::ChangedLines) {
+            Mode::Previous
+        } else if preferred == Mode::Previous {
+            Mode::Current
+        } else {
+            preferred
+        }
+    }
+}
+
+// A refreshed list can gain files or matches above the selected one.
+// Prefer the same line of text even if its line number has moved.
+fn locate(hit: &Hit, hits: &[Hit]) -> Option<usize> {
+    hits.iter()
+        .enumerate()
+        .filter(|(_, h)| h.path == hit.path && h.base == hit.base)
+        .min_by_key(|(_, h)| {
+            (
+                h.preview != hit.preview,
+                h.line.unwrap_or(0).abs_diff(hit.line.unwrap_or(0)),
+            )
+        })
+        .map(|(i, _)| i)
+}
+
+impl Review {
+    pub(super) fn lookup_mode(&self) -> Mode {
+        // Keep deletions discoverable from Changes, even after opening
+        // an unchanged file. Only an explicit previous view uses old paths.
+        if self.filter.all {
+            Mode::Current
+        } else if self.file_mode == Mode::Previous {
+            Mode::Previous
+        } else {
+            Mode::Compare
+        }
+    }
+
+    // The navigation stacks already have paths, view choices and positions.
+    // Keep comparisons and files on disk separate, even at the same path.
+    pub(super) fn recent_files(&self) -> impl Iterator<Item = &Visit> {
+        self.visits().filter(|v| {
+            v.hit.disk == self.disk_list()
+                && self
+                    .current
+                    .as_ref()
+                    .is_none_or(|h| h.disk != v.hit.disk || h.path != v.hit.path)
+        })
+    }
+}
+
+impl App {
+    pub(super) fn navigate_symbol(
+        &mut self,
+        pos: crate::lsp::Position,
+        target: crate::lsp::Target,
+    ) {
+        let disk = self.review.disk();
+        let Some(s) = self.review.files(disk) else {
+            return;
+        };
+        self.close();
+        if target == crate::lsp::Target::References {
+            self.dialog = Some(Dialog::Content);
+            self.query.clone_from(&pos.word);
+            self.focus = true;
+            self.chosen = 0;
+            self.searching = true;
+            self.review.search = Search {
+                base: pos.base,
+                disk,
+                options: crate::search::Options::WORD,
+                origin: Origin::References,
+                ..Default::default()
+            };
+        } else {
+            self.lookup = Some((Instant::now(), Lookup::Definition(pos.word.clone())));
+        }
+        self.jobs.navigate(s, pos, target);
+    }
+
+    pub(super) fn search_folder(&mut self, path: String) {
+        let disk = self.review.disk_list();
+        let saved = &mut self.review.search;
+        saved.invalidate();
+        saved.disk = disk;
+        saved.options.folder = format!("{path}/");
+        self.dialog(Dialog::Content);
+    }
+
+    pub(super) fn restore_search(&mut self) {
+        let r = &mut self.review;
+        let seed = match (&r.doc, &r.view.selection) {
+            (Some(Ok(Document::Text(t))), Some(s))
+                if s.head_page == t.page
+                    && s.single_line()
+                    && s.head.1.abs_diff(s.anchor.1) <= 512 =>
+            {
+                let rows = r.view.rows(t);
+                let base = s.pane.map_or_else(
+                    || rows.get(s.head.0).is_some_and(|row| row.b.is_none()),
+                    |side| side == 0,
+                );
+                Some((s.text(t, rows), base))
+            }
+            _ => None,
+        };
+        let disk = r.disk_list();
+        let saved = &mut r.search;
+        if saved.disk != disk {
+            saved.disk = disk;
+            saved.options.area = Area::All;
+            saved.options.folder.clear();
+            saved.invalidate();
+        }
+        self.query = std::mem::take(&mut saved.query);
+        self.hits = std::mem::take(&mut saved.hits);
+        self.chosen = saved.chosen;
+        let stale = std::mem::take(&mut saved.stale);
+        if let Some((text, base)) = seed {
+            let base = base && !disk && !r.location.snapshot_only();
+            if text != self.query || base != saved.base {
+                self.query = text;
+                saved.options.kind = Kind::Literal;
+                saved.base = base;
+                self.hits.clear();
+            }
+        } else if self.hits.is_empty() {
+            saved.base = !r.filter.all && r.view.mode == Mode::Previous;
+        }
+        if self.hits.is_empty() {
+            self.search_after(Duration::ZERO);
+        } else if stale {
+            self.refresh_picker(Duration::ZERO);
+        }
+    }
+
+    pub(super) fn search(&mut self) {
+        self.search_after(Duration::from_millis(65));
+    }
+
+    pub(super) fn search_after(&mut self, delay: Duration) {
+        self.chosen = 0;
+        self.picker_keys = ListKeys::default();
+        self.hits.clear();
+        if self.dialog == Some(Dialog::Content) {
+            self.review.search.origin = Origin::Search;
+            self.review.search.active = None;
+        }
+        self.refresh_picker(delay);
+    }
+
+    pub(super) fn refresh_picker(&mut self, delay: Duration) {
+        let disk = if self.dialog == Some(Dialog::Content) {
+            // A file change must never convert semantic references to a
+            // text search for every identifier with the same spelling.
+            if self.review.search.origin != Origin::Search {
+                return;
+            }
+            self.review.search.disk
+        } else {
+            self.review.disk_list()
+        };
+        let Some(files) = self.review.files(disk) else {
+            return;
+        };
+        self.search_error.clear();
+        self.jobs.cancel();
+        self.searching = false;
+        let q = if self.dialog == Some(Dialog::Paths) {
+            let mode = self.review.lookup_mode();
+            if let ("", Some(line), column) = search::location(&self.query)
+                && let Some(file) = &self.review.current
+            {
+                self.hits = vec![Hit {
+                    line: Some(line),
+                    column,
+                    base: self.review.view.mode == Mode::Previous,
+                    disk: file.disk,
+                    ..Hit::file(self.display_path(&file.path))
+                }];
+                return;
+            }
+            let mut recent = vec![];
+            if self.query.is_empty() {
+                let mut seen = std::collections::HashSet::new();
+                recent.extend(
+                    self.review
+                        .recent_files()
+                        .filter(|v| seen.insert(&v.hit.path))
+                        .take(20)
+                        .map(|v| v.hit.path.clone()),
+                );
+            }
+            Query::Paths(self.query.clone(), mode, recent, self.disk_names.clone())
+        } else {
+            let search = &self.review.search;
+            if self.query.trim().is_empty() {
+                return;
+            }
+            search.content(&self.query, delay)
+        };
+        self.searching = true;
+        self.jobs.search(files, q);
+    }
+
+    fn results(&mut self, ctx: &Context, hits: Vec<Hit>) {
+        if let Some(selected) = self.hits.get(self.chosen) {
+            if self.dialog == Some(Dialog::Content) {
+                let active = &mut self.review.search.active;
+                *active = active
+                    .and_then(|i| self.hits.get(i))
+                    .and_then(|h| locate(h, &hits));
+            }
+            if let Some(next) = locate(selected, &hits) {
+                if self.dialog == Some(Dialog::Content) && hits[next].preview != selected.preview {
+                    self.picker_keys.cancel_open(ctx);
+                }
+                self.picker_keys.reveal |= next != self.chosen;
+                self.chosen = next;
+            } else {
+                self.picker_keys.cancel_open(ctx);
+            }
+        }
+        self.hits = hits;
+    }
+
+    pub(super) fn refresh_results(&mut self, paths: bool, text: bool) {
+        if text && self.dialog != Some(Dialog::Content) {
+            self.review.search.changed();
+            if matches!(self.lookup, Some((_, Lookup::Step(_)))) {
+                self.update_step();
+            }
+        }
+        match self.dialog {
+            Some(Dialog::Paths) if paths => self.disk_names = Default::default(),
+            Some(Dialog::Content) if text => {}
+            _ => return,
+        }
+        self.refresh_picker(Duration::from_millis(65));
+    }
+
+    pub(super) fn open_result(&mut self, index: usize) {
+        let Some(hit) = self.hits.get(index).cloned() else {
+            return;
+        };
+        self.chosen = index;
+        if self.dialog == Some(Dialog::Paths) && !hit.preview.is_empty() {
+            let recent = self
+                .review
+                .recent_files()
+                .find(|v| v.hit.path == hit.path)
+                .cloned();
+            if let Some(mut visit) = recent {
+                visit.hit.line = None;
+                if let Some(current) = self.review.visit() {
+                    self.review.remember(current);
+                }
+                self.restore(visit);
+                return;
+            }
+        }
+        let mode = if self.dialog == Some(Dialog::Content) {
+            self.review.search.active = Some(index);
+            self.review.search.result_mode(self.preferred_mode)
+        } else if hit.base {
+            Mode::Previous
+        } else {
+            self.list_mode()
+        };
+        self.open(hit, mode);
+    }
+
+    pub(super) fn message(&mut self, message: String) {
+        self.lookup = Some((Instant::now(), Lookup::Message(message)));
+    }
+
+    pub(super) fn search_results(
+        &mut self,
+        ctx: &Context,
+        origin: Origin,
+        hits: Result<Vec<Hit>, String>,
+    ) {
+        self.searching = false;
+        if self.dialog == Some(Dialog::Content) {
+            self.review.search.origin = origin;
+        }
+        if self.dialog.is_some() {
+            match hits {
+                Ok(h) => self.results(ctx, h),
+                Err(e) => {
+                    self.hits.clear();
+                    self.search_error = e;
+                }
+            }
+            return;
+        }
+        match self.lookup.take() {
+            Some((_, Lookup::Definition(word))) => match hits {
+                Ok(mut h) if h.len() == 1 => self.open(h.pop().unwrap(), self.review.file_mode),
+                Ok(h) if !h.is_empty() => {
+                    self.dialog(Dialog::Definition);
+                    self.query = word;
+                    self.hits = h;
+                }
+                result => self.message(
+                    result
+                        .err()
+                        .unwrap_or_else(|| format!("No definition found for {word}")),
+                ),
+            },
+            Some((_, Lookup::Step(step))) => match hits {
+                Ok(h) if !h.is_empty() => {
+                    let step = self.review.search.refreshed_step(h, step);
+                    self.advance_result(step);
+                }
+                result => self.message(result.err().unwrap_or_else(|| "No matches left".into())),
+            },
+            note => self.lookup = note,
+        }
+    }
+
+    fn update_step(&mut self) {
+        let saved = &self.review.search;
+        if let Some(files) = self.review.files(saved.disk) {
+            self.jobs
+                .search(files, saved.content(&saved.query, Duration::ZERO));
+        }
+    }
+
+    pub(super) fn step_result(&mut self, back: bool) {
+        let step = if back { -1 } else { 1 };
+        if let Some((_, Lookup::Step(pending))) = &mut self.lookup {
+            *pending += step;
+            if *pending == 0 {
+                self.close();
+            }
+        } else if self.review.search.hits.is_empty() {
+            self.dialog(Dialog::Content);
+        } else if self.review.search.stale {
+            self.lookup = Some((Instant::now(), Lookup::Step(step)));
+            self.update_step();
+        } else {
+            self.advance_result(step);
+        }
+    }
+
+    fn advance_result(&mut self, step: isize) {
+        let saved = &mut self.review.search;
+        let count = saved.hits.len();
+        let start = saved.active.unwrap_or(if step > 0 { count - 1 } else { 0 });
+        let index = (start as isize + step).rem_euclid(count as isize) as usize;
+        saved.active = Some(index);
+        saved.chosen = index;
+        let hit = saved.hits[index].clone();
+        let message = format!(
+            "{}   ·   Result {} of {count}   ·   F4 next   Shift+F4 previous",
+            short(&saved.query, 52),
+            index + 1
+        );
+        let mode = saved.result_mode(self.preferred_mode);
+        self.open(hit, mode);
+        self.message(message);
+    }
+}

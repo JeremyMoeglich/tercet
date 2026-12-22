@@ -38,7 +38,7 @@ pub(super) struct Review {
     pub default_branch: Option<&'static str>,
     pub s: Option<Arc<Snapshot>>,
     pub tree: Tree,
-    pub search: chooser::Search,
+    pub search: results::Search,
     pub filter: tree::Filter,
     pub reviewed: BTreeMap<String, Option<Stamp>>,
     pub reveal: bool,
@@ -225,7 +225,7 @@ impl Review {
             self.rows = vec![];
         }
         if self.search.disk {
-            self.search.invalidate();
+            self.search.changed();
         }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
