@@ -409,6 +409,13 @@ impl Explorer {
         self.select(self.data.change_at(i));
     }
 
+    pub fn has_matches(&self) -> bool {
+        self.search
+            .as_ref()
+            .and_then(|s| s.results.get())
+            .is_some_and(|hits| !hits.is_empty())
+    }
+
     pub fn step_match(&mut self, back: bool) {
         let Some(search) = self.search.as_mut().filter(|s| !s.query.is_empty()) else {
             self.focus_search = true;

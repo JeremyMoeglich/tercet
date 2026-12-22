@@ -1,5 +1,6 @@
 use super::*;
 use crate::lsp::Target;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -51,7 +52,7 @@ pub(super) enum Action {
 use Action::*;
 use Dialog::*;
 
-pub(super) type Command = (&'static str, Option<KeyboardShortcut>, Action);
+pub(super) type Command<T = &'static str> = (T, Option<KeyboardShortcut>, Action);
 
 const COMMANDS: &[Command] = &[
     ("Go to file", Some(keys::FILES), Open(Paths)),
@@ -90,6 +91,42 @@ const COMMANDS: &[Command] = &[
     ),
     ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
     ("Copy JSON value or unquoted text", None, JsonValue),
+    (
+        "Switch worktree or local branch",
+        Some(keys::WORKTREES),
+        Open(Trees),
+    ),
+    (
+        "Switch scope or open project",
+        Some(keys::SCOPES),
+        Open(Scopes),
+    ),
+    (
+        "Browse pull requests, merge requests and branches",
+        Some(keys::SERVER),
+        Open(Server),
+    ),
+    ("Commits in comparison", Some(keys::COMMITS), Commits),
+    ("Show one commit", None, Open(Revisions(Pick::Commit))),
+    (
+        "Browse snapshot at branch, tag or commit",
+        None,
+        Open(Revisions(Pick::Snapshot)),
+    ),
+    (
+        "Compare revisions",
+        Some(keys::BASE),
+        Open(Revisions(Pick::After)),
+    ),
+    (
+        "Choose end of comparison",
+        Some(keys::TARGET),
+        Open(Revisions(Pick::Through)),
+    ),
+    ("Staged changes", None, Working(Local::Staged)),
+    ("Unstaged changes", None, Working(Local::Unstaged)),
+    ("Uncommitted changes", None, Working(Local::All)),
+    ("Branch changes", None, BranchChanges),
     (
         "Next match in file",
         Some(keys::NEXT_MATCH),
@@ -135,12 +172,6 @@ const COMMANDS: &[Command] = &[
         Some(keys::ORIGIN),
         LineOrigin,
     ),
-    (
-        "Browse pull requests, merge requests and branches",
-        Some(keys::SERVER),
-        Open(Server),
-    ),
-    ("Commits in comparison", Some(keys::COMMITS), Commits),
     ("Return to original comparison", None, EndInspection),
     ("Go back", Some(keys::BACK), Navigate(false)),
     ("Go forward", Some(keys::FORWARD), Navigate(true)),
@@ -186,36 +217,6 @@ const COMMANDS: &[Command] = &[
     ("Copy relative path", None, CopyPath(false)),
     ("Copy absolute path", None, CopyPath(true)),
     ("Reveal in file explorer", None, Reveal),
-    ("Staged changes", None, Working(Local::Staged)),
-    ("Unstaged changes", None, Working(Local::Unstaged)),
-    ("Uncommitted changes", None, Working(Local::All)),
-    ("Branch changes", None, BranchChanges),
-    ("Show one commit", None, Open(Revisions(Pick::Commit))),
-    (
-        "Browse snapshot at branch, tag or commit",
-        None,
-        Open(Revisions(Pick::Snapshot)),
-    ),
-    (
-        "Compare revisions from a starting point",
-        Some(keys::BASE),
-        Open(Revisions(Pick::After)),
-    ),
-    (
-        "Choose comparison end",
-        Some(keys::TARGET),
-        Open(Revisions(Pick::Through)),
-    ),
-    (
-        "Switch worktree or switch local branch",
-        Some(keys::WORKTREES),
-        Open(Trees),
-    ),
-    (
-        "Switch scope or open project",
-        Some(keys::SCOPES),
-        Open(Scopes),
-    ),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
     ("Pin current scope", None, PinScope),
     ("Open worktree on disk as folder scope", None, FolderScope),
@@ -228,6 +229,13 @@ const COMMANDS: &[Command] = &[
 ];
 
 impl Review {
+    fn has_matches(&self) -> bool {
+        match &self.doc {
+            Some(Ok(Document::Json(e))) => e.has_matches(),
+            _ => self.view.find.has_matches(),
+        }
+    }
+
     fn symbol(&self) -> Option<crate::lsp::Position> {
         let Ok(Document::Text(t)) = self.doc.as_ref()? else {
             return None;
@@ -251,11 +259,9 @@ impl App {
             Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
             FileHistory => r.current.is_some() && !r.disk(),
             List(all) => r.location.has_comparison() && all != r.filter.all,
-            Sort(order) => !r.filter.all && r.filter.order != order && r.s.is_some(),
-            Fold(_) if !r.filter.all && r.filter.order != tree::Order::Folders => false,
-            Filter | Fold(_) | StepResult(_) | Open(Paths | Content) => {
-                r.disk_list() || r.s.is_some()
-            }
+            Sort(order) => !r.filter.all && r.filter.order != order && r.tree.total > 0,
+            Fold(_) => r.tree.has_folders(),
+            Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => !self.loading && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
             EndInspection => self.inspection.is_some(),
@@ -278,7 +284,7 @@ impl App {
             Mark(true) if r.filter.all => false,
             Mark(_) => r.change().is_some() && !self.loading,
             StepFile(_) => !r.filtering && r.tree.total > 0,
-            Unreviewed => r.s.as_ref().is_some_and(|s| !s.changes.is_empty()),
+            Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
                     && r.view.mode != mode
@@ -315,15 +321,55 @@ impl App {
                     && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
-            BranchChanges => r.default_branch.is_some(),
-            Working(_) | Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
+            BranchChanges => r.default_branch.is_some_and(|base| {
+                r.location
+                    .comparison()
+                    .is_some_and(|c| !c.live() || c.base != base)
+            }),
+            Working(layer) => r
+                .location
+                .comparison()
+                .is_some_and(|c| *c != layer.comparison()),
+            Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
             Open(Log | Definition | Checkout) => false,
         }
     }
 
-    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command> {
+    fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
+        let r = &self.review;
+        let name = match action {
+            Commits => r.commit_list().0,
+            PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
+            PinScope if self.scopes.pinned(r) => "Unpin current scope",
+            Sidebar if self.sidebar_hidden => "Show sidebar",
+            Wrap if r.view.wrap => "Disable word wrap",
+            Whitespace if r.view.whitespace => "Hide whitespace and line endings",
+            IgnoreSpace if r.view.ignore_space => "Include whitespace in this comparison",
+            Minimap if r.view.minimap => "Hide minimap",
+            Split if r.view.split => "Use unified diff",
+            Collapse if r.view.collapse => "Show unchanged lines",
+            Mark(false)
+                if r.current
+                    .as_ref()
+                    .is_some_and(|h| r.reviewed.contains_key(&h.path)) =>
+            {
+                "Mark file unreviewed"
+            }
+            Unreviewed if r.filter.unreviewed => "Show reviewed files",
+            ExploreJson if matches!(&r.doc, Some(Ok(Document::Json(_)))) => {
+                "Show field in JSON source"
+            }
+            List(true) if r.snapshot() => "Show all files in snapshot",
+            SetMode(Mode::Previous) => return format!("{name} · {}", r.side_labels()[0]).into(),
+            SetMode(Mode::Current) => return format!("{name} · {}", r.side_labels()[1]).into(),
+            _ => name,
+        };
+        Cow::Borrowed(name)
+    }
+
+    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command<Cow<'static, str>>> {
         let query = query.trim();
         let r = &self.review;
         let mut matches = Vec::new();
@@ -331,43 +377,31 @@ impl App {
             if !self.available(action) {
                 continue;
             }
-            let name = match action {
-                Commits => r.commit_list().0,
-                PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
-                PinScope if self.scopes.pinned(r) => "Unpin current scope",
-                Sidebar if self.sidebar_hidden => "Show sidebar",
-                Wrap if r.view.wrap => "Disable word wrap",
-                Whitespace if r.view.whitespace => "Hide whitespace and line endings",
-                IgnoreSpace if r.view.ignore_space => "Include whitespace in this comparison",
-                Minimap if r.view.minimap => "Hide minimap",
-                Split if r.view.split => "Use unified diff",
-                Collapse if r.view.collapse => "Show unchanged lines",
-                Mark(false)
-                    if r.current
-                        .as_ref()
-                        .is_some_and(|h| r.reviewed.contains_key(&h.path)) =>
-                {
-                    "Mark file unreviewed"
-                }
-                Unreviewed if r.filter.unreviewed => "Show reviewed files",
-                ExploreJson if matches!(&r.doc, Some(Ok(Document::Json(_)))) => {
-                    "Show field in JSON source"
-                }
-                List(true) if r.snapshot() => "Show all files in snapshot",
-                _ => name,
-            };
+            let shortcut = key
+                .filter(|_| !query.is_empty())
+                .map(|k| ctx.format_shortcut(&k).to_lowercase())
+                .unwrap_or_default();
+            if !shortcut.is_empty() && (shortcut == query || shortcut.replace('+', " ") == query) {
+                return vec![(self.command_name(action, name), key, action)];
+            }
+            // F3 and F4 can start a search. Until it has matches, only
+            // list the corresponding Find and Search commands.
+            if (matches!(action, StepResult(_)) && r.search.hits.is_empty())
+                || (matches!(action, StepMatch(_)) && !r.has_matches())
+            {
+                continue;
+            }
+            let name = self.command_name(action, name);
             let rank = if query.is_empty() {
                 0
             } else {
                 let title = name.to_lowercase();
-                let shortcut = key
-                    .map(|k| ctx.format_shortcut(&k).to_lowercase())
-                    .unwrap_or_default();
-                if shortcut == query || shortcut.replace('+', " ") == query {
-                    return vec![(name, key, action)];
-                }
                 let terms = match action {
+                    Open(Paths) => "open file",
                     Open(Server) => "pr mr remote github gitlab forgejo",
+                    SetMode(Mode::Previous) => "before",
+                    SetMode(Mode::Current) => "after",
+                    Open(Revisions(Pick::Commit)) => "single commit",
                     Open(Revisions(Pick::After)) => "range base",
                     Open(Scopes) => "folder recent",
                     Working(Local::All) => "working tree",

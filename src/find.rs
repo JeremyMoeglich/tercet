@@ -386,6 +386,9 @@ impl Find {
         self.open = false;
         self.reveal = false;
     }
+    pub fn has_matches(&self) -> bool {
+        self.results.as_ref().is_some_and(|m| m.count > 0)
+    }
     pub fn step(&mut self, back: bool) {
         let Some(m) = self.results.as_ref() else {
             if !self.open {

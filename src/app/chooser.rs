@@ -433,7 +433,7 @@ impl App {
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
                     let chosen = response.clicked() || (keys.enter && i == self.chosen);
                     if palette {
-                        let (name, shortcut, action) = commands[i];
+                        let (ref name, shortcut, action) = commands[i];
                         if chosen {
                             command = Some(action);
                         }
