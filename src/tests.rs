@@ -421,9 +421,9 @@ fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
     );
     let file = load(&s, Request::File("old".into(), false), || false)?;
     assert!(file.shallow && file.rows.is_empty());
-    let log = load(&s, Request::Snapshot, || false)?;
+    let log = load(&s, Request::History, || false)?;
     assert!(log.shallow && log.rows.len() == 1);
-    assert!(Request::Snapshot.deepen(&s, || false).is_err());
+    assert!(Request::History.deepen(&s, || false).is_err());
     let incomplete = load(
         &s,
         Request::Line {

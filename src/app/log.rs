@@ -32,6 +32,34 @@ pub(super) struct Inspection {
     subject: String,
 }
 
+impl Review {
+    // A snapshot, one commit or a local layer has no commit range to
+    // traverse. Start the list at the selected commit or worktree HEAD.
+    pub(super) fn commit_list(&self) -> (&'static str, Request) {
+        use crate::git::{INDEX, PARENT};
+        if self.location.snapshot_only() {
+            return ("Snapshot history", Request::History);
+        }
+        let range = if let Some(remote) = self.location.remote() {
+            matches!(remote.target, crate::remote::Target::Review(_))
+        } else if let Some(cmp) = self.location.comparison() {
+            let at_head = matches!(cmp.base.as_str(), "HEAD" | INDEX)
+                || self
+                    .s
+                    .as_ref()
+                    .is_some_and(|s| cmp.base.strip_prefix("refs/heads/") == Some(&s.branch));
+            cmp.base != PARENT && !(at_head && (cmp.live() || cmp.target == INDEX))
+        } else {
+            false
+        };
+        if range {
+            ("Commits in comparison", Request::Range)
+        } else {
+            ("Commit history", Request::History)
+        }
+    }
+}
+
 impl App {
     pub(super) fn file_history(&mut self, path: String, base: bool) {
         self.open_log(Request::File(path, base));
@@ -53,13 +81,11 @@ impl App {
             self.close();
             return;
         };
-        let request = if matches!(request, Request::Range) && self.review.location.snapshot_only() {
-            Request::Snapshot
-        } else {
-            request
-        };
         self.log.title = match &request {
-            Request::Range | Request::Snapshot => self.review.history_title().into(),
+            Request::Range => "Commits in comparison".into(),
+            Request::History => {
+                format!("History through {}", crate::git::ref_label(s.history_tip()))
+            }
             Request::File(path, base) => {
                 let name = if *base { self.display_path(path) } else { path };
                 format!("File history   ·   {name}")
@@ -185,7 +211,7 @@ impl App {
             let log = &mut self.log;
             let list = matches!(
                 log.request,
-                Request::Range | Request::Snapshot | Request::File(..)
+                Request::Range | Request::History | Request::File(..)
             );
             let width = (ctx.content_rect().width() - 92.).min(if list { 880. } else { 575. });
             ui.set_width(width);
@@ -251,6 +277,10 @@ impl App {
                         "No changes in the available history"
                     } else if log.shallow {
                         "No matches in the available history"
+                    } else if log.rows.is_empty() && matches!(log.request, Request::History) {
+                        "No commits yet"
+                    } else if log.rows.is_empty() && matches!(log.request, Request::Range) {
+                        "No commits in this comparison"
                     } else if log.rows.is_empty() {
                         "No commits found"
                     } else {

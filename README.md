@@ -100,7 +100,7 @@ In **Compare revisions**, choose **After** to exclude a starting commit and **Th
 
 ## Investigating a commit
 
-Right-click a commit in the range picker for its details. Ctrl+Shift+G lists commits in the comparison. Ctrl+Shift+H shows the file’s history across renames. Both lists show up to 500 commits and can be filtered by author, date, hash or message. Right-click a source line or press Alt+H for the commit that last changed it.
+Right-click a commit in the range picker for its details. Ctrl+Shift+G lists the commits in a range or pull request. On a snapshot or single commit it shows history through that revision. In the uncommitted, staged and unstaged views it shows history through HEAD. Ctrl+Shift+H follows the file across renames. Both lists show up to 500 commits and can be filtered by author, date, hash or message. Right-click a source line or press Alt+H for the commit that last changed it.
 
 **Inspect commit** compares that commit to its first parent, or to the empty tree for an initial commit. Return to the original range with **Return to comparison** or Back after retracing any file navigation. Only **Keep as scope** saves this inspection in the switcher.
 
@@ -116,7 +116,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+Shift+R | Browse hosted reviews and live branches |
 | Ctrl+W | Find a worktree or switch local branches |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
-| Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commits in this comparison / file history / line origin |
+| Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commit history / file history / line origin |
 | Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
 | Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |
 | Alt+Page Down / Alt+Page Up | Next or previous file in Changes or All files. On disk, walks the files already listed |

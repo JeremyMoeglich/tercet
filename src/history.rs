@@ -10,7 +10,7 @@ pub const LIMIT: usize = 500;
 pub enum Request {
     #[default]
     Range,
-    Snapshot,
+    History,
     File(String, bool),
     Line {
         path: String,
@@ -152,6 +152,15 @@ fn blame(
     Ok((id.into(), path, original))
 }
 
+impl Snapshot {
+    pub fn history_tip(&self) -> &str {
+        self.right
+            .as_deref()
+            .filter(|r| *r != git::INDEX)
+            .unwrap_or("HEAD")
+    }
+}
+
 pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result<Page> {
     let mut command = git::git(&s.root);
     command.args([
@@ -176,22 +185,13 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         Request::Commit(id) => {
             command.args(["-1", &id, "--"]);
         }
-        Request::Snapshot => {
-            let target = s.right.as_deref().context("No snapshot selected")?;
-            command.arg(format!("-{LIMIT}")).args([target, "--"]);
-        }
-        Request::Range => {
-            let target = s
-                .right
-                .as_deref()
-                .filter(|r| *r != git::INDEX)
-                .unwrap_or("HEAD");
-            if s.left == git::INDEX || (target == "HEAD" && git::resolve(&s.root, "HEAD").is_err())
-            {
+        Request::History | Request::Range => {
+            let target = s.history_tip();
+            if target == "HEAD" && git::resolve(&s.root, "HEAD").is_err() {
                 return Ok(Page::default());
             }
             command.arg(format!("-{LIMIT}")).arg(target);
-            if s.left != git::empty_tree(&s.root)? {
+            if matches!(request, Request::Range) && s.left != git::empty_tree(&s.root)? {
                 command.arg(format!("^{}", s.left));
             }
             command.arg("--");

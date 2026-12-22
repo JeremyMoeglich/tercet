@@ -332,7 +332,7 @@ impl App {
                 continue;
             }
             let name = match action {
-                Commits => r.history_title(),
+                Commits => r.commit_list().0,
                 PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
                 PinScope if self.scopes.pinned(r) => "Unpin current scope",
                 Sidebar if self.sidebar_hidden => "Show sidebar",
@@ -371,6 +371,7 @@ impl App {
                     Open(Revisions(Pick::After)) => "range base",
                     Open(Scopes) => "folder recent",
                     Working(Local::All) => "working tree",
+                    Commits => "git history commits",
                     LineOrigin => "git blame",
                     Wrap => "wrapping",
                     Split => "split unified",
@@ -407,7 +408,7 @@ impl App {
                 }
             }
             Refresh => self.refresh(),
-            Commits => self.open_log(crate::history::Request::Range),
+            Commits => self.open_log(self.review.commit_list().1),
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
                 if let Some(hit) = &self.review.current {

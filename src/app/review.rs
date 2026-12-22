@@ -138,14 +138,6 @@ impl Review {
         self.current.as_ref()?.change(self.s.as_deref())
     }
 
-    pub fn history_title(&self) -> &'static str {
-        if self.location.snapshot_only() {
-            "Snapshot history"
-        } else {
-            "Commits in comparison"
-        }
-    }
-
     pub fn side_labels(&self) -> [&'static str; 2] {
         use crate::git::{INDEX, PARENT};
         if let Some(remote) = self.location.remote() {

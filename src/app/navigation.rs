@@ -248,7 +248,7 @@ impl App {
             ui.separator();
             if ui
                 .add(
-                    Button::new(self.review.history_title())
+                    Button::new(self.review.commit_list().0)
                         .shortcut_text(ui.ctx().format_shortcut(&keys::COMMITS)),
                 )
                 .clicked()
