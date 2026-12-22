@@ -544,10 +544,7 @@ impl App {
                 }
             }
             ExploreJson => self.explore_json(),
-            StepMatch(back) => match &mut self.review.doc {
-                Some(Document::Json(e)) => e.step_match(back),
-                _ => self.review.view.find.step(back),
-            },
+            StepMatch(back) => self.review.step_match(back),
             JsonChange(back) => {
                 if let Some(Document::Json(e)) = &mut self.review.doc {
                     e.step_change(back);

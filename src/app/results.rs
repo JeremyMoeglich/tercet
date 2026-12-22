@@ -111,6 +111,38 @@ fn locate(hit: &Hit, hits: &[Hit]) -> Option<usize> {
 }
 
 impl Review {
+    pub(super) fn step_match(&mut self, back: bool) {
+        if let Some(Document::Json(e)) = &mut self.doc {
+            e.step_match(back);
+            return;
+        }
+        let v = &mut self.view;
+        let search = &self.search;
+        if !v.find.open
+            && let Some(Document::Text(t)) = &self.doc
+            && v.selection
+                .is_some_and(|s| s.kind == SelectionKind::Search && s.head_page == t.page)
+        {
+            // Search selections can also come from a definition jump. Use
+            // search options only for the result that actually landed here.
+            if let Some(h) = search.active.and_then(|i| search.hits.get(i))
+                && search.options.kind != Kind::Fuzzy
+                && self
+                    .current
+                    .as_ref()
+                    .is_some_and(|f| f.path_on_side(self.s.as_deref(), h.base) == h.path)
+                && v.source_position(t)
+                    .is_some_and(|(_, line, col)| h.line == Some(line) && h.column == col)
+            {
+                v.find
+                    .follow_result(&search.query, &search.options, v.selection.take());
+            } else {
+                v.open_find(t);
+            }
+        }
+        v.find.step(back);
+    }
+
     pub(super) fn lookup_mode(&self) -> Mode {
         // Keep deletions discoverable from Changes, even after opening
         // an unchanged file. Only an explicit previous view uses old paths.

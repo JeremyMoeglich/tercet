@@ -402,6 +402,17 @@ impl Find {
         self.focus = true;
         self.reset(origin.map_or(Start::Top, Start::At));
     }
+    pub fn follow_result(
+        &mut self,
+        query: &str,
+        options: &crate::search::Options,
+        origin: Option<Selection>,
+    ) {
+        self.show(Some(query.to_owned()), origin);
+        self.pattern.case = options.case;
+        self.pattern.word = options.word;
+        self.pattern.regex = options.kind == crate::search::Kind::Regex;
+    }
     pub fn close(&mut self) {
         self.open = false;
         self.invalidate();
