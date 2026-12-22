@@ -16,32 +16,91 @@ impl View {
     }
 
     pub fn source_position(&self, t: &Text) -> Option<(usize, usize, usize)> {
-        let (text, row, side, column) = if self.find.open
-            && self.selection.is_none()
-            && let Some((row, side, col)) = self.find.active(t, self.rows(t))
-        {
-            (t, row, side, col)
-        } else {
-            let cursor = self.selection.as_ref();
-            let text = cursor
-                .and_then(|sel| {
-                    self.paging
-                        .neighbors
-                        .iter()
-                        .flatten()
-                        .find(|other| other.page == sel.head_page)
-                })
-                .map_or(t, |other| other.as_ref());
-            let (index, col) =
-                cursor.map_or_else(|| (self.focus.unwrap_or(self.top()), 0), |s| s.head);
-            let row = self.rows(text).get(index)?;
-            let side = cursor.and_then(|s| s.pane).unwrap_or(row.side());
-            (text, index, side, col)
-        };
-        let row = self.rows(text).get(row)?;
-        let n = row.line(side)?;
+        let (text, side, n, column) = self.source_cell(t, true)?;
         let (line, column) = text.source_position(side, n, column);
         Some((side, line, column))
+    }
+
+    fn source_cell<'a>(
+        &'a self,
+        t: &'a Text,
+        implicit: bool,
+    ) -> Option<(&'a Text, usize, usize, usize)> {
+        let (text, row, pane, column) = if let Some(sel) = self.selection {
+            let text = if sel.head_page == t.page {
+                t
+            } else {
+                self.paging
+                    .neighbors
+                    .iter()
+                    .flatten()
+                    .find(|other| other.page == sel.head_page)?
+            };
+            (text, sel.head.0, sel.pane, sel.head.1)
+        } else if self.find.open
+            && let Some((row, side, col)) = self.find.active(t, self.rows(t))
+        {
+            (t, row, Some(side), col)
+        } else if implicit {
+            (t, self.focus.unwrap_or(self.top()), None, 0)
+        } else {
+            return None;
+        };
+        let row = self.rows(text).get(row)?;
+        let side = pane.unwrap_or_else(|| row.side());
+        Some((text, side, row.line(side)?, column))
+    }
+
+    pub fn symbol(
+        &self,
+        t: &Text,
+        hit: &Hit,
+        snapshot: Option<&crate::git::Snapshot>,
+    ) -> Option<Position> {
+        if t.book.as_ref().is_some_and(|b| b.hex)
+            || self.options.format == crate::pages::Format::JsonFormatted
+            || self.selection.is_some_and(|s| s.dragging)
+        {
+            return None;
+        }
+        let (text, side, n, col) = self.source_cell(t, false)?;
+        let at = |i| self.symbol_at(text, hit, snapshot, side, n, i);
+        // A double-click leaves the caret just past the selected name.
+        // Look inside the selection in either direction. A lone caret can
+        // also sit at the trailing edge of an identifier.
+        if let Some(sel) = self.selection.filter(|s| !s.empty()) {
+            return sel
+                .single_line()
+                .then(|| at(sel.head.1.min(sel.anchor.1)))?;
+        }
+        at(col).or_else(|| at(col.checked_sub(1)?))
+    }
+
+    pub(super) fn symbol_at(
+        &self,
+        t: &Text,
+        hit: &Hit,
+        snapshot: Option<&crate::git::Snapshot>,
+        side: usize,
+        n: usize,
+        col: usize,
+    ) -> Option<Position> {
+        let (column, word) = identifier(&t.lines[side][n].raw, col)?;
+        let (line, start) = t.position(side, n);
+        Some(Position {
+            language: self.options.language.unwrap_or(t.file_info.language),
+            line,
+            column: start + column,
+            word,
+            base: side == 0,
+            path: if side == 0
+                && let Some(old) = hit.change(snapshot).and_then(|c| c.old.as_deref())
+            {
+                old.into()
+            } else {
+                hit.relative().into_owned()
+            },
+        })
     }
 
     pub fn resume(&mut self, t: &Text, page: usize, caret: Option<(usize, bool, usize)>) {
@@ -209,7 +268,7 @@ impl View {
         extent: Extent,
         last_page: usize,
         page_at: impl Fn(usize) -> Option<Layout<'a>>,
-    ) -> (Selection, bool) {
+    ) -> bool {
         let (t, rows, flow, _) = page_at(extent.page).unwrap();
         let count = extent.count;
         let split = self.split && self.mode == Mode::Compare;
@@ -318,6 +377,6 @@ impl View {
         }
         self.selection =
             (!implicit || moved || (keys && ui.input(text_menu::select_all))).then_some(cursor);
-        (cursor, moved)
+        moved
     }
 }

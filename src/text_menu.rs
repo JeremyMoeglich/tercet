@@ -54,7 +54,7 @@ impl Action {
     }
 }
 
-pub fn navigation(input: &InputState) -> Option<Target> {
+fn navigation(input: &InputState) -> Option<Target> {
     input.events.iter().find_map(|e| match e {
         Event::Key {
             key: Key::F12,

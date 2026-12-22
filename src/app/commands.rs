@@ -1,4 +1,5 @@
 use super::*;
+use crate::lsp::Target;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -9,6 +10,7 @@ pub(super) enum Action {
     Commits,
     FileHistory,
     LineOrigin,
+    Symbol(Target),
     EndInspection,
     PinScope,
     PreviousScope,
@@ -73,8 +75,18 @@ const COMMANDS: &[Command] = &[
     ),
     (
         "Inspect JSON field in explorer",
-        Some(keys::EXPLORE),
+        Some(keys::DEFINITION),
         ExploreJson,
+    ),
+    (
+        "Go to definition",
+        Some(keys::DEFINITION),
+        Symbol(Target::Definition),
+    ),
+    (
+        "Find references",
+        Some(keys::REFERENCES),
+        Symbol(Target::References),
     ),
     ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
     ("Copy JSON value or unquoted text", None, JsonValue),
@@ -215,6 +227,16 @@ const COMMANDS: &[Command] = &[
     ("Refresh files and changes", Some(keys::REFRESH), Refresh),
 ];
 
+impl Review {
+    fn symbol(&self) -> Option<crate::lsp::Position> {
+        let Ok(Document::Text(t)) = self.doc.as_ref()? else {
+            return None;
+        };
+        self.view
+            .symbol(t, self.current.as_ref()?, self.s.as_deref())
+    }
+}
+
 impl App {
     pub(super) fn available(&self, action: Action) -> bool {
         let r = &self.review;
@@ -262,6 +284,11 @@ impl App {
                     && r.view.mode != mode
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())
+            }
+            Symbol(target) => {
+                !self.loading
+                    && (target == Target::References || !self.available(ExploreJson))
+                    && r.symbol().is_some()
             }
             ExploreJson => {
                 !self.loading
@@ -433,6 +460,11 @@ impl App {
             StepFile(back) => self.step_file(back, false),
             StepChange(back) => self.step_change(back),
             StepResult(back) => self.step_result(back),
+            Symbol(target) => {
+                if let Some(position) = self.review.symbol() {
+                    self.navigate_symbol(position, target);
+                }
+            }
             ExploreJson => self.explore_json(),
             StepMatch(back) => match &mut self.review.doc {
                 Some(Ok(Document::Json(e))) => e.step_match(back),
@@ -607,7 +639,10 @@ impl App {
                     .then_some((shortcut, *action))
                 })
             })
-        }) && pressed(shortcut)
+        }) && (!matches!(action, Symbol(_))
+            || (!Popup::is_any_open(ctx)
+                && (self.review.view.find.open || !ctx.egui_wants_keyboard_input())))
+            && pressed(shortcut)
         {
             self.run(ctx, action);
         }

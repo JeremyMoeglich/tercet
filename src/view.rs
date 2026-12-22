@@ -170,22 +170,6 @@ impl View {
         let unified = !split && self.mode == Mode::Compare;
         let language = self.options.language.unwrap_or(t.file_info.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
-        let symbol_at = |t: &Text, side: usize, n: usize, col: usize| {
-            let (column, word) = identifier(&t.lines[side][n].raw, col)?;
-            let (line, start) = t.position(side, n);
-            Some(Position {
-                language,
-                line,
-                column: start + column,
-                word,
-                base: side == 0,
-                path: if side == 0 {
-                    old.into()
-                } else {
-                    hit.relative().into_owned()
-                },
-            })
-        };
         let wrap = self.wrap && !hex;
         let outer = ui.available_rect_before_wrap();
         let rail = if self.minimap {
@@ -319,21 +303,7 @@ impl View {
                 .flatten()
                 .find(|(text, _, _, _)| text.page == page)
         };
-        let (cursor, moved) = self.move_cursor(ui, keys, extent, last_page, page_at);
-        if keys
-            && !cursor.dragging
-            && !hex
-            && let Some(target) = ui.input(text_menu::navigation)
-            && let Some((t, rows, _, _)) = page_at(cursor.head_page)
-        {
-            let (i, col) = cursor.head;
-            let r = rows[i];
-            let side = cursor.pane.unwrap_or(r.side());
-            jump = r
-                .line(side)
-                .and_then(|n| symbol_at(t, side, n, col))
-                .map(|p| (p, target));
-        }
+        let moved = self.move_cursor(ui, keys, extent, last_page, page_at);
         let mut offset = self.offset.take().unwrap_or(self.scroll);
         if let Some(position) = self.paging.landing.take() {
             offset.y = extent.offset(position);
@@ -649,7 +619,7 @@ impl View {
                             && ptr.x >= (r.left() + gutter).max(origin.x)
                             && ptr.x < origin.x + galley.size().x
                         {
-                            symbol = symbol_at(t, side, n, idx);
+                            symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
                         }
                     }
                     if menu {
