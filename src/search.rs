@@ -53,19 +53,22 @@ impl Hit {
     }
 }
 
-/// Parse suffixes from the right so drive letters and colons in paths survive.
+// A numeric suffix may be part of a filename. Try the literal name
+// before interpreting one or two suffixes as line and column.
+fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usize)> {
+    std::iter::successors(Some((input, None, 0)), |(name, line, _)| {
+        let (prefix, n) = name.rsplit_once(':')?;
+        Some((
+            prefix,
+            Some(n.parse::<usize>().ok()?.saturating_sub(1)),
+            line.unwrap_or(0),
+        ))
+    })
+    .take(3)
+}
+
 pub fn location(input: &str) -> (&str, Option<usize>, usize) {
-    fn suffix(s: &str) -> Option<(&str, usize)> {
-        let (prefix, n) = s.rsplit_once(':')?;
-        Some((prefix, n.parse::<usize>().ok()?.saturating_sub(1)))
-    }
-    let Some((path, last)) = suffix(input) else {
-        return (input, None, 0);
-    };
-    match suffix(path) {
-        Some((path, line)) => (path, Some(line), last),
-        None => (path, Some(last), 0),
-    }
+    locations(input).last().unwrap()
 }
 
 pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str) -> Option<u32> {
@@ -436,24 +439,28 @@ impl crate::files::Files {
         let query = query.replace('\\', "/");
         // A pasted path should never silently substitute a different file.
         // On disk an exact match also avoids walking the dependency tree.
-        let (name, line, column) = location(&query);
-        if !name.is_empty() && (explicit || name.contains('/')) {
+        if explicit || query.contains(['/', ':']) {
             use crate::document::Mode;
-            let base = match self {
-                Self::Folder(root) => crate::files::listed_file(root, name).then_some(false),
-                Self::Comparison(s) => [false, true].into_iter().find(|&base| {
-                    (mode == Mode::Compare || base == (mode == Mode::Previous))
-                        && s.path_key(name, base).is_some()
-                }),
-            };
-            if let Some(base) = base {
-                return Ok(vec![Hit {
-                    disk: matches!(self, Self::Folder(_)),
-                    base,
-                    line,
-                    column,
-                    ..Hit::file(name)
-                }]);
+            for (name, line, column) in locations(&query) {
+                if name.is_empty() {
+                    break;
+                }
+                let base = match self {
+                    Self::Folder(root) => crate::files::listed_file(root, name).then_some(false),
+                    Self::Comparison(s) => [false, true].into_iter().find(|&base| {
+                        (mode == Mode::Compare || base == (mode == Mode::Previous))
+                            && s.path_key(name, base).is_some()
+                    }),
+                };
+                if let Some(base) = base {
+                    return Ok(vec![Hit {
+                        disk: matches!(self, Self::Folder(_)),
+                        base,
+                        line,
+                        column,
+                        ..Hit::file(name)
+                    }]);
+                }
             }
             if explicit {
                 return Ok(vec![]);

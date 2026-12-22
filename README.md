@@ -153,7 +153,7 @@ Hover over a changed file and click the checkmark to track your reading. Click t
 
 Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names, shortcuts and common terms like `pr`, `blame` and `working tree`.
 
-Ctrl+P lists recent files, changes, then other paths (up to 200). Type a fuzzy name or either name of a rename. Exact paths win. In Changes, matching filenames and stems favor files under review. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file.
+Ctrl+P lists recent files, changes, then other paths (up to 200). Type a fuzzy name or either name of a rename. Exact paths win. In Changes, matching filenames and stems favor files under review. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
 
 Reopening the same version and layout restores your reading position unless you specify a line. Files on disk and comparison versions have separate suggestions. The picker can reuse up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 
