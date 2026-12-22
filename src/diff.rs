@@ -105,90 +105,108 @@ pub fn align<T>(
 
 pub(crate) type Highlights = Box<[Range<usize>]>;
 
-// Keep common runs intact within a changed pair. Trim the ends first so
-// the usual single edit needs no token table. Whole-file rewrites have a
-// bounded character-diff budget and still get the prefix/suffix treatment.
+// Strip equal ends first, including on very long lines. Most edits need
+// no token diff. For edits far apart, use words to find matching runs.
 fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     use crate::selection::columns;
     use unicode_segmentation::UnicodeSegmentation;
-    if a.len().max(b.len()) > 2000 {
-        return Default::default();
-    }
     let raw = [a, b];
     let [a, b] = raw.map(str::trim_ascii_start);
     if a == b {
         return Default::default();
     }
-    fn common<'a>(
-        a: impl Iterator<Item = &'a str>,
-        b: impl Iterator<Item = &'a str>,
-    ) -> (usize, usize) {
+    fn common<T: PartialEq>(
+        a: impl Iterator<Item = T>,
+        b: impl Iterator<Item = T>,
+        len: impl Fn(T) -> usize,
+    ) -> usize {
         a.zip(b)
             .take_while(|(a, b)| a == b)
-            .fold((0, 0), |(bytes, count), (s, _)| {
-                (bytes + s.len(), count + 1)
-            })
+            .map(|(s, _)| len(s))
+            .sum()
     }
-    let (start, prefix) = common(a.graphemes(true), b.graphemes(true));
-    let (end, suffix) = common(
-        a[start..].graphemes(true).rev(),
-        b[start..].graphemes(true).rev(),
-    );
-    let offset = |side: usize| {
-        let s = raw[side];
-        let indent = s.len() - s.trim_ascii_start().len();
-        columns(&s[..indent + start])
+    // Never cut through a grapheme (including its combining marks).
+    let (start, end) = if a.is_ascii() && b.is_ascii() {
+        let start = common(a.bytes(), b.bytes(), |_| 1);
+        (
+            start,
+            common(a[start..].bytes().rev(), b[start..].bytes().rev(), |_| 1),
+        )
+    } else {
+        let start = common(a.graphemes(true), b.graphemes(true), str::len);
+        (
+            start,
+            common(
+                a[start..].graphemes(true).rev(),
+                b[start..].graphemes(true).rev(),
+                str::len,
+            ),
+        )
     };
-    // Leading indentation alone doesn't make two statements related.
-    let similar = |kept: usize, edits: usize| {
-        let shared = prefix + suffix + kept;
-        shared >= 2 && shared * 2 >= edits
-    };
+    let prefix = columns(&a[..start]);
+    let offset = raw.map(|s| columns(&s[..s.len() - s.trim_ascii_start().len()]) + prefix);
+    let common = prefix + columns(&a[a.len() - end..]);
     let changed = [a, b].map(|s| &s[start..s.len() - end]);
     let size = changed[0].len() + changed[1].len();
-    if size > (*budget).min(768) || changed.iter().any(|s| s.len() < 4) {
-        if !similar(0, changed.iter().map(|s| s.graphemes(true).count()).sum()) {
+    let lengths = changed.map(columns);
+    // Leading indentation alone doesn't make two statements related.
+    let similar = |kept: usize| {
+        let shared = common + kept;
+        shared >= 2 && shared * 2 >= lengths[0] + lengths[1] - kept * 2
+    };
+    let mut input = InternedInput::default();
+    let words = size > 768;
+    const MAX_TOKENS: usize = 8192;
+    if size <= *budget && changed.iter().all(|s| s.len() >= 4) {
+        *budget -= size;
+        if words {
+            input.update_before(changed[0].split_word_bounds().take(MAX_TOKENS));
+            input.update_after(changed[1].split_word_bounds().take(MAX_TOKENS));
+        } else {
+            input.update_before(changed[0].graphemes(true));
+            input.update_after(changed[1].graphemes(true));
+        }
+    }
+    // A replacement full of punctuation can have a token per byte.
+    // Never diff a truncated sequence or lose the equal-end treatment.
+    if input.before.is_empty() || input.before.len().max(input.after.len()) >= MAX_TOKENS {
+        if !similar(0) {
             return Default::default();
         }
         return [0, 1].map(|side| -> Highlights {
-            let s = changed[side];
-            let offset = offset(side);
-            if s.is_empty() {
-                Box::default()
-            } else {
-                let span = offset..offset + columns(s);
-                Box::new([span])
-            }
+            let start = offset[side];
+            let end = start + lengths[side];
+            (start != end).then_some(start..end).into_iter().collect()
         });
     }
-    *budget -= size;
-    let mut input = InternedInput::default();
-    input.update_before(changed[0].graphemes(true));
-    input.update_after(changed[1].graphemes(true));
     let diff = Diff::compute(Algorithm::Myers, &input);
     // Only count text that will remain unhighlighted. A few matching
     // letters scattered through two different statements aren't anchors.
     let mut hunks = Vec::<imara_diff::Hunk>::new();
     for h in diff.hunks() {
         if let Some(last) = hunks.last_mut()
+            && !words
             && h.before.start - last.before.end < 3
         {
             last.before.end = h.before.end;
             last.after.end = h.after.end;
-        } else {
+        } else if hunks.len() < 24 {
             hunks.push(h);
+        } else {
+            return Default::default();
         }
     }
-    let removed = hunks.iter().map(|h| h.before.len()).sum::<usize>();
-    let kept = input.before.len() - removed;
-    if hunks.len() > 24 || !similar(kept, removed + input.after.len() - kept) {
-        return Default::default();
-    }
-    [0, 1].map(|side| {
-        let mut col = offset(side);
-        let mut offsets = vec![col];
-        for g in changed[side].graphemes(true) {
-            col += columns(g);
+    let highlights: [Highlights; 2] = [0, 1].map(|side| {
+        let tokens = if side == 0 {
+            &input.before
+        } else {
+            &input.after
+        };
+        let mut offsets = Vec::with_capacity(tokens.len() + 1);
+        let mut col = offset[side];
+        offsets.push(col);
+        for &token in tokens {
+            col += columns(input.interner[token]);
             offsets.push(col);
         }
         hunks
@@ -198,7 +216,13 @@ fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
                 (!r.is_empty()).then(|| offsets[r.start as usize]..offsets[r.end as usize])
             })
             .collect()
-    })
+    });
+    let kept = lengths[0] - highlights[0].iter().map(|r| r.len()).sum::<usize>();
+    if similar(kept) {
+        highlights
+    } else {
+        Default::default()
+    }
 }
 
 // Positionally pair runs with no better match. Every source line appears
