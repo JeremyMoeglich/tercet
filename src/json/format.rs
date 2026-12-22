@@ -3,10 +3,12 @@ use super::input;
 use crate::{
     document::{Line, Spans},
     pages::Source,
-    theme::{CODE, DIM},
+    theme::{
+        CODE, COMMENT, CONSTANT as NUMBER, FUNCTION as BOOLEAN, KEYWORD as ESCAPE, MEMBER as KEY,
+        MODIFIER as NULL, PUNCTUATION, STRING,
+    },
 };
 use anyhow::{Result, ensure};
-use eframe::egui::Color32;
 use oxc_allocator::Allocator;
 use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
 use std::sync::OnceLock;
@@ -125,13 +127,6 @@ pub fn source(
     Ok(mapped)
 }
 
-const KEY: Color32 = Color32::from_rgb(156, 198, 255);
-const STRING: Color32 = Color32::from_rgb(238, 217, 158);
-const ESCAPE: Color32 = Color32::from_rgb(241, 182, 217);
-const NUMBER: Color32 = Color32::from_rgb(135, 220, 229);
-const BOOLEAN: Color32 = Color32::from_rgb(213, 175, 255);
-const NULL: Color32 = Color32::from_rgb(255, 189, 153);
-
 // A linear scanner for JSON and JSONC. The spans use UTF-8 byte offsets,
 // including on multibyte keys. Large minified lines bypass syntect.
 #[derive(Default)]
@@ -182,16 +177,16 @@ impl Lexer {
                     } else {
                         i = bytes.len();
                     }
-                    DIM
+                    COMMENT
                 }
                 b'/' if bytes.get(i + 1) == Some(&b'/') => {
                     i = bytes.len();
-                    DIM
+                    COMMENT
                 }
                 b'/' if bytes.get(i + 1) == Some(&b'*') => {
                     self.comment = true;
                     i += 2;
-                    DIM
+                    COMMENT
                 }
                 b'"' => {
                     let first = spans.len();
@@ -262,7 +257,7 @@ impl Lexer {
                     ) {
                         i += 1;
                     }
-                    CODE
+                    PUNCTUATION
                 }
             };
             spans.push((i, color));
@@ -432,7 +427,7 @@ mod tests {
             ("-0.42e+4", NUMBER),
             ("true", BOOLEAN),
             ("null", NULL),
-            ("// end", DIM),
+            ("// end", COMMENT),
         ] {
             assert!(spans.contains(&token), "{token:?} in {spans:?}");
         }

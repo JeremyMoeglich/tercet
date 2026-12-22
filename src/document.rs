@@ -943,7 +943,13 @@ impl Text {
                 let mut len = 0;
                 hl.line(&line_buf, |part, color| {
                     len += part.len();
-                    spans.push((len, color));
+                    if let Some((end, previous)) = spans.last_mut()
+                        && (*previous == color || part.trim().is_empty())
+                    {
+                        *end = len;
+                    } else {
+                        spans.push((len, color));
+                    }
                 });
                 let _ = styles.lines[side][i].set(spans);
                 if i % 256 == 63 {

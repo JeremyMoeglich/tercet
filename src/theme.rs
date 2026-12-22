@@ -44,7 +44,7 @@ pub const SELECTED: RowInk = RowInk {
     minus: rgb(0xffbdc1),
 };
 
-pub const CODE: Color32 = rgb(0xdaddee);
+pub const CODE: Color32 = rgb(0xe2e6f4);
 pub const GUTTER: Color32 = rgb(0x84869f);
 pub const MOVED: Color32 = rgb(0x151b27);
 pub const MOVE_INK: Color32 = rgb(0x9eb7d5);
@@ -78,8 +78,17 @@ pub const DIFF: [DiffInk; 2] = [
     },
 ];
 
-/// The syntax worker uses the same foreground as the first, unstyled frame.
-/// Leave red and green to the diff markers.
+// Keep the same roles in file contents, hover signatures and structured views.
+pub const COMMENT: Color32 = rgb(0xaab3c8);
+pub const KEYWORD: Color32 = rgb(0xff90b9);
+pub const MODIFIER: Color32 = rgb(0xc9a4ff);
+pub const TYPE: Color32 = rgb(0xffcf80);
+pub const FUNCTION: Color32 = rgb(0x61e3eb);
+pub const MEMBER: Color32 = rgb(0x84baff);
+pub const CONSTANT: Color32 = rgb(0xff9f74);
+pub const STRING: Color32 = rgb(0xc6e98e);
+pub const PUNCTUATION: Color32 = rgb(0xabb5cd);
+
 pub fn syntax() -> syntect::highlighting::Theme {
     use syntect::highlighting::{Color, StyleModifier, Theme, ThemeItem};
     let syn_color = |c: Color32| Color {
@@ -91,24 +100,36 @@ pub fn syntax() -> syntect::highlighting::Theme {
     let mut theme = Theme::default();
     theme.settings.foreground = Some(syn_color(CODE));
     let palette = [
-        ("comment, punctuation.definition.comment", rgb(0xadb2c9)),
-        ("keyword, storage, variable.language", rgb(0xd5afff)),
-        ("keyword.operator, punctuation.accessor", rgb(0xb2b6d2)),
+        ("comment, punctuation.definition.comment", COMMENT),
         (
-            "entity.name.function, support.function, variable.function, meta.function-call",
-            rgb(0x9ec6ff),
+            "punctuation.separator, punctuation.terminator, punctuation.accessor, punctuation.section, punctuation.definition.generic, punctuation.definition.block, punctuation.brackets, meta.brace",
+            PUNCTUATION,
+        ),
+        ("keyword, storage, entity.name.tag", KEYWORD),
+        (
+            "storage.modifier, variable.language, keyword.operator, storage.type.string",
+            MODIFIER,
         ),
         (
-            "entity.name.type, entity.name.class, support.type, support.class, storage.type.primitive, entity.other.inherited-class",
-            rgb(0x88dce4),
+            "entity.name.function, support.function, variable.function, support.macro, variable.annotation, entity.name.attribute, meta.function-call.identifier",
+            FUNCTION,
         ),
-        ("string, markup.inline.raw", rgb(0xeed99e)),
-        ("variable.parameter.name.nix", CODE),
-        ("constant, entity.name.tag, markup.heading", rgb(0xffbd99)),
         (
-            "constant.character.escape, entity.other.attribute-name, entity.name.attribute.wgsl, variable.other.env, support.constant, variable.parameter",
-            rgb(0xf1b6d9),
+            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.impl, entity.name.union, entity.name.namespace, support.type, support.class, storage.type.primitive, storage.type.c, entity.other.inherited-class",
+            TYPE,
         ),
+        (
+            "variable.other.member, variable.other.readwrite.member, variable.object.property, variable.other.property, entity.other.attribute-name, variable.other.env, variable.parameter.name.nix",
+            MEMBER,
+        ),
+        (
+            "variable.parameter, meta.annotation.parameters, constant.other.placeholder, punctuation.definition.template-expression",
+            rgb(0xf6a7ea),
+        ),
+        ("string, markup.inline.raw", STRING),
+        ("meta.embedded.line, meta.interpolation", CODE),
+        ("constant, support.constant, markup.heading", CONSTANT),
+        ("constant.character.escape", KEYWORD),
     ];
     theme.scopes = palette
         .into_iter()
