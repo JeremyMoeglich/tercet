@@ -478,7 +478,7 @@ impl View {
                     let piece = map.piece(i, side, part, line.raw.len());
                     let spans = styles.as_ref().and_then(|s| s.lines[side][n].get());
                     let mut clip = r;
-                    clip.min.x += gutter;
+                    clip.min.x = (clip.left() + gutter).min(clip.right());
                     let code = painter.with_clip_rect(clip);
                     let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
                     let x = |index| strip.x(index);
@@ -578,6 +578,7 @@ impl View {
                         && sel.pane.is_none_or(|s| s == side)
                         && let Some(ptr) = pointer
                     {
+                        let ptr = pos2(ptr.x.clamp(clip.left(), clip.right()), ptr.y);
                         let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
                         // Dragging through the spacer below a shorter side
                         // extends to EOL. The spacer itself is not a text row.
@@ -768,18 +769,18 @@ impl View {
                             );
                         }
                         if !wrap
-                            && (moved || self.anchor.jump)
+                            && (moved || self.anchor.jump || (sel.dragging && !down && sel.empty()))
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
                         {
-                            let margin = if cx < clip.left() + 2. {
-                                24.
+                            let x = dx + cx - clip.left();
+                            let offset = if x <= clip.width() - 8. {
+                                0.
+                            } else if cx < clip.left() + 2. {
+                                x - 24.
                             } else {
-                                (clip.width() - 28.).max(0.)
+                                x - (clip.width() - 28.).max(0.)
                             };
-                            self.offset = Some(vec2(
-                                (dx + cx - clip.left() - margin).max(0.),
-                                self.scroll.y,
-                            ));
+                            self.offset = Some(vec2(offset.max(0.), self.scroll.y));
                             ui.ctx().request_repaint();
                         }
                     }
@@ -860,12 +861,16 @@ impl View {
                 ui.ctx().request_repaint();
             } else if let Some(ptr) = pointer {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
-                let dy = ptr.y - ptr.y.clamp(viewport.top(), viewport.bottom());
-                if dy != 0. {
-                    self.offset = Some(vec2(
-                        self.scroll.x,
-                        self.scroll.y + dy.clamp(-HEIGHT * 3., HEIGHT * 3.),
-                    ));
+                let bounds = sel
+                    .pane
+                    .map_or(viewport, |side| pane(viewport, split_at, side));
+                let mut delta = ptr - bounds.clamp(ptr);
+                if wrap || !ui.input(|s| s.pointer.is_decidedly_dragging()) {
+                    delta.x = 0.;
+                }
+                if delta != Vec2::ZERO {
+                    let limit = Vec2::splat(HEIGHT * 3.);
+                    self.offset = Some(self.scroll + delta.clamp(-limit, limit));
                 }
                 ui.ctx().request_repaint();
             }
