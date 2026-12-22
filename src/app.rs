@@ -526,11 +526,7 @@ impl App {
                 }
             }
             Dialog::Line | Dialog::Symbols => {
-                let r = &self.review;
-                self.go_base = r.view.mode == Mode::Previous
-                    || (r.view.mode == Mode::Compare
-                        && r.view.split
-                        && matches!(&r.doc, Some(Ok(Document::Text(t))) if r.view.location(t).is_some_and(|(side, _)| side == 0)));
+                self.go_base = self.review.active_base();
                 if d == Dialog::Symbols {
                     self.load_outline();
                 }

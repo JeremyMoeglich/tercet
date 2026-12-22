@@ -459,7 +459,7 @@ impl App {
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
                 if let Some(hit) = &self.review.current {
-                    self.file_history(hit.path.clone(), self.review.view.mode == Mode::Previous);
+                    self.file_history(hit.path.clone(), self.review.active_base());
                 }
             }
             CopyFilePatch => {
@@ -570,7 +570,10 @@ impl App {
                 let Some(hit) = &self.review.current else {
                     return;
                 };
-                let path = crate::files::clipboard(self.display_path(&hit.path), hit.disk);
+                let path = crate::files::clipboard(
+                    hit.path_on_side(self.review.s.as_deref(), self.review.active_base()),
+                    hit.disk,
+                );
                 ctx.copy_text(
                     if absolute && let Some(root) = self.review.location.root() {
                         root.join(&*path).display().to_string()
@@ -581,13 +584,6 @@ impl App {
             }
         }
         ctx.request_repaint();
-    }
-
-    pub(super) fn display_path<'a>(&'a self, path: &'a str) -> &'a str {
-        match &self.review.s {
-            Some(s) => s.path_on_side(path, self.review.view.mode == Mode::Previous),
-            None => path,
-        }
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {

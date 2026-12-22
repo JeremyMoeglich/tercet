@@ -1139,7 +1139,7 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
         let names = Default::default();
         let lookup = |q| scope.paths(q, Mode::Compare, vec![], &names, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
-        assert_eq!(lookup("lib.rs:3")?[0].location(), "src/lib.rs:3");
+        assert_eq!(lookup("lib.rs:3")?[0].location(None), "src/lib.rs:3");
         assert_eq!(
             lookup("./former.txt")?.first().is_some_and(|h| h.base),
             scope.comparison().is_some()

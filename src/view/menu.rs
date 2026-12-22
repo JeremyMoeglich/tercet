@@ -110,11 +110,7 @@ impl View {
             Action::Origin => return Some(TextAction::Origin(side, line)),
             Action::CopyHunk => return Some(TextAction::CopyHunk(side, line)),
             Action::CopyLocation | Action::Permalink => {
-                let path = if side == 0 {
-                    change.and_then(|c| c.old.as_deref()).unwrap_or(&hit.path)
-                } else {
-                    &hit.path
-                };
+                let path = hit.path_on_side(snapshot, side == 0);
                 if action == Action::Permalink {
                     let (project, id) = hosted?;
                     let lines = selection

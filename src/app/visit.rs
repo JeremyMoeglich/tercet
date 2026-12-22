@@ -50,7 +50,7 @@ impl Review {
             Mode::Current => after,
             Mode::Compare => "Diff",
         };
-        let path = visit.hit.location();
+        let path = visit.hit.location(self.s.as_deref());
         let width = ui.available_width();
         let name = fit(ui, &path, width - measure(ui, version) - 34.);
         ui.add(
@@ -232,7 +232,7 @@ impl App {
         let button = button.on_hover_ui(|ui| {
             ui.label(hint(ui, title, key));
             if let Some(v) = visits.back() {
-                ui.label(label(v.hit.location(), FG));
+                ui.label(label(v.hit.location(r.s.as_deref()), FG));
                 ui.label(label("Right-click for history", DIM));
             } else {
                 ui.label("Return to comparison");

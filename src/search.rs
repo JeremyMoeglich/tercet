@@ -32,11 +32,19 @@ impl Hit {
         crate::files::relative(&self.path, self.disk)
     }
 
-    pub fn location(&self) -> String {
+    pub fn path_on_side<'a>(&'a self, snapshot: Option<&'a Snapshot>, base: bool) -> &'a str {
+        match snapshot {
+            Some(s) if !self.disk => s.path_on_side(&self.path, base),
+            _ => &self.path,
+        }
+    }
+
+    pub fn location(&self, snapshot: Option<&Snapshot>) -> String {
+        let path = self.path_on_side(snapshot, self.base);
         match self.line {
-            None => self.path.clone(),
-            Some(n) if self.column == 0 => format!("{}:{}", self.path, n + 1),
-            Some(n) => format!("{}:{}:{}", self.path, n + 1, self.column + 1),
+            None => path.to_owned(),
+            Some(n) if self.column == 0 => format!("{path}:{}", n + 1),
+            Some(n) => format!("{path}:{}:{}", n + 1, self.column + 1),
         }
     }
 

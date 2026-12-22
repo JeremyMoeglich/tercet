@@ -526,7 +526,8 @@ impl App {
                         if chosen {
                             pick = Some(i);
                         }
-                        let name = h.location();
+                        // Search hits still carry their revision's original path.
+                        let name = h.location(None);
                         if d == Dialog::Paths {
                             self.path_row(ui, &response, &ink, h, &name);
                             continue;

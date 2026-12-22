@@ -177,18 +177,14 @@ impl App {
 
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
+        let base = r.active_base();
         let seed = match (&r.doc, &r.view.selection) {
             (Some(Ok(Document::Text(t))), Some(s))
                 if s.head_page == t.page
                     && s.single_line()
                     && s.head.1.abs_diff(s.anchor.1) <= 512 =>
             {
-                let rows = r.view.rows(t);
-                let base = s.pane.map_or_else(
-                    || rows.get(s.head.0).is_some_and(|row| row.b.is_none()),
-                    |side| side == 0,
-                );
-                Some((s.text(t, rows), base))
+                Some(s.text(t, r.view.rows(t)))
             }
             _ => None,
         };
@@ -204,7 +200,7 @@ impl App {
         self.hits = std::mem::take(&mut saved.hits);
         self.chosen = saved.chosen;
         let stale = std::mem::take(&mut saved.stale);
-        if let Some((text, base)) = seed {
+        if let Some(text) = seed {
             let base = base && !disk && !r.location.snapshot_only();
             if text != self.query || base != saved.base {
                 self.query = text;
@@ -213,7 +209,7 @@ impl App {
                 self.hits.clear();
             }
         } else if self.hits.is_empty() {
-            saved.base = !r.filter.all && r.view.mode == Mode::Previous;
+            saved.base = !r.filter.all && base;
         }
         if self.hits.is_empty() {
             self.search_after(Duration::ZERO);
@@ -259,12 +255,13 @@ impl App {
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
+                let base = self.review.active_base();
                 self.hits = vec![Hit {
                     line: Some(line),
                     column,
-                    base: self.review.view.mode == Mode::Previous,
+                    base,
                     disk: file.disk,
-                    ..Hit::file(self.display_path(&file.path))
+                    ..Hit::file(file.path_on_side(self.review.s.as_deref(), base))
                 }];
                 return;
             }
@@ -332,6 +329,14 @@ impl App {
             return;
         };
         self.chosen = index;
+        if self.dialog == Some(Dialog::Paths)
+            && let Some(n) = hit.line
+            && search::location(&self.query).0.is_empty()
+            && matches!(self.review.doc, Some(Ok(Document::Text(_))))
+        {
+            self.seek(hit.base, n, hit.column);
+            return;
+        }
         if self.dialog == Some(Dialog::Paths) && !hit.preview.is_empty() {
             let recent = self
                 .review

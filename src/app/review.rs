@@ -138,6 +138,14 @@ impl Review {
         self.current.as_ref()?.change(self.s.as_deref())
     }
 
+    // A caret, selection or Find result identifies a side. Simply scrolling
+    // past a deletion must not switch subsequent actions to the old version.
+    pub fn active_base(&self) -> bool {
+        self.view.mode == Mode::Previous
+            || self.view.mode == Mode::Compare
+                && matches!(&self.doc, Some(Ok(Document::Text(t))) if self.view.active_side(t) == Some(0))
+    }
+
     pub fn side_labels(&self) -> [&'static str; 2] {
         use crate::git::{INDEX, PARENT};
         if let Some(remote) = self.location.remote() {

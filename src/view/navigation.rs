@@ -11,6 +11,10 @@ use std::sync::Arc;
 // A rendered block, its rows and wrapping, and its vertical origin.
 type Layout<'a> = (&'a Text, &'a [Row], &'a Flow, f32);
 impl View {
+    pub fn active_side(&self, t: &Text) -> Option<usize> {
+        self.source_cell(t, false).map(|(_, side, _, _)| side)
+    }
+
     pub fn location(&self, t: &Text) -> Option<(usize, usize)> {
         self.source_position(t).map(|(side, line, _)| (side, line))
     }

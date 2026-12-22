@@ -28,7 +28,10 @@ impl Review {
 
 impl App {
     pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
-        let path = self.display_path(&hit.path);
+        let path = hit.path_on_side(
+            self.review.s.as_deref(),
+            self.review.view.mode == Mode::Previous,
+        );
         let mut options = self.review.view.options;
         let info = match &self.review.doc {
             Some(Ok(doc)) => doc.info(options),
