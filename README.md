@@ -35,7 +35,7 @@ With no path, Tercet opens the current repository or shows **Open project** with
 
 ## Projects and comparisons
 
-Click the project name or press Ctrl+O. Search by project, branch, path or revision, or paste a directory or review link. Tercet reads branch names from local Git when the menu opens. An exact branch name takes priority over a matching comparison base. Paths may start with `~/`, `./` or `../`. For a path, Enter opens its Git worktree when available. Shift+Enter opens the exact directory without a comparison. Right-click a folder and choose **Open this folder separately** for its own file tree and search.
+Click the project name or press Ctrl+O. Search by project, branch, path or revision, or paste a directory or review link. Tercet reads branch names from local Git when the menu opens. An exact branch name takes priority over a matching comparison base. Recent review titles are searchable while in memory. Opening the menu never contacts a server. Paths may start with `~/`, `./` or `../`. For a path, Enter opens its Git worktree when available. Shift+Enter opens the exact directory without a comparison. Right-click a folder and choose **Open this folder separately** for its own file tree and search.
 
 - Ctrl+Tab returns to the previous project or comparison in this window, skipping missing folders. Back and Forward retrace files, definitions and comparisons inside a worktree. Right-click either arrow to skip directly to the adjacent comparison.
 - Each worktree remembers its most recent local comparison. A snapshot or range opened from a linked worktree stays with that directory. Removing the directory makes those entries unavailable. A plain folder can share its path with a comparison.

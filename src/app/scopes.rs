@@ -2,7 +2,7 @@
 use super::*;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{borrow::Cow, fs};
 
 const RECENT: usize = 30;
 
@@ -46,17 +46,68 @@ impl Scope {
         let root = self.location.comparison_root()?;
         (!self.location.comparison()?.shared()).then_some(root)
     }
+}
 
-    fn contains(&self, query: &str, tree: Option<&crate::git::WorktreeLabel>) -> bool {
+// Titles and branch names describe what we can show now. They are never
+// written to the project list, and opening it makes no server requests.
+struct ProjectRow<'a> {
+    scope: &'a Scope,
+    name: Cow<'a, str>,
+    target: String,
+    detail: String,
+}
+
+impl<'a> ProjectRow<'a> {
+    fn new(
+        scope: &'a Scope,
+        tree: Option<&'a crate::git::WorktreeLabel>,
+        review: Option<&Review>,
+    ) -> Self {
+        let location = &scope.location;
+        let (name, target, detail) = if let Some(remote) = location.remote() {
+            let mut target = remote.label();
+            if let Some(pr) = review.and_then(Review::pull_request) {
+                target.push_str("   ");
+                target.push_str(&pr.title);
+            }
+            let detail = match location.comparison() {
+                Some(cmp) => format!("At {}", crate::git::ref_label(&cmp.target)),
+                None => format!("Preview · {}", remote.project.provider.name()),
+            };
+            (remote.project.name().into(), target, detail)
+        } else if let Some(tree) = tree {
+            let detail = match location.comparison() {
+                Some(cmp) if cmp.live() && crate::git::branch_ref(&cmp.base) => {
+                    format!("Since {}", crate::git::ref_label(&cmp.base))
+                }
+                _ => location.label(),
+            };
+            (tree.project.as_str().into(), tree.branch.clone(), detail)
+        } else {
+            (location.name(), location.label(), String::new())
+        };
+        Self {
+            scope,
+            name,
+            target,
+            detail,
+        }
+    }
+
+    fn contains(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
-        let mut text = format!("{} {}", self.location.address(), self.location.label());
-        if let Some(cmp) = self.location.comparison() {
-            text.push_str(&format!(" {} {}", cmp.base, cmp.target));
-        }
-        if let Some(tree) = tree {
-            text.push_str(&format!(" {} {}", tree.project, tree.branch));
+        let location = &self.scope.location;
+        let mut text = format!(
+            "{} {} {} {}",
+            self.name,
+            self.target,
+            self.detail,
+            location.address()
+        );
+        if let Some(cmp) = location.comparison() {
+            text.push_str(&format!(" {} {} {}", cmp.label(), cmp.base, cmp.target));
         }
         let text = text.to_lowercase();
         query.split_whitespace().all(|q| text.contains(q))
@@ -397,7 +448,8 @@ impl App {
     fn previous_projects(&self) -> impl Iterator<Item = &Scope> {
         let projects = &self.scopes.0;
         self.recent
-            .origins()
+            .iter()
+            .map(Review::origin)
             .filter_map(|location| projects.iter().find(|s| s.location.same_scope(location)))
             .chain(projects)
             .filter(|s| !s.matches(&self.review))
@@ -720,14 +772,24 @@ impl App {
             self.search_error.clear();
         }
         let query = self.query.trim().to_lowercase();
-        let worktree = |s: &Scope| self.project_branches.as_ref()?.get(s.worktree()?);
         let mut items: Vec<_> = self
             .scopes
             .0
             .iter()
-            .filter(|s| s.contains(&query, worktree(s)))
+            .map(|s| {
+                let tree = s
+                    .worktree()
+                    .and_then(|root| self.project_branches.as_ref()?.get(root));
+                let review = s.location.remote().and_then(|_| {
+                    std::iter::once(&self.review)
+                        .chain(self.recent.iter())
+                        .find(|r| s.matches(r))
+                });
+                ProjectRow::new(s, tree, review)
+            })
+            .filter(|row| row.contains(&query))
             .collect();
-        items.sort_by_key(|s| !s.pinned);
+        items.sort_by_key(|row| !row.scope.pinned);
         let exact =
             !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.searching && ui.input(keys::enter);
@@ -790,15 +852,15 @@ impl App {
         if first == 0 && (reset || field.changed() || reveal) {
             let previous = self.previous_projects().next();
             self.chosen = if query.is_empty() && !home {
-                items.iter().position(|&s| Some(s) == previous)
+                items.iter().position(|row| Some(row.scope) == previous)
             } else {
                 items
                     .iter()
-                    .position(|s| worktree(s).is_some_and(|t| t.branch.to_lowercase() == query))
+                    .position(|row| row.target.to_lowercase() == query)
                     .or_else(|| {
                         items
                             .iter()
-                            .position(|s| s.location.name().to_lowercase() == query)
+                            .position(|row| row.scope.location.name().to_lowercase() == query)
                     })
             }
             .unwrap_or(0);
@@ -853,11 +915,12 @@ impl App {
             .animated(false)
             .auto_shrink([false, true]);
         if enter {
-            return Some(Choice::Open(items[self.chosen - first].clone()));
+            return Some(Choice::Open(items[self.chosen - first].scope.clone()));
         }
         list.show(ui, |ui| {
-            for (i, scope) in items.iter().copied().enumerate() {
-                if i == 0 || scope.pinned != items[i - 1].pinned {
+            for (i, item) in items.iter().enumerate() {
+                let scope = item.scope;
+                if i == 0 || scope.pinned != items[i - 1].scope.pinned {
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
                         ui.add_space(6.);
@@ -902,20 +965,13 @@ impl App {
                     16.,
                     if active { ACCENT } else { ink.dim },
                 );
-                let name = scope.location.name();
-                let label = scope.location.label();
                 let address = scope.location.address();
                 let width = body.width() - 38.;
-                let (title, path) = if let Some(tree) = worktree(scope) {
-                    (
-                        navigation::fit_pair(ui, &tree.project, "    ", &tree.branch, width),
-                        fit(ui, &format!("{label}    ·    {address}"), width),
-                    )
+                let title = navigation::fit_pair(ui, &item.name, "    ", &item.target, width);
+                let path = if item.detail.is_empty() {
+                    fit(ui, &address, width)
                 } else {
-                    (
-                        navigation::fit_pair(ui, &name, "    ", &label, width),
-                        fit(ui, &address, width),
-                    )
+                    navigation::fit_pair(ui, &item.detail, "   ·   ", &address, width)
                 };
                 for (line, y, color) in [(&title, 16., ink.fg), (&path, 36., ink.dim)] {
                     clip.text(
@@ -933,12 +989,12 @@ impl App {
                 }
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
                 if hover && (path.contains('…') || title.contains('…')) {
-                    let text = format!("{label}\n{address}");
-                    hit.on_hover_text(if let Some(tree) = worktree(scope) {
-                        format!("{}    {}\n{text}", tree.project, tree.branch)
-                    } else {
-                        text
-                    });
+                    hit.on_hover_text(format!(
+                        "{}    {}\n{}\n{address}",
+                        item.name,
+                        item.target,
+                        scope.location.label()
+                    ));
                 }
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(

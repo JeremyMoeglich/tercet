@@ -117,6 +117,15 @@ impl Server {
     }
 }
 
+impl Review {
+    pub fn pull_request(&self) -> Option<&crate::remote::PullRequest> {
+        self.s
+            .as_ref()
+            .and_then(|s| s.remote.as_ref()?.review.as_ref())
+            .or_else(|| self.tracking.tip.as_ref()?.review.as_ref())
+    }
+}
+
 impl App {
     pub(super) fn begin_server(&mut self) {
         if let Some(remote) = self.review.location.remote() {
@@ -326,11 +335,8 @@ impl App {
         let Some(remote) = self.review.location.remote() else {
             return;
         };
-        let snapshot = self.review.s.as_ref();
         let checked = self.review.tracking.tip.as_ref();
-        let pr = snapshot
-            .and_then(|s| s.remote.as_ref()?.review.as_ref())
-            .or_else(|| checked?.review.as_ref());
+        let pr = self.review.pull_request();
         let current =
             checked.is_none_or(|tip| self.review.location.comparison() == Some(&tip.comparison));
         let target = remote.label();

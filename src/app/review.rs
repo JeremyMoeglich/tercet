@@ -335,8 +335,8 @@ impl Review {
 pub(super) struct Recent(VecDeque<Review>);
 
 impl Recent {
-    pub fn origins(&self) -> impl Iterator<Item = &Location> {
-        self.0.iter().map(Review::origin)
+    pub fn iter(&self) -> impl Iterator<Item = &Review> {
+        self.0.iter()
     }
 
     // Ctrl+W can reopen the working comparison of a different worktree.
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
         assert!(active.view.split && !active.view.wrap);
         assert_eq!(
-            recent.origins().collect::<Vec<_>>(),
+            recent.iter().map(Review::origin).collect::<Vec<_>>(),
             [&Location::local("second".into(), None)]
         );
     }

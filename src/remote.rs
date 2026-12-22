@@ -2,7 +2,7 @@
 //! Only the checkout scope binds it to a particular directory.
 mod api;
 mod fetch;
-pub use api::{Listing, Page, Row};
+pub use api::{Listing, Page, Review as PullRequest, Row};
 pub use fetch::{Fetched, Preview, Resolved, Session, Store};
 
 use crate::git::oid;
