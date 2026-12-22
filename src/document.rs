@@ -56,47 +56,14 @@ pub struct Pictures {
 pub struct Pagination {
     pub page: usize,
     pub counts: [usize; 2],
+    pub source: Arc<PdfPair>,
 }
 
-struct PdfPair {
-    path: String,
-    mode: Mode,
+pub struct PdfPair {
     file_info: FileInfo,
     files: [Option<Pdf>; 2],
 }
 
-impl PdfPair {
-    fn page(
-        &self,
-        requested: usize,
-        mut render: impl FnMut(Vec<u8>) -> Result<Arc<Picture>>,
-    ) -> Result<Document> {
-        let counts = self
-            .files
-            .each_ref()
-            .map(|file| file.as_ref().map_or(0, |f| f.pages().len()));
-        let count = counts[0].max(counts[1]);
-        ensure!(count > 0, "PDF contains no pages");
-        let page = requested.min(count - 1);
-        let mut pics = [None, None];
-        for (i, file) in self.files.iter().enumerate() {
-            if let Some(p) = file.as_ref().and_then(|f| f.pages().get(page)) {
-                let svg = hayro_svg::convert(
-                    p,
-                    &hayro_svg::RenderCache::new(),
-                    &Default::default(),
-                    &hayro_svg::SvgRenderSettings { bg_color: [255; 4] },
-                );
-                pics[i] = Some(render(svg.into_bytes())?);
-            }
-        }
-        Ok(Document::Images(Pictures {
-            pics,
-            file_info: self.file_info,
-            pdf: Some(Pagination { page, counts }),
-        }))
-    }
-}
 pub struct Picture {
     pub size: egui::Vec2,
     pub pixels: Pixels,
@@ -232,6 +199,12 @@ pub enum Jump {
     },
 }
 
+// A page turn reads the open document. A refresh always opens a new one.
+pub enum Page {
+    Text(Arc<Book>, usize),
+    Pdf(Arc<PdfPair>),
+}
+
 pub struct Request {
     pub files: Files,
     pub path: String,
@@ -240,14 +213,13 @@ pub struct Request {
     pub block: usize,
     pub mode: Mode,
     pub options: crate::pages::Options,
-    pub page: Option<(Arc<crate::pages::Book>, usize)>,
+    pub page: Option<Page>,
     pub reading: Option<crate::track::Reading>,
 }
 
 pub struct Loader {
     textures: Textures,
     svgs: svg::Cache,
-    pdf: Option<PdfPair>,
 }
 
 impl Loader {
@@ -256,7 +228,6 @@ impl Loader {
         Self {
             textures: Textures { gpu, premultiply },
             svgs: svg::Cache::default(),
-            pdf: None,
         }
     }
 
@@ -296,11 +267,37 @@ impl Loader {
 
     pub fn clear(&mut self) {
         self.svgs = Default::default();
-        self.clear_pdf();
     }
 
-    pub fn clear_pdf(&mut self) {
-        self.pdf = None;
+    pub fn pdf_page(&mut self, pdf: &Arc<PdfPair>, requested: usize) -> Result<Document> {
+        let counts = pdf
+            .files
+            .each_ref()
+            .map(|file| file.as_ref().map_or(0, |f| f.pages().len()));
+        let count = counts[0].max(counts[1]);
+        ensure!(count > 0, "PDF contains no pages");
+        let page = requested.min(count - 1);
+        let mut pics = [None, None];
+        for (i, file) in pdf.files.iter().enumerate() {
+            if let Some(p) = file.as_ref().and_then(|f| f.pages().get(page)) {
+                let svg = hayro_svg::convert(
+                    p,
+                    &hayro_svg::RenderCache::new(),
+                    &Default::default(),
+                    &hayro_svg::SvgRenderSettings { bg_color: [255; 4] },
+                );
+                pics[i] = Some(self.svgs.open(&self.textures.gpu, svg.into_bytes())?);
+            }
+        }
+        Ok(Document::Images(Pictures {
+            pics,
+            file_info: pdf.file_info,
+            pdf: Some(Pagination {
+                page,
+                counts,
+                source: pdf.clone(),
+            }),
+        }))
     }
 
     fn preview(
@@ -308,14 +305,10 @@ impl Loader {
         sources: &mut [Option<Source>; 2],
         format: Format,
         file_info: FileInfo,
-        path: &str,
-        mode: Mode,
         page: usize,
     ) -> Result<Document> {
         if format == Format::Pdf {
             let mut pair = PdfPair {
-                path: path.to_owned(),
-                mode,
                 file_info,
                 files: [None, None],
             };
@@ -326,9 +319,7 @@ impl Loader {
                     *file = Some(Pdf::new(src.all()?)?);
                 }
             }
-            let doc = pair.page(page, |bytes| self.svgs.open(&self.textures.gpu, bytes))?;
-            self.pdf = Some(pair);
-            Ok(doc)
+            self.pdf_page(&Arc::new(pair), page)
         } else {
             let mut pics = [None, None];
             for (pic, src) in pics.iter_mut().zip(sources) {
@@ -358,14 +349,6 @@ impl Loader {
         let path = request.path.as_str();
         let mode = request.mode;
         let block = request.block;
-        if let Some(pair) = &self.pdf
-            && options.resolve(pair.file_info) == Format::Pdf
-            && pair.mode == mode
-            && pair.path == path
-        {
-            return pair.page(block, |bytes| self.svgs.open(&self.textures.gpu, bytes));
-        }
-        self.clear_pdf();
         let ch = s.and_then(|s| s.changes.get(path));
         let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
         let kind = ch.map(|c| c.kind).unwrap_or('=');
@@ -422,7 +405,7 @@ impl Loader {
             .unwrap_or_default();
         if matches!(format, Format::Image | Format::Pdf) {
             if max <= 64 << 20 || options.format == Format::Pdf {
-                match self.preview(&mut sources, format, file_info, path, mode, block) {
+                match self.preview(&mut sources, format, file_info, block) {
                     Ok(doc) => return Ok(doc),
                     Err(err) if options.format != Format::Auto => {
                         return Err(err.context("Cannot preview file"));

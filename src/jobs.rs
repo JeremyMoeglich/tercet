@@ -2,7 +2,7 @@ mod browser;
 mod scan;
 use crate::{
     checkout::{self, Destination, Goal, Plan},
-    document::{Document, Jump, Loader, Request, Text},
+    document::{Document, Jump, Loader, Page, Request, Text},
     files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
@@ -179,7 +179,6 @@ impl Jobs {
                 let next = r.files.comparison().map(Arc::downgrade);
                 if !matches!((&snapshot, &next), (Some(old), Some(new)) if old.ptr_eq(new)) {
                     cache.clear();
-                    loader.clear_pdf();
                     snapshot = next;
                 }
                 let key = (
@@ -220,13 +219,14 @@ impl Jobs {
                     None if r.page.is_none() => book.available_page(page, cancel),
                     _ => Ok(page),
                 };
-                let result = if let Some((book, page)) = &r.page {
+                let result = if let Some(Page::Text(book, page)) = &r.page {
                     seek(book, *page)
                         .and_then(|page| read(book, page))
                         .map(Document::Text)
                         .map_err(|e| format!("{e:#}"))
+                } else if let Some(Page::Pdf(pdf)) = &r.page {
+                    loader.pdf_page(pdf, r.block).map_err(|e| format!("{e:#}"))
                 } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
-                    loader.clear_pdf();
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
                     loader

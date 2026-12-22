@@ -182,7 +182,7 @@ impl App {
             Jump::Change { back }
         };
         if let Some(book) = &t.book {
-            let target = (book.clone(), t.page);
+            let target = Page::Text(book.clone(), t.page);
             r.pending_jump = Some(jump);
             self.load(Some(target));
         } else {
@@ -208,7 +208,7 @@ impl App {
                 line,
                 column,
             });
-            let page = (book.clone(), t.page);
+            let page = Page::Text(book.clone(), t.page);
             self.load(Some(page));
         } else {
             r.view.jump(t, Some(line), base, column);

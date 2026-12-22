@@ -3,12 +3,11 @@
 use super::*;
 use crate::{
     document::{Request, Text},
-    pages::Book,
     track::Remap,
 };
 
 impl App {
-    pub(super) fn load(&mut self, page: Option<(Arc<Book>, usize)>) {
+    pub(super) fn load(&mut self, page: Option<Page>) {
         let r = &mut self.review;
         let Some(hit) = &r.current else { return };
         let Some(files) = r.files(hit.disk) else {
@@ -41,7 +40,11 @@ impl App {
         }
         r.view.hover = None;
         self.jobs.cancel_hover();
-        self.loading = Some(Loading::File);
+        self.loading = Some(if page.is_some() {
+            Loading::Page
+        } else {
+            Loading::File
+        });
         self.jobs.load(Request {
             ignore_space: r.view.ignore_space,
             files,

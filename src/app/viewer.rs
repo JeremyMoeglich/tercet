@@ -580,20 +580,39 @@ pub(super) fn pdf_controls(
     icons: &Icons,
     pdf: &Pagination,
     active: bool,
-    loading: bool,
+    target: usize,
 ) -> Option<usize> {
     let [a, b] = pdf.counts;
     let count = a.max(b);
-    let mut page = pdf.page + 1;
+    let mut page = target + 1;
+    if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
+        ui.input(|i| {
+            for event in &i.events {
+                let eframe::egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                match key {
+                    Key::PageDown if !modifiers.any() => page = (page + 1).min(count),
+                    Key::PageUp if !modifiers.any() => page = page.saturating_sub(1).max(1),
+                    Key::Home if !modifiers.alt && !modifiers.shift => page = 1,
+                    Key::End if !modifiers.alt && !modifiers.shift => page = count,
+                    _ => {}
+                }
+            }
+        });
+    }
     ui.horizontal(|ui| {
         ui.add_space(8.);
-        let ctx = ui.ctx().clone();
-        let key = |k| active && !loading && ctx.input(|i| i.key_pressed(k));
         if icons
             .button(ui, Icon::ArrowLeft, "", false)
             .on_hover_text("Previous page   Page Up")
             .clicked()
-            || key(Key::PageUp)
         {
             page = page.saturating_sub(1).max(1);
         }
@@ -608,11 +627,10 @@ pub(super) fn pdf_controls(
             .button(ui, Icon::ArrowRight, "", false)
             .on_hover_text("Next page   Page Down")
             .clicked()
-            || key(Key::PageDown)
         {
             page = (page + 1).min(count);
         }
-        if loading {
+        if page != pdf.page + 1 {
             ui.spinner();
         }
         if a != b && a.min(b) > 0 {
@@ -627,7 +645,7 @@ pub(super) fn pdf_controls(
             }
         }
     });
-    (page != pdf.page + 1).then_some(page - 1)
+    (page != target + 1).then_some(page - 1)
 }
 
 pub(super) fn git_info(change: &crate::git::Change) -> Option<String> {

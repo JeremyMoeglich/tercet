@@ -19,7 +19,7 @@ mod visit;
 use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
-    document::{Document, Jump, Mode, extension},
+    document::{Document, Jump, Mode, Page, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
     pages::{ENCODINGS, FileInfo, Format, Options},
@@ -310,6 +310,7 @@ enum Lookup {
 
 enum Loading {
     File,
+    Page,
     Match(usize),
 }
 
@@ -846,10 +847,10 @@ impl App {
             && match self.loading {
                 None => true,
                 Some(Loading::Match(p)) => p != page,
-                Some(Loading::File) => false,
+                Some(Loading::File | Loading::Page) => false,
             }
         {
-            self.load(Some((book.clone(), page)));
+            self.load(Some(Page::Text(book.clone(), page)));
             self.loading = Some(Loading::Match(page));
         }
         match &mut self.review.doc {
@@ -934,8 +935,8 @@ impl App {
                         ui,
                         &self.icons,
                         pdf,
-                        self.dialog.is_none(),
-                        self.loading.is_some(),
+                        self.dialog.is_none() && !self.transfer.modal(),
+                        self.review.block,
                     )
                 });
                 images(
@@ -946,9 +947,13 @@ impl App {
                     &mut self.vectors,
                     &self.icons,
                 );
-                if let Some(page) = page {
+                if let (Some(page), Some(pdf)) = (page, &pics.pdf) {
                     self.review.block = page;
-                    self.load(None);
+                    // If the file changed during navigation, read it afresh
+                    // at the requested page instead of reviving stale bytes.
+                    let source = (!matches!(self.loading, Some(Loading::File)))
+                        .then(|| Page::Pdf(pdf.source.clone()));
+                    self.load(source);
                 }
             }
             other => {
@@ -975,7 +980,7 @@ impl App {
                 self.review.view.paging.arrive(t.page);
                 ui.ctx().request_repaint();
             } else {
-                self.load(Some((book.clone(), target.page)));
+                self.load(Some(Page::Text(book.clone(), target.page)));
             }
         }
     }
