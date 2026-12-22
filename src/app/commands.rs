@@ -292,12 +292,14 @@ impl App {
             }
             ReopenScope => self.forgotten.is_some(),
             FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
-                r.archive.path.is_empty()
+                !hit.external
+                    && r.archive.path.is_empty()
                     && r.view.mode != Mode::Previous
                     && !matches!(r.doc, Some(Document::Missing))
                     && r.can_open_external(&hit.path, r.change())
             }),
             FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && !r.snapshot(),
+            CopyPath(false) | Locate if r.current.as_ref().is_some_and(|h| h.external) => false,
             CopyPath(false) => r.current.is_some(),
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
@@ -701,8 +703,16 @@ impl App {
                 if let Some(hit) = &self.review.current
                     && let Some(root) = self.review.location.root()
                 {
-                    self.jobs
-                        .desktop(action, root.into(), hit.relative().into_owned());
+                    if let Some((parent, name)) = hit.external_file() {
+                        self.jobs.desktop(
+                            action,
+                            parent,
+                            crate::files::relative(name).into_owned(),
+                        );
+                    } else {
+                        self.jobs
+                            .desktop(action, root.into(), hit.relative().into_owned());
+                    }
                 }
             }
             CopyLocation => self.copy_location(ctx),

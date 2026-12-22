@@ -262,6 +262,7 @@ pub enum Page {
 
 pub struct Request {
     pub files: Files,
+    pub read_only: bool,
     pub path: String,
     pub members: Vec<Arc<str>>,
     pub archives: crate::pages::archive::Stack,
@@ -688,7 +689,8 @@ impl Loader {
             )?
             .page(0, cancelled)?
         } else {
-            let editable = format == Format::Text
+            let editable = !request.read_only
+                && format == Format::Text
                 && file_info.source_lines()
                 && encoding == "UTF-8"
                 && sources[1]

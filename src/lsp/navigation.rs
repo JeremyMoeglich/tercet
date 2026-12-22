@@ -12,17 +12,31 @@ pub enum Target {
 }
 
 // Definition links and ordinary locations both use UTF-16 offsets.
-fn location(root: &Path, loc: &Value) -> Option<Hit> {
+fn location(root: &Path, loc: &Value, target: Target) -> Option<Hit> {
     let uri = loc["targetUri"].as_str().or(loc["uri"].as_str())?;
-    let path = Url::parse(uri).ok()?.to_file_path().ok()?;
-    let rel = path.strip_prefix(root).ok()?;
+    let url = Url::parse(uri).ok()?;
+    if url.scheme() != "file" || url.host_str().is_some() || url.path().starts_with("//") {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    let relative = path.strip_prefix(root).ok();
+    let external = relative.is_none();
+    if external
+        && (target != Target::Definition
+            || !path.is_absolute()
+            || !path.symlink_metadata().ok()?.is_file())
+    {
+        return None;
+    }
     let start = loc
         .pointer("/targetSelectionRange/start")
         .or_else(|| loc.pointer("/range/start"))?;
     Some(Hit {
         line: Some(start["line"].as_u64()? as usize),
         column: start["character"].as_u64()? as usize,
-        ..Hit::file(files::display(rel)?.into_owned())
+        external,
+        disk: external,
+        ..Hit::file(files::display(relative.unwrap_or(&path))?.into_owned())
     })
 }
 
@@ -32,21 +46,25 @@ impl Session {
         root: &Path,
         pos: &Position,
         cancel: impl Fn() -> bool,
-    ) -> Result<Hit> {
+    ) -> Result<Option<Hit>> {
         ensure!(!pos.base, "Historical source");
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
-        let mut target = (pos.line, pos.column);
+        let mut import: Option<Hit> = None;
         for attempt in 0..2 {
-            let v = server.query("textDocument/definition", target.0, target.1, &cancel)?;
+            let (line, column) = import
+                .as_ref()
+                .map_or((pos.line, pos.column), |h| (h.line.unwrap(), h.column));
+            let v = server.query("textDocument/definition", line, column, &cancel)?;
             let locations = v
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_else(|| std::slice::from_ref(&v));
-            let mut import = None;
             for loc in locations {
-                let Some(mut hit) = location(root, loc) else {
+                let Some(mut hit) = location(root, loc, Target::Definition) else {
                     continue;
                 };
+                hit.preview.clone_from(&pos.word);
+                hit.mark = Some(0..pos.word.len());
                 let line = hit.line.unwrap();
                 if attempt == 0
                     && server.name == TS
@@ -61,17 +79,19 @@ impl Session {
                         .nth(line)
                         .is_some_and(|l| l.trim_start().starts_with("import "))
                 {
-                    import = Some((line, hit.column));
+                    import = Some(hit);
                     continue;
                 }
-                hit.preview.clone_from(&pos.word);
-                hit.mark = Some(0..pos.word.len());
-                return Ok(hit);
+                return Ok(Some(hit));
             }
-            // Some TS servers resolve to the import first. Follow it immediately.
-            target = import.context("No local definition")?;
+            // Some TS servers resolve to the import first. Follow it once.
+            if import.is_none() {
+                break;
+            }
         }
-        bail!("No local definition")
+        // An empty answer is authoritative. Only a failed request should
+        // fall back to looking for a similar name in project text.
+        Ok(import)
     }
 
     pub fn references(
@@ -85,9 +105,10 @@ impl Session {
         let reply = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
         let mut hits = reply
             .as_array()
-            .context("References unavailable")?
+            .map(Vec::as_slice)
+            .unwrap_or_default()
             .iter()
-            .filter_map(|loc| location(root, loc))
+            .filter_map(|loc| location(root, loc, Target::References))
             .take(LIMIT + 1)
             .collect::<Vec<_>>();
         hits.sort_unstable_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));

@@ -29,8 +29,19 @@ pub struct Hit {
     pub mark: Option<std::ops::Range<usize>>,
     pub base: bool,
     pub disk: bool,
+    // Only a language server can return a source outside the project.
+    // Keep its absolute path for identity and Back, never for a Git read.
+    pub external: bool,
 }
 impl Hit {
+    pub fn external_file(&self) -> Option<(PathBuf, &str)> {
+        if !self.external {
+            return None;
+        }
+        let parent = self.relative().parent()?.to_owned();
+        Some((parent, self.path.rsplit_once('/')?.1))
+    }
+
     // Disk hits always read from the filesystem. Git can supply optional
     // actions for the same path in a live comparison, never a deletion or
     // a submodule in place of a local file.
@@ -97,6 +108,7 @@ impl Hit {
             mark: None,
             base: false,
             disk: false,
+            external: false,
         }
     }
 }

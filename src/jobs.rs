@@ -464,9 +464,9 @@ impl Jobs {
                         let live = !pos.base && s.comparison().is_none_or(|s| s.right.is_none());
                         let server = live.then(|| match target {
                             Target::References => session.references(s.root(), &pos, cancel),
-                            Target::Definition => {
-                                session.lookup(s.root(), &pos, cancel).map(|h| vec![h])
-                            }
+                            Target::Definition => session
+                                .lookup(s.root(), &pos, cancel)
+                                .map(|h| h.into_iter().collect()),
                         });
                         let mut origin = match target {
                             Target::Definition => Origin::Definition,
@@ -481,13 +481,13 @@ impl Jobs {
                             Ok(hits)
                         } else if cancel() {
                             continue;
+                        } else if pos.path.is_absolute() {
+                            Ok(vec![])
                         } else {
+                            origin = Origin::Words;
                             let options = match target {
                                 Target::Definition => search::Options::DEFINITION,
-                                Target::References => {
-                                    origin = Origin::Words;
-                                    search::Options::WORD
-                                }
+                                Target::References => search::Options::WORD,
                             };
                             s.search(&pos.word, pos.base, &options, cancel)
                         };

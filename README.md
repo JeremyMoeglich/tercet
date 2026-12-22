@@ -291,7 +291,9 @@ Tercet matches distinctive lines and three-line sequences across changed text fi
 
 Ctrl+Shift+O lists the file’s symbols in source order. Filter by name, kind or container, then press Enter to jump. In a diff, choose which version to search. Live sources use the local language server when available. **From syntax** means the outline comes from the displayed version’s grammar. This also works for historical files, Markdown headings, TOML sections, Nix bindings and keys in YAML or `.env` files. The outline is limited to 10,000 entries and 16 MiB. Syntax lookup skips lines over 4 KiB.
 
-Ctrl+click a name or press F12 to follow its definition. F12 and Shift+F12 use the selected identifier, the name at the caret or the active Find match. Press Alt+Left or the mouse Back button to return to the call site. Alt+Right goes forward again. If the file changed during the jump, Back uses the surrounding lines to find a moved call. It keeps the old line number when the match is ambiguous. A restored selection is ready to copy. Click before replacing it.
+Ctrl+click or press F12 to follow a definition. A local dependency or standard library source outside the project opens read-only in the same window. It stays out of project search and recent projects. F12 and Shift+F12 use the selected name, caret or active Find match.
+
+Alt+Left or mouse Back returns to the call site. Alt+Right goes forward. If the file changed during the jump, Back uses the surrounding lines to find a moved call. It keeps the old line number when the match is ambiguous. Click before replacing a restored selection.
 
 Hover over an identifier in a working file for its type, signature or documentation. Rust and JavaScript/TypeScript start a local language server in the background. For other supported languages, use F12, Shift+F12 or Ctrl+Shift+O once to start the server. Switching worktrees closes the old servers.
 
@@ -306,7 +308,7 @@ Use trusted projects and servers. Tercet does not install servers or search the 
 
 Shift+F12 lists up to 300 references inside the project. Some servers also return declarations. Each occurrence has a separate result, even on the same line. Enter opens a result and F4 or Shift+F4 steps through the list. Choose **Search as text** to include comments and other uses of the same spelling.
 
-For historical revisions or unavailable servers, F12 looks for likely declarations and Shift+F12 shows **Word matches** in that version. This is a case-sensitive text search with one result per matching line. No checkout or temporary worktree is created.
+With historical code or an unavailable server, F12 shows possible definitions **from text** and Shift+F12 shows **Word matches**. This case-sensitive search uses the displayed revision and returns one match per line. An empty answer from a running server leaves the caller in place.
 
 ## Large repositories
 

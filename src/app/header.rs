@@ -164,7 +164,7 @@ impl App {
                             }
                         });
                 if response.clicked() {
-                    action = Some(Action::CopyPath(false));
+                    action = Some(Action::CopyPath(hit.external && member.is_none()));
                 }
                 response.context_menu(|ui| {
                     if !links.is_empty() {
@@ -438,7 +438,9 @@ impl App {
                     _ => version,
                 };
                 let status = ui.label(label(state, DIM));
-                if r.in_comparison() {
+                if r.current.as_ref().is_some_and(|hit| hit.external) {
+                    status.on_hover_text("Definition outside this project");
+                } else if r.in_comparison() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
                 ui.add_space(pad);

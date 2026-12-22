@@ -253,7 +253,7 @@ impl App {
                 Origin::Words => "Word matches",
                 _ => "Search in files",
             },
-            Dialog::Definition => "Go to definition",
+            Dialog::Definition => "Possible definitions from text",
             Dialog::Symbols => "Go to symbol",
         };
         let mut pick = None;

@@ -179,8 +179,9 @@ impl Review {
 
     // Each picker validates these paths against its own source.
     fn recent_files(&self) -> impl Iterator<Item = &Visit> {
-        self.visits()
-            .filter(|v| self.current.as_ref().is_none_or(|h| h.path != v.hit.path))
+        self.visits().filter(|v| {
+            !v.hit.external && self.current.as_ref().is_none_or(|h| h.path != v.hit.path)
+        })
     }
 }
 
@@ -190,7 +191,7 @@ impl App {
         pos: crate::lsp::Position,
         target: crate::lsp::Target,
     ) {
-        let disk = self.review.disk();
+        let disk = self.review.disk() && !(pos.path.is_absolute() && self.review.s.is_some());
         let Some(s) = self.review.files(disk) else {
             return;
         };
@@ -329,6 +330,7 @@ impl App {
                     column,
                     base,
                     disk: file.disk,
+                    external: file.external,
                     ..Hit::file(file.path_on_side(self.review.s.as_deref(), base))
                 }];
                 return;
@@ -404,7 +406,7 @@ impl App {
             && hit.relative() == here.path
         {
             self.close();
-            self.message("Already at definition".into());
+            self.message("Already at definition · Shift+F12 for references".into());
             return;
         }
         self.open(hit, Mode::Compare);
@@ -484,7 +486,12 @@ impl App {
         }
         match self.lookup.take() {
             Some((_, Lookup::Definition(word))) => match hits {
-                Ok(mut h) if h.len() == 1 => self.open_definition(h.pop().unwrap()),
+                Ok(mut h) if h.len() == 1 => {
+                    self.open_definition(h.pop().unwrap());
+                    if origin == Origin::Words {
+                        self.message(format!("Possible definition of {word} · From text"));
+                    }
+                }
                 Ok(h) if !h.is_empty() => {
                     self.dialog(Dialog::Definition);
                     self.query = word;

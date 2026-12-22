@@ -166,10 +166,17 @@ impl App {
             Loading::File
         });
         let jump = r.pending.as_ref().map(|a| a.jump);
+        // Scope the reader and file watch to the external file’s parent.
+        // Project searches and the language server stay rooted at the caller.
+        let (files, path) = match hit.external_file() {
+            Some((root, name)) => (crate::files::Files::Folder(root), name.to_owned()),
+            None => (files, hit.path.clone()),
+        };
         self.jobs.load(Request {
             ignore_space: r.view.ignore_space,
             files,
-            path: hit.path.clone(),
+            read_only: hit.external,
+            path,
             members: r.archive.path.clone(),
             archives: r.archives.clone(),
             jump,

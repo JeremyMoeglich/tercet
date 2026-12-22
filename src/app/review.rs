@@ -199,7 +199,9 @@ impl Review {
     }
 
     pub fn file_labels(&self) -> [&'static str; 2] {
-        if self.in_comparison() {
+        if self.current.as_ref().is_some_and(|h| h.external) {
+            ["Read-only"; 2]
+        } else if self.in_comparison() {
             self.side_labels()
         } else {
             ["On disk"; 2]
