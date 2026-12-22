@@ -348,7 +348,7 @@ impl App {
                 .iter()
                 .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
                 .collect();
-            if d == Dialog::Trees && (reset || self.picker_keys.enter) {
+            if d == Dialog::Trees && (reset || self.picker_keys.reveal) {
                 self.chosen = matching
                     .iter()
                     .position(|w| w.branch == self.query)

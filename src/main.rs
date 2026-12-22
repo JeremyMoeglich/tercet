@@ -215,12 +215,15 @@ fn main() -> Result<()> {
             }
             cmp
         } else {
-            let mut cmp = base
-                .as_deref()
-                .map(git::Compare::since)
-                .unwrap_or_else(|| git::Compare::default_for(&root));
-            cmp.target = target;
-            cmp
+            // An explicit target need not share the worktree's history.
+            git::Compare {
+                base: base.unwrap_or_else(|| {
+                    git::default_branch(&root, &|| false)
+                        .unwrap_or("HEAD")
+                        .into()
+                }),
+                target,
+            }
         };
         if direct {
             cmp.qualify(&root);

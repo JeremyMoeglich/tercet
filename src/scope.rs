@@ -45,6 +45,11 @@ impl Location {
         }
     }
 
+    pub fn worktree(root: PathBuf) -> Self {
+        let cmp = Compare::default_for(&root);
+        Self::local(root, Some(cmp))
+    }
+
     pub fn local(root: PathBuf, comparison: Option<Compare>) -> Self {
         Self::Local { root, comparison }
     }
@@ -79,7 +84,7 @@ impl Location {
             // primary worktree is Git's first entry in worktree list.
             if cmp.shared()
                 && root.join(".git").is_file()
-                && let Ok(trees) = crate::git::worktrees(root)
+                && let Ok(trees) = crate::git::worktrees(root, &|| false)
                 && let Some(main) = trees.into_iter().next()
             {
                 *root = main.root;

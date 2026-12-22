@@ -86,6 +86,7 @@ pub enum Folder {
     Choose(PathBuf),
     Open(PathBuf),
     Exact(PathBuf),
+    Worktree(PathBuf),
 }
 pub enum Query {
     Paths(String, bool, Vec<String>, search::paths::DiskPaths),
@@ -543,7 +544,7 @@ impl Jobs {
         self.scan.submit(location, previous, preview);
         if let Some(root) = local {
             self.background(&self.scan.generation, move |id, stale| {
-                Event::DefaultBranch(id, git::default_branch(&root, stale))
+                Event::DefaultBranch(id, git::working_base(&root, stale))
             });
         }
     }
@@ -772,6 +773,9 @@ impl Jobs {
                     .set_directory(start)
                     .pick_folder(),
                 Folder::Open(path) | Folder::Exact(path) => Some(path),
+                Folder::Worktree(root) => {
+                    return Event::Folder(id, Ok(Some(crate::scope::Location::worktree(root))));
+                }
             };
             let result = dir
                 .map(|dir| crate::project(&dir, exact))
@@ -785,18 +789,20 @@ impl Jobs {
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
         let emit = self.send.clone();
         thread::spawn(move || {
-            let list = git::checkouts(&root).map_err(|e| e.to_string());
+            let stale = || current.load(Ordering::Relaxed) != id;
+            let list = git::checkouts(&root, &stale).map_err(|e| e.to_string());
             let paths: Vec<_> = list
                 .iter()
                 .flat_map(|l| &l.trees)
                 .map(|w| w.root.clone())
                 .collect();
             emit(Event::Worktrees(id, list));
+            let base = git::default_branch(&root, &stale);
             for path in paths {
-                if current.load(Ordering::Relaxed) != id {
+                if stale() {
                     break;
                 }
-                if let Ok(status) = git::summary(&path) {
+                if let Ok(status) = git::summary(&path, base, &stale) {
                     emit(Event::Summary(id, path, status));
                 }
             }

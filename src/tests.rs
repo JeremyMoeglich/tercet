@@ -618,13 +618,18 @@ fn diverged_branch_and_worktree() -> Result<()> {
     assert!(!s.changes.contains_key("unrelated"));
     cmp.base = git::resolve(root, "main")?;
     assert_eq!(git::index(root, &cmp)?.changes["unrelated"].kind, 'D');
-    assert_eq!(git::worktrees(root)?.len(), 2);
+    assert_eq!(git::worktrees(root, &|| false)?.len(), 2);
     assert_eq!(
         git::index(other.path(), &Compare::default_for(other.path()))?
             .changes
             .len(),
         0
     );
+    run(root, &["switch", "--orphan", "separate"]);
+    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
+    fs::write(root.join("file"), "first")?;
+    commit(root);
+    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
     Ok(())
 }
 #[test]
@@ -1878,7 +1883,7 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
         )
     };
     let plan = prepare()?;
-    let choices = git::checkouts(root)?;
+    let choices = git::checkouts(root, &|| false)?;
     assert_eq!(choices.trees[0].branch, "main");
     assert_eq!(
         choices
@@ -1904,7 +1909,11 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "main");
     fs::remove_file(root.join("build"))?;
     fs::write(root.join("extra"), "untracked")?;
-    plan.apply(&dest)?;
+    let opened = plan.apply(&dest)?;
+    assert_eq!(
+        opened.comparison(),
+        Some(&Compare::since("refs/heads/main"))
+    );
     assert_eq!(fs::read(root.join("extra"))?, b"untracked");
     assert_eq!(fs::read(root.join("file"))?, b"feature");
     assert!(prepare()?.existing_branch().is_some());

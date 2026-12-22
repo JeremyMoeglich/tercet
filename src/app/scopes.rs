@@ -261,13 +261,17 @@ impl App {
             self.switch(ctx, location.clone(), Switch::Open);
             return;
         }
-        let cmp = self
+        let last = self
             .scopes
             .comparisons(&root)
             .find(|c| c.live() || c.target == crate::git::INDEX)
-            .cloned()
-            .unwrap_or_else(|| Local::All.comparison());
-        self.switch(ctx, Location::local(root, Some(cmp)), Switch::Open);
+            .cloned();
+        if let Some(cmp) = last {
+            self.switch(ctx, Location::local(root, Some(cmp)), Switch::Open);
+        } else {
+            self.close();
+            self.jobs.folder(Folder::Worktree(root));
+        }
     }
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {

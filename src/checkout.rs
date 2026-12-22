@@ -1,7 +1,7 @@
 //! The only place that switches HEAD or creates a Git worktree. Scanning,
 //! refreshing and restoring scopes never call apply.
 use crate::{
-    git::{self, Compare, Local, Worktree},
+    git::{self, Compare, Worktree},
     remote::{self, Remote},
     scope::Location,
 };
@@ -156,7 +156,7 @@ impl Plan {
         let (mut choices, resolved) = std::thread::scope(|scope| -> Result<_> {
             let listing = scope.spawn(|| -> Result<Vec<Choice>> {
                 let mut choices = vec![];
-                for tree in git::worktrees(&repo)? {
+                for tree in git::worktrees(&repo, &cancel)? {
                     ensure!(!cancel(), "Cancelled");
                     let previous_review = !tree.attached
                         && known
@@ -270,7 +270,7 @@ impl Plan {
         };
         // Re-read Git state after any network wait, immediately before
         // checkout. Never force, stash, clean, or overwrite ignored files.
-        let trees = git::worktrees(&self.repo)?;
+        let trees = git::worktrees(&self.repo, &|| false)?;
         let command = |root: &Path| {
             let mut cmd = git::git(root);
             cmd.args([
@@ -344,7 +344,7 @@ impl Plan {
             root.display()
         );
         Ok(match &self.goal {
-            Goal::Branch(_) => Location::local(root, Some(Local::All.comparison())),
+            Goal::Branch(_) => Location::worktree(root),
             Goal::Hosted(remote) => Location::Checkout {
                 root,
                 remote: remote.clone(),

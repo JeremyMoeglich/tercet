@@ -290,6 +290,16 @@ pub fn default_branch(root: &Path, cancel: &dyn Fn() -> bool) -> Option<&'static
         .find(|name| refs.split(|b| *b == b'\n').any(|r| r == name.as_bytes()))
 }
 
+// A worktree may have an unborn or unrelated branch, or a shallow
+// boundary. Only offer Branch changes when there is a fork to compare.
+fn shared(root: &Path, base: &str, cancel: &dyn Fn() -> bool) -> bool {
+    scan_output(cancel, git(root).args(["merge-base", base, "HEAD"]), None).is_ok()
+}
+
+pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<&'static str> {
+    default_branch(root, cancel).filter(|base| shared(root, base, cancel))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Compare {
     // A target alone browses its tree. A base alone compares against disk.
@@ -300,7 +310,7 @@ pub struct Compare {
 }
 impl Compare {
     pub fn default_for(root: &Path) -> Self {
-        Self::since(default_branch(root, &|| false).unwrap_or("HEAD"))
+        Self::since(working_base(root, &|| false).unwrap_or("HEAD"))
     }
 
     pub fn since(base: &str) -> Self {
@@ -552,8 +562,9 @@ pub struct Worktree {
     pub summary: String,
 }
 
-pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
-    let raw = run(
+pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>> {
+    let raw = scan_output(
+        cancel,
         git(root).args(["worktree", "list", "--porcelain", "-z"]),
         None,
     )?;
@@ -594,15 +605,16 @@ pub struct Checkouts {
 
 // A checked-out branch has one destination. Only the remaining local
 // branches need a switch, and listing them doesn't need a history graph.
-pub fn checkouts(root: &Path) -> Result<Checkouts> {
-    let mut trees = worktrees(root)?;
+pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
+    let mut trees = worktrees(root, cancel)?;
     trees.sort_by_key(|w| w.root == root);
     let open: HashSet<_> = trees
         .iter()
         .filter(|w| w.attached)
         .map(|w| w.branch.as_str())
         .collect();
-    let refs = run(
+    let refs = scan_output(
+        cancel,
         git(root).args([
             "for-each-ref",
             "--sort=-committerdate",
@@ -627,26 +639,50 @@ pub fn checkouts(root: &Path) -> Result<Checkouts> {
     Ok(Checkouts { trees, branches })
 }
 
-pub fn summary(root: &Path) -> Result<String> {
-    let s = run(
-        git(root).args(["status", "--short", "--branch", "--no-renames", "-z"]),
+// A clean index says nothing about commits made on this branch.
+pub fn summary(root: &Path, base: Option<&str>, cancel: &dyn Fn() -> bool) -> Result<String> {
+    let status = scan_output(
+        cancel,
+        git(root).args([
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "--untracked-files=all",
+            "-z",
+        ]),
         None,
     )?;
-    let mut it = fields(&s);
-    let branch = it.next().unwrap_or_default();
-    let upstream = branch
-        .split_once(" [")
-        .map(|(_, x)| x.trim_end_matches(']'))
-        .unwrap_or_default();
-    let n = it.count();
-    Ok(format!(
-        "{}  {upstream}",
-        if n == 0 {
-            "Clean".into()
-        } else {
-            format!("{n} changes")
-        }
-    ))
+    let changes = status.iter().filter(|&&b| b == 0).count();
+    let mut parts = vec![];
+    if let Some(base) = base
+        && let Ok(count) = scan_output(
+            cancel,
+            git(root).args([
+                "rev-list",
+                "--count",
+                "--max-count=101",
+                &format!("{base}..HEAD"),
+            ]),
+            None,
+        )
+        && let Ok(n) = std::str::from_utf8(&count)?.trim().parse::<usize>()
+        && n > 0
+        && shared(root, base, cancel)
+    {
+        let total = match n {
+            1 => "1 commit".to_owned(),
+            101 => "100+ commits".to_owned(),
+            _ => format!("{n} commits"),
+        };
+        parts.push(format!("{total} since {}", ref_label(base)));
+    }
+    if changes > 0 {
+        let noun = if changes == 1 { "change" } else { "changes" };
+        parts.push(format!("{changes} uncommitted {noun}"));
+    } else if parts.is_empty() {
+        parts.push("No uncommitted changes".into());
+    }
+    Ok(parts.join("  ·  "))
 }
 
 pub const SYMLINK: u16 = 0o120000;
@@ -1064,7 +1100,8 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         let branch = if compare.shared() {
             String::new()
         } else {
-            line(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+            line(root, &["symbolic-ref", "-q", "HEAD"])
+                .map(|name| ref_label(&name).to_owned())
                 .unwrap_or_else(|_| "detached".into())
         };
         let (left, right) = compare.endpoints(root, false, cancel)?;

@@ -711,7 +711,10 @@ impl App {
                 Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(list) => self.checkouts = list,
+                        Ok(list) => {
+                            self.checkouts = list;
+                            self.picker_keys.reveal = true;
+                        }
                         Err(e) => self.search_error = e,
                     }
                 }
