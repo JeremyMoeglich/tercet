@@ -222,32 +222,25 @@ impl App {
     }
 
     pub(super) fn modal(&mut self, ctx: &Context, d: Dialog) {
-        if d == Dialog::Checkout {
-            return self.checkout_picker(ctx);
-        }
-        if d == Dialog::Server {
-            return self.server_picker(ctx);
-        }
-        if d == Dialog::Log {
-            self.log_picker(ctx);
-            return;
-        }
-        if d == Dialog::Scopes {
-            self.scope_picker(ctx);
-            return;
-        }
-        if d == Dialog::Line {
-            self.line_picker(ctx);
-            return;
-        }
-        if d == Dialog::Viewer {
-            self.viewer_picker(ctx);
-            return;
-        }
-        if let Dialog::Revisions(pick) = d {
-            self.revision_picker(ctx, pick);
-            return;
-        }
+        let title = match d {
+            Dialog::Checkout => return self.checkout_picker(ctx),
+            Dialog::Server => return self.server_picker(ctx),
+            Dialog::Log => return self.log_picker(ctx),
+            Dialog::Scopes => return self.scope_picker(ctx),
+            Dialog::Line => return self.line_picker(ctx),
+            Dialog::Viewer => return self.viewer_picker(ctx),
+            Dialog::Revisions(pick) => return self.revision_picker(ctx, pick),
+            Dialog::Commands => "Commands and shortcuts",
+            Dialog::Trees => "Worktrees and local branches",
+            Dialog::Paths => "Go to file",
+            Dialog::Content => match self.review.search.origin {
+                Origin::References => "Find references",
+                Origin::Words => "Word matches",
+                _ => "Search in files",
+            },
+            Dialog::Definition => "Go to definition",
+            Dialog::Symbols => "Go to symbol",
+        };
         let mut pick = None;
         let mut switch = None;
         let mut branch = None;
@@ -260,21 +253,6 @@ impl App {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
             ui.set_width(width);
-            let title = match d {
-                Dialog::Revisions(_) => unreachable!(),
-                Dialog::Commands => "Commands and shortcuts",
-                Dialog::Trees => "Worktrees and local branches",
-                Dialog::Scopes | Dialog::Log | Dialog::Server | Dialog::Checkout => unreachable!(),
-                Dialog::Paths => "Go to file",
-                Dialog::Content => match self.review.search.origin {
-                    Origin::References => "Find references",
-                    Origin::Words => "Word matches",
-                    _ => "Search in files",
-                },
-                Dialog::Definition => "Go to definition",
-                Dialog::Symbols => "Go to symbol",
-                Dialog::Line | Dialog::Viewer => unreachable!(),
-            };
             let mut changed = false;
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
@@ -576,7 +554,7 @@ impl App {
                 ui.add(Label::new(message).wrap());
             } else if count > 0 {
                 let limited = (d == Dialog::Content && count == search::LIMIT)
-                    || (d == Dialog::Paths && count == 200)
+                    || (d == Dialog::Paths && count == search::PATH_LIMIT)
                     || (symbols && self.outline.limited());
                 let more = if limited { "+" } else { "" };
                 ui.add_space(7.);

@@ -88,6 +88,8 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
     move |text| pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
 }
 
+pub const PATH_LIMIT: usize = 200;
+
 // Keep at most the best 200 paths, even when every file in a large
 // dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
@@ -108,7 +110,7 @@ fn rank_paths(
         let mut results = Vec::new();
         visit(&mut |path, _| {
             results.push(hit(path.to_owned()));
-            results.len() < 200
+            results.len() < PATH_LIMIT
         });
         return results;
     }
@@ -138,13 +140,13 @@ fn rank_paths(
         let old = change.and_then(|c| c.old.as_deref()).filter(|p| *p != path);
         if let Some(score) = rank(path, change.is_some()).max(old.and_then(|p| rank(p, true))) {
             let rank = std::cmp::Reverse(score);
-            if best.len() < 200
+            if best.len() < PATH_LIMIT
                 || best
                     .peek()
                     .is_some_and(|(r, n, p)| (rank, path.len(), path) < (*r, *n, p.as_str()))
             {
                 best.push((rank, path.len(), path.to_owned()));
-                if best.len() > 200 {
+                if best.len() > PATH_LIMIT {
                     best.pop();
                 }
             }
@@ -200,6 +202,39 @@ pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -
 // NUL separates every possible name without an allocation per path.
 pub type DiskNames = std::sync::Arc<std::sync::OnceLock<Box<str>>>;
 
+// Opening Go to file should work even if the root contains only folders.
+// Offer shallow files first. Typing a name searches the whole tree.
+fn suggestions(
+    root: &Path,
+    cancel: &impl Fn() -> bool,
+    mut add: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    const FOLDERS: usize = 32;
+    let mut folders = vec![String::new()];
+    let mut full = false;
+    let mut error = None;
+    for i in 0..FOLDERS {
+        if i == folders.len() || full || cancel() {
+            break;
+        }
+        let prefix = std::mem::take(&mut folders[i]);
+        let dir = root.join(files::relative(&prefix));
+        let warning = files::walk(&dir, cancel, |name, ty, _| {
+            if ty.is_dir() {
+                if folders.len() < FOLDERS && !name.starts_with('.') {
+                    folders.push(format!("{prefix}{name}/"));
+                }
+            } else if !add(&format!("{prefix}{name}")) {
+                full = true;
+                return Walk::Stop;
+            }
+            Walk::Skip
+        });
+        error = error.or(warning);
+    }
+    error
+}
+
 pub fn disk_files(
     root: &std::path::Path,
     query: &str,
@@ -207,9 +242,12 @@ pub fn disk_files(
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     let mut warning = None;
-    let recursive = !location(query).0.is_empty();
     let hits = rank_paths(query, false, true, |add| {
-        if recursive && let Some(list) = names.get() {
+        if location(query).0.is_empty() {
+            warning = suggestions(root, &cancel, |path| add(path, None));
+            return;
+        }
+        if let Some(list) = names.get() {
             for path in list.split_terminator('\0') {
                 if cancel() || !add(path, None) {
                     break;
@@ -217,10 +255,10 @@ pub fn disk_files(
             }
             return;
         }
-        let mut list = recursive.then(String::new);
+        let mut list = Some(String::new());
         warning = files::walk(root, &cancel, |path, ty, _| {
             if ty.is_dir() {
-                return if recursive { Walk::Descend } else { Walk::Skip };
+                return Walk::Descend;
             }
             if let Some(buf) = &mut list {
                 if buf.len() + path.len() < 8 << 20 {
@@ -509,7 +547,7 @@ impl Files {
         }
         hits.retain(|h| !first.iter().any(|r| r.path == h.path));
         first.extend(hits);
-        first.truncate(200);
+        first.truncate(PATH_LIMIT);
         Ok(first)
     }
 

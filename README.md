@@ -158,7 +158,7 @@ The header checkmark or Ctrl+Enter marks the file reviewed and opens the next un
 
 Switch directly between **Go to file** (Ctrl+P), **Search in files** (Ctrl+Shift+F) and commands (F1). The command list matches names, shortcuts and common terms like `pr`, `blame` and `working tree`.
 
-Ctrl+P lists recent files, changes, then other paths (up to 200). Type a fuzzy name or either name of a rename. Exact paths win. In Changes, matching filenames and stems favor files under review. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
+Ctrl+P suggests recent files first, followed by changed files and other paths. On disk, suggestions start at the root and sample up to 32 folders, skipping hidden folders. Type a fuzzy name to search the entire tree, including hidden and ignored files on disk. The list shows up to 200 paths and matches either name of a rename. Exact paths win. In Changes, matching filenames and stems favor files under review. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
 
 On Unix, both Git and disk views show invalid filename bytes as `\xFF` and double literal backslashes. Copied paths use their native spelling when possible. For names with invalid bytes or line breaks, Tercet copies a Git-quoted path such as `"src/ab-\211.rs":4`. Paste it directly into Ctrl+P. Project roots and saved scopes still require UTF-8.
 
