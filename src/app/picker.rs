@@ -404,13 +404,15 @@ impl List<'_> {
                 dim,
             );
             right -= 79.;
-            if r.width() >= 725. && row.kind == Kind::Commit {
+            if r.width() >= 725.
+                && row.kind == Kind::Commit
+                && (!self.graph || row.labels.is_empty())
+            {
                 right -= 120.;
-                let author = Rect::from_min_size(pos2(right, r.top()), vec2(103., HEIGHT));
-                p.with_clip_rect(author).text(
-                    author.left_center(),
+                p.text(
+                    pos2(right, y),
                     Align2::LEFT_CENTER,
-                    &row.author,
+                    fit_at(ui, &row.author, 105., 12.),
                     FontId::proportional(12.),
                     dim,
                 );
@@ -426,7 +428,7 @@ impl List<'_> {
             left.x = badge(&p, left, title, color, false).right() + 6.;
         }
         if self.graph {
-            for &i in &row.labels {
+            for (j, &i) in row.labels.iter().enumerate() {
                 let item = &self.history.rows[i];
                 let color = match item.kind {
                     _ if item.disabled.is_some() => muted,
@@ -434,7 +436,9 @@ impl List<'_> {
                     Kind::Tag => GOLD,
                     _ => ACCENT,
                 };
-                let room = (right - left.x - 104.).min(150.);
+                // Keep the subject readable even at a heavily tagged tip.
+                let remaining = (row.labels.len() - j).min(3) as f32;
+                let room = ((right - left.x - 210.) / remaining - 18.).min(150.);
                 if room < 34. {
                     break;
                 }
@@ -448,30 +452,23 @@ impl List<'_> {
                 left.x = rect.right() + 6.;
             }
         }
-        let text_rect =
-            Rect::from_min_max(pos2(left.x, r.top()), pos2(right.max(left.x), r.bottom()));
-        let text = p.with_clip_rect(text_rect);
+        let width = right - left.x;
         let title = if row.kind == Kind::Commit {
             row.title().to_string()
         } else {
-            fit(ui, row.title(), text_rect.width())
+            fit(ui, row.title(), width)
         };
-        let name = text.text(
-            left,
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(13.),
-            fg,
-        );
+        let mut job = text::LayoutJob::simple_singleline(title, FontId::proportional(13.), fg);
         if row.kind != Kind::Commit && !row.subject.is_empty() {
-            text.text(
-                name.right_center() + vec2(16., 0.),
-                Align2::LEFT_CENTER,
+            job.append(
                 &row.subject,
-                FontId::proportional(12.5),
-                dim,
+                16.,
+                TextFormat::simple(FontId::proportional(12.5), dim),
             );
         }
+        job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+        let galley = p.layout_job(job);
+        p.galley(left - vec2(0., galley.size().y / 2.), galley, fg);
         let click = response.clicked();
         let details = response.secondary_clicked();
         if let Some(i) = hovered {
@@ -484,6 +481,9 @@ impl List<'_> {
             response.on_hover_cursor(cursor).on_hover_ui(|ui| {
                 ui.set_max_width(520.);
                 ui.label(label(hit.title(), FG));
+                if !row.author.is_empty() {
+                    ui.label(label(format!("{}  ·  {}", row.author, row.date), DIM));
+                }
                 if hit.kind != Kind::Commit && !hit.subject.is_empty() {
                     ui.label(label(&hit.subject, DIM));
                 }

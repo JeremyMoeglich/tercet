@@ -186,7 +186,7 @@ impl History {
         }
         let lanes = layout(&mut rows, &parents);
         let refs = git::read(git::git(root).args([
-            "for-each-ref", "--sort=-committerdate",
+            "for-each-ref", "--sort=-committerdate", "--sort=-HEAD",
             "--format=%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)",
             "refs/heads", "refs/remotes", "refs/tags",
         ]), u64::MAX, cancel)?;
@@ -195,7 +195,12 @@ impl History {
             let mut item = Row::new(kind, name, oid);
             if let Some(&j) = by_id.get(oid) {
                 item.commit = Some(j);
-                rows[j].labels.push(index);
+                let labels = &mut rows[j].labels;
+                if name == cmp.base || name == cmp.target {
+                    labels.insert(0, index);
+                } else {
+                    labels.push(index);
+                }
                 item.subject.clone_from(&rows[j].subject);
                 item.date.clone_from(&rows[j].date);
             }
