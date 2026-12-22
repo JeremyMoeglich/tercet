@@ -5,6 +5,7 @@ use crate::git::Snapshot;
 use anyhow::ensure;
 use std::{
     borrow::Cow,
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -31,34 +32,53 @@ impl Files {
     }
 }
 
-// Disk names double literal backslashes and escape non-UTF-8 bytes.
-// This keeps the tree, path picker and content search on the same unique
-// string key without a path lookup table or a lossy replacement character.
+// The tree, search results and Git all use the same reversible path key.
+// Escape literal backslashes too, so no two byte sequences share a key.
 pub fn display(path: &Path) -> Option<Cow<'_, str>> {
     #[cfg(unix)]
     {
-        use std::{fmt::Write, os::unix::ffi::OsStrExt};
-        if let Some(s) = path.to_str()
-            && !s.contains('\\')
-        {
-            return Some(Cow::Borrowed(s));
-        }
-        let mut name = String::new();
-        for chunk in path.as_os_str().as_bytes().utf8_chunks() {
-            name.push_str(&chunk.valid().replace('\\', "\\\\"));
-            for b in chunk.invalid() {
-                write!(name, "\\x{b:02X}").unwrap();
-            }
-        }
-        Some(Cow::Owned(name))
+        git_paths(path.as_os_str().as_encoded_bytes()).ok()
     }
     #[cfg(windows)]
     path.to_str().map(|s| Cow::Owned(s.replace('\\', "/")))
 }
 
-pub fn relative(name: &str, disk: bool) -> Cow<'_, Path> {
+// Git separates raw path bytes with NUL. The ASCII record separators are
+// untouched, so ordinary listings can be validated once and split in place.
+pub fn git_paths(bytes: &[u8]) -> anyhow::Result<Cow<'_, str>> {
     #[cfg(unix)]
-    if disk && name.contains('\\') {
+    {
+        use std::fmt::Write;
+        if let Ok(s) = std::str::from_utf8(bytes)
+            && !s.contains('\\')
+        {
+            return Ok(Cow::Borrowed(s));
+        }
+        let mut name = String::with_capacity(bytes.len());
+        for chunk in bytes.utf8_chunks() {
+            name.push_str(&chunk.valid().replace('\\', "\\\\"));
+            for b in chunk.invalid() {
+                write!(name, "\\x{b:02X}").unwrap();
+            }
+        }
+        Ok(Cow::Owned(name))
+    }
+    #[cfg(windows)]
+    {
+        Ok(std::str::from_utf8(bytes)?.into())
+    }
+}
+
+pub fn relative(name: &str) -> Cow<'_, Path> {
+    match native(name) {
+        Cow::Borrowed(s) => Cow::Borrowed(Path::new(s)),
+        Cow::Owned(s) => Cow::Owned(s.into()),
+    }
+}
+
+pub fn native(name: &str) -> Cow<'_, OsStr> {
+    #[cfg(unix)]
+    if name.contains('\\') {
         use std::os::unix::ffi::OsStringExt;
         let mut bytes = name.as_bytes();
         let mut path = Vec::with_capacity(name.len());
@@ -81,38 +101,87 @@ pub fn relative(name: &str, disk: bool) -> Cow<'_, Path> {
                 }
             }
         }
-        return Cow::Owned(std::ffi::OsString::from_vec(path).into());
+        return Cow::Owned(std::ffi::OsString::from_vec(path));
     }
-    #[cfg(windows)]
-    let _ = disk;
-    Cow::Borrowed(Path::new(name))
+    Cow::Borrowed(OsStr::new(name))
 }
 
-// Copy native spelling where possible. Keep the reversible display form
-// for names the text clipboard cannot represent.
-pub fn clipboard(name: &str, disk: bool) -> Cow<'_, str> {
-    if let Cow::Owned(path) = relative(name, disk)
-        && let Ok(s) = path.into_os_string().into_string()
+// Keep ordinary clipboard paths native. Use Git's quoted syntax when a
+// one-line UTF-8 string could name a different file.
+pub fn clipboard(name: &str, root: Option<&Path>) -> String {
+    use std::fmt::Write;
+    let raw = native(name);
+    let path = match root {
+        Some(root) => Cow::Owned(root.join(raw).into_os_string()),
+        None => raw,
+    };
+    if let Some(s) = path.to_str()
+        && !s.starts_with('"')
+        && !s.chars().any(char::is_control)
     {
-        return Cow::Owned(s);
+        return s.to_owned();
     }
-    Cow::Borrowed(name)
+    let mut out = String::from("\"");
+    for &b in path.as_encoded_bytes() {
+        match b {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(b as char);
+            }
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b' '..=b'~' => out.push(b as char),
+            _ => write!(out, "\\{b:03o}").unwrap(),
+        }
+    }
+    out.push('"');
+    out
 }
 
-// Pasted paths come from the OS as well as Tercet. Resolve literal
-// backslashes before considering escapes for non-UTF-8 bytes.
-pub fn pasted(root: &Path, name: &str) -> Option<String> {
-    let path = Path::new(name);
-    if entry_type(root, path).is_some_and(|ty| !ty.is_dir()) {
-        return Some(display(path)?.into_owned());
+// Porcelain blame quotes unusual filenames like C strings even with -z.
+// The octal escapes describe bytes, including those in a UTF-8 character.
+pub fn unquote(value: &str) -> Option<Cow<'_, Path>> {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return Some(Cow::Borrowed(Path::new(value)));
+    };
+    let mut bytes = quoted.strip_suffix('"')?.bytes();
+    let mut path = Vec::with_capacity(quoted.len());
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            path.push(b);
+            continue;
+        }
+        path.push(match bytes.next()? {
+            c @ (b'"' | b'\\') => c,
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            c @ b'0'..=b'3' => {
+                let digits = [c, bytes.next()?, bytes.next()?];
+                u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 8).ok()?
+            }
+            _ => return None,
+        });
     }
-    (relative(name, true).to_str().is_none() && listed_file(root, name)).then(|| name.to_owned())
+    if path.contains(&0) {
+        return None;
+    }
+    #[cfg(unix)]
+    let path = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path);
+    #[cfg(windows)]
+    let path = String::from_utf8(path).ok()?;
+    Some(Cow::Owned(path.into()))
 }
 
 // A pasted or recently visited path can bypass walk(). Check the same
 // directory boundaries, including when a parent has become a symlink.
 pub fn listed_file(root: &Path, name: &str) -> bool {
-    entry_type(root, &relative(name, true)).is_some_and(|ty| !ty.is_dir())
+    entry_type(root, &relative(name)).is_some_and(|ty| !ty.is_dir())
 }
 
 pub fn entry_type(root: &Path, path: &Path) -> Option<fs::FileType> {

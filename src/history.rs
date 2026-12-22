@@ -1,6 +1,9 @@
 //! Short-lived, read-only views of Git history. Resolve paths on the side
 //! that was actually opened, including the original path of a renamed line.
-use crate::git::{self, Compare, Snapshot};
+use crate::{
+    files::{git_paths, native},
+    git::{self, Compare, Snapshot},
+};
 use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
@@ -76,38 +79,6 @@ fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> 
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-// Porcelain blame quotes unusual filenames like C strings even with -z.
-// The octal escapes describe bytes, including those in a UTF-8 character.
-fn blame_path(value: &str) -> Option<String> {
-    let Some(quoted) = value.strip_prefix('"') else {
-        return Some(value.to_owned());
-    };
-    let mut bytes = quoted.strip_suffix('"')?.bytes();
-    let mut path = Vec::with_capacity(quoted.len());
-    while let Some(b) = bytes.next() {
-        if b != b'\\' {
-            path.push(b);
-            continue;
-        }
-        path.push(match bytes.next()? {
-            c @ (b'"' | b'\\') => c,
-            b'a' => 7,
-            b'b' => 8,
-            b't' => b'\t',
-            b'n' => b'\n',
-            b'v' => 11,
-            b'f' => 12,
-            b'r' => b'\r',
-            c @ b'0'..=b'3' => {
-                let digits = [c, bytes.next()?, bytes.next()?];
-                u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 8).ok()?
-            }
-            _ => return None,
-        });
-    }
-    String::from_utf8(path).ok()
-}
-
 fn blame(
     s: &Snapshot,
     path: &str,
@@ -126,18 +97,18 @@ fn blame(
     c.args(["-c", "core.quotePath=true", "blame"]);
     let mut blob = None;
     if source == Some(git::INDEX) {
-        let mut reader = git::git(&s.root)
-            .args(["cat-file", "blob", &format!("{}:{current}", git::INDEX)])
+        let mut reader = git::cat_file(&s.root, "blob", git::INDEX, current)
             .stdout(Stdio::piped())
             .spawn()?;
         c.arg("--contents=-").stdin(reader.stdout.take().unwrap());
         blob = Some(reader);
     } else if rev.is_none() && path != current {
-        c.arg(format!("--contents=./{current}"));
+        c.arg(native(&format!("--contents=./{current}")));
     }
     c.args(["--line-porcelain", "-L", &format!("{num},{num}")])
         .args(rev)
-        .args(["--", &path]);
+        .arg("--")
+        .arg(native(&path));
     let result = capture(&mut c, cancel);
     drop(c);
     if let Some(mut blob) = blob {
@@ -155,11 +126,13 @@ fn blame(
         .context("Missing original line")?
         .parse::<usize>()?
         .saturating_sub(1);
-    let filename = data
-        .lines()
-        .find_map(|s| s.strip_prefix("filename "))
-        .unwrap_or(&path);
-    let path = blame_path(filename).context("Could not decode original path")?;
+    let path = if let Some(filename) = data.lines().find_map(|s| s.strip_prefix("filename ")) {
+        crate::files::unquote(filename)
+            .and_then(|path| crate::files::display(&path).map(|name| name.into_owned()))
+            .context("Could not decode original path")?
+    } else {
+        path
+    };
     Ok((id.into(), path, original))
 }
 
@@ -217,16 +190,23 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             };
             command
                 .arg(format!("-{LIMIT}"))
-                .args(["--follow", "--name-status", rev, "--", &name]);
+                .args(["--follow", "--name-status", rev, "--"])
+                .arg(native(&name));
             file = Some(name);
         }
     }
-    let log = capture(&mut command, &cancel)?;
-    let mut fields = log.split_terminator('\0').peekable();
+    let log = git::read(&mut command, 16 << 20, &cancel)?;
+    // Commit metadata can be presented lossily. A path must be reversible.
+    let mut fields = log
+        .split_inclusive(|&b| b == 0)
+        .map(|p| p.strip_suffix(b"\0").unwrap_or(p))
+        .peekable();
+    let text = |field: &[u8]| String::from_utf8_lossy(field).into_owned();
     let mut result = Page::default();
     while let Some(id) = fields.next() {
         let mut field = || fields.next().context("Incomplete Git log record");
-        let parents = field()?;
+        let id = std::str::from_utf8(id)?;
+        let parents = std::str::from_utf8(field()?)?;
         let raw;
         let boundary = parents.is_empty();
         let parents = if boundary {
@@ -249,10 +229,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
                 None => git::empty_tree(&s.root)?,
             },
             parent_count: parents.split_ascii_whitespace().count(),
-            author: field()?.into(),
-            date: field()?.into(),
-            subject: field()?.into(),
-            body: field()?.trim().into(),
+            author: text(field()?),
+            date: text(field()?),
+            subject: text(field()?),
+            body: String::from_utf8_lossy(field()?).trim().into(),
             path: file.clone(),
             line: None,
         };
@@ -262,16 +242,16 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         }
         // --follow lists the destination at the rename, then walks the
         // earlier history under its source name. -z preserves tabs and spaces.
-        if file.is_some() && fields.peek().is_some_and(|s| s.starts_with('\n')) {
-            let status = fields.next().unwrap().trim_start();
-            let from = fields.next().context("Missing history path")?;
-            let to = if status.starts_with(['R', 'C']) {
-                fields.next().context("Missing rename destination")?
+        if file.is_some() && fields.peek().is_some_and(|s| s.starts_with(b"\n")) {
+            let status = fields.next().unwrap().trim_ascii_start();
+            let from = git_paths(fields.next().context("Missing history path")?)?;
+            let to = if matches!(status.first(), Some(b'R' | b'C')) {
+                git_paths(fields.next().context("Missing rename destination")?)?
             } else {
-                from
+                from.clone()
             };
-            entry.path = Some(to.into());
-            file = Some(from.into());
+            entry.path = Some(to.into_owned());
+            file = Some(from.into_owned());
         }
         // Every file at the shallow boundary looks newly added to --follow.
         if !shallow || file.is_none() {

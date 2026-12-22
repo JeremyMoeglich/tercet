@@ -496,7 +496,7 @@ impl Loader {
                     .as_ref()
                     .is_some_and(|src| src.writable(&data[1]))
                 && !root
-                    .join(crate::files::relative(path, s.is_none()))
+                    .join(crate::files::relative(path))
                     .components()
                     .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
             // Re-read both sources on a refresh. If their decoded contents

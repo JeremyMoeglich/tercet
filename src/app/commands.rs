@@ -570,17 +570,9 @@ impl App {
                 let Some(hit) = &self.review.current else {
                     return;
                 };
-                let path = crate::files::clipboard(
-                    hit.path_on_side(self.review.s.as_deref(), self.review.active_base()),
-                    hit.disk,
-                );
-                ctx.copy_text(
-                    if absolute && let Some(root) = self.review.location.root() {
-                        root.join(&*path).display().to_string()
-                    } else {
-                        path.into_owned()
-                    },
-                );
+                let path = hit.path_on_side(self.review.s.as_deref(), self.review.active_base());
+                let root = self.review.location.root().filter(|_| absolute);
+                ctx.copy_text(crate::files::clipboard(path, root));
             }
         }
         ctx.request_repaint();

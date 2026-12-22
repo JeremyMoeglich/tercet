@@ -161,7 +161,8 @@ impl Project {
             .remove(b'-')
             .remove(b'_')
             .remove(b'~');
-        let path = percent_encoding::utf8_percent_encode(path, ESCAPE);
+        let native = crate::files::native(path);
+        let path = percent_encoding::percent_encode(native.as_encoded_bytes(), ESCAPE);
         let mut link = format!("{}{marker}{commit}/{path}#L{}", self.url(), first + 1);
         if last > first {
             link.push_str(if self.provider == GitLab { "-" } else { "-L" });
@@ -275,9 +276,8 @@ impl Source {
     }
 
     fn parse(path: &str, anchor: Option<&str>) -> Result<Self> {
-        let path = percent_encoding::percent_decode_str(path)
-            .decode_utf8()?
-            .into_owned();
+        let raw: Vec<_> = percent_encoding::percent_decode_str(path).collect();
+        let path = crate::files::git_paths(&raw)?.into_owned();
         if path.is_empty() {
             return Ok(Self { path, lines: None });
         }

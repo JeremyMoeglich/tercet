@@ -429,11 +429,6 @@ impl Jobs {
                             if s.comparison().is_none() {
                                 for hit in &mut hits {
                                     hit.disk = true;
-                                    if let Some(path) =
-                                        crate::files::display(std::path::Path::new(&hit.path))
-                                    {
-                                        hit.path = path.into_owned();
-                                    }
                                 }
                             }
                             Ok(hits)
@@ -543,7 +538,7 @@ impl Jobs {
         if r.page.is_none() {
             let parent = match &r.files {
                 Files::Folder(root) => root
-                    .join(crate::files::relative(&r.path, true))
+                    .join(crate::files::relative(&r.path))
                     .parent()
                     .map(PathBuf::from),
                 Files::Comparison(_) => None,

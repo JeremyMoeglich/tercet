@@ -139,14 +139,13 @@ pub enum Input {
 impl Input {
     pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         if let Some(rev) = rev {
-            let child = git::git(root)
-                .args(["cat-file", "blob", &format!("{rev}:{path}")])
+            let child = git::cat_file(root, "blob", rev, path)
                 .stdout(Stdio::piped())
                 .stdin(Stdio::null())
                 .spawn()?;
             return Ok(Self::Git(child));
         }
-        Self::local(&root.join(path))
+        Self::local(&root.join(crate::files::relative(path)))
     }
     fn local(file: &Path) -> Result<Self> {
         let meta = fs::symlink_metadata(file)?;
@@ -209,7 +208,7 @@ impl Source {
         };
         // Unchanged submodules have no raw diff record.
         regular().or_else(|e| {
-            if rev.is_some() || root.join(path).is_dir() {
+            if rev.is_some() || root.join(crate::files::relative(path)).is_dir() {
                 Self::gitlink(root, rev, path).map_err(|_| e)
             } else {
                 Err(e)
@@ -217,7 +216,7 @@ impl Source {
         })
     }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
-        let input = Input::local(&root.join(crate::files::relative(path, true)))?;
+        let input = Input::local(&root.join(crate::files::relative(path)))?;
         let size = match &input {
             Input::File(file, _) => file.metadata()?.len(),
             Input::Bytes(bytes) => bytes.get_ref().len() as u64,

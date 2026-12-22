@@ -98,13 +98,7 @@ impl View {
             column: start + column,
             word,
             base: side == 0,
-            path: if side == 0
-                && let Some(old) = hit.change(snapshot).and_then(|c| c.old.as_deref())
-            {
-                old.into()
-            } else {
-                hit.relative().into_owned()
-            },
+            path: crate::files::relative(hit.path_on_side(snapshot, side == 0)).into_owned(),
         })
     }
 

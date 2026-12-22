@@ -164,13 +164,13 @@ impl Repository {
         let names = self
             .paths
             .iter()
-            .map(|(_, p)| crate::files::relative(&p[self.prefix..], true));
+            .map(|(_, p)| crate::files::relative(&p[self.prefix..]));
         let ignored = git::ignored(&self.dir, names, cancel).unwrap_or_default();
         if ignored.is_empty() {
             return vec![];
         }
         self.paths.retain(|(_, p)| {
-            let name = crate::files::relative(&p[self.prefix..], true);
+            let name = crate::files::relative(&p[self.prefix..]);
             ignored.contains(name.as_os_str().as_encoded_bytes())
         });
         self.paths
@@ -188,7 +188,7 @@ fn repositories(root: PathBuf, rows: &[crate::tree::Row]) -> Vec<Repository> {
         parents.truncate(row.indent + 1);
         let parent = parents[row.indent];
         if row.open {
-            let dir = root.join(crate::files::relative(&row.path, true));
+            let dir = root.join(crate::files::relative(&row.path));
             if dir.join(".git").exists() {
                 parents.push(groups.len());
                 groups.push(Repository {

@@ -41,7 +41,8 @@ pub fn write(
         cmd.arg("--binary");
     }
     super::diff_sides(&mut cmd, &s.left, s.right.as_deref());
-    cmd.arg(path).args(&change.old);
+    cmd.arg(crate::files::native(path))
+        .args(change.old.as_deref().map(crate::files::native));
     let _index = if s.right.is_none() && (s.bulk || matches!(change.kind, 'A' | 'R')) {
         with_untracked(&s.root, &[path.to_string()], &mut cmd, &cancel)?
     } else {

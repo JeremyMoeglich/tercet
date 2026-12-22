@@ -22,7 +22,7 @@ fn location(root: &Path, loc: &Value) -> Option<Hit> {
     Some(Hit {
         line: Some(start["line"].as_u64()? as usize),
         column: start["character"].as_u64()? as usize,
-        ..Hit::file(rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
+        ..Hit::file(files::display(rel)?.into_owned())
     })
 }
 
@@ -50,7 +50,7 @@ impl Session {
                 let line = hit.line.unwrap();
                 if attempt == 0
                     && server.name == TS
-                    && Path::new(&hit.path) == pos.path
+                    && hit.relative() == pos.path
                     && line != pos.line
                     && server
                         .file
@@ -95,10 +95,10 @@ impl Session {
         let mut budget = 32 << 20;
         for group in hits.chunk_by_mut(|a, b| a.path == b.path) {
             ensure!(!cancel(), "Cancelled");
-            let path = Path::new(&group[0].path);
+            let path = group[0].relative();
             let mut text = String::new();
             if budget > 0
-                && files::entry_type(root, path).is_some_and(|ty| ty.is_file())
+                && files::entry_type(root, &path).is_some_and(|ty| ty.is_file())
                 && let Ok(file) = std::fs::File::open(root.join(path))
             {
                 let mut reader = file.take(budget.min(16 << 20));

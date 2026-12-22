@@ -248,10 +248,9 @@ impl App {
         let file = self.review.current.as_ref().and_then(|h| {
             let path = h.relative();
             if !crate::files::entry_type(&root, &path)?.is_dir() {
-                let name = crate::files::display(&path)?;
                 Some(Hit {
                     disk: true,
-                    ..Hit::file(name.into_owned())
+                    ..Hit::file(&h.path)
                 })
             } else {
                 None

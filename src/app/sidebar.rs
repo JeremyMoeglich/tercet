@@ -399,12 +399,11 @@ impl App {
                 .clicked()
         {
             let mut list = String::new();
-            let disk = self.review.disk_list();
             self.review.tree.visit(&mut |p| {
                 if !list.is_empty() {
                     list.push('\n');
                 }
-                list.push_str(&crate::files::clipboard(p, disk));
+                list.push_str(&crate::files::clipboard(p, None));
             });
             ui.ctx().copy_text(list);
             ui.close();
@@ -779,7 +778,7 @@ impl App {
                     let Some(root) = self.review.location.root() else {
                         return;
                     };
-                    let relative = crate::files::relative(&p, self.review.disk_list());
+                    let relative = crate::files::relative(&p);
                     if matches!(action, Action::Reveal) {
                         self.jobs.reveal(root.into(), relative.into_owned());
                     } else {
@@ -1028,22 +1027,21 @@ impl Review {
         if ch.is_some_and(|c| c.has_patch(false)) {
             action(ui, "Copy file patch", Action::Patch);
         }
-        let path = crate::files::clipboard(&row.path, self.disk_list());
-        for (name, value) in [
-            ("Copy relative path", Some(path.to_string())),
+        let root = self.location.root().filter(|_| local);
+        for (name, key, absolute) in [
+            ("Copy relative path", Some(row.path.as_ref()), false),
+            ("Copy absolute path", root.map(|_| row.path.as_ref()), true),
             (
-                "Copy absolute path",
-                self.location
-                    .root()
-                    .filter(|_| local)
-                    .map(|p| p.join(&*path).display().to_string()),
+                "Copy previous path",
+                ch.and_then(|c| c.old.as_deref()),
+                false,
             ),
-            ("Copy previous path", ch.and_then(|c| c.old.clone())),
         ] {
-            if let Some(text) = value
+            if let Some(key) = key
                 && ui.button(name).clicked()
             {
-                ui.ctx().copy_text(text);
+                ui.ctx()
+                    .copy_text(crate::files::clipboard(key, root.filter(|_| absolute)));
                 ui.close();
             }
         }

@@ -123,7 +123,7 @@ impl View {
                         .unwrap_or((line, line));
                     ctx.copy_text(project.permalink(id, path, lines));
                 } else {
-                    let path = crate::files::clipboard(path, hit.disk);
+                    let path = crate::files::clipboard(path, None);
                     ctx.copy_text(format!("{path}:{}", line + 1));
                 }
             }

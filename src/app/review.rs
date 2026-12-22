@@ -15,7 +15,7 @@ fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
     if s.right.is_some() || s.changes[path].kind == 'D' {
         return Ok(None);
     }
-    let meta = std::fs::symlink_metadata(s.root.join(path))?;
+    let meta = std::fs::symlink_metadata(s.root.join(crate::files::relative(path)))?;
     Ok(Some(Stamp {
         len: meta.len(),
         modified: meta.modified()?,

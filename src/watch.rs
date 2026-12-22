@@ -38,7 +38,7 @@ impl Changes {
         before.left != after.left
             || before.right != after.right
             || before.changes.get(path) != after.changes.get(path)
-            || self.touches(&after.root.join(path))
+            || self.touches(&after.root.join(crate::files::relative(path)))
     }
 }
 
@@ -296,7 +296,7 @@ impl<'a> Watch<'a> {
         if s.right.is_none() {
             dirs.insert(s.root.clone());
             for p in &s.files {
-                for parent in Path::new(p).ancestors().skip(1) {
+                for parent in crate::files::relative(p).ancestors().skip(1) {
                     if !dirs.insert(s.root.join(parent)) {
                         break;
                     }
@@ -358,12 +358,10 @@ impl<'a> Watch<'a> {
                 self.resubscribe = true;
                 return true;
             }
-            let Some(name) = relative.to_str() else {
+            let Some(name) = crate::files::display(relative) else {
                 return true;
             };
-            #[cfg(windows)]
-            let name = &name.replace('\\', "/");
-            if s.path_key(name, false).is_some() {
+            if s.path_key(&name, false).is_some() {
                 // A tracked file can become a directory in a single batch.
                 self.resubscribe |= *created && path.is_dir();
                 return true;
@@ -381,18 +379,19 @@ impl<'a> Watch<'a> {
                 return false;
             }
             self.resubscribe |= info.is_dir();
-            unknown.push(name.to_owned());
+            unknown.push(name.into_owned());
             true
         });
         if !unknown.is_empty() {
             let ignored = git::ignored(
                 &s.root,
-                unknown.iter().map(|path| Path::new(path).into()),
+                unknown.iter().map(|name| crate::files::relative(name)),
                 self.cancel,
             )
             .unwrap_or_default();
             for name in unknown {
-                if !ignored.contains(name.as_bytes()) {
+                let name = crate::files::native(&name);
+                if !ignored.contains(name.as_encoded_bytes()) {
                     continue;
                 }
                 let path = s.root.join(name);

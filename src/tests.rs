@@ -1679,7 +1679,7 @@ fn disk_search_caps_matches_in_path_then_line_order() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<()> {
+fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<()> {
     use crate::{files, pages::Source, tree::Expansion};
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let temp = TempDir::new()?;
@@ -1687,9 +1687,9 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
     let dir = root.join(OsStr::from_bytes(b"folder-\xFE"));
     fs::create_dir(&dir)?;
     let names = [
-        (OsStr::from_bytes(b"ab\xff.txt"), "raw"),
-        (OsStr::new(r"ab\xFF.txt"), "escaped"),
-        (OsStr::new("ab�.txt"), "unicode"),
+        (OsStr::from_bytes(b"ab\xff.txt"), "raw-name-result"),
+        (OsStr::new(r"ab\xFF.txt"), "escaped-name-result"),
+        (OsStr::new("ab�.txt"), "unicode-name-result"),
     ];
     let mut folds = Expansion::default();
     folds.set_all(true);
@@ -1700,23 +1700,47 @@ fn disk_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<
     assert!(tree.warning.is_none());
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
-    for &(name, data) in &names {
-        let hits = search::disk_grep(root, data, &Default::default(), || false)?;
-        assert_eq!(hits.len(), 1);
-        let hit = &hits[0];
-        assert_eq!(root.join(hit.relative()), dir.join(name));
-        assert_eq!(
-            files::relative(&hit.path, false).as_ref(),
-            Path::new(&hit.path)
-        );
-        assert_eq!(rows.iter().filter(|r| *r.path == hit.path).count(), 1);
-        assert_eq!(Source::disk(root, &hit.path)?.all()?, data.as_bytes());
-    }
+    let lookup = |scope: &files::Files, name: &str| {
+        scope.paths(
+            name,
+            crate::document::Mode::Current,
+            vec![],
+            &Default::default(),
+            || false,
+        )
+    };
+    let folder = files::Files::Folder(root.into());
     for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {
         fs::write(root.join(name), "")?;
-        let key = files::pasted(root, name).unwrap();
-        assert_eq!(files::clipboard(&key, true), name);
-        assert_eq!(files::relative(&key, true).as_ref(), Path::new(name));
+        let hits = lookup(&folder, name)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(files::clipboard(&hits[0].path, None), name);
+        assert_eq!(hits[0].relative().as_ref(), Path::new(name));
+    }
+    run(root, &["init", "-b", "main"]);
+    commit(root);
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+    let snapshot = files::Files::Comparison(s.snapshot.clone());
+    for (name, data) in names {
+        let options = Default::default();
+        let disk = search::disk_grep(root, data, &options, || false)?;
+        let git = search::grep(&s, data, false, &options, || false)?;
+        assert_eq!(disk.len(), 1);
+        assert_eq!(git.len(), 1);
+        let path = &disk[0].path;
+        assert_eq!(&git[0].path, path);
+        assert_eq!(rows.iter().filter(|r| *r.path == *path).count(), 1);
+        let query = format!("{}:1", files::clipboard(path, None));
+        for scope in [&folder, &snapshot] {
+            let found = lookup(scope, &query)?;
+            assert_eq!(found.len(), 1);
+            assert_eq!(root.join(found[0].relative()), dir.join(name));
+        }
+        assert_eq!(Source::disk(root, path)?.all()?, data.as_bytes());
+        assert_eq!(
+            git::contents(root, s.revision(false), path)?,
+            data.as_bytes()
+        );
     }
     Ok(())
 }

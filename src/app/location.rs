@@ -45,7 +45,7 @@ impl App {
             && let Some((side, line)) = r.view.location(t)
         {
             let path = hit.path_on_side(r.s.as_deref(), side == 0);
-            let path = crate::files::clipboard(path, hit.disk);
+            let path = crate::files::clipboard(path, None);
             ctx.copy_text(format!("{path}:{}", line + 1));
         }
     }

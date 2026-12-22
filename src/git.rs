@@ -1,5 +1,6 @@
 pub mod patch;
 
+use crate::files::{git_paths, native};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -227,7 +228,11 @@ pub fn empty_tree(root: &Path) -> Result<String> {
 }
 
 pub fn line(root: &Path, args: &[&str]) -> Result<String> {
-    Ok(String::from_utf8(run(git(root).args(args), None)?)?
+    output_line(git(root).args(args))
+}
+
+fn output_line(cmd: &mut Command) -> Result<String> {
+    Ok(String::from_utf8(run(cmd, None)?)?
         .trim_end_matches('\n')
         .to_owned())
 }
@@ -786,9 +791,8 @@ fn raw(
     mut objects: Option<&mut BlobIds>,
 ) -> Result<BTreeMap<String, Change>> {
     let mut out = BTreeMap::new();
-    let mut parts = std::str::from_utf8(data)
-        .context("Non-UTF-8 Git path")?
-        .split_terminator('\0');
+    let names = git_paths(data)?;
+    let mut parts = names.split_terminator('\0');
     while let Some(header) = parts.next() {
         let mut fields = header.trim_start_matches(':').split_ascii_whitespace();
         let mut mode = || {
@@ -859,7 +863,12 @@ fn diff(root: &Path, left: &str, right: Option<&str>, format: &[&str]) -> Comman
 }
 
 fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
-    paths.flat_map(|x| x.bytes().chain([0])).collect()
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend_from_slice(native(path).as_encoded_bytes());
+        bytes.push(0);
+    }
+    bytes
 }
 
 // check-ignore rejects --literal-pathspecs. Prefix native names with ./.
@@ -920,7 +929,8 @@ fn generated(
         c.args(["--stdin", "-z", "linguist-generated", "generated"]),
         Some(paths),
     )?;
-    let mut it = fields(&data);
+    let names = git_paths(&data)?;
+    let mut it = names.split_terminator('\0');
     while let (Some(name), Some(_), Some(value)) = (it.next(), it.next(), it.next()) {
         if matches!(value, "set" | "true" | "1")
             && let Some(ch) = changes.get_mut(name)
@@ -940,9 +950,8 @@ fn tracked_files(root: &Path, cancel: &dyn Fn() -> bool) -> Result<(Vec<String>,
         git(root).args(["ls-files", "-zt", "--cached", "--deleted"]),
         None,
     )?;
-    let records = std::str::from_utf8(&listing)
-        .context("Non-UTF-8 Git path")?
-        .split_terminator('\0');
+    let names = git_paths(&listing)?;
+    let records = names.split_terminator('\0');
     let missing: HashSet<_> = records
         .clone()
         .filter_map(|r| r.strip_prefix("R "))
@@ -962,8 +971,7 @@ fn tracked_files(root: &Path, cancel: &dyn Fn() -> bool) -> Result<(Vec<String>,
 }
 
 fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
-    Ok(std::str::from_utf8(&listing)
-        .context("Non-UTF-8 Git path")?
+    Ok(git_paths(&listing)?
         .split_terminator('\0')
         .map(str::to_owned)
         .collect())
@@ -1186,7 +1194,10 @@ impl Objects {
         Ok(Self { process, output })
     }
     fn header(&mut self, command: &str, object: &str) -> Result<Vec<u8>> {
-        write!(self.process.stdin.as_mut().unwrap(), "{command} {object}\0")?;
+        let stdin = self.process.stdin.as_mut().unwrap();
+        write!(stdin, "{command} ")?;
+        stdin.write_all(native(object).as_encoded_bytes())?;
+        stdin.write_all(&[0])?;
         let mut header = vec![];
         self.output.read_until(0, &mut header)?;
         ensure!(header.pop() == Some(0), "Git batch reader stopped");
@@ -1240,27 +1251,30 @@ impl Drop for Objects {
 // the parent for the recorded pointer even if the submodule is absent.
 pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
     let format = "--format=%(objectmode) %(objectname)";
-    let record = if let Some(rev) = rev.filter(|r| *r != INDEX) {
-        line(root, &["ls-tree", format, rev, "--", path])?
+    let path = native(path);
+    let mut cmd = git(root);
+    if let Some(rev) = rev.filter(|r| *r != INDEX) {
+        cmd.args(["ls-tree", format, rev, "--"]);
     } else {
-        line(root, &["ls-files", format, "--", path])?
-    };
+        cmd.args(["ls-files", format, "--"]);
+    }
+    let record = output_line(cmd.arg(&path))?;
     let id = record
         .strip_prefix("160000 ")
         .context("Not a Git submodule")?;
     if rev.is_none() {
-        let patch = line(
-            root,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--submodule=short",
-                "--ignore-submodules=none",
-                "--",
-                path,
-            ],
+        let patch = output_line(
+            git(root)
+                .args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--submodule=short",
+                    "--ignore-submodules=none",
+                    "--",
+                ])
+                .arg(path),
         )?;
         if let Some(new) = patch
             .lines()
@@ -1272,22 +1286,26 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
     Ok(id.into())
 }
 
+pub fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {
+    let mut cmd = git(root);
+    cmd.args(["cat-file", mode])
+        .arg(native(&format!("{rev}:{path}")));
+    cmd
+}
+
 pub fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
     if let Some(hash) = rev {
-        Ok(line(root, &["cat-file", "-s", &format!("{hash}:{path}")])?.parse()?)
+        Ok(output_line(&mut cat_file(root, "-s", hash, path))?.parse()?)
     } else {
-        Ok(fs::symlink_metadata(root.join(path))?.len())
+        Ok(fs::symlink_metadata(root.join(native(path)))?.len())
     }
 }
 
 pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
     if let Some(hash) = rev {
-        return run(
-            git(root).args(["cat-file", "blob", &format!("{hash}:{path}")]),
-            None,
-        );
+        return run(&mut cat_file(root, "blob", hash, path), None);
     }
-    let file = root.join(path);
+    let file = root.join(native(path));
     let meta = fs::symlink_metadata(&file)?;
     if meta.is_symlink() {
         return Ok(fs::read_link(file)?.as_os_str().as_encoded_bytes().to_vec());
@@ -1328,7 +1346,8 @@ fn bounded<'a>(
                 } else {
                     p
                 };
-                write!(queries, "{rev}:{path}")?;
+                write!(queries, "{rev}:")?;
+                queries.extend_from_slice(native(path).as_encoded_bytes());
             }
             queries.push(0);
         } else if size(&s.root, None, p).is_ok_and(|n| n <= 4 * 1024 * 1024) {
@@ -1391,7 +1410,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
                 if count > 0 && bytes > 24000 {
                     break;
                 }
-                c.arg(p).args(old);
+                c.arg(native(p)).args(old.as_deref().map(native));
                 count += 1;
             }
             count
@@ -1399,7 +1418,8 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
         let data = scan_output(cancel, &mut c, None)?;
-        let mut it = fields(&data);
+        let names = git_paths(&data)?;
+        let mut it = names.split_terminator('\0');
         while let Some(record) = it.next() {
             let mut fields = record.splitn(3, '\t');
             let a = fields.next().unwrap();

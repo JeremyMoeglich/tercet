@@ -1,8 +1,10 @@
 use crate::{
+    document::Mode,
+    files::{self, Files, Walk},
     git::{self, Snapshot},
     pages::{ChangedLines, SMALL_FILE, Source},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -29,7 +31,7 @@ impl Hit {
     }
 
     pub fn relative(&self) -> std::borrow::Cow<'_, std::path::Path> {
-        crate::files::relative(&self.path, self.disk)
+        files::relative(&self.path)
     }
 
     pub fn path_on_side<'a>(&'a self, snapshot: Option<&'a Snapshot>, base: bool) -> &'a str {
@@ -155,13 +157,7 @@ fn rank_paths(
         .collect()
 }
 
-pub fn files(
-    s: &Snapshot,
-    query: &str,
-    mode: crate::document::Mode,
-    cancel: impl Fn() -> bool,
-) -> Vec<Hit> {
-    use crate::document::Mode;
+pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -> Vec<Hit> {
     let base = mode == Mode::Previous;
     rank_paths(query, base, false, |add| {
         // Lead with the comparison, including deletions and both names
@@ -210,7 +206,6 @@ pub fn disk_files(
     names: &DiskNames,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
-    use crate::files::{self, Walk};
     let mut warning = None;
     let recursive = !location(query).0.is_empty();
     let hits = rank_paths(query, false, true, |add| {
@@ -383,16 +378,11 @@ fn read_hits(
         name.pop();
         let line = number(&mut r)?;
         let byte = number(&mut r)?;
-        let path = std::str::from_utf8(&name).ok().map(|name| {
-            if historical && let Some((_, file)) = name.split_once(':') {
-                file
-            } else {
-                name
-            }
-        });
-        let Some(path) = path else {
-            r.skip_until(b'\n')?;
-            continue;
+        let name = files::git_paths(&name)?;
+        let path = if historical && let Some((_, file)) = name.split_once(':') {
+            file
+        } else {
+            &name
         };
         if !accept(path, line)? {
             r.skip_until(b'\n')?;
@@ -425,13 +415,12 @@ fn expression(query: &str, kind: Kind) -> Result<String> {
     })
 }
 
-impl crate::files::Files {
-    fn literal(&self, name: &str, mode: crate::document::Mode) -> Option<Hit> {
-        use crate::document::Mode;
+impl Files {
+    fn literal(&self, name: &str, mode: Mode) -> Option<Hit> {
         match self {
-            Self::Folder(root) => Some(Hit {
+            Self::Folder(root) => files::listed_file(root, name).then(|| Hit {
                 disk: true,
-                ..Hit::file(crate::files::pasted(root, name)?)
+                ..Hit::file(name)
             }),
             Self::Comparison(s) => Some(Hit {
                 base: [false, true].into_iter().find(|&base| {
@@ -443,30 +432,44 @@ impl crate::files::Files {
         }
     }
 
+    fn resolve_path(&self, path: &Path, mode: Mode, quoted: bool) -> Result<Option<Hit>> {
+        let path = if path.is_absolute() {
+            path.strip_prefix(self.root())
+                .context("Path is outside this scope")?
+        } else {
+            path.strip_prefix(".").unwrap_or(path)
+        };
+        let key = files::display(path).context("Invalid file path")?;
+        // A literal backslash takes priority over a displayed byte escape.
+        let mut hit = self.literal(&key, mode);
+        if !quoted
+            && hit.is_none()
+            && let Some(name) = path.to_str()
+            && files::native(name).to_str().is_none()
+        {
+            hit = self.literal(name, mode);
+        }
+        Ok(hit)
+    }
+
     pub fn paths(
         &self,
         query: &str,
-        mode: crate::document::Mode,
+        mode: Mode,
         recent: Vec<String>,
         names: &DiskNames,
         cancel: impl Fn() -> bool,
     ) -> Result<Vec<Hit>> {
-        let path = std::path::Path::new(query);
-        let explicit = path.is_absolute() || path.starts_with(".");
-        let relative = if path.is_absolute() {
-            path.strip_prefix(self.root())
-                .map_err(|_| anyhow::anyhow!("Path is outside this scope"))?
-        } else {
-            path.strip_prefix(".").unwrap_or(path)
-        };
-        let query = relative.to_string_lossy();
-        #[cfg(windows)]
-        let query = query.replace('\\', "/");
-        // A pasted path should never silently substitute a different file.
+        let path = Path::new(query);
+        let quoted = query.starts_with('"');
+        let explicit = quoted || path.is_absolute() || path.starts_with(".");
         // On disk an exact match also avoids walking the dependency tree.
         if explicit || query.contains(['/', ':', '\\']) {
-            for (name, line, column) in locations(&query) {
-                if let Some(hit) = self.literal(name, mode) {
+            for (name, line, column) in locations(query) {
+                let Some(path) = files::unquote(name) else {
+                    continue;
+                };
+                if let Some(hit) = self.resolve_path(&path, mode, quoted)? {
                     return Ok(vec![Hit {
                         line,
                         column,
@@ -478,9 +481,11 @@ impl crate::files::Files {
                 return Ok(vec![]);
             }
         }
+        #[cfg(windows)]
+        let query = &query.replace('\\', "/");
         let mut hits = match self {
-            Self::Comparison(s) => files(s, &query, mode, &cancel),
-            Self::Folder(root) => disk_files(root, &query, names, &cancel)?,
+            Self::Comparison(s) => files(s, query, mode, &cancel),
+            Self::Folder(root) => disk_files(root, query, names, &cancel)?,
         };
         if recent.is_empty() || cancel() {
             return Ok(hits);
@@ -490,9 +495,9 @@ impl crate::files::Files {
             let exists = match self {
                 Self::Comparison(s) => {
                     s.files.binary_search(&path).is_ok()
-                        || (mode != crate::document::Mode::Current && s.changes.contains_key(&path))
+                        || (mode != Mode::Current && s.changes.contains_key(&path))
                 }
-                Self::Folder(root) => crate::files::listed_file(root, &path),
+                Self::Folder(root) => files::listed_file(root, &path),
             };
             if exists {
                 first.push(Hit {
@@ -591,9 +596,9 @@ pub fn grep(
     }
     // Large path lists are filtered in the stream before the result cap.
     if !paths.is_empty() && paths.keys().map(|p| p.len() + 3).sum::<usize>() < 16000 {
-        c.args(paths.keys());
+        c.args(paths.keys().map(|name| files::native(name)));
     } else if !options.folder.is_empty() {
-        c.arg(&options.folder);
+        c.arg(files::native(&options.folder));
     }
 
     let results = git::stream(&mut c, &cancel, true, |out| {
@@ -766,7 +771,6 @@ pub fn disk_grep(
     options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    use crate::files;
     if query.trim().is_empty() {
         return Ok(vec![]);
     }
@@ -788,7 +792,7 @@ pub fn disk_grep(
     let re = regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
         .build()?;
-    let folder = files::relative(&options.folder, true);
+    let folder = files::relative(&options.folder);
     if !folder.as_os_str().is_empty() {
         ensure!(
             files::entry_type(root, &folder).is_some_and(|ty| ty.is_dir()),
@@ -806,7 +810,6 @@ fn disk_matches(
     limit: usize,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    use crate::files::{self, Walk};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
