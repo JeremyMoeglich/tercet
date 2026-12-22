@@ -137,7 +137,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward. Right-click either arrow to jump through history |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
-| Alt+Up / Alt+Down | Previous or next change in a diff or the right-hand version |
+| Alt+Up / Alt+Down | Previous or next change in a diff or the right-hand version. In the JSON explorer, follow a field across records |
 | Ctrl+R | Refresh the comparison |
 
 ## Reviewing files

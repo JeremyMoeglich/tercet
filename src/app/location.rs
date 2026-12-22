@@ -159,6 +159,11 @@ impl App {
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.review;
+        // The explorer has its own field controls. Alt+Up/Down follows
+        // the selected field between records, even in a multi-file diff.
+        if matches!(r.doc, Some(Document::Json(_))) {
+            return false;
+        }
         (r.change().is_some()
             && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
             && matches!(&r.doc, Some(Document::Text(_))))
