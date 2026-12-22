@@ -361,7 +361,7 @@ impl App {
             PinScope if self.inspection.is_some() => r.s.is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
-            CommitDetails => r.single_commit().is_some(),
+            CommitDetails => r.toolbar_commit().is_some(),
             Open(Log | Definition | Checkout) => false,
         }
     }
@@ -479,7 +479,7 @@ impl App {
             Refresh => self.refresh(),
             Commits => self.open_log(self.review.commit_list().1),
             CommitDetails => {
-                if let Some(id) = self.review.single_commit() {
+                if let Some(id) = self.review.toolbar_commit() {
                     self.open_log(crate::history::Request::Commit(id.into()));
                 }
             }

@@ -1,6 +1,6 @@
 use crate::{
     document::{Texture, svg::Vectors},
-    theme::{ACCENT, FG, label},
+    theme::{ACCENT, DIM, FG, label},
 };
 use eframe::egui::*;
 use std::collections::HashMap;
@@ -205,31 +205,42 @@ impl Icons {
             .clicked()
     }
     pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
-        self.control(ui, icon, title, active, false)
-    }
-
-    pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
-        self.control(ui, icon, title, active, true)
-    }
-
-    fn control(
-        &self,
-        ui: &mut Ui,
-        icon: Icon,
-        title: &str,
-        active: bool,
-        dropdown: bool,
-    ) -> Response {
         let color = if active { ACCENT } else { FG };
         let image = self.image(icon, color);
-        let mut btn = if title.is_empty() {
+        let btn = if title.is_empty() {
             Button::new(image)
         } else {
             Button::new((image, label(title, color)))
         };
-        if dropdown {
-            btn = btn.right_text(self.image(Icon::ChevronDown, color));
-        }
+        Self::control(ui, btn, active)
+    }
+
+    pub fn dropdown(
+        &self,
+        ui: &mut Ui,
+        icon: Icon,
+        title: &str,
+        branch: Option<&str>,
+        active: bool,
+    ) -> Response {
+        let color = if active { ACCENT } else { FG };
+        let title = (self.image(icon, color), label(title, color));
+        let btn = if let Some(branch) = branch {
+            Button::new((
+                title,
+                self.image(Icon::GitBranch, DIM),
+                label(branch, color),
+            ))
+        } else {
+            Button::new(title)
+        };
+        let btn = btn
+            .truncate()
+            .right_text(self.image(Icon::ChevronDown, color));
+        Self::control(ui, btn, active)
+    }
+
+    fn control(ui: &mut Ui, btn: Button<'_>, active: bool) -> Response {
         ui.add(
             btn.min_size(vec2(28., 27.))
                 .selected(active)

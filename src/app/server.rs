@@ -322,37 +322,34 @@ impl App {
         }
     }
 
-    pub(super) fn server_toolbar(&mut self, ui: &mut Ui, compact: bool) {
+    pub(super) fn server_toolbar(&mut self, ui: &mut Ui) {
         let Some(remote) = self.review.location.remote() else {
             return;
         };
         let snapshot = self.review.s.as_ref();
-        let head = snapshot.and_then(|s| s.right.as_deref());
+        let checked = self
+            .review
+            .tracking
+            .tip
+            .as_ref()
+            .and_then(|tip| tip.as_ref().ok());
         let pr = snapshot
             .and_then(|s| s.remote.as_ref()?.review.as_ref())
-            .or_else(|| {
-                let tip = self.review.tracking.tip.as_ref()?.as_ref().ok()?;
-                (self.review.location.comparison() == Some(&tip.comparison))
-                    .then_some(tip.review.as_ref()?)
-            });
-        let instance = remote.project.instance.trim_start_matches("https://");
-        let project = if self.review.location.preview() {
-            format!("Preview · {instance}")
-        } else if compact {
-            remote.project.path.clone()
-        } else {
-            format!("{instance}/{}", remote.project.path)
-        };
-        let room = ui.available_width() - 170.;
-        let name = if matches!(remote.target, Target::Commit(_)) {
-            fit(ui, &project, room)
-        } else {
-            let target = if !compact && let Some(pr) = pr {
-                format!("{} → {}", remote.label(), short(&pr.branch, 22))
+            .or_else(|| checked?.review.as_ref());
+        let current =
+            checked.is_none_or(|tip| self.review.location.comparison() == Some(&tip.comparison));
+        let target = remote.label();
+        let room = ui.available_width() - 70.;
+        let name = if let Some(pr) = pr {
+            let title = format!("{target}  {}", pr.title);
+            let with_branch = format!("{title}   →   {}", pr.branch);
+            if current && measure(ui, &with_branch) <= room {
+                with_branch
             } else {
-                remote.label()
-            };
-            navigation::fit_pair(ui, &project, "   ·   ", &target, room)
+                title
+            }
+        } else {
+            fit(ui, &target, room)
         };
         let icon = if matches!(remote.target, Target::Review(_)) {
             Icon::GitPullRequest
@@ -361,29 +358,18 @@ impl App {
         };
         let browse = self
             .icons
-            .dropdown(ui, icon, &name, true)
+            .dropdown(ui, icon, &name, None, self.dialog == Some(Dialog::Server))
             .on_hover_ui(|ui| {
                 if let Some(pr) = pr {
                     ui.strong(&pr.title);
+                    if current {
+                        ui.label(format!("Into {}", pr.branch));
+                    }
                 }
                 ui.label(remote.url());
                 self.review.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
             });
-        if let Some(head) = head
-            && self
-                .icons
-                .button(
-                    ui,
-                    Icon::GitCommitHorizontal,
-                    crate::git::ref_label(head),
-                    false,
-                )
-                .on_hover_text(format!("{head}\nCommit details"))
-                .clicked()
-        {
-            self.open_log(crate::history::Request::Commit(head.into()));
-        }
         self.comparison_popup(ui, &browse);
     }
 

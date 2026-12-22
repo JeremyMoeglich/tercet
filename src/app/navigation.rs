@@ -1,52 +1,58 @@
-//! The project, checkout and comparison are independent choices. Only a
-//! checkout can change files, and it always has its own confirmation.
+//! The first menu chooses where to read, the second what to compare.
+//! Changes on disk always have their own checkout confirmation.
 use super::*;
 
-// Leave both revision names visible, letting a short name donate its space.
-pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32) -> String {
-    let room = width - measure(ui, join);
+// Keep both names visible. Give a short name's spare space to the other.
+fn pair(ui: &Ui, left: &str, right: &str, room: f32) -> (String, String) {
     let r = measure(ui, right).min((room - measure(ui, left)).max(room * 0.62));
-    format!("{}{}{}", fit(ui, left, room - r), join, fit(ui, right, r))
+    (fit(ui, left, room - r), fit(ui, right, r))
+}
+
+pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32) -> String {
+    let (a, b) = pair(ui, left, right, width - measure(ui, join));
+    format!("{a}{join}{b}")
 }
 
 impl App {
     fn location_bar(&mut self, ui: &mut Ui, compact: bool) -> Response {
         let location = &self.review.location;
         let hosted = location.remote().is_some();
-        let branch = if hosted {
-            if self.review.tracking.matches == Some(true) {
+        let cmp = location.comparison();
+        let comparison = cmp
+            .filter(|_| !hosted)
+            .map(Compare::label)
+            .unwrap_or_default();
+        let name = location.name();
+        let comparison_width = measure(ui, &comparison);
+        let room = ui.available_width();
+        const DROPDOWN: f32 = 70.;
+        let mut branch = None;
+        let repo = if self.inspection.is_some() {
+            fit(ui, &name, room * 0.25)
+        } else if location.folder() {
+            fit(ui, &name, room * 0.72)
+        } else if hosted {
+            let state = if location.preview() {
+                "Preview"
+            } else if self.review.tracking.matches == Some(true) {
                 "Checked out"
             } else {
-                "Worktrees"
+                "Saved revision"
+            };
+            fit_pair(ui, &name, "   ·   ", state, (room - 2. * DROPDOWN) * 0.43)
+        } else {
+            // A short comparison leaves more space for the project and branch.
+            let labels = room - 2. * DROPDOWN;
+            let width = (labels * 0.54).max(labels - comparison_width);
+            match &self.review.s {
+                Some(s) if !s.branch.is_empty() => {
+                    let (name, label) = pair(ui, &name, &s.branch, width - 28.);
+                    branch = Some(label);
+                    name
+                }
+                _ => fit(ui, &name, width),
             }
-        } else if location.repository() {
-            "Worktrees"
-        } else {
-            self.review
-                .s
-                .as_ref()
-                .map_or("Worktrees", |s| s.branch.as_str())
         };
-        // A short project, branch or comparison leaves room for the others.
-        // Each dropdown also needs space for its icon, chevron and padding.
-        const DROPDOWN: f32 = 70.;
-        let room = ui.available_width();
-        let name = location
-            .comparison()
-            .map(|cmp| cmp.label())
-            .unwrap_or_default();
-        let comparison = if hosted { room } else { measure(ui, &name) };
-        let width = if self.inspection.is_some() {
-            room * 0.25
-        } else if location.folder() {
-            room * 0.72
-        } else if location.comparison().is_none() {
-            room * 0.36
-        } else {
-            let labels = room - 3. * DROPDOWN;
-            (labels * 0.26).max(labels - measure(ui, branch) - comparison)
-        };
-        let repo = fit(ui, &location.name(), width);
         let project = self
             .icons
             .dropdown(
@@ -57,21 +63,33 @@ impl App {
                     Icon::FolderOpen
                 },
                 &repo,
-                self.dialog == Some(Dialog::Scopes),
+                branch.as_deref(),
+                matches!(self.dialog, Some(Dialog::Scopes | Dialog::Trees)),
             )
             .on_hover_ui(|ui| {
                 ui.label(location.address().as_ref());
-                ui.label(hint(ui, "Open folder, review or saved scope", keys::SCOPES));
+                if branch.is_some()
+                    && let Some(s) = &self.review.s
+                {
+                    ui.label(&s.branch);
+                }
+
+                ui.label(hint(ui, "Open project or saved view", keys::SCOPES));
+                if cmp.is_some() {
+                    ui.label(hint(ui, "Worktrees and local branches", keys::WORKTREES));
+                }
             });
         self.scope_button = project.rect;
         if self.inspection.is_some() {
             self.inspection_controls(ui, compact);
             return project;
         }
-        let Some(cmp) = location.comparison() else {
-            if hosted {
-                self.server_toolbar(ui, compact);
-            } else if let Some(root) = location.root()
+        if hosted {
+            self.server_toolbar(ui);
+            return project;
+        }
+        let Some(cmp) = cmp else {
+            if let Some(root) = location.root()
                 && let Some(parent) = root.parent()
             {
                 ui.label(label(
@@ -82,53 +100,21 @@ impl App {
             }
             return project;
         };
-        let labels = ui.available_width() - 2. * DROPDOWN;
-        let branch_width = (labels * 0.44).max(labels - comparison);
-        let worktrees = self
-            .icons
-            .dropdown(
-                ui,
-                Icon::GitBranch,
-                &fit(ui, branch, branch_width),
-                self.dialog == Some(Dialog::Trees),
-            )
-            .on_hover_ui(|ui| {
-                if hosted {
-                    ui.label("Reviewing committed files");
-                    ui.label(label(location.address(), DIM));
-                } else if cmp.shared() {
-                    ui.label(label(
-                        format!("Local history in {}", location.address()),
-                        DIM,
-                    ));
-                } else {
-                    ui.label(branch);
-                }
-                ui.label(hint(ui, "Worktrees and local branches", keys::WORKTREES));
-            })
-            .clicked();
-        if hosted {
-            if worktrees {
-                self.dialog(Dialog::Trees);
-            }
-            self.server_toolbar(ui, compact);
-            return project;
-        }
         let space = ui.available_width() - DROPDOWN;
-        let title = if comparison <= space || cmp.snapshot_only() || cmp.base == crate::git::PARENT
-        {
-            fit(ui, &name, space)
-        } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
-            fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
-        } else {
-            fit_pair(
-                ui,
-                crate::git::ref_label(&cmp.base),
-                " → ",
-                crate::git::ref_label(&cmp.target),
-                space,
-            )
-        };
+        let title =
+            if comparison_width <= space || cmp.snapshot_only() || cmp.base == crate::git::PARENT {
+                fit(ui, &comparison, space)
+            } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
+                fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
+            } else {
+                fit_pair(
+                    ui,
+                    crate::git::ref_label(&cmp.base),
+                    " → ",
+                    crate::git::ref_label(&cmp.target),
+                    space,
+                )
+            };
         let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
         let chooser = self
             .icons
@@ -136,21 +122,21 @@ impl App {
                 ui,
                 if cmp.snapshot_only() {
                     Icon::ListTree
+                } else if cmp.base == crate::git::PARENT {
+                    Icon::GitCommitHorizontal
                 } else {
                     Icon::GitCompare
                 },
                 &title,
+                None,
                 popup,
             )
             .on_hover_ui(|ui| {
-                ui.label(&name);
+                ui.label(&comparison);
                 self.review.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Change start", keys::BASE));
                 ui.label(hint(ui, "Change end", keys::TARGET));
             });
-        if worktrees {
-            self.dialog(Dialog::Trees);
-        }
         self.comparison_popup(ui, &chooser);
         project
     }
@@ -233,30 +219,22 @@ impl App {
         ui.set_min_width(347.);
         let mut picked = None;
         let location = &self.review.location;
-        if let Some(id) = self.review.single_commit() {
+        if let Some(id) = self.review.toolbar_commit() {
             if ui
                 .add(
-                    Button::new("Commit details…")
-                        .right_text(label(crate::git::ref_label(id), DIM)),
+                    Button::new(if self.review.single_commit().is_some() {
+                        "Commit details…"
+                    } else {
+                        "Head commit…"
+                    })
+                    .right_text(label(crate::git::ref_label(id), DIM)),
                 )
                 .clicked()
             {
                 picked = Some(CommitDetails);
             }
-            if self.inspection.is_some() {
-                if ui.button("Keep commit as pinned scope").clicked() {
-                    picked = Some(PinScope);
-                }
-                if location.root().is_some()
-                    && ui
-                        .add(
-                            Button::new("Worktrees and local branches…")
-                                .shortcut_text(ui.ctx().format_shortcut(&keys::WORKTREES)),
-                        )
-                        .clicked()
-                {
-                    picked = Some(Open(Dialog::Trees));
-                }
+            if self.inspection.is_some() && ui.button("Keep commit as pinned scope").clicked() {
+                picked = Some(PinScope);
             }
             ui.separator();
         }
@@ -366,7 +344,7 @@ impl App {
             (
                 Pick::Snapshot,
                 "Browse a snapshot…",
-                "All files at a revision",
+                "Files at a revision",
                 snapshot,
             ),
         ] {

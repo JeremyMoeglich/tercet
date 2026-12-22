@@ -484,7 +484,7 @@ enum Choice {
     Forget(Scope),
     Folder(Folder),
     Link(crate::remote::Link),
-    Server,
+    Browse(Dialog),
     Undo,
 }
 
@@ -514,7 +514,7 @@ impl App {
         } else {
             let anchor = self.scope_button;
             let opening = self.focus;
-            let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
+            let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 532., |ui| {
                 self.scope_list(ui)
             });
             (
@@ -524,7 +524,7 @@ impl App {
         };
         match choice {
             Some(Choice::Link(link)) => self.open_link(ctx, link),
-            Some(Choice::Server) => self.dialog(Dialog::Server),
+            Some(Choice::Browse(d)) => self.dialog(d),
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
@@ -551,11 +551,36 @@ impl App {
         };
         let home = self.review.location.empty();
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if home { "Open project" } else { "Scopes" })
-                    .size(17.)
-                    .strong(),
-            );
+            if self.review.location.folder() {
+                ui.label(
+                    RichText::new(if home { "Open project" } else { "Projects" })
+                        .size(17.)
+                        .strong(),
+                );
+            }
+            if self.review.location.comparison().is_some()
+                && self
+                    .icons
+                    .button(ui, Icon::GitBranch, "Worktrees & branches…", false)
+                    .on_hover_text(hint(ui, "Worktrees and local branches", keys::WORKTREES))
+                    .clicked()
+            {
+                pick = Some(Choice::Browse(Dialog::Trees));
+            }
+            let reviews = self
+                .review
+                .location
+                .remote()
+                .map_or("Pull requests", |r| r.project.provider.review_name());
+            if !self.review.location.folder()
+                && self
+                    .icons
+                    .button(ui, Icon::Cloud, &format!("{reviews}…"), false)
+                    .on_hover_text(hint(ui, "Browse server branches and reviews", keys::SERVER))
+                    .clicked()
+            {
+                pick = Some(Choice::Browse(Dialog::Server));
+            }
             if self.searching {
                 ui.spinner();
             }
@@ -567,19 +592,10 @@ impl App {
                 {
                     pick = Some(choose());
                 }
-                if !self.review.location.folder()
-                    && self
-                        .icons
-                        .button(ui, Icon::Cloud, "Pull requests & branches…", false)
-                        .on_hover_text(hint(ui, "Browse server branches and reviews", keys::SERVER))
-                        .clicked()
-                {
-                    pick = Some(Choice::Server);
-                }
                 if self.forgotten.is_some()
                     && self
                         .icons
-                        .button(ui, Icon::Undo2, "Undo", false)
+                        .button(ui, Icon::Undo2, "", false)
                         .on_hover_text(hint(ui, "Reopen last forgotten scope", keys::REOPEN_SCOPE))
                         .clicked()
                 {
@@ -590,7 +606,7 @@ impl App {
         let placeholder = if self.scopes.0.is_empty() {
             "Paste a folder path or a review URL"
         } else {
-            "Filter scopes, paste a folder path or a review URL"
+            "Find a saved view or paste a path or review URL"
         };
         let reset =
             std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::SCOPES));

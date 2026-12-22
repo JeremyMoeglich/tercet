@@ -48,7 +48,7 @@ Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and
 
 ## Worktrees and branches
 
-Click the branch name or press Ctrl+W to find a worktree or local branch. The list shows commits since the default branch and uncommitted changes separately.
+Open the project menu and choose **Worktrees & branches…**, or press Ctrl+W. The list shows commits since the default branch and uncommitted changes separately.
 
 - **Open** returns to the last working comparison in that directory, or its saved review if the detached commit still matches. On a first visit, **Branch changes** includes both commits and local edits.
 - **Switch…** checks out a local branch in the directory you confirm and opens its branch changes. Just viewing a comparison or inspecting a commit leaves files on disk alone.
@@ -61,12 +61,12 @@ Tercet checks again just before switching. It blocks staged and modified files, 
 
 ## Hosted reviews and branches
 
-In a checkout, click the project name and choose **Pull requests & branches…** or press Ctrl+Shift+R. Choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. Ctrl+R requests it again and keeps the filter. Enter follows the highlighted result. An exact number or branch name comes first.
+In a checkout, open **Pull requests…** or **Merge requests…** in the project menu, or press Ctrl+Shift+R. Choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. Ctrl+R requests it again and keeps the filter. Enter follows the highlighted result. An exact number or branch name comes first.
 
-- **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. Click **Checked out** to open the worktree picker. Click the review number or branch for comparisons and the server link.
+- **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. **Checked out** beside the project name means the worktree is at this commit.
 - To edit a checked-out file, open the comparison menu and choose **Uncommitted changes**. Tercet keeps the current file open when available. Use **Back to** in the same menu or Ctrl+Tab to return to the committed review.
 - **Preview only** opens the commit shown in the dialog in a read-only view. Command-line links and links without a matching remote in the active repository also open as previews. Previews share a temporary Git repository per project and start with 16 levels of history. When you select a review or branch from a matching clone, Tercet copies available commits for the initial preview from that clone and fetches the rest over HTTPS. If a commit list, file history or line origin reaches that limit, **Load older history** fetches 64 more levels into the preview. It never deepens your local clone.
-- **Changes** compares the merge base with the proposed head. **Snapshot** shows committed files at the head. Click the commit ID for details.
+- **Changes** compares the merge base with the proposed head. **Snapshot** shows committed files at the head. Open the review title or branch menu for the head commit, its details and the server link. Hover to see the address and exact revisions.
 - Right-click a line or selection and choose **Copy permanent link** to share its exact revision and line numbers. Paste a permanent file link into Ctrl+O or pass it to `tercet`. If the commit is already on either side of the open review, Tercet selects the source there. Otherwise it opens a read-only commit preview. A directory link with a full commit ID opens **Snapshot** filtered to that folder. Paths and line selections stay out of the saved scope.
 - Active reviews and server branches check for updates once a minute. Returning to a preview or checkout keeps that schedule. Ctrl+R checks immediately. Previews follow the server automatically and can reopen files from the last loaded revision while offline. Returning from edits rechecks the worktree immediately. Choose **Update** and confirm the destination to advance to the displayed revision. Updating in the same worktree keeps the scope, filter and reading position. A full commit ID stays fixed.
 - If another checkout replaces the review, **Checkout changed** marks the saved comparison. **Check out again…** lets you choose where to put the current server version. Reopening the scope never switches the directory back. If the directory is gone, opening the saved review uses a preview.
@@ -77,7 +77,7 @@ For private Forgejo projects, configure an HTTPS Git credential helper with a to
 
 ## Choosing a comparison
 
-Click the comparison beside the branch name. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. **Branch changes** returns to the default branch comparison in one click. It appears when the worktree shares history with the default branch.
+Open the comparison menu beside the project. Choose a working view directly or open the graph with **One commit**, **Compare revisions** or **Browse a snapshot**. **Branch changes** returns to the default branch comparison in one click. It appears when the worktree shares history with the default branch.
 
 | View | Before | After | CLI |
 | --- | --- | --- | --- |
@@ -164,7 +164,7 @@ When a definition or search takes you to another file, **Resume review** replace
 
 The header checkmark or Ctrl+Enter marks the file reviewed and opens the next unreviewed file. In **Changes**, hover over the checkmark to see the next path. To mark a file without moving, use its checkmark in the sidebar or Ctrl+Shift+M. Click the progress count to hide reviewed files. When a branch or PR advances, unchanged diffs keep their marks. Changing either version, restaging different content or editing the working file clears the corresponding mark. Marks last only while the review stays in memory. They have no effect on Git or any remote review.
 
-Switch pickers with their shortcuts. For example, Ctrl+P goes straight from history to **Go to file**, and Ctrl+O switches to **Scopes**. Press Ctrl+P again to select the file query. In a query, Ctrl+W deletes the previous word. F1 searches commands by name, shortcut or terms like `pr`, `blame` and `working tree`.
+Switch pickers with their shortcuts. For example, Ctrl+P goes straight from history to **Go to file**, and Ctrl+O opens the project menu. Press Ctrl+P again to select the file query. In a query, Ctrl+W deletes the previous word. F1 searches commands by name, shortcut or terms like `pr`, `blame` and `working tree`.
 
 Ctrl+P suggests recent files first, followed by changed files and other paths. On disk, suggestions start at the root and sample up to 32 folders, skipping hidden folders. Type a fuzzy name to search the entire tree, including hidden and ignored files on disk. The list shows up to 200 paths and matches either name of a rename. Exact paths win. For matching filenames, stems and prefixes, files under review come first in either list. In **Changes**, the picker always includes new and deleted paths, even when reading an older version. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
 

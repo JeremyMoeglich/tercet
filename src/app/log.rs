@@ -60,6 +60,14 @@ impl Review {
         single.then_some(id)
     }
 
+    pub(super) fn toolbar_commit(&self) -> Option<&str> {
+        if self.location.remote().is_some() {
+            self.s.as_ref()?.right.as_deref()
+        } else {
+            self.single_commit()
+        }
+    }
+
     // A snapshot, one commit or a local layer has no commit range to
     // traverse. Start the list at the selected commit or worktree HEAD.
     pub(super) fn commit_list(&self) -> (&'static str, Request) {
@@ -193,6 +201,7 @@ impl App {
                 ui,
                 Icon::GitCommitHorizontal,
                 &name,
+                None,
                 matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
             .on_hover_ui(|ui| {
