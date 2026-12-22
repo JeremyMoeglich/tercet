@@ -153,6 +153,14 @@ impl Project {
     pub fn url(&self) -> String {
         format!("{}/{}", self.instance, self.path)
     }
+    // With just a group and project, no URL segment can be the
+    // installation path. Nested GitLab groups make the split ambiguous.
+    pub fn ambiguous_root(&self) -> bool {
+        self.provider == GitLab
+            && self.instance != GitLab.site()
+            && self.path.split('/').nth(2).is_some()
+    }
+
     pub fn permalink(&self, commit: &str, path: &str, (first, last): (usize, usize)) -> String {
         let marker = self.provider.file_marker();
         const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC

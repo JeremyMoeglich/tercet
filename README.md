@@ -73,7 +73,7 @@ In a checkout, click the project name and choose **Pull requests & branches…**
 
 Public projects on github.com, gitlab.com and codeberg.org work without a vendor CLI. Tercet uses an existing `gh` or `glab` login for the selected instance when available. For a self-hosted GitHub or GitLab server, sign in with `gh auth login --hostname HOST` or `glab auth login --hostname HOST`. For an ambiguous clone URL, choose the provider. Tercet can reuse that choice for the same project URL from a recent listing or a saved scope. Click the provider name to change it. Tercet does not try several APIs to identify a host.
 
-For private Forgejo projects, configure an HTTPS Git credential helper with a token that can read the repository and reviews. Tercet reuses that login through Git, requires no OAuth application registration and saves no credentials. SSH-only access cannot list reviews. Hosts on a custom port or installation path also use the HTTPS helper and curl. When a self-hosted GitLab instance lives under a path, enter that prefix separately from any nested groups, or pass `--instance-path /gitlab`.
+For private Forgejo projects, configure an HTTPS Git credential helper with a token that can read the repository and reviews. Tercet reuses that login through Git, requires no OAuth application registration and saves no credentials. SSH-only access cannot list reviews. Hosts on a custom port or installation path also use the HTTPS helper and curl. When a GitLab URL could contain nested groups or an installation path, check the project path before connecting. Leave the field blank for a server at the root, or enter its prefix (for example `/gitlab`). On the command line use `--instance-path /gitlab`.
 
 ## Choosing a comparison
 

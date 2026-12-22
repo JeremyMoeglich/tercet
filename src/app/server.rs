@@ -149,11 +149,11 @@ impl App {
                 return Ok(Some(project.clone()));
             }
         }
-        match link.provider {
-            None => Ok(None),
-            Some(Provider::GitLab) if !link.url.starts_with("https://gitlab.com/") => Ok(None),
-            Some(provider) => link.project(provider, "").map(Some),
-        }
+        let Some(provider) = link.provider else {
+            return Ok(None);
+        };
+        let project = link.project(provider, "")?;
+        Ok((!project.ambiguous_root()).then_some(project))
     }
 
     pub(super) fn open_link(&mut self, ctx: &Context, link: Link) {
@@ -270,6 +270,7 @@ impl App {
         let link = &self.server.remotes[index].1;
         self.server.index = index;
         self.server.prefix.clear();
+        self.focus = true;
         self.server.provider = link.provider;
         self.server.project = None;
         match self.link_project(link) {
@@ -467,28 +468,34 @@ impl App {
                 for provider in [Provider::GitHub, Provider::GitLab, Provider::Forgejo] {
                     if button(ui, provider.name(), s.provider == Some(provider)).clicked() {
                         s.provider = Some(provider);
+                        self.focus = true;
                     }
                 }
             });
         }
         let provider = s.provider?;
-        if provider == Provider::GitLab {
+        let mut project = link.project(provider, "");
+        let choose_path = project.as_ref().is_ok_and(Project::ambiguous_root);
+        if choose_path {
             ui.horizontal(|ui| {
-                ui.label(label("Installation path", DIM));
-                ui.add(
-                    TextEdit::singleline(&mut s.prefix)
-                        .hint_text("Optional, e.g. /gitlab")
-                        .margin(6),
-                );
+                ui.label(label("GitLab installation path", DIM));
+                let edit = query_field(&mut s.prefix)
+                    .hint_text("Leave blank for the server root")
+                    .desired_width(245.);
+                search_field(ui, edit, std::mem::take(&mut self.focus));
             });
+            project = link.project(provider, &s.prefix);
         }
-        let project = match link.project(provider, &s.prefix) {
+        let project = match project {
             Ok(p) => p,
             Err(e) => {
                 ui.label(label(e.to_string(), MINUS));
                 return None;
             }
         };
+        if choose_path {
+            ui.label(label(format!("Project   {}", project.path), DIM));
+        }
         let open = if link.target.is_some() {
             "Continue"
         } else {
@@ -539,6 +546,7 @@ impl App {
             self.search_error.clear();
             self.server.project = None;
             self.server.provider = Some(provider);
+            self.focus = true;
             self.server.prefix = url::Url::parse(&project.instance)
                 .map(|url| url.path().trim_end_matches('/').to_owned())
                 .unwrap_or_default();
