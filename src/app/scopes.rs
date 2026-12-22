@@ -34,20 +34,10 @@ impl Scope {
         }
     }
     pub fn matches(&self, review: &Review) -> bool {
-        self.location == review.location
+        self.location.same_scope(&review.location)
     }
     fn same(&self, other: &Self) -> bool {
-        match (&self.location, &other.location) {
-            (
-                Location::Checkout {
-                    root: a, remote: x, ..
-                },
-                Location::Checkout {
-                    root: b, remote: y, ..
-                },
-            ) => a == b && x == y,
-            _ => self.location == other.location,
-        }
+        self.location.same_scope(&other.location)
     }
 
     fn contains(&self, query: &str) -> bool {

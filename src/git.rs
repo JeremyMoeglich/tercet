@@ -649,8 +649,9 @@ pub struct Change {
     pub old: Option<String>,
     pub modes: [u16; 2],
     pub similarity: Option<u8>,
-    // Detect restaging a path whose status and mode are unchanged.
-    pub index_blob: Option<Box<str>>,
+    // Full IDs of the Git objects in diff order. A missing side or a
+    // working file has no object. Keep both IDs in one allocation.
+    pub blobs: Box<str>,
     pub unmerged: bool,
     pub deferred: bool,
 }
@@ -739,7 +740,7 @@ impl Snapshot {
         } else {
             with_untracked(&self.root, &[name.into()], &mut cmd, cancel)?
         };
-        let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, None, None)?;
+        let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, indexed)?;
         Ok(renamed.remove(name).and_then(|c| c.old))
     }
 
@@ -770,13 +771,10 @@ impl Snapshot {
 }
 
 const COUNT_LIMIT: usize = 5000;
-type BlobIds = HashMap<Box<str>, [Box<str>; 2]>;
 
 pub struct Index {
     pub snapshot: Arc<Snapshot>,
     temp: Option<tempfile::TempDir>,
-    // Only the scan owns these IDs. The UI keeps just the snapshot.
-    objects: BlobIds,
 }
 impl std::ops::Deref for Index {
     type Target = Snapshot;
@@ -785,24 +783,22 @@ impl std::ops::Deref for Index {
     }
 }
 
-fn raw(
-    data: &[u8],
-    index_side: Option<usize>,
-    mut objects: Option<&mut BlobIds>,
-) -> Result<BTreeMap<String, Change>> {
+fn raw(data: &[u8], has_target: bool) -> Result<BTreeMap<String, Change>> {
     let mut out = BTreeMap::new();
     let names = git_paths(data)?;
     let mut parts = names.split_terminator('\0');
     while let Some(header) = parts.next() {
-        let mut fields = header.trim_start_matches(':').split_ascii_whitespace();
+        let mut fields = header.trim_start_matches(':').splitn(3, ' ');
         let mut mode = || {
             u16::from_str_radix(fields.next().context("Missing file mode")?, 8)
                 .context("Invalid file mode")
         };
         let modes = [mode()?, mode()?];
-        let mut object = || fields.next().context("Missing diff object");
-        let ids = [object()?, object()?];
-        let status = fields.next_back().context("Missing diff status")?;
+        let (ids, status) = fields
+            .next()
+            .and_then(|s| s.rsplit_once(' '))
+            .context("Missing diff status")?;
+        let (before, after) = ids.split_once(' ').context("Missing diff object")?;
         let kind = status.chars().next().context("Empty diff status")?;
         let mut path = parts.next().context("Missing diff path")?;
         let mut old = None;
@@ -810,18 +806,19 @@ fn raw(
             old = Some(path.to_owned());
             path = parts.next().context("Missing rename path")?;
         }
-        if let Some(map) = &mut objects
-            && map.len() < COUNT_LIMIT
-        {
-            map.insert(Box::from(path), ids.map(Box::from));
-        }
+        let blobs = match (has_target, kind) {
+            (false, 'A') => "",
+            (true, 'A') => after,
+            (false, _) | (_, 'D') => before,
+            _ => ids,
+        };
         out.insert(
             path.to_owned(),
             Change {
                 kind,
                 old,
                 modes,
-                index_blob: index_side.map(|i| ids[i].into()),
+                blobs: blobs.into(),
                 similarity: matches!(kind, 'R' | 'C')
                     .then(|| status[1..].parse().ok())
                     .flatten(),
@@ -1052,14 +1049,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 .unwrap_or_else(|_| "detached".into())
         };
         let (left, right) = compare.endpoints(root, false, cancel)?;
-        let index_side = if left == INDEX {
-            Some(0)
-        } else if right.as_deref() == Some(INDEX) {
-            Some(1)
-        } else {
-            None
-        };
-        let mut files = if index_side == Some(1) {
+        let mut files = if right.as_deref() == Some(INDEX) {
             // Stage zero, excluding intent-to-add placeholders and unresolved
             // paths. ls-files lists both even though neither has staged content.
             paths(scan_output(
@@ -1092,15 +1082,10 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         } else {
             None
         };
-        let mut objects = HashMap::new();
         let mut changes = if right.as_ref() == Some(&left) {
             BTreeMap::new()
         } else {
-            raw(
-                &scan_output(cancel, &mut cmd, None)?,
-                index_side,
-                Some(&mut objects),
-            )?
+            raw(&scan_output(cancel, &mut cmd, None)?, right.is_some())?
         };
 
         let bulk = right.is_none() && !files.is_empty() && temp.is_none();
@@ -1172,7 +1157,6 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 deferred,
             }),
             temp,
-            objects,
         })
     })
 }
@@ -1338,8 +1322,9 @@ fn bounded<'a>(
             names.push(p);
             // Use the raw diff's object ID directly. Resolving each
             // rev:path separately walks the same Git trees thousands of times.
-            if let Some(ids) = s.objects.get(p) {
-                queries.extend_from_slice(ids[usize::from(!left)].as_bytes());
+            let mut ids = change.blobs.split_ascii_whitespace();
+            if let Some(id) = if left { ids.next() } else { ids.next_back() } {
+                queries.extend_from_slice(id.as_bytes());
             } else {
                 let path = if left {
                     change.old.as_deref().unwrap_or(p)

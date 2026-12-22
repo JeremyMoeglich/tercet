@@ -29,6 +29,22 @@ pub enum Location {
 }
 
 impl Location {
+    // Updating the same review in place changes its checked-out commits,
+    // but keeps the scope, reading position and pin.
+    pub fn same_scope(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Location::Checkout {
+                    root: a, remote: x, ..
+                },
+                Location::Checkout {
+                    root: b, remote: y, ..
+                },
+            ) => a == b && x == y,
+            _ => self == other,
+        }
+    }
+
     pub fn local(root: PathBuf, comparison: Option<Compare>) -> Self {
         Self::Local { root, comparison }
     }

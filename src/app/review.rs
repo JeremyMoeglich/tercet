@@ -201,14 +201,23 @@ impl Review {
         let Some(old) = &self.s else { return false };
         let count = self.reviewed.len();
         self.reviewed.retain(|p, mark| {
-            if matches!(changes, crate::watch::Changes::All) {
-                old.left == s.left
-                    && old.right == s.right
-                    && (s.right.is_some() || old.branch == s.branch)
-                    && old.changes.get(p) == s.changes.get(p)
-                    && stamp(s, p).is_ok_and(|now| now == *mark)
-            } else {
-                !changes.affects(old, s, p)
+            let Some(change) = s.changes.get(p) else {
+                return false;
+            };
+            // The raw change includes both object IDs, names and modes.
+            // A live file also depends on the worktree.
+            if old.changes.get(p) != Some(change) {
+                return false;
+            }
+            if s.right.is_some() {
+                return !change.unmerged;
+            }
+            if old.branch != s.branch || (change.unmerged && old.left != s.left) {
+                return false;
+            }
+            match changes {
+                crate::watch::Changes::All => stamp(s, p).is_ok_and(|now| now == *mark),
+                _ => !changes.touches(&s.root.join(crate::files::relative(p))),
             }
         });
         self.reviewed.len() != count
@@ -257,17 +266,24 @@ impl Recent {
     }
 
     pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool) {
-        let mut next = self
+        if current.location.same_scope(&location) {
+            current.location = location;
+            return;
+        }
+        let prior = self
             .0
             .iter()
-            .position(|r| r.location == location)
-            .and_then(|i| self.0.remove(i))
-            .unwrap_or_else(|| {
-                // Cold scopes still share the window's reading preferences.
-                let mut next = Review::new(location);
-                next.view.split = current.view.split;
-                next
-            });
+            .position(|r| r.location.same_scope(&location))
+            .and_then(|i| self.0.remove(i));
+        let mut next = if let Some(mut prior) = prior {
+            prior.location = location;
+            prior
+        } else {
+            // Cold scopes still share the window's reading preferences.
+            let mut next = Review::new(location);
+            next.view.split = current.view.split;
+            next
+        };
         next.checkout.take_if(|root| !root.is_dir());
         next.view.wrap = current.view.wrap;
         next.view.whitespace = current.view.whitespace;
