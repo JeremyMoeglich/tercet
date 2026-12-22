@@ -35,9 +35,9 @@ struct Pool {
     repos: Vec<Weak<Repository>>,
 }
 
-pub struct Preview {
-    pub resolved: Resolved,
-    pub source: PathBuf,
+pub enum Preview {
+    Confirmed { resolved: Resolved, source: PathBuf },
+    Resume(Arc<Snapshot>),
 }
 
 const DEPTH: &str = "--depth=16";
@@ -459,7 +459,8 @@ impl Session {
     ) -> Result<Option<Index>> {
         let old = previous.and_then(|s| s.remote.as_deref());
         let (resolved, source) = match preview {
-            Some(preview) => (preview.resolved, Some(preview.source)),
+            Some(Preview::Resume(s)) => return Ok(Some(Index::committed(s))),
+            Some(Preview::Confirmed { resolved, source }) => (resolved, Some(source)),
             None => (
                 remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?,
                 None,

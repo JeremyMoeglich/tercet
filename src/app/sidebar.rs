@@ -931,7 +931,13 @@ impl App {
                 );
                 end -= 22.;
             }
-            if end > limit + 20. && self.review.moves.contains_key(row.path.as_ref()) {
+            if end > limit + 20.
+                && self
+                    .review
+                    .moves
+                    .as_ref()
+                    .is_some_and(|m| m.contains_key(row.path.as_ref()))
+            {
                 self.icons.paint(
                     paint,
                     Icon::Waypoints,
@@ -1082,7 +1088,7 @@ impl Review {
             if let Some(info) = viewer::git_info(c) {
                 ui.label(info);
             }
-            if let Some(links) = self.moves.get(row.path.as_ref()) {
+            if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
                 for link in links.iter().take(6) {
                     ui.label(link.label());
                 }

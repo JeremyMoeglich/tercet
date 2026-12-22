@@ -16,7 +16,7 @@ pub(super) struct Picker {
 #[derive(Default)]
 pub(super) struct Tracking {
     pub matches: Option<bool>,
-    next: Option<Instant>,
+    pub next: Option<Instant>,
     pub tip: Option<Result<Resolved, String>>,
 }
 impl Tracking {
@@ -34,6 +34,10 @@ impl Tracking {
 
     pub fn checked(&mut self, tip: Result<Resolved, String>) {
         self.tip = Some(tip);
+        self.defer();
+    }
+
+    pub fn defer(&mut self) {
         self.next = Some(Instant::now() + Duration::from_secs(60));
     }
 }
@@ -286,7 +290,7 @@ impl App {
                         .on_hover_text("Open read-only without changing any worktree")
                         .clicked()
                 {
-                    preview = Some(crate::remote::Preview {
+                    preview = Some(crate::remote::Preview::Confirmed {
                         resolved: plan.resolved.clone(),
                         source: plan.repo.clone(),
                     });
@@ -329,6 +333,29 @@ impl App {
         }
     }
 
+    pub(super) fn check_server(&mut self, ctx: &Context) {
+        let Some(remote) = self.review.location.remote() else {
+            return;
+        };
+        let tracking = &mut self.review.tracking;
+        let Some(next) = tracking.next else { return };
+        if matches!(remote.target, Target::Commit(_)) {
+            return;
+        }
+        let wait = next.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else if self.review.location.preview() {
+            if !self.busy {
+                self.scan(None);
+            }
+        } else {
+            let old = tracking.tip.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+            self.jobs.check_server(remote.clone(), old);
+            tracking.next = None;
+        }
+    }
+
     pub(super) fn checkout_bar(&mut self, ui: &mut Ui) {
         let Location::Checkout {
             remote, comparison, ..
@@ -337,18 +364,6 @@ impl App {
             return;
         };
         let tracking = &mut self.review.tracking;
-        if !matches!(remote.target, Target::Commit(_))
-            && let Some(next) = tracking.next
-        {
-            if Instant::now() >= next {
-                let old = tracking.tip.as_ref().and_then(|r| r.as_ref().ok()).cloned();
-                self.jobs.check_server(remote.clone(), old);
-                tracking.next = None;
-            } else {
-                ui.ctx()
-                    .request_repaint_after(next.saturating_duration_since(Instant::now()));
-            }
-        }
         // A matched, up-to-date checkout needs no second toolbar.
         let (notice, action, error) = match (tracking.matches, &tracking.tip) {
             (Some(false), _) => (

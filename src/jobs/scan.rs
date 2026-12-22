@@ -224,18 +224,6 @@ impl Worker {
                 }
             }
             emit(Event::Done(id));
-            if let Location::Remote { remote } = &location {
-                if matches!(remote.target, remote::Target::Commit(_))
-                    || !matches!(
-                        cancel.recv_timeout(Duration::from_secs(60)),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    )
-                {
-                    return;
-                }
-                changes = Changes::All;
-                continue;
-            }
             let (Some(watch), Some(s)) = (&mut watch, &previous) else {
                 return;
             };

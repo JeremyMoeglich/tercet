@@ -246,7 +246,7 @@ impl App {
                         .clicked();
                     if self.searching {
                         ui.spinner();
-                    } else if log.page.more || (shallow && self.review.location.root().is_none()) {
+                    } else if log.page.more || (shallow && self.review.location.preview()) {
                         let (title, tip) = if log.page.more {
                             (
                                 "Show older commits",

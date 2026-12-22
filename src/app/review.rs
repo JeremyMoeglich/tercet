@@ -49,7 +49,7 @@ pub(super) struct Review {
     pub rows: Vec<tree::Row>,
 
     pub stats: Arc<Stats>,
-    pub moves: crate::moves::Links,
+    pub moves: Option<crate::moves::Links>,
     pub current: Option<Hit>,
     pub doc: Option<Document>,
     pub view: View,
@@ -107,6 +107,12 @@ impl Review {
             forward: Default::default(),
             pending_jump: None,
         }
+    }
+
+    // Counts finish with the scan. Move detection runs independently
+    // and may still be pending when the reader switches away.
+    pub fn preview_complete(&self) -> bool {
+        self.tracking.next.is_some() && self.moves.is_some()
     }
 
     pub fn worktree(&self) -> Option<&Path> {

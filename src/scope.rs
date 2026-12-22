@@ -61,6 +61,9 @@ impl Location {
             _ => None,
         }
     }
+    pub fn preview(&self) -> bool {
+        matches!(self, Self::Remote { .. })
+    }
     pub fn repository(&self) -> bool {
         matches!(self, Self::Local{comparison:Some(c),..} if c.shared())
     }

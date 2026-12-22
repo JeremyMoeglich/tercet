@@ -397,7 +397,9 @@ impl App {
         if disk_only {
             self.reload_folder();
         } else {
-            self.review.tracking.refresh();
+            if matches!(self.review.location, Location::Checkout { .. }) {
+                self.review.tracking.refresh();
+            }
             self.scan(None);
         }
     }
@@ -414,15 +416,22 @@ impl App {
     }
     fn scan(&mut self, preview: Option<crate::remote::Preview>) {
         self.problem.clear();
-        self.review.tracking.resume();
         self.reload_folder();
         self.busy = !self.review.location.folder();
-        if self.busy {
-            self.jobs
-                .scan(self.review.location.clone(), self.review.s.clone(), preview);
-        } else {
+        if !self.busy {
             self.jobs.stop_scan();
+            return;
         }
+        let r = &mut self.review;
+        let mut previous = r.s.clone();
+        if r.location.preview() {
+            if !r.preview_complete() {
+                previous = None;
+            }
+        } else {
+            r.tracking.resume();
+        }
+        self.jobs.scan(r.location.clone(), previous, preview);
     }
     fn close(&mut self) {
         self.queued_changes = 0;
@@ -589,6 +598,9 @@ impl App {
                     changes,
                     tree_changed,
                 } if id == self.jobs.generation() => {
+                    if self.review.location.preview() {
+                        self.review.tracking.next = None;
+                    }
                     self.apply_snapshot(s, changes, tree_changed);
                 }
                 Event::Moves(snapshot, links)
@@ -598,7 +610,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|s| snapshot.ptr_eq(&Arc::downgrade(s))) =>
                 {
-                    self.review.moves = links;
+                    self.review.moves = Some(links);
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation() => {
                     let reorder = !self.review.filter.all
@@ -610,17 +622,13 @@ impl App {
                     }
                 }
                 Event::Error(id, msg) if id == self.jobs.generation() => self.problem = msg,
-                Event::Current(id) if id == self.jobs.generation() => {
-                    self.problem.clear();
-                    self.activate_scope();
-                    if self.review.current.is_some()
-                        && self.review.doc.is_none()
-                        && self.loading.is_none()
-                    {
-                        self.load(None);
+                Event::Current(id) if id == self.jobs.generation() => self.preview_ready(),
+                Event::Done(id) if id == self.jobs.generation() => {
+                    self.busy = false;
+                    if self.review.location.preview() {
+                        self.review.tracking.defer();
                     }
                 }
-                Event::Done(id) if id == self.jobs.generation() => self.busy = false,
                 Event::Neighbor(id, text) if id == self.jobs.file => self.neighbor(text),
                 Event::Progress(name, Some(status)) => {
                     self.progress
@@ -752,11 +760,7 @@ impl App {
                     t,
                     &hit,
                     self.review.s.as_deref(),
-                    if hit.disk {
-                        &[]
-                    } else {
-                        viewer::links(&self.review.moves, &hit.path, detected)
-                    },
+                    viewer::links(self.review.moves.as_ref(), &hit, detected),
                     if self.dialog.is_some() || self.transfer.modal() {
                         TextInput::Blocked
                     } else if self.hover_rows {
@@ -1103,6 +1107,7 @@ impl eframe::App for App {
             }
         }
         self.shortcuts(&ctx);
+        self.check_server(&ctx);
         let welcome = self.review.location.empty();
         if welcome {
             if self.dialog.is_none() {

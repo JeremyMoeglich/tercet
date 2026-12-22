@@ -39,14 +39,17 @@ impl Review {
 
 // Move annotations use raw source coordinates.
 pub(super) fn links<'a>(
-    moves: &'a crate::moves::Links,
-    path: &str,
+    moves: Option<&'a crate::moves::Links>,
+    hit: &Hit,
     format: Format,
 ) -> &'a [crate::moves::Link] {
-    if format == Format::JsonFormatted {
+    if hit.disk || format == Format::JsonFormatted {
         &[]
     } else {
-        moves.get(path).map(Vec::as_slice).unwrap_or_default()
+        moves
+            .and_then(|m| m.get(&hit.path))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 }
 

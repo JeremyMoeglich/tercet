@@ -32,7 +32,7 @@ impl App {
         }
         if tree_changed {
             self.review.stats = Default::default();
-            self.review.moves.clear();
+            self.review.moves = None;
         }
         self.review.s = Some(s.clone());
         if tree_changed || (marks_changed && self.review.filter.unreviewed) {

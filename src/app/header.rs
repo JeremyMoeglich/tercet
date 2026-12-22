@@ -36,11 +36,7 @@ impl App {
         let info = self.review.file_info(path);
         let missing = matches!(self.review.doc, Some(Document::Missing));
         let (file, format, encoding) = info;
-        let links = if hit.disk {
-            &[][..]
-        } else {
-            viewer::links(&self.review.moves, &hit.path, format)
-        };
+        let links = viewer::links(self.review.moves.as_ref(), hit, format);
         let mut follow = None;
         let mut action = None;
         let mut layout = None;

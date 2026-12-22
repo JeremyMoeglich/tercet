@@ -316,6 +316,16 @@ impl App {
         self.jobs.listing(project, s.page, s.loaded + 1);
     }
 
+    // A previous preview reads immutable commits, so a dropped document
+    // can open from the object store before the next network check.
+    pub(super) fn preview_ready(&mut self) {
+        self.problem.clear();
+        self.activate_scope();
+        if self.review.doc.is_none() && self.loading.is_none() {
+            self.load(None);
+        }
+    }
+
     pub(super) fn server_toolbar(&mut self, ui: &mut Ui, compact: bool) {
         let Some(remote) = self.review.location.remote() else {
             return;
@@ -330,7 +340,7 @@ impl App {
                     .then_some(tip.review.as_ref()?)
             });
         let instance = remote.project.instance.trim_start_matches("https://");
-        let project = if self.review.location.root().is_none() {
+        let project = if self.review.location.preview() {
             format!("Preview · {instance}")
         } else if compact {
             remote.project.path.clone()

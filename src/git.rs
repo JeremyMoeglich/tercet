@@ -776,6 +776,16 @@ pub struct Index {
     pub snapshot: Arc<Snapshot>,
     temp: Option<tempfile::TempDir>,
 }
+impl Index {
+    pub fn committed(snapshot: Arc<Snapshot>) -> Self {
+        debug_assert!(snapshot.right.as_deref().is_some_and(oid));
+        Self {
+            snapshot,
+            temp: None,
+        }
+    }
+}
+
 impl std::ops::Deref for Index {
     type Target = Snapshot;
     fn deref(&self) -> &Snapshot {

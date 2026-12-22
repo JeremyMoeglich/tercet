@@ -321,10 +321,23 @@ impl App {
         if self.review.filtering && !self.review.disk_list() {
             self.filter();
         }
-        self.scan(match how {
-            Switch::Preview(preview) => Some(preview),
-            _ => None,
-        });
+        match how {
+            Switch::Preview(preview) => self.scan(Some(preview)),
+            Switch::Open
+                if self.review.location.preview()
+                    && let Some(s) = self.review.s.clone() =>
+            {
+                if self.review.preview_complete() {
+                    self.jobs.stop_scan();
+                    self.busy = false;
+                    self.preview_ready();
+                } else {
+                    // Resume interrupted analysis from the same Git objects.
+                    self.scan(Some(crate::remote::Preview::Resume(s)));
+                }
+            }
+            _ => self.scan(None),
+        }
         ctx.request_repaint();
     }
 
