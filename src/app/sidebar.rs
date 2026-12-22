@@ -94,17 +94,42 @@ fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink
 }
 
 impl Review {
-    pub(super) fn empty_list(&self) -> (&'static str, Option<(&'static str, commands::Action)>) {
+    pub(super) fn empty_list(&self) -> (String, Option<(&'static str, commands::Action)>) {
         use commands::Action::*;
+        let hidden = &self.tree.hidden;
+        if hidden.count > 0 {
+            let n = hidden.count;
+            let file = if n == 1 { "file" } else { "files" };
+            let (title, button) = match (hidden.reviewed, hidden.generated, hidden.kind) {
+                (true, false, false) => {
+                    let all = self
+                        .s
+                        .as_ref()
+                        .is_some_and(|s| n as usize == s.changes.len());
+                    let title = if all {
+                        "All changes reviewed".into()
+                    } else {
+                        format!("{n} reviewed {file} hidden")
+                    };
+                    (title, "Show reviewed files")
+                }
+                (false, true, false) => (
+                    format!("{n} generated {file} hidden"),
+                    "Show generated files",
+                ),
+                (false, false, true) => (
+                    format!("{n} {file} hidden by change type"),
+                    "Show all change types",
+                ),
+                _ => (
+                    format!("{n} {file} hidden by filters"),
+                    "Show matching files",
+                ),
+            };
+            return (title, Some((button, ShowMatches)));
+        }
         let mut action = None;
-        let title = if self.filter.hides_reviewed()
-            && self
-                .s
-                .as_ref()
-                .is_some_and(|s| self.reviewed.len() == s.changes.len() && !s.changes.is_empty())
-        {
-            "All changes reviewed"
-        } else if self.tree.warning.is_some() {
+        let title = if self.tree.warning.is_some() {
             "Some files could not be listed"
         } else if self.filter.active() {
             "No matching files"
@@ -130,12 +155,12 @@ impl Review {
                     }
                     "No uncommitted changes"
                 }
-                Some(("HEAD", crate::git::INDEX)) => return ("No staged changes", all),
-                Some((crate::git::INDEX, "")) => return ("No unstaged changes", all),
+                Some(("HEAD", crate::git::INDEX)) => return ("No staged changes".into(), all),
+                Some((crate::git::INDEX, "")) => return ("No unstaged changes".into(), all),
                 _ => "No changes in this comparison",
             }
         };
-        (title, action)
+        (title.into(), action)
     }
 
     fn folds(&self) -> usize {
@@ -528,7 +553,7 @@ impl App {
         let menu = ui
             .add_enabled_ui(actions, |ui| {
                 self.icons
-                    .button(ui, Icon::ListFilter, "", r.filter.active())
+                    .button(ui, Icon::ListFilter, "", r.filter.restricts_changes())
                     .on_hover_text(if r.filter.all {
                         "Organize files"
                     } else {
@@ -570,16 +595,25 @@ impl App {
         let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter))
             .on_hover_text(hint(
                 ui,
-                "Filter paths · Commas combine terms, ! excludes, ./ matches from the root",
+                "Filter paths · Spaces or commas combine terms, ! excludes, ./ matches from the root",
                 keys::TREE_FILTER,
             ));
-        let clear = f.active()
+        let text = !f.query.is_empty();
+        let clear = (text || f.restricts_changes())
             && ui
                 .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
-                .on_hover_text("Clear filters")
+                .on_hover_text(if text {
+                    "Clear path filter"
+                } else {
+                    "Clear change filters"
+                })
                 .clicked();
         if clear {
-            f.clear();
+            if text {
+                f.query.clear();
+            } else {
+                f.clear();
+            }
         }
         if clear || response.changed() {
             self.refilter();

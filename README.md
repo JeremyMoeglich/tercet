@@ -124,7 +124,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Alt+Page Down / Alt+Page Up | Next or previous file in Changes or All files. On disk, walks the files already listed |
 | Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file |
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
-| Escape | Close a picker, cancel definition lookup, close find or clear the tree filter |
+| Escape | Close a picker, cancel definition lookup, close Find or clear the focused path filter |
 | Ctrl+P | Fuzzy file search with an optional `:line:column` suffix |
 | Ctrl+Shift+O | Find a symbol in the open file |
 | Ctrl+G | Go to a line, `line:column`, relative line (`+10`, `-5`) or hex-view byte offset |
@@ -152,7 +152,7 @@ In historical and staged comparisons, **Snapshot** lists the files in the right-
 
 In a standalone folder or snapshot the path filter sits at the top of the sidebar. The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. Tercet watches the open file’s parent folders inside the project, even when they are collapsed. It also watches up to 2,048 folders it has read. Working comparisons watch known Git paths and up to 2,048 other folders for new files. There is no directory index on disk.
 
-Filter paths with comma-separated terms. All terms must match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. **Filter to folder** uses a literal prefix such as `./src/`. This also works for folder names with commas.
+Filter paths with spaces or commas between terms. All terms must match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. **Filter to folder** uses a literal prefix such as `./src/`. This also works for folder names with spaces or commas. Escape in the filter clears the text and keeps your review filters. If filters hide every match, the list offers to show those files.
 
 The path filter follows you between lists. **Changes** remembers its own change type, **Hide reviewed files** and **Hide generated files**. These never hide files in **All files** or **Snapshot**. Choose a folder tree, a flat list by path or **Largest changes first**. Size is added plus removed lines. Files without counts come last. Hover over a folder for totals. Right-click a row for file actions, history and path copying.
 

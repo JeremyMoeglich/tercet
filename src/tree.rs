@@ -23,8 +23,11 @@ impl Filter {
     // Text follows the reader between lists. The change filters apply
     // only in Changes, even when the file on screen is still a diff.
     pub fn active(&self) -> bool {
-        !self.query.trim().is_empty()
-            || !self.all && (self.kind.is_some() || self.hide_deferred || self.unreviewed)
+        !self.query.trim().is_empty() || self.restricts_changes()
+    }
+
+    pub fn restricts_changes(&self) -> bool {
+        !self.all && (self.kind.is_some() || self.hide_deferred || self.unreviewed)
     }
 
     pub fn hides_reviewed(&self) -> bool {
@@ -46,8 +49,7 @@ impl Filter {
         let prefix = self.query.strip_prefix("./");
         let terms: Vec<_> = self
             .query
-            .split(',')
-            .map(str::trim)
+            .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|s| !s.is_empty())
             .map(str::to_lowercase)
             .collect();
@@ -69,16 +71,26 @@ impl Filter {
         }
     }
 
+    fn matching<'a>(&'a self, s: &'a Snapshot) -> impl Iterator<Item = (&'a String, &'a Change)> {
+        let matches = self.matches();
+        s.changes
+            .iter()
+            .filter(move |(path, ch)| matches(path, ch.old.as_deref()))
+    }
+
+    fn excluded(&self, ch: &Change) -> (bool, bool) {
+        (
+            self.kind.is_some_and(|kind| ch.status() != kind),
+            self.hide_deferred && ch.deferred,
+        )
+    }
+
     pub fn changes<'a>(
         &'a self,
         s: &'a Snapshot,
     ) -> impl Iterator<Item = (&'a String, &'a Change)> {
-        let matches = self.matches();
-        s.changes.iter().filter(move |(path, ch)| {
-            self.kind.is_none_or(|kind| ch.status() == kind)
-                && !(self.hide_deferred && ch.deferred)
-                && matches(path, ch.old.as_deref())
-        })
+        self.matching(s)
+            .filter(|(_, ch)| self.excluded(ch) == (false, false))
     }
 
     pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>, stats: &Stats) -> Tree {
@@ -96,8 +108,15 @@ impl Filter {
             tree.sort_folders();
             return tree;
         }
-        for (path, ch) in self.changes(s) {
-            if self.unreviewed && reviewed.contains(path) {
+        for (path, ch) in self.matching(s) {
+            let (kind, generated) = self.excluded(ch);
+            let marked = self.unreviewed && reviewed.contains(path);
+            if kind || generated || marked {
+                let hidden = &mut tree.hidden;
+                hidden.count += 1;
+                hidden.kind |= kind;
+                hidden.generated |= generated;
+                hidden.reviewed |= marked;
                 continue;
             }
             if self.order == Order::Folders {
@@ -195,8 +214,19 @@ impl Expansion {
     }
 }
 
+// Keep the reasons for missing matches with the filtered result. The UI
+// can show those files without clearing unrelated choices or the query.
+#[derive(Default)]
+pub struct Hidden {
+    pub count: u32,
+    pub reviewed: bool,
+    pub generated: bool,
+    pub kind: bool,
+}
+
 #[derive(Default)]
 pub struct Tree {
+    pub hidden: Hidden,
     folders: Vec<(String, Tree)>,
     leaves: Vec<Arc<str>>,
     pub total: usize,

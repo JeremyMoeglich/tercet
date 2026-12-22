@@ -539,6 +539,8 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         (false, "Src", 3),
         (true, "SRC", 4),
         (true, "sRc/NE", 1),
+        (true, "src rs !same", 2),
+        (false, "src, rs, !new", 1),
         (true, "same", 1),
         (false, "same", 0),
         (true, ".bulk", 1),

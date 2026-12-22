@@ -26,6 +26,7 @@ pub(super) enum Action {
     Sort(tree::Order),
     List(bool),
     Unreviewed,
+    ShowMatches,
     Mark(bool),
     StepFile(bool),
     StepChange(bool),
@@ -301,6 +302,7 @@ impl App {
             Mark(true) if r.filtering_changes() => false,
             Mark(_) => r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
+            ShowMatches => r.tree.hidden.count > 0,
             Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
@@ -524,6 +526,16 @@ impl App {
                 self.sidebar_hidden = false;
                 self.show_all(all);
             }
+            ShowMatches => {
+                let hidden = &self.review.tree.hidden;
+                let f = &mut self.review.filter;
+                f.unreviewed &= !hidden.reviewed;
+                f.hide_deferred &= !hidden.generated;
+                if hidden.kind {
+                    f.kind = None;
+                }
+                self.refilter();
+            }
             Unreviewed => {
                 self.review.filter.unreviewed ^= true;
                 if self.review.filter.all {
@@ -643,6 +655,13 @@ impl App {
             self.refresh_picker(Duration::ZERO);
         } else if self.dialog.is_some() {
             self.dispatch_shortcut(ctx);
+        } else if ctx.memory(|m| m.had_focus_last_frame(Id::unique("filter")))
+            && pressed(keys::ESCAPE)
+        {
+            if !self.review.filter.query.is_empty() {
+                self.review.filter.query.clear();
+                self.refilter();
+            }
         } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {
             self.close();
         } else if pressed(keys::BROWSER_BACK)
@@ -656,16 +675,13 @@ impl App {
         } else if matches!(&self.review.doc,Some(Document::Json(e)) if e.handles_escape())
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
-            // Clear a JSON selection or search before the file filter.
+            // Let the explorer clear its selection or search.
         } else if pressed(keys::ESCAPE) {
             if self.review.view.find.open {
                 self.review.view.find.hide();
                 self.jobs.cancel_find();
             } else if !ctx.egui_wants_keyboard_input() && self.review.view.selection.is_some() {
                 self.review.view.clear_selection();
-            } else if self.review.filter.active() {
-                self.review.filter.clear();
-                self.refilter();
             }
         } else {
             self.dispatch_shortcut(ctx);

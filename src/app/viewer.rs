@@ -345,7 +345,7 @@ impl App {
             let (title, other) = if empty {
                 r.empty_list()
             } else {
-                ("Select a file", None)
+                ("Select a file".into(), None)
             };
             ui.label(RichText::new(title).size(20.));
             ui.add_space(8.);
@@ -356,7 +356,7 @@ impl App {
                 return;
             }
             if empty && r.filter.active() {
-                if button(ui, "Clear filters", true).clicked() {
+                if button(ui, "Clear filters", other.is_none()).clicked() {
                     self.review.filter.clear();
                     self.refilter();
                 }
