@@ -244,6 +244,7 @@ impl View {
                 self.place(t, line, side == 0, column);
                 self.offset = None;
                 self.anchor = self.reading;
+                self.anchor.jump = true;
                 self.anchor.side = side;
                 if let Some(s) = self.selection {
                     (self.anchor.row, self.anchor.column) = s.head;

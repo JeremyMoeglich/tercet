@@ -84,6 +84,7 @@ impl View {
         self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
             .or_else(|| remap(self.anchor.row, None))
             .unwrap_or_default();
+        self.anchor.jump = true;
         self.focus = self
             .focus
             .and_then(|i| remap(i, self.selection.and_then(|s| s.pane)));
@@ -171,8 +172,31 @@ impl View {
         let language = self.options.language.unwrap_or(t.file_info.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
         let wrap = self.wrap && !hex;
+        let (count, tail_rows, last_page) = t
+            .book
+            .as_ref()
+            .and_then(|b| {
+                let (count, done) = b.count().ok()?;
+                Some((
+                    count,
+                    if done && count > 1 {
+                        b.tail_rows(count)
+                    } else {
+                        crate::pages::ROWS
+                    },
+                    if done {
+                        count.saturating_sub(1)
+                    } else {
+                        usize::MAX
+                    },
+                ))
+            })
+            .unwrap_or((1, 0, 0));
         let outer = ui.available_rect_before_wrap();
-        let rail = if self.minimap {
+        // Base this on source rows before wrapping. Making room for a
+        // minimap must not itself cause the file to need one.
+        let minimap = self.minimap && (count > 1 || rows.len() as f32 * HEIGHT > outer.height());
+        let rail = if minimap {
             (outer.width() * 0.095).clamp(46., 112.)
         } else {
             14.
@@ -249,26 +273,6 @@ impl View {
             }
         }
         let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
-        let (count, tail_rows, last_page) = t
-            .book
-            .as_ref()
-            .and_then(|b| {
-                let (count, done) = b.count().ok()?;
-                Some((
-                    count,
-                    if done && count > 1 {
-                        b.tail_rows(count)
-                    } else {
-                        crate::pages::ROWS
-                    },
-                    if done {
-                        count.saturating_sub(1)
-                    } else {
-                        usize::MAX
-                    },
-                ))
-            })
-            .unwrap_or((1, 0, 0));
         let height = |text: &Text, flow: &crate::wrap::Flow| {
             flow.start(self.rows(text).len()) as f32 * HEIGHT
         };
@@ -904,7 +908,7 @@ impl View {
                 layout.center_anchor(top, viewport.height(), lines),
             )
         });
-        let map = self.minimap.then(|| {
+        let map = minimap.then(|| {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));

@@ -394,7 +394,7 @@ impl App {
             ui.separator();
             for (title, mut on, a) in [
                 ("Wrap long lines", v.wrap, Action::Wrap),
-                ("Show minimap", v.minimap, Action::Minimap),
+                ("Minimap for long files", v.minimap, Action::Minimap),
                 ("Show whitespace", v.whitespace, Action::Whitespace),
                 ("Collapse unchanged lines", v.collapse, Action::Collapse),
                 (

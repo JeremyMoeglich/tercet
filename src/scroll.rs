@@ -241,6 +241,9 @@ impl Paging {
             self.grab = None;
         }
         let hover = response.hovered() || dragging;
+        if !hover && y <= 0. && extent.content() <= extent.visible {
+            return;
+        }
         if map.is_some() {
             let frame = Rect::from_min_size(
                 pos2(track.left(), track.top() + travel * progress as f32),

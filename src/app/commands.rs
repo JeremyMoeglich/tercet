@@ -206,7 +206,7 @@ const COMMANDS: &[Command] = &[
     ("Enable word wrap", Some(keys::WRAP), Wrap),
     ("Show whitespace and line endings", None, Whitespace),
     ("Ignore whitespace in this comparison", None, IgnoreSpace),
-    ("Show minimap", None, Minimap),
+    ("Show minimap for long files", None, Minimap),
     (
         "Copy path and line",
         Some(keys::COPY_LOCATION),
