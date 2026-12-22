@@ -403,7 +403,8 @@ impl View {
                     0..1
                 };
                 for side in sides {
-                    let n = if side == 0 { row.a } else { row.b };
+                    let parts = map.pieces(i, side);
+                    let n = row.line(side).filter(|_| part < parts);
                     let dx = area.left();
                     let r = if split {
                         pane(rect, split_at, side)
@@ -469,9 +470,7 @@ impl View {
                         );
                     }
                     let line = &t.lines[side][n];
-                    let parts = map.pieces(i, side);
-                    let piece = map.piece(i, side, part.min(parts - 1), line.raw.len());
-                    let padding = part >= parts;
+                    let piece = map.piece(i, side, part, line.raw.len());
                     let styles = t.styles(language);
                     let spans = styles.as_ref().and_then(|s| s.lines[side][n].get());
                     let galley = painter.layout_job(layout(line, piece.bytes.clone(), spans));
@@ -509,8 +508,7 @@ impl View {
                             if active
                                 && !popup_open
                                 && !down
-                                && (over_link
-                                    || (!padding && pointer.x < origin.x + galley.size().x))
+                                && (over_link || pointer.x < origin.x + galley.size().x)
                             {
                                 response.clone().on_hover_ui_at_pointer(|ui| {
                                     ui.set_max_width(ui.spacing().tooltip_width);
@@ -539,9 +537,6 @@ impl View {
                         }
                     }
                     let column = |p: Pos2| -> usize {
-                        if padding {
-                            return crate::selection::columns(&line.raw);
-                        }
                         piece.start
                             + usize::from(
                                 galley
@@ -552,8 +547,7 @@ impl View {
                     // Caret placement snaps to the nearest edge. Word selection
                     // and symbol lookup need the glyph under the pointer.
                     let glyph = |p: Pos2, col: usize| {
-                        if !padding
-                            && col > piece.start
+                        if col > piece.start
                             && galley
                                 .pos_from_cursor(text::CCursor::new(col - piece.start))
                                 .left()
@@ -593,10 +587,13 @@ impl View {
                         && let Some(ptr) = pointer
                     {
                         let y = ptr.y.clamp(viewport.top(), viewport.bottom() - 0.1);
+                        // Dragging through the spacer below a shorter side
+                        // extends to EOL. The spacer itself is not a text row.
+                        let extra = map.pieces(i, 1 - side).saturating_sub(parts);
                         let past_end = y >= r.bottom()
-                            && t.page + 1 == extent.count
-                            && n + 1 == t.lines[side].len()
-                            && part + 1 == parts;
+                            && part + 1 == parts
+                            && (y < r.bottom() + extra as f32 * HEIGHT
+                                || (t.page + 1 == extent.count && n + 1 == t.lines[side].len()));
                         if past_end || (r.top() <= y && y < r.bottom()) {
                             sel.whole = None;
                             sel.head_page = t.page;
@@ -610,9 +607,6 @@ impl View {
                             );
                             self.clicks.drag(sel, &line.raw, glyph(ptr, sel.head.1));
                         }
-                    }
-                    if padding {
-                        continue;
                     }
                     let right_click = active && response.secondary_clicked();
                     let menu =
@@ -769,8 +763,9 @@ impl View {
                             SELECTION,
                         );
                     }
-                    if keys
-                        && let Some(sel) = &self.selection
+                    // The picker can still own keyboard focus on the
+                    // frame that positions the caret at a distant column.
+                    if let Some(sel) = &self.selection
                         && sel.head_page == t.page
                         && sel.whole.is_none()
                         && sel.head.0 == i
@@ -782,11 +777,13 @@ impl View {
                         } else {
                             sel.head.1 - piece.start
                         });
-                        code.vline(
-                            cx,
-                            (r.top() + 2.)..=(r.bottom() - 2.),
-                            Stroke::new(1.5, CARET),
-                        );
+                        if keys {
+                            code.vline(
+                                cx,
+                                (r.top() + 2.)..=(r.bottom() - 2.),
+                                Stroke::new(1.5, CARET),
+                            );
+                        }
                         if !wrap
                             && (moved || self.anchor.jump)
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
