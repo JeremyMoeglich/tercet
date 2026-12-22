@@ -505,7 +505,7 @@ impl App {
             }
             Sidebar => self.sidebar_hidden ^= true,
             Locate => {
-                self.review.view.release_cursor();
+                self.review.leave_text();
                 self.reveal_current();
             }
             Fold(open) => self.fold(None, open),

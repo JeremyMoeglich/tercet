@@ -75,16 +75,11 @@ impl View {
             &t.unified
         }
     }
-    // Keep the reading line when focus moves to the file list. A selection
-    // left in the editor would still be replaced by the next keystroke.
     pub fn release_cursor(&mut self) {
-        if self
-            .selection
-            .is_some_and(|s| s.kind == SelectionKind::Active)
+        if let Some(s) = &mut self.selection
+            && s.kind == SelectionKind::Active
         {
-            let focus = self.focus;
-            self.clear_selection();
-            self.focus = focus;
+            s.kind = SelectionKind::Reading;
         }
     }
 
@@ -656,7 +651,7 @@ impl View {
                             self.focus = (current == t.page).then_some(i);
                             self.preferred_column = None;
                             self.selection =
-                                Some(Selection::caret(t.page, split.then_some(side), (i, col)));
+                                Some(Selection::reading(t.page, split.then_some(side), (i, col)));
                         }
                         if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
                             symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
@@ -778,14 +773,19 @@ impl View {
                         .selection
                         .as_ref()
                         .filter(|s| s.kind != SelectionKind::Search);
-                    if let Some(span) = cursor
-                        .and_then(|s| s.range(t, i, side))
-                        .and_then(|range| piece.local(range))
+                    if let Some(sel) = cursor
+                        && let Some(span) =
+                            sel.range(t, i, side).and_then(|range| piece.local(range))
                     {
+                        let fill = if sel.kind == SelectionKind::Reading {
+                            SELECTION.gamma_multiply(0.65)
+                        } else {
+                            SELECTION
+                        };
                         code.rect_filled(
                             Rect::from_x_y_ranges(x(span.start)..=x(span.end), r.y_range()),
                             0,
-                            SELECTION,
+                            fill,
                         );
                     }
                     // The picker can still own keyboard focus on the
@@ -802,7 +802,10 @@ impl View {
                         } else {
                             sel.head.1 - piece.start
                         });
-                        if keys {
+                        if keys && sel.kind == SelectionKind::Reading {
+                            let y = r.bottom() - 3.;
+                            code.hline(cx..=cx + advance, y, Stroke::new(1.5, DIM));
+                        } else if keys {
                             code.vline(
                                 cx,
                                 (r.top() + 2.)..=(r.bottom() - 2.),

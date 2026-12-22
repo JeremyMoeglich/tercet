@@ -124,19 +124,20 @@ impl App {
         } else {
             Loading::File
         });
+        let jump = r.pending.map(|a| a.jump);
         self.jobs.load(Request {
             ignore_space: r.view.ignore_space,
             files,
             path: hit.path.clone(),
-            jump: r.pending_jump,
-            block: if matches!(r.pending_jump, Some(Jump::Start)) {
+            jump,
+            block: if matches!(jump, Some(Jump::Start)) {
                 0
             } else {
                 r.block
             },
             mode,
             reading: match &r.doc {
-                Some(Document::Text(t)) if r.pending_jump.is_none() && page.is_none() => {
+                Some(Document::Text(t)) if jump.is_none() && page.is_none() => {
                     r.view.capture_reading(t)
                 }
                 _ => None,
@@ -149,12 +150,13 @@ impl App {
     pub(super) fn change_mode(&mut self, mode: Mode) {
         self.close();
         let r = &mut self.review;
-        r.pending_jump = match &r.doc {
+        r.pending = match &r.doc {
             // PDF page numbers are shared by the two revisions.
             Some(Document::Images(pics)) if pics.pdf.is_some() => None,
             Some(Document::Text(t)) => Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start)),
             _ => Some(Jump::Start),
-        };
+        }
+        .map(Into::into);
         if let Some(file) = &mut r.current {
             file.base = mode == Mode::Previous;
             file.line = None;
@@ -204,7 +206,7 @@ impl App {
         jump: Option<Jump>,
     ) {
         let loading = self.loading.take();
-        self.review.pending_jump = None;
+        let arrival = self.review.pending.take();
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.
         if let Some(Loading::Match(page)) = loading
@@ -243,8 +245,14 @@ impl App {
         };
         let pair = old.zip(text);
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+        let land = |view: &mut View, t: &Text, jump| {
+            view.land(t, jump, matched.as_deref());
+            if arrival.is_some_and(|a| !a.focus) {
+                view.release_cursor();
+            }
+        };
         if same && let (Some(t), Some(jump)) = (text, jump) {
-            r.view.land(t, jump, matched.as_deref());
+            land(&mut r.view, t, jump);
             return;
         }
         let previous_block = std::mem::replace(&mut r.block, block);
@@ -284,7 +292,7 @@ impl App {
         }
         if let Some(t) = text {
             if let Some(jump) = jump {
-                r.view.land(t, jump, matched.as_deref());
+                land(&mut r.view, t, jump);
             } else if r.doc.is_none() {
                 r.view.resume(t, previous_block);
             }

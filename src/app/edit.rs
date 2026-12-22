@@ -499,7 +499,7 @@ impl App {
         let Some(Document::Text(t)) = &r.doc else {
             return;
         };
-        if r.pending_jump.is_some()
+        if r.pending.is_some()
             || r.view
                 .selection
                 .is_some_and(|s| s.kind == SelectionKind::Dragging)
@@ -508,9 +508,20 @@ impl App {
         }
         let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
         let Some(first) = actions.first() else { return };
-        let range = match r.view.selection.filter(|s| s.kind == SelectionKind::Active) {
+        let active = r.view.selection.filter(|s| s.kind == SelectionKind::Active);
+        let range = match active {
             // Esc clears the caret, but undo still belongs to this file.
             None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
+            None if t.editable
+                && !r.active_base()
+                && matches!(self.lookup, None | Some((_, Lookup::Message(_)))) =>
+            {
+                self.message(format!(
+                    "Click in the file to type, or press {} then Enter",
+                    ctx.format_shortcut(&keys::LINE)
+                ));
+                return;
+            }
             None => return,
             Some(sel) => sel.editable_range(t),
         };
@@ -551,6 +562,9 @@ impl App {
                 view.find.refresh();
                 view.occurrences = Default::default();
                 view.place(&after, edit.line, false, edit.col);
+                if active.is_none() {
+                    view.release_cursor();
+                }
                 view.anchor.row = view
                     .anchor
                     .row

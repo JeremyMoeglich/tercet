@@ -37,7 +37,7 @@ impl View {
     pub fn visible_caret(&self, t: &Text) -> Caret {
         self.selection
             .filter(|s| {
-                s.kind != crate::selection::SelectionKind::Search
+                s.kind == crate::selection::SelectionKind::Active
                     && s.whole.is_none()
                     && s.head_page == self.reading_page
                     && s.head == (self.reading.row, self.reading.column)

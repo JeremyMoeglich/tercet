@@ -220,7 +220,7 @@ impl App {
         };
         if let Some(book) = &t.book {
             let target = Page::Text(book.clone(), t.page);
-            r.pending_jump = Some(jump);
+            r.pending = Some(jump.into());
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
             self.review.view.land(&t, jump, None);
@@ -240,11 +240,14 @@ impl App {
 
         hit.base = base;
         if let Some(book) = &t.book {
-            r.pending_jump = Some(Jump::Line {
-                side: usize::from(!base),
-                line,
-                column,
-            });
+            r.pending = Some(
+                Jump::Line {
+                    side: usize::from(!base),
+                    line,
+                    column,
+                }
+                .into(),
+            );
             let page = Page::Text(book.clone(), t.page);
             self.load(Some(page));
         } else {

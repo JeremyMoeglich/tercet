@@ -372,6 +372,7 @@ impl App {
         if let Some((origin, target)) = self.json_navigation(options) {
             self.review.remember(origin);
             self.restore(target);
+            self.review.leave_text();
             return;
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);
@@ -404,7 +405,7 @@ impl App {
         self.review.view.preferred_column = None;
         self.review.block = 0;
         self.review.doc = None;
-        self.review.pending_jump = Some(Jump::Start);
+        self.review.pending = Some(Jump::Start.into());
         self.load(None);
     }
 

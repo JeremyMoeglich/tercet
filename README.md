@@ -164,7 +164,7 @@ On Unix, both Git and disk views show invalid filename bytes as `\xFF` and doubl
 
 Reopening the same version and layout restores your reading position unless you specify a line. With the same base revision, the open file and navigation history follow renames detected by Git. Click before editing at the new path. **All files** always follows the path on disk. The picker can reuse up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 
-Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Choose plain text, regex or fuzzy matching. Case and whole-word options are beside the query. Ctrl+R repeats the current search. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 step through results. Ctrl+C copies the highlighted match and Ctrl+F finds it in the file. Click or move the caret before editing. A live refresh follows the selected result when it moves. Closed searches refresh on demand.
+Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Choose plain text, regex or fuzzy matching. Case and whole-word options are beside the query. Ctrl+R repeats the current search. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 step through results. Ctrl+C copies the highlighted match and Ctrl+F finds it in the file. Click in the file to edit a result. A live refresh follows the selected result when it moves. Closed searches refresh on demand.
 
 - **All files** searches the folder on disk, including hidden and ignored files. Content search reads regular text files, skips binary data and lines of 16 MiB or longer, and uses Rust regular expressions.
 - **Changes** lets you choose either version. **Project files** searches tracked and non-ignored untracked files in the working tree. **Entire revision** searches a snapshot. Restrict results to **Changed files**, **Added lines** or **Removed lines** using the menu beside the version. Line filtering uses the exact comparison, including whitespace. Regex mode uses Git extended regular expressions.
@@ -193,7 +193,11 @@ In a diff, switch between **Unified** and **Split** in the file header. Open **V
 
 ## Small edits
 
-Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Escape, clicking empty space below the file or moving to the sidebar clears the editing selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff.
+Click in a working file and type. Tercet saves directly and updates the diff. To edit with the keyboard, press Ctrl+G, enter a location or keep the current one, and press Enter. An explicit `file:line` in **Go to file** also places the caret.
+
+An underline marks your reading position. You can move with the arrow keys, select with Shift or Ctrl+A and copy without risking a change. A vertical caret in writable text means you can type. Clicking the sidebar stops typing and leaves your selection available to copy. Escape clears it.
+
+Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Edit the right pane in a split diff or context and added lines in a unified diff. A selection that includes a deletion is read-only.
 
 Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching scopes keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
 

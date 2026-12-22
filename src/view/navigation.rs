@@ -333,7 +333,7 @@ impl View {
         let implicit = self.selection.is_none()
             && !matches!(self.paging.landing, Some(PagePosition::Caret(_)));
         let mut cursor = self.selection.unwrap_or_else(|| {
-            Selection::caret(t.page, split.then_some(rows[initial].side()), (initial, 0))
+            Selection::reading(t.page, split.then_some(rows[initial].side()), (initial, 0))
         });
         if let Some(PagePosition::Caret(movement)) = self.paging.landing {
             self.paging.target = cursor

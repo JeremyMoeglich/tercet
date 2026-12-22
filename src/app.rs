@@ -491,6 +491,11 @@ impl App {
                 self.go_base = self.review.active_base();
                 if d == Dialog::Symbols {
                     self.load_outline();
+                } else if let Some(Document::Text(t)) = &self.review.doc
+                    && !t.book.as_ref().is_some_and(|b| b.hex)
+                    && let Some((_, line, column)) = self.review.view.source_position(t)
+                {
+                    self.query = format!("{}:{}", line + 1, column + 1);
                 }
             }
             Dialog::Paths => self.search(),

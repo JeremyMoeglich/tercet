@@ -27,7 +27,9 @@ impl View {
         if let Some(s) = &mut self.selection {
             s.fragments = [None; 2];
             s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
-            s.kind = SelectionKind::Active;
+            if s.kind != SelectionKind::Active {
+                s.kind = SelectionKind::Reading;
+            }
             ctx.request_repaint();
         }
     }
@@ -57,11 +59,8 @@ impl View {
         let git = source && !hit.disk;
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));
-        let writable = side == 1
-            && t.editable
-            && self
-                .selection
-                .is_some_and(|s| s.editable_range(t).is_some());
+        let writable =
+            side == 1 && t.editable && self.selection.is_some_and(|s| s.edit_points(t).is_some());
         let patch = git
             && change.is_some_and(|c| c.has_patch(true))
             && t.comparison != crate::document::Comparison::Same
@@ -94,6 +93,13 @@ impl View {
                 ],
             ],
         )?;
+        // An explicit context command can edit a reading selection.
+        // Simply opening or dismissing the menu cannot.
+        if matches!(action, Action::Cut | Action::Paste)
+            && let Some(s) = &mut self.selection
+        {
+            s.kind = SelectionKind::Active;
+        }
         match action {
             Action::Cut => return Some(TextAction::Edit(Event::Cut)),
             Action::Paste => {

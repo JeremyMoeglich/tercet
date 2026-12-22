@@ -154,7 +154,9 @@ pub enum SelectionKind {
     #[default]
     Active,
     Dragging,
-    // Copy, Find and symbol lookup can use the match. Typing cannot.
+    // Moving around the file or copying it is safe without clicking
+    // into the text. A search result is also a reading selection.
+    Reading,
     Search,
 }
 
@@ -234,6 +236,13 @@ impl Selection {
         }
     }
 
+    pub fn reading(page: usize, pane: Option<usize>, point: Point) -> Self {
+        Self {
+            kind: SelectionKind::Reading,
+            ..Self::caret(page, pane, point)
+        }
+    }
+
     pub fn move_key(
         &mut self,
         t: &Text,
@@ -243,7 +252,9 @@ impl Selection {
         preferred: &mut Option<usize>,
     ) -> Option<PageMove> {
         let rows = self.rows(t);
-        self.kind = SelectionKind::Active;
+        if self.kind == SelectionKind::Search {
+            self.kind = SelectionKind::Reading;
+        }
         self.whole = None;
         self.fragments = [None; 2];
         let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
@@ -501,7 +512,7 @@ impl Selection {
     }
 
     // Source line and byte column of the two ends of an edit.
-    fn edit_points(self, t: &Text) -> Option<[(usize, usize); 2]> {
+    pub(super) fn edit_points(self, t: &Text) -> Option<[(usize, usize); 2]> {
         if let Some(side) = self.whole {
             return (side == 1).then_some([(0, 0), (t.lines[1].len(), 0)]);
         }

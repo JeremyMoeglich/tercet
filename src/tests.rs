@@ -282,6 +282,16 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     let found = view.selection.unwrap();
     assert_eq!(found.text(&t), "cat");
     assert!(found.editable_range(&t).is_none());
+    let mut reading = found;
+    reading.move_key(
+        &t,
+        eframe::egui::Key::ArrowRight,
+        Default::default(),
+        (10, &Default::default()),
+        &mut None,
+    );
+    assert!(reading.empty());
+    assert!(reading.editable_range(&t).is_none());
     view.land(&t, jump, Some("stale"));
     assert!(view.selection.is_none());
     options.kind = Kind::Regex;

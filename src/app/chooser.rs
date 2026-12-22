@@ -594,6 +594,7 @@ impl App {
             if symbols {
                 let sym = self.outline.get(i);
                 self.seek(self.go_base, sym.line, sym.column);
+                self.review.leave_text();
             } else {
                 self.open_result(i)
             }

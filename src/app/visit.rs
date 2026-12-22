@@ -29,8 +29,11 @@ impl Review {
             hit,
             caret,
             json: self.json.clone(),
-            viewport: matches!(self.pending_jump, None | Some(Jump::History { .. }))
-                .then_some(position),
+            viewport: matches!(
+                self.pending.map(|a| a.jump),
+                None | Some(Jump::History { .. })
+            )
+            .then_some(position),
             mode: self.file_mode,
             split: view.split,
             options: view.options,
@@ -74,7 +77,7 @@ impl Review {
             return false;
         }
         self.view.selection = None;
-        self.pending_jump = None;
+        self.pending = None;
         self.reveal = true;
         true
     }
@@ -200,6 +203,7 @@ impl App {
             },
             mode,
         );
+        self.review.leave_text();
     }
     pub(super) fn restore(&mut self, visit: Visit) {
         self.restore_at(visit, None);
@@ -207,25 +211,27 @@ impl App {
     fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
         self.edits.leave_file();
         self.close();
-        self.review.pending_jump = jump.or_else(|| {
-            let hit = &visit.hit;
-            let column = hit.column;
-            if visit.viewport.is_some() {
-                return hit.line.map(|line| Jump::History {
-                    page: visit.block,
+        self.review.pending = jump
+            .or_else(|| {
+                let hit = &visit.hit;
+                let column = hit.column;
+                if visit.viewport.is_some() {
+                    return hit.line.map(|line| Jump::History {
+                        page: visit.block,
+                        line,
+                        base: hit.base,
+                        column,
+                        caret: visit.caret,
+                    });
+                }
+                let mode = self.review.only_for(hit).unwrap_or(visit.mode);
+                Some(hit.line.map_or(Jump::Start, |line| Jump::Line {
+                    side: usize::from(mode != Mode::Previous && !hit.base),
                     line,
-                    base: hit.base,
                     column,
-                    caret: visit.caret,
-                });
-            }
-            let mode = self.review.only_for(hit).unwrap_or(visit.mode);
-            Some(hit.line.map_or(Jump::Start, |line| Jump::Line {
-                side: usize::from(mode != Mode::Previous && !hit.base),
-                line,
-                column,
-            }))
-        });
+                }))
+            })
+            .map(Into::into);
         self.review.current = Some(visit.hit);
         self.review.json = visit.json;
         self.review.reveal = true;

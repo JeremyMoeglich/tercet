@@ -27,6 +27,20 @@ fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
     }))
 }
 
+// A jump survives a refresh, but a sidebar press while loading must
+// prevent the destination from taking keyboard focus back.
+#[derive(Clone, Copy)]
+pub(super) struct Arrival {
+    pub jump: Jump,
+    pub focus: bool,
+}
+
+impl From<Jump> for Arrival {
+    fn from(jump: Jump) -> Self {
+        Self { jump, focus: true }
+    }
+}
+
 // A review is moved out of the window as a unit. Keep the rendered text,
 // layout and navigation state together so a return doesn't need a worker
 // round trip. Only the active review has a watcher and language servers.
@@ -58,8 +72,7 @@ pub(super) struct Review {
     pub preferred_mode: Mode,
     pub file_mode: Mode,
     pub block: usize,
-    // Keep an explicit destination through rescans until the file arrives.
-    pub pending_jump: Option<Jump>,
+    pub pending: Option<Arrival>,
     pub history: VecDeque<Visit>,
     pub json: Option<Arc<crate::json::Location>>,
     pub forward: VecDeque<Visit>,
@@ -105,7 +118,7 @@ impl Review {
             history: Default::default(),
             json: None,
             forward: Default::default(),
-            pending_jump: None,
+            pending: None,
         }
     }
 
@@ -127,6 +140,13 @@ impl Review {
 
     pub fn disk_list(&self) -> bool {
         self.filter.all && !self.snapshot()
+    }
+
+    pub fn leave_text(&mut self) {
+        self.view.release_cursor();
+        if let Some(arrival) = &mut self.pending {
+            arrival.focus = false;
+        }
     }
 
     pub fn files(&self, disk: bool) -> Option<crate::files::Files> {
