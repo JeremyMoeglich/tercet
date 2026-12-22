@@ -853,6 +853,11 @@ impl App {
             self.load(Some(Page::Text(book.clone(), page)));
             self.loading = Some(Loading::Match(page));
         }
+        let names = if hit.disk {
+            ["On disk"; 2]
+        } else {
+            self.review.side_labels()
+        };
         match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
@@ -930,18 +935,14 @@ impl App {
                 }
             }
             Some(Ok(Document::Images(pics))) => {
-                let page = pics.pdf.as_ref().and_then(|pdf| {
-                    viewer::pdf_controls(
-                        ui,
-                        &self.icons,
-                        pdf,
-                        self.dialog.is_none() && !self.transfer.modal(),
-                        self.review.block,
-                    )
-                });
-                images(
+                let page = ImageView {
+                    images: pics,
+                    names,
+                    active: self.dialog.is_none() && !self.transfer.modal(),
+                    target: self.review.block,
+                }
+                .show(
                     ui,
-                    pics,
                     &mut self.review.view,
                     &mut self.jobs.svg,
                     &mut self.vectors,

@@ -3,7 +3,7 @@ mod line;
 mod menu;
 pub use menu::TextAction;
 mod navigation;
-pub use images::{Background, ImageZoom, images};
+pub use images::{Background, ImageView, ImageZoom};
 
 use crate::{
     document::{Mode, Text},

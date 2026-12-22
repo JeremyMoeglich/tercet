@@ -1,5 +1,5 @@
 use super::*;
-use crate::{document::Pagination, language::Language, pages::FileInfo};
+use crate::{language::Language, pages::FileInfo};
 
 impl Document {
     pub(super) fn info(&self, options: Options) -> (FileInfo, Format, &'static str) {
@@ -575,79 +575,6 @@ impl FileInfo {
     }
 }
 
-pub(super) fn pdf_controls(
-    ui: &mut Ui,
-    icons: &Icons,
-    pdf: &Pagination,
-    active: bool,
-    target: usize,
-) -> Option<usize> {
-    let [a, b] = pdf.counts;
-    let count = a.max(b);
-    let mut page = target + 1;
-    if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
-        ui.input(|i| {
-            for event in &i.events {
-                let eframe::egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                else {
-                    continue;
-                };
-                match key {
-                    Key::PageDown if !modifiers.any() => page = (page + 1).min(count),
-                    Key::PageUp if !modifiers.any() => page = page.saturating_sub(1).max(1),
-                    Key::Home if !modifiers.alt && !modifiers.shift => page = 1,
-                    Key::End if !modifiers.alt && !modifiers.shift => page = count,
-                    _ => {}
-                }
-            }
-        });
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(8.);
-        if icons
-            .button(ui, Icon::ArrowLeft, "", false)
-            .on_hover_text("Previous page   Page Up")
-            .clicked()
-        {
-            page = page.saturating_sub(1).max(1);
-        }
-        ui.add(
-            DragValue::new(&mut page)
-                .range(1..=count)
-                .speed(0.1)
-                .update_while_editing(false),
-        );
-        ui.label(label(format!("of {count}"), DIM));
-        if icons
-            .button(ui, Icon::ArrowRight, "", false)
-            .on_hover_text("Next page   Page Down")
-            .clicked()
-        {
-            page = (page + 1).min(count);
-        }
-        if page != pdf.page + 1 {
-            ui.spinner();
-        }
-        if a != b && a.min(b) > 0 {
-            ui.label(label(format!("Previous {a}    Current {b}"), DIM));
-            if page > a.min(b) {
-                let (message, color) = if page > a {
-                    ("Added page", PLUS)
-                } else {
-                    ("Removed page", MINUS)
-                };
-                ui.label(label(message, color));
-            }
-        }
-    });
-    (page != target + 1).then_some(page - 1)
-}
-
 pub(super) fn git_info(change: &crate::git::Change) -> Option<String> {
     use crate::git::{GITLINK, SYMLINK};
     let [a, b] = change.modes;
@@ -687,6 +614,23 @@ impl App {
 pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     if let Some(summary) = r.change().and_then(git_info) {
         ui.weak(summary);
+    }
+    if let Some(Ok(Document::Images(pics))) = &r.doc
+        && let Some(pdf) = &pics.pdf
+    {
+        let names = r.side_labels();
+        for (i, count) in pdf.counts.into_iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let name = if r.disk() { "On disk" } else { names[i] };
+            let unit = if count == 1 { "page" } else { "pages" };
+            let size = pics.pics[i]
+                .as_ref()
+                .map(|p| format!("   ·   {} × {} pt", p.size.x, p.size.y))
+                .unwrap_or_default();
+            ui.weak(format!("{name}    {count} {unit}{size}"));
+        }
     }
     if format != Format::Text
         || r.change()

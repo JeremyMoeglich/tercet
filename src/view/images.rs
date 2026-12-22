@@ -1,5 +1,8 @@
 use super::*;
-use crate::{document::Pictures, icons::Icons};
+use crate::{
+    document::{Pagination, Pictures},
+    icons::{Icon, Icons},
+};
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Background {
@@ -77,7 +80,6 @@ impl ImageZoom {
         fit: f32,
         background: Option<&mut Background>,
     ) {
-        use crate::icons::Icon;
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(row)
@@ -97,14 +99,15 @@ impl ImageZoom {
                 } else {
                     format!("{pct:.0}%")
                 };
-                let (readout, _) = ui.allocate_exact_size(vec2(60., 27.), Sense::hover());
-                ui.painter().text(
-                    readout.center(),
-                    Align2::CENTER_CENTER,
-                    text,
-                    FontId::proportional(13.),
-                    FG,
-                );
+                let actual = self.scale == Some(1.);
+                let scale = Button::new(label(text, FG))
+                    .selected(background.is_none() && actual)
+                    .frame_when_inactive(false)
+                    .stroke(Stroke::NONE);
+                let reset = ui
+                    .add_sized(vec2(60., 27.), scale)
+                    .on_hover_text("Zoom to 100%")
+                    .clicked();
                 if icons
                     .button(ui, Icon::Plus, "", false)
                     .on_hover_text("Zoom in")
@@ -112,9 +115,11 @@ impl ImageZoom {
                 {
                     self.change(fit, 1.25, Vec2::ZERO);
                 }
-                if button(ui, "1:1", self.scale == Some(1.))
-                    .on_hover_text("Actual size · one image pixel per screen pixel")
-                    .clicked()
+                if reset
+                    || background.is_some()
+                        && button(ui, "1:1", actual)
+                            .on_hover_text("Actual size · one image pixel per screen pixel")
+                            .clicked()
                 {
                     self.scale = Some(1.);
                     self.pan = Vec2::ZERO;
@@ -133,181 +138,307 @@ impl ImageZoom {
     }
 }
 
-pub fn images(
-    ui: &mut Ui,
-    images: &Pictures,
-    view: &mut View,
-    svg: &mut crate::document::svg::Refiner,
-    vectors: &mut crate::document::svg::Vectors,
-    icons: &Icons,
-) {
-    use crate::document::Pixels;
-    use emath::GuiRounding;
-    let pics = &images.pics;
-    let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-    let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
-    if r.width() < 1. || r.height() < 1. {
-        return;
-    }
-    let ppp = ui.pixels_per_point();
-    let both = pics.iter().all(Option::is_some);
-    let wipe = view.wipe && both;
-    let split = both && !wipe;
-    let split_at = divider_position(r, view.split_fraction);
-    let cell = |i| if split { pane(r, split_at, i) } else { r };
-    let width = cell(0).width().min(cell(1).width());
-    let size = pics
-        .iter()
-        .flatten()
-        .map(|pic| pic.size)
-        .fold(Vec2::ZERO, Vec2::max);
-    if size.x <= 0. || size.y <= 0. {
-        return;
-    }
-    let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
-    let zoom = &mut view.zoom;
-    let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
-    if let Some(pos) = response.hover_pos() {
-        let factor = ui.input_mut(|i| {
-            let scroll = std::mem::take(&mut i.smooth_scroll_delta.y);
-            let steps = (scroll / (3. * HEIGHT)).clamp(-5., 5.);
-            1.125_f32.powf(steps) * i.zoom_delta()
-        });
-        if factor != 1. {
-            let pane = cell(usize::from(pos.x > split_at));
-            zoom.change(fit, factor, pos - pane.center());
-        }
-    }
-    if response.double_clicked() {
-        *zoom = ImageZoom::default();
-    } else if response.dragged() {
-        zoom.pan += response.drag_delta();
-    }
-    let backgrounds = images.pdf.is_none() && bar.width() > 278.;
-    let controls = Rect::from_center_size(
-        bar.center(),
-        vec2(if backgrounds { 276. } else { 200. }, 28.),
-    );
-    zoom.controls(
-        ui,
-        icons,
-        controls,
-        fit,
-        backgrounds.then_some(&mut view.background),
-    );
-    let scale = zoom.scale.unwrap_or(fit) / ppp;
-    let limit = (size * (scale - fit / ppp) * 0.5).max(Vec2::ZERO);
-    zoom.pan = zoom.pan.clamp(-limit, limit);
-    if limit != Vec2::ZERO {
-        response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
-            CursorIcon::Grabbing
-        } else {
-            CursorIcon::Grab
-        });
-    }
-    let x = r.left() + r.width() * view.fraction;
-    let p = ui.painter();
-    svg.request(pics, scale * ppp);
-    for (i, pic) in pics.iter().enumerate() {
-        let Some(pic) = pic else { continue };
-        let cell = cell(i);
-        // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
-        let display = (pic.size * scale)
-            .round_to_pixels(ppp)
-            .max(Vec2::splat(1. / ppp));
-        let origin = (cell.center() + zoom.pan - display * 0.5).round_to_pixels(ppp);
-        let image = Rect::from_min_size(origin, display);
-        let crop = image.intersect(cell).round_to_pixels(ppp);
-        let clip = if wipe { pane(cell, x, i) } else { cell };
-        let layer = p.with_clip_rect(clip);
-        if crop.is_positive() {
-            if images.pdf.is_none() {
-                view.background.paint(&layer, icons, crop, 20.);
-            }
-            let (id, rect) = match &pic.pixels {
-                Pixels::Bitmap(tex) => (tex.id, image),
-                Pixels::Preview(preview) => (preview.texture.id, image),
-                Pixels::Vector(scene) => match vectors.frame(i, pic, scene, image, crop, ppp) {
-                    Ok(id) => (id, crop),
-                    Err(err) => {
-                        layer.text(
-                            cell.center(),
-                            Align2::CENTER_CENTER,
-                            err.to_string(),
-                            FontId::proportional(13.),
-                            MINUS,
-                        );
+pub struct ImageView<'a> {
+    pub images: &'a Pictures,
+    pub names: [&'static str; 2],
+    pub target: usize,
+    pub active: bool,
+}
+
+impl ImageView<'_> {
+    fn paging(&self, ui: &mut Ui, icons: &Icons, pdf: &Pagination) -> Option<usize> {
+        let [a, b] = pdf.counts;
+        let count = a.max(b);
+        let target = self.target;
+        let mut page = target + 1;
+        if self.active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
+            ui.input(|i| {
+                for event in &i.events {
+                    let eframe::egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
                         continue;
+                    };
+                    match key {
+                        Key::PageDown if !modifiers.any() => page = (page + 1).min(count),
+                        Key::PageUp if !modifiers.any() => page = page.saturating_sub(1).max(1),
+                        Key::Home if !modifiers.alt && !modifiers.shift => page = 1,
+                        Key::End if !modifiers.alt && !modifiers.shift => page = count,
+                        _ => {}
                     }
-                },
-            };
-            layer.image(
-                id,
-                rect,
-                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                Color32::WHITE,
-            );
+                }
+            });
         }
-        let mut area = bar.shrink2(vec2(12., 0.));
-        let right = both && i == 1;
-        if right {
-            area.min.x = controls.right() + 6.;
-        } else {
-            area.max.x = controls.left() - 6.;
+
+        ui.spacing_mut().item_spacing.x = 3.;
+        let arrow = |ui: &mut Ui, enabled, icon, tip: &str| {
+            ui.add_enabled_ui(enabled, |ui| icons.button(ui, icon, "", false))
+                .inner
+                .on_hover_text(tip)
+                .clicked()
+        };
+        if arrow(ui, page > 1, Icon::ArrowLeft, "Previous page   Page Up") {
+            page -= 1;
         }
-        if area.width() > 28. {
-            let n = images.file_info.bytes[i].unwrap_or_default();
-            let dimensions = format!("{} × {}", pic.size.x, pic.size.y);
-            let name = if i == 0 { "Previous" } else { "Current" };
-            let size = size_label(n);
-            let text = if area.width() > 230. && both {
-                format!("{name}    {dimensions}    {size}")
-            } else if area.width() > 145. {
-                format!("{dimensions}    {size}")
-            } else if area.width() > 82. {
-                dimensions.clone()
-            } else {
-                size
-            };
-            let align = if right {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::LEFT_CENTER
-            };
-            p.with_clip_rect(area).text(
-                align.pos_in_rect(&area),
-                align,
-                text,
-                FontId::proportional(13.),
-                DIM,
-            );
-            ui.interact(area, ui.scope_id().with(("dimensions", i)), Sense::hover())
-                .on_hover_text(format!("{dimensions}   ·   {n} bytes"));
+        ui.add(
+            DragValue::new(&mut page)
+                .range(1..=count)
+                .speed(0.1)
+                .update_while_editing(false),
+        )
+        .on_hover_text("Go to page · Home and End jump to the first and last pages");
+        ui.label(label(format!("of {count}"), DIM));
+        if arrow(ui, page < count, Icon::ArrowRight, "Next page   Page Down") {
+            page += 1;
         }
+        let (space, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
+        if page != pdf.page + 1 {
+            Spinner::new().paint_at(ui, space);
+        }
+        (page != target + 1).then_some(page - 1)
     }
-    if wipe {
-        let handle = Rect::from_x_y_ranges(x - 7. ..=x + 7., r.y_range());
-        let res = ui
-            .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
-            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-        if res.double_clicked() {
-            view.fraction = 0.5;
-            ui.ctx().request_repaint();
-        } else if res.dragged()
-            && let Some(pos) = res.interact_pointer_pos()
+
+    fn bar(
+        &self,
+        ui: &mut Ui,
+        icons: &Icons,
+        view: &mut View,
+        bar: Rect,
+        fit: f32,
+    ) -> Option<usize> {
+        let pdf = self.images.pdf.as_ref();
+        let backgrounds = pdf.is_none();
+        let mut page = None;
+        let mut start = bar.left();
+        if let Some(pdf) = pdf
+            && pdf.counts.iter().any(|&count| count > 1)
         {
-            view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
-            ui.ctx().request_repaint();
+            let nav = ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(bar.shrink2(vec2(8., 0.)))
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| self.paging(ui, icons, pdf),
+            );
+            start = nav.response.rect.right() + 8.;
+            page = nav.inner;
         }
-        p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
-        p.rect_filled(
-            Rect::from_center_size(pos2(x, r.center().y), vec2(6., 30.)),
-            3,
-            ACCENT,
+        let width = if backgrounds { 276. } else { 158. };
+        let center = pos2(bar.center().x.max(start + width / 2.), bar.center().y);
+        let controls = Rect::from_center_size(center, vec2(width, 28.));
+        view.zoom.controls(
+            ui,
+            icons,
+            controls,
+            fit,
+            backgrounds.then_some(&mut view.background),
         );
-    } else if split {
-        divider(ui, r, split_at, &mut view.split_fraction);
+        let margin = bar.shrink2(vec2(12., 0.));
+        let mut right = margin;
+        right.min.x = controls.right() + 6.;
+        if let Some(pdf) = pdf {
+            let [a, b] = pdf.counts;
+            if a != b && a.min(b) > 0 {
+                let [before, after] = self.names;
+                let detail = format!("Pages\n{before}   {a}\n{after}   {b}");
+                let counts = format!("{a} → {b}");
+                let title = format!("{counts} pages");
+                let (ink, variants) = if pdf.page >= a {
+                    (PLUS, ["Added page", "Added", "+"])
+                } else if pdf.page >= b {
+                    (MINUS, ["Removed page", "Removed", "−"])
+                } else {
+                    (
+                        DIM,
+                        [title.as_str(), &counts, if b > a { "+" } else { "−" }],
+                    )
+                };
+                caption(ui, right, true, ink, &variants, &detail);
+            }
+        } else {
+            let both = self.images.pics.iter().all(Option::is_some);
+            let mut left = margin;
+            left.max.x = controls.left() - 6.;
+            for (i, pic) in self.images.pics.iter().enumerate() {
+                let Some(pic) = pic else { continue };
+                let n = self.images.file_info.bytes[i].unwrap_or_default();
+                let dimensions = format!("{} × {}", pic.size.x, pic.size.y);
+                let name = self.names[i];
+                let size = size_label(n);
+                let info = format!("{dimensions}    {size}");
+                let title = format!("{name}    {info}");
+                let variants = [title.as_str(), &info, &dimensions, &size];
+                let detail = format!("{name}    {dimensions}   ·   {n} bytes");
+                let end = both && i == 1;
+                caption(
+                    ui,
+                    if end { right } else { left },
+                    end,
+                    DIM,
+                    &variants[usize::from(!both)..],
+                    &detail,
+                );
+            }
+        }
+        page
     }
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        view: &mut View,
+        svg: &mut crate::document::svg::Refiner,
+        vectors: &mut crate::document::svg::Vectors,
+        icons: &Icons,
+    ) -> Option<usize> {
+        use crate::document::Pixels;
+        use emath::GuiRounding;
+        let images = self.images;
+        let pics = &images.pics;
+        let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
+        if r.width() < 1. || r.height() < 1. {
+            return None;
+        }
+        let ppp = ui.pixels_per_point();
+        let both = pics.iter().all(Option::is_some);
+        let wipe = view.wipe && both;
+        let split = both && !wipe;
+        let split_at = divider_position(r, view.split_fraction);
+        let cell = |i| if split { pane(r, split_at, i) } else { r };
+        let width = cell(0).width().min(cell(1).width());
+        let size = pics
+            .iter()
+            .flatten()
+            .map(|pic| pic.size)
+            .fold(Vec2::ZERO, Vec2::max);
+        if size.x <= 0. || size.y <= 0. {
+            return None;
+        }
+        let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
+        let zoom = &mut view.zoom;
+        let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
+        if let Some(pos) = response.hover_pos() {
+            let factor = ui.input_mut(|i| {
+                let scroll = std::mem::take(&mut i.smooth_scroll_delta.y);
+                let steps = (scroll / (3. * HEIGHT)).clamp(-5., 5.);
+                1.125_f32.powf(steps) * i.zoom_delta()
+            });
+            if factor != 1. {
+                let pane = cell(usize::from(pos.x > split_at));
+                zoom.change(fit, factor, pos - pane.center());
+            }
+        }
+        if response.double_clicked() {
+            *zoom = ImageZoom::default();
+        } else if response.dragged() {
+            zoom.pan += response.drag_delta();
+        }
+        let page = self.bar(ui, icons, view, bar, fit);
+        let zoom = &mut view.zoom;
+        let scale = zoom.scale.unwrap_or(fit) / ppp;
+        let limit = (size * (scale - fit / ppp) * 0.5).max(Vec2::ZERO);
+        zoom.pan = zoom.pan.clamp(-limit, limit);
+        if limit != Vec2::ZERO {
+            response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            });
+        }
+        let x = r.left() + r.width() * view.fraction;
+        let p = ui.painter();
+        svg.request(pics, scale * ppp);
+        for (i, pic) in pics.iter().enumerate() {
+            let Some(pic) = pic else { continue };
+            let cell = cell(i);
+            // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
+            let display = (pic.size * scale)
+                .round_to_pixels(ppp)
+                .max(Vec2::splat(1. / ppp));
+            let origin = (cell.center() + zoom.pan - display * 0.5).round_to_pixels(ppp);
+            let image = Rect::from_min_size(origin, display);
+            let crop = image.intersect(cell).round_to_pixels(ppp);
+            let clip = if wipe { pane(cell, x, i) } else { cell };
+            let layer = p.with_clip_rect(clip);
+            if crop.is_positive() {
+                if images.pdf.is_none() {
+                    view.background.paint(&layer, icons, crop, 20.);
+                }
+                let (id, rect) = match &pic.pixels {
+                    Pixels::Bitmap(tex) => (tex.id, image),
+                    Pixels::Preview(preview) => (preview.texture.id, image),
+                    Pixels::Vector(scene) => match vectors.frame(i, pic, scene, image, crop, ppp) {
+                        Ok(id) => (id, crop),
+                        Err(err) => {
+                            layer.text(
+                                cell.center(),
+                                Align2::CENTER_CENTER,
+                                err.to_string(),
+                                FontId::proportional(13.),
+                                MINUS,
+                            );
+                            continue;
+                        }
+                    },
+                };
+                layer.image(
+                    id,
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        if wipe {
+            let handle = Rect::from_x_y_ranges(x - 7. ..=x + 7., r.y_range());
+            let res = ui
+                .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
+                .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            if res.double_clicked() {
+                view.fraction = 0.5;
+                ui.ctx().request_repaint();
+            } else if res.dragged()
+                && let Some(pos) = res.interact_pointer_pos()
+            {
+                view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
+                ui.ctx().request_repaint();
+            }
+            p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
+            p.rect_filled(
+                Rect::from_center_size(pos2(x, r.center().y), vec2(6., 30.)),
+                3,
+                ACCENT,
+            );
+        } else if split {
+            divider(ui, r, split_at, &mut view.split_fraction);
+        }
+        page
+    }
+}
+
+fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], detail: &str) {
+    if !area.is_positive() {
+        return;
+    }
+    let painter = ui.painter();
+    let font = FontId::proportional(13.);
+    if let Some(text) = variants
+        .iter()
+        .map(|s| painter.layout_no_wrap(s.to_string(), font.clone(), color))
+        .find(|t| t.size().x <= area.width())
+    {
+        let x = if right {
+            area.right() - text.size().x
+        } else {
+            area.left()
+        };
+        painter.galley(pos2(x, area.center().y - text.size().y * 0.5), text, color);
+    }
+    let id = ui.scope_id().with(("preview-info", right));
+    ui.interact(area, id, Sense::hover()).on_hover_text(detail);
 }
 
 #[test]
