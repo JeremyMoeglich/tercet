@@ -81,7 +81,7 @@ fn rank_paths(
     query: &str,
     base: bool,
     disk: bool,
-    visit: impl FnOnce(&mut dyn FnMut(&str, Option<&str>) -> bool),
+    visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
 ) -> Vec<Hit> {
     let (query, line, column) = location(query);
     let hit = |path| Hit {
@@ -100,9 +100,30 @@ fn rank_paths(
         return results;
     }
     let mut score = fuzzy(query, CaseMatching::Smart, Config::DEFAULT.match_paths());
-    let mut best = std::collections::BinaryHeap::<(std::cmp::Reverse<u32>, usize, String)>::new();
-    visit(&mut |path, old| {
-        if let Some(score) = score(path).max(old.and_then(&mut score)) {
+    let mut rank = |path: &str, changed: bool| {
+        // An exact path always wins. For the same filename or stem, lead
+        // with the diff before considering how deeply the file is nested.
+        if path == query {
+            return Some((3, changed, 0));
+        }
+        let fuzzy = score(path)?;
+        let name = path.rsplit('/').next().unwrap();
+        let exact = if name.eq_ignore_ascii_case(query) {
+            2
+        } else if name
+            .rsplit_once('.')
+            .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(query))
+        {
+            1
+        } else {
+            0
+        };
+        Some((exact, exact > 0 && changed, fuzzy))
+    };
+    let mut best = std::collections::BinaryHeap::<(_, usize, String)>::new();
+    visit(&mut |path, change| {
+        let old = change.and_then(|c| c.old.as_deref()).filter(|p| *p != path);
+        if let Some(score) = rank(path, change.is_some()).max(old.and_then(|p| rank(p, true))) {
             let rank = std::cmp::Reverse(score);
             if best.len() < 200
                 || best
@@ -143,12 +164,8 @@ pub fn files(
                 if base && change.kind == 'A' {
                     continue;
                 }
-                let keep = if base {
-                    add(old.unwrap_or(path), None)
-                } else {
-                    add(path, old)
-                };
-                if !keep {
+                let path = if base { old.unwrap_or(path) } else { path };
+                if !add(path, Some(change)) {
                     return;
                 }
             }
@@ -417,19 +434,30 @@ impl crate::files::Files {
         let query = relative.to_string_lossy();
         #[cfg(windows)]
         let query = query.replace('\\', "/");
-        // An explicit pasted disk path should not require visiting a
-        // dependency tree just to open a known file.
-        if let Self::Folder(root) = self
-            && let (name, line, column) = location(&query)
-            && (explicit || name.contains('/'))
-            && crate::files::listed_file(root, name)
-        {
-            return Ok(vec![Hit {
-                disk: true,
-                line,
-                column,
-                ..Hit::file(name)
-            }]);
+        // A pasted path should never silently substitute a different file.
+        // On disk an exact match also avoids walking the dependency tree.
+        let (name, line, column) = location(&query);
+        if !name.is_empty() && (explicit || name.contains('/')) {
+            use crate::document::Mode;
+            let base = match self {
+                Self::Folder(root) => crate::files::listed_file(root, name).then_some(false),
+                Self::Comparison(s) => [false, true].into_iter().find(|&base| {
+                    (mode == Mode::Compare || base == (mode == Mode::Previous))
+                        && s.path_key(name, base).is_some()
+                }),
+            };
+            if let Some(base) = base {
+                return Ok(vec![Hit {
+                    disk: matches!(self, Self::Folder(_)),
+                    base,
+                    line,
+                    column,
+                    ..Hit::file(name)
+                }]);
+            }
+            if explicit {
+                return Ok(vec![]);
+            }
         }
         let mut hits = match self {
             Self::Comparison(s) => files(s, &query, mode, &cancel),

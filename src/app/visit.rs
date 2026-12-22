@@ -69,12 +69,10 @@ impl App {
         } else if hit.base {
             // Search hits from the left revision use the pre-rename path.
             if let Some(s) = &self.review.s
-                && let Some((path, _)) = s
-                    .changes
-                    .iter()
-                    .find(|(_, ch)| ch.old.as_ref() == Some(&hit.path))
+                && let Some(key) = s.path_key(&hit.path, true)
+                && key != hit.path
             {
-                hit.path.clone_from(path);
+                hit.path = key.to_owned();
             }
             if mode == Mode::Compare && hit.line.is_some() {
                 Mode::Compare

@@ -1087,17 +1087,28 @@ fn single_revision_skips_other_side_and_alignment() {
 
 #[test]
 fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
+    use crate::{document::Mode, files::Files};
     let t = sample();
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
     let s = git::index(root, &Compare::default_for(root))?;
-    let old = search::files(&s, "", crate::document::Mode::Previous, || false);
+    let old = search::files(&s, "", Mode::Previous, || false);
     assert!(old.iter().all(|h| h.base));
     let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
     assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
     assert!(!names.contains(&"src/new.rs") && !names.contains(&RENAMED));
-    let renamed = search::files(&s, "former.txt", crate::document::Mode::Compare, || false);
+    let renamed = search::files(&s, "former.txt", Mode::Compare, || false);
     assert_eq!(renamed[0].path, RENAMED);
+    for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
+        let names = Default::default();
+        let lookup = |q| scope.paths(q, Mode::Compare, vec![], &names, || false);
+        assert!(lookup("./lib.rs:3")?.is_empty());
+        assert_eq!(lookup("lib.rs:3")?[0].location(), "src/lib.rs:3");
+        assert_eq!(
+            lookup("./former.txt")?.first().is_some_and(|h| h.base),
+            scope.comparison().is_some()
+        );
+    }
     Ok(())
 }
 

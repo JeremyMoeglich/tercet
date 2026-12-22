@@ -648,6 +648,27 @@ impl Snapshot {
         }
     }
 
+    // File lists and documents use the right-hand key, even for renames.
+    pub fn path_key<'a>(&'a self, path: &'a str, base: bool) -> Option<&'a str> {
+        let present = || {
+            self.files
+                .binary_search_by(|p| p.as_str().cmp(path))
+                .is_ok()
+        };
+        if !base {
+            return present().then_some(path);
+        }
+        let same = self
+            .changes
+            .get(path)
+            .map_or_else(present, |c| c.kind != 'A' && c.old.is_none());
+        same.then_some(path).or_else(|| {
+            self.changes.iter().find_map(|(key, change)| {
+                (change.old.as_deref() == Some(path)).then_some(key.as_str())
+            })
+        })
+    }
+
     pub fn indexed(&self) -> bool {
         self.left == INDEX || self.right.as_deref() == Some(INDEX)
     }

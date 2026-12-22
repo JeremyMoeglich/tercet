@@ -218,15 +218,7 @@ impl App {
     pub(super) fn read_source(&mut self, source: Source, base: bool) {
         let Some(s) = &self.review.s else { return };
         let path = source.path;
-        let present = s.files.binary_search(&path).is_ok();
-        let change = s.changes.get(&path);
-        let exists = if base {
-            change.map_or(present, |c| c.kind != 'A' && c.old.is_none())
-                || s.changes.values().any(|c| c.old.as_ref() == Some(&path))
-        } else {
-            present
-        };
-        if !exists {
+        if s.path_key(&path, base).is_none() {
             let message = format!("File missing at this commit · {path}");
             if self.review.current.is_some() {
                 self.lookup = Some(Lookup {
@@ -239,7 +231,7 @@ impl App {
             }
             return;
         }
-        if !base && change.is_none() && !self.review.filter.all {
+        if !base && !s.changes.contains_key(&path) && !self.review.filter.all {
             self.review.filter.clear();
             self.show_all(true);
         }
