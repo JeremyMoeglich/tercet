@@ -361,14 +361,7 @@ impl App {
                     ui.strong(&pr.title);
                 }
                 ui.label(remote.url());
-                if let Some(s) = snapshot
-                    && let Some(head) = head
-                {
-                    if !self.review.location.snapshot_only() {
-                        ui.label(label(format!("Base   {}", s.left), DIM));
-                    }
-                    ui.label(label(format!("Head   {head}"), DIM));
-                }
+                self.review.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
             });
         if let Some(head) = head

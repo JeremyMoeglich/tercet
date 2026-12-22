@@ -3,6 +3,29 @@
 use super::{commands::Action, *};
 use crate::language::Language;
 
+impl Review {
+    // Identify the revisions actually displayed, even for moving branches
+    // and saved checkouts whose server review has since advanced.
+    pub(super) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
+        let Some(s) = &self.s else { return };
+        let [before, after] = self.side_labels();
+        let mut show = |name, id: Option<&str>| {
+            let value = match id {
+                Some(crate::git::INDEX) => "Git index",
+                None => "Files on disk",
+                Some(hash) => hash,
+            };
+            ui.label(label(format!("{name}    {value}"), DIM));
+        };
+        if mode != Mode::Current && !self.location.snapshot_only() {
+            show(before, Some(&s.left));
+        }
+        if mode != Mode::Previous {
+            show(after, s.right.as_deref());
+        }
+    }
+}
+
 impl App {
     pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
         let path = self.display_path(&hit.path);
@@ -230,16 +253,27 @@ impl App {
     fn version_tabs(&self, ui: &mut Ui, format: Format) -> Option<(Mode, bool)> {
         let r = &self.review;
         let [before, after] = r.side_labels();
-        let after = if r.disk() { "On disk" } else { after };
+        if r.disk() {
+            ui.label(label("On disk", DIM));
+            return None;
+        }
+        let details = |response: Response, mode| {
+            response.on_hover_ui(|ui| {
+                if r.location.remote().is_none()
+                    && let Some(cmp) = r.location.comparison()
+                {
+                    ui.label(cmp.label());
+                }
+                r.endpoints(ui, mode);
+            })
+        };
         if let Some(mode) = r.only() {
-            ui.label(label(
-                if mode == Mode::Previous {
-                    before
-                } else {
-                    after
-                },
-                DIM,
-            ));
+            let name = if mode == Mode::Previous {
+                before
+            } else {
+                after
+            };
+            details(ui.label(label(name, DIM)), mode);
             return None;
         }
         let (first, second, paired) = match format {
@@ -264,34 +298,33 @@ impl App {
                 .find(|row| (row.1, row.2) == current)
                 .unwrap()
                 .0;
-            ComboBox::from_id_salt("mode")
+            let menu = ComboBox::from_id_salt("mode")
                 .selected_text(title)
-                .width(106.)
+                .width(112.)
                 .show_ui(ui, |ui| {
                     for (title, mode, flag) in choices {
-                        if !title.is_empty()
-                            && ui
-                                .selectable_label(current == (mode, flag), title)
-                                .clicked()
-                        {
-                            picked = Some((mode, flag));
+                        if !title.is_empty() {
+                            let row = ui.selectable_label(current == (mode, flag), title);
+                            if details(row, mode).clicked() {
+                                picked = Some((mode, flag));
+                            }
                         }
                     }
                 });
+            details(menu.response, current.0);
         } else {
             for (title, mode, flag) in choices.into_iter().rev() {
-                if !title.is_empty()
-                    && self
-                        .foil
-                        .tab(
-                            ui,
-                            Surface::ModeTab,
-                            title,
-                            current == (mode, flag),
-                            Sense::click(),
-                        )
-                        .clicked()
-                {
+                if title.is_empty() {
+                    continue;
+                }
+                let tab = self.foil.tab(
+                    ui,
+                    Surface::ModeTab,
+                    title,
+                    current == (mode, flag),
+                    Sense::click(),
+                );
+                if details(tab, mode).clicked() {
                     picked = Some((mode, flag));
                 }
             }

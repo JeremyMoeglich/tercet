@@ -105,15 +105,7 @@ impl App {
             )
             .on_hover_ui(|ui| {
                 ui.label(&name);
-                if let Some(s) = &self.review.s {
-                    let before = crate::git::ref_label(&s.left);
-                    let after = crate::git::ref_label(s.right.as_deref().unwrap_or_default());
-                    if cmp.snapshot_only() {
-                        ui.label(label(after, DIM));
-                    } else {
-                        ui.label(label(format!("{before}  →  {after}"), DIM));
-                    }
-                }
+                self.review.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Change start", keys::BASE));
                 ui.label(hint(ui, "Change end", keys::TARGET));
             });

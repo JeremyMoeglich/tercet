@@ -151,25 +151,27 @@ impl Review {
         if let Some(remote) = self.location.remote() {
             return match remote.target {
                 crate::remote::Target::Review(_) => ["Base", "Head"],
-                crate::remote::Target::Commit(_) => ["Parent", "Commit"],
-                crate::remote::Target::Branch(_) => ["Previous", "Snapshot"],
+                crate::remote::Target::Commit(_) => ["First parent", "Commit"],
+                crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
             };
         }
         let Some(cmp) = self.location.comparison() else {
-            return ["Previous", "On disk"];
+            return ["Base", "On disk"];
         };
         let before = match cmp.base.as_str() {
             "HEAD" => "HEAD",
             INDEX => "Staged",
-            PARENT => "Parent",
-            _ => "Previous",
+            PARENT => "First parent",
+            branch if crate::git::branch_ref(branch) => "Branch point",
+            _ => "Base",
         };
         let after = match cmp.target.as_str() {
             INDEX => "Staged",
             "" => "Working tree",
             _ if cmp.snapshot_only() => "Snapshot",
             _ if cmp.base == PARENT => "Commit",
-            _ => "Current",
+            "HEAD" => "HEAD",
+            _ => "Target",
         };
         [before, after]
     }
