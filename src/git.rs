@@ -5,7 +5,7 @@ use crate::process::{capture, collect, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -487,6 +487,45 @@ pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>
     }
     result.retain(|w| !w.branch.is_empty() && w.root.exists());
     Ok(result)
+}
+
+pub struct WorktreeLabel {
+    pub project: String,
+    pub branch: String,
+}
+pub type ProjectBranches = BTreeMap<PathBuf, WorktreeLabel>;
+
+// One listing identifies all linked worktrees of a project. Keep only the
+// requested rows. Opening the project menu never checks for file changes.
+pub fn project_branches(
+    mut roots: BTreeSet<PathBuf>,
+    cancel: &dyn Fn() -> bool,
+) -> ProjectBranches {
+    let mut labels = ProjectBranches::new();
+    while let Some(root) = roots.pop_first() {
+        if cancel() {
+            break;
+        }
+        let Ok(trees) = worktrees(&root, cancel) else {
+            continue;
+        };
+        let Some(name) = trees.first().and_then(|w| w.root.file_name()) else {
+            continue;
+        };
+        let project = name.to_string_lossy().into_owned();
+        for w in trees {
+            if w.root == root || roots.remove(&w.root) {
+                labels.insert(
+                    w.root,
+                    WorktreeLabel {
+                        project: project.clone(),
+                        branch: w.branch,
+                    },
+                );
+            }
+        }
+    }
+    labels
 }
 
 #[derive(Default)]

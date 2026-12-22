@@ -318,6 +318,7 @@ pub struct App {
     hits: Vec<Hit>,
     disk_names: crate::search::paths::DiskNames,
     checkouts: crate::git::Checkouts,
+    project_branches: Option<crate::git::ProjectBranches>,
     outline: crate::lsp::Outline,
     chosen: usize,
     picker_keys: ListKeys,
@@ -381,6 +382,7 @@ impl App {
             hits: vec![],
             disk_names: Default::default(),
             checkouts: Default::default(),
+            project_branches: None,
             outline: Default::default(),
             chosen: 0,
             picker_keys: ListKeys::default(),
@@ -477,6 +479,7 @@ impl App {
         self.hits.clear();
         self.search_error.clear();
         self.checkouts = Default::default();
+        self.project_branches = None;
         self.server.clear();
         self.destination = Default::default();
         self.outline = Default::default();
@@ -496,9 +499,7 @@ impl App {
         self.chosen = 0;
         match d {
             Dialog::Revisions(pick) => self.load_revisions(pick),
-            Dialog::Scopes => {
-                self.scopes = scopes::Scopes::load();
-            }
+            Dialog::Scopes => self.load_projects(),
             Dialog::Server => self.begin_server(),
             Dialog::Trees => {
                 self.searching = true;
@@ -717,6 +718,12 @@ impl App {
                         Ok(list) => self.server.received(list, &self.query),
                         Err(e) => self.search_error = e,
                     }
+                }
+                Event::ProjectBranches(id, names)
+                    if id == self.jobs.query.load(Ordering::Relaxed) =>
+                {
+                    self.project_branches = Some(names);
+                    self.picker_keys.reveal = !self.query.is_empty();
                 }
                 Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
@@ -1100,7 +1107,7 @@ impl eframe::App for App {
             })
         {
             self.close();
-            self.jobs.folder(Folder::Open(path));
+            self.open_folder(Folder::Open(path));
         }
         self.transfer.receive(&ctx);
         self.shortcuts(&ctx);
@@ -1120,8 +1127,7 @@ impl eframe::App for App {
         let welcome = self.review.location.empty();
         if welcome {
             if self.dialog.is_none() {
-                self.dialog = Some(Dialog::Scopes);
-                self.focus = true;
+                self.dialog(Dialog::Scopes);
             }
         } else {
             Panel::top("bar")

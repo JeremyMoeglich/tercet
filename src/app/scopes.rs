@@ -42,13 +42,21 @@ impl Scope {
         self.location.same_scope(&other.location)
     }
 
-    fn contains(&self, query: &str) -> bool {
+    fn worktree(&self) -> Option<&Path> {
+        let root = self.location.comparison_root()?;
+        (!self.location.comparison()?.shared()).then_some(root)
+    }
+
+    fn contains(&self, query: &str, tree: Option<&crate::git::WorktreeLabel>) -> bool {
         if query.is_empty() {
             return true;
         }
         let mut text = format!("{} {}", self.location.address(), self.location.label());
         if let Some(cmp) = self.location.comparison() {
             text.push_str(&format!(" {} {}", cmp.base, cmp.target));
+        }
+        if let Some(tree) = tree {
+            text.push_str(&format!(" {} {}", tree.project, tree.branch));
         }
         let text = text.to_lowercase();
         query.split_whitespace().all(|q| text.contains(q))
@@ -562,6 +570,33 @@ fn entered_path(input: &str, root: &Path) -> Option<PathBuf> {
 }
 
 impl App {
+    pub(super) fn load_projects(&mut self) {
+        self.scopes = Scopes::load();
+        let roots: std::collections::BTreeSet<_> = self
+            .scopes
+            .0
+            .iter()
+            .filter_map(|s| Some(s.worktree()?.to_owned()))
+            .collect();
+        if roots.is_empty() {
+            self.project_branches = Some(Default::default());
+        } else {
+            self.jobs.project_branches(roots);
+        }
+    }
+
+    pub(super) fn open_folder(&mut self, request: Folder) {
+        // A drop on the welcome screen keeps that picker open. Reopening
+        // it in the next UI pass would cancel this folder lookup.
+        if self.review.location.empty() {
+            self.dialog = Some(Dialog::Scopes);
+        }
+        self.search_error.clear();
+        self.searching = true;
+        self.project_branches.get_or_insert_default();
+        self.jobs.folder(request);
+    }
+
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
         let (choice, dismiss) = if self.review.location.empty() {
             let home = list_modal(ctx, Id::unique("welcome"))
@@ -588,11 +623,7 @@ impl App {
             Some(Choice::Open(scope)) => self.select_scope(ctx, scope),
             Some(Choice::Pin(scope)) => self.pin(&scope),
             Some(Choice::Forget(scope)) => self.forget(ctx, scope),
-            Some(Choice::Folder(request)) => {
-                self.search_error.clear();
-                self.searching = true;
-                self.jobs.folder(request);
-            }
+            Some(Choice::Folder(request)) => self.open_folder(request),
             Some(Choice::Undo) => self.undo_forget(ctx),
             None if dismiss => self.close(),
             None => {}
@@ -670,7 +701,7 @@ impl App {
         let placeholder = if self.scopes.0.is_empty() {
             "Paste a folder path or a review URL"
         } else {
-            "Find a project or paste a path or review URL"
+            "Find a project or branch, or paste a path or review URL"
         };
         let reset =
             std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::SCOPES));
@@ -685,24 +716,18 @@ impl App {
                 self.searching = false;
             }
             self.chosen = 0;
+            self.picker_keys = ListKeys::default();
             self.search_error.clear();
         }
-        let query = self.query.to_lowercase();
+        let query = self.query.trim().to_lowercase();
+        let worktree = |s: &Scope| self.project_branches.as_ref()?.get(s.worktree()?);
         let mut items: Vec<_> = self
             .scopes
             .0
             .iter()
-            .filter(|s| s.contains(&query))
+            .filter(|s| s.contains(&query, worktree(s)))
             .collect();
-        // Preserve recency within each group. Start on the previous
-        // project, even when there are pins above it.
         items.sort_by_key(|s| !s.pinned);
-        if !home && query.is_empty() && (reset || field.changed()) {
-            let previous = self.previous_projects().next();
-            self.chosen = previous
-                .and_then(|prev| items.iter().position(|&s| s == prev))
-                .unwrap_or(0);
-        }
         let exact =
             !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.searching && ui.input(keys::enter);
@@ -747,7 +772,37 @@ impl App {
         let first = usize::from(path.is_some());
         let room = ui.ctx().content_rect().height() - 205. - first as f32 * 34.;
         let height = room.clamp(ROW, ROW * 9.);
-        let step = list_step(ui, (height / ROW) as usize);
+        // Never let a comparison containing "since main" intercept Enter
+        // while Git is still finding the worktree on main. Paths and URLs
+        // open immediately, as do clicks and Ctrl+O followed by Enter.
+        let waiting = first == 0 && !query.is_empty() && self.project_branches.is_none();
+        let ListKeys {
+            step,
+            enter,
+            reveal,
+        } = self
+            .picker_keys
+            .read(waiting, list_step(ui, (height / ROW) as usize), enter);
+        if waiting && (items.is_empty() || self.picker_keys.enter) {
+            ui.label(label("Looking up worktrees…", DIM));
+            return pick;
+        }
+        if first == 0 && (reset || field.changed() || reveal) {
+            let previous = self.previous_projects().next();
+            self.chosen = if query.is_empty() && !home {
+                items.iter().position(|&s| Some(s) == previous)
+            } else {
+                items
+                    .iter()
+                    .position(|s| worktree(s).is_some_and(|t| t.branch.to_lowercase() == query))
+                    .or_else(|| {
+                        items
+                            .iter()
+                            .position(|s| s.location.name().to_lowercase() == query)
+                    })
+            }
+            .unwrap_or(0);
+        }
         self.chosen = self
             .chosen
             .saturating_add_signed(step)
@@ -790,7 +845,7 @@ impl App {
             return pick;
         }
 
-        let reveal = reset || field.changed() || step != 0;
+        let reveal = reveal || reset || field.changed() || step != 0;
         ui.spacing_mut().item_spacing.y = 0.;
         let list = ScrollArea::vertical()
             .min_scrolled_height(height)
@@ -851,8 +906,17 @@ impl App {
                 let label = scope.location.label();
                 let address = scope.location.address();
                 let width = body.width() - 38.;
-                let title = navigation::fit_pair(ui, &name, "    ", &label, width);
-                let path = fit(ui, &address, width);
+                let (title, path) = if let Some(tree) = worktree(scope) {
+                    (
+                        navigation::fit_pair(ui, &tree.project, "    ", &tree.branch, width),
+                        fit(ui, &format!("{label}    ·    {address}"), width),
+                    )
+                } else {
+                    (
+                        navigation::fit_pair(ui, &name, "    ", &label, width),
+                        fit(ui, &address, width),
+                    )
+                };
                 for (line, y, color) in [(&title, 16., ink.fg), (&path, 36., ink.dim)] {
                     clip.text(
                         row.left_top() + vec2(32., y),
@@ -868,8 +932,13 @@ impl App {
                     pick = Some(Choice::Forget(scope.clone()));
                 }
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if hover && (path != address || title.contains('…')) {
-                    hit.on_hover_text(format!("{label}\n{address}"));
+                if hover && (path.contains('…') || title.contains('…')) {
+                    let text = format!("{label}\n{address}");
+                    hit.on_hover_text(if let Some(tree) = worktree(scope) {
+                        format!("{}    {}\n{text}", tree.project, tree.branch)
+                    } else {
+                        text
+                    });
                 }
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(

@@ -77,6 +77,7 @@ pub enum Event {
     Hover(u64, Arc<egui::text::LayoutJob>),
     Outline(u64, Result<lsp::Outline, String>),
     Progress(String, Option<String>),
+    ProjectBranches(u64, git::ProjectBranches),
     Worktrees(u64, Result<git::Checkouts, String>),
     Summary(u64, PathBuf, String),
 }
@@ -841,6 +842,12 @@ impl Jobs {
             Event::Folder(id, result)
         });
     }
+    pub fn project_branches(&self, roots: std::collections::BTreeSet<PathBuf>) {
+        self.lookup(move |id, stale| {
+            Event::ProjectBranches(id, git::project_branches(roots, stale))
+        });
+    }
+
     pub fn worktrees(&self, root: PathBuf) {
         let current = self.query.clone();
         let id = current.fetch_add(1, Ordering::Relaxed) + 1;
