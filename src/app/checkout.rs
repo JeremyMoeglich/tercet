@@ -17,14 +17,14 @@ pub(super) struct Picker {
 pub(super) struct Tracking {
     pub matches: Option<bool>,
     pub next: Option<Instant>,
-    pub tip: Option<Result<Resolved, String>>,
+    pub tip: Option<Resolved>,
+    pub error: Option<String>,
 }
 impl Tracking {
     // Returning from local edits rechecks HEAD immediately. Reuse the
     // current review's server result until its minute is up. A check that
     // was cancelled on leaving the scope has no deadline and must restart.
     pub fn resume(&mut self) {
-        self.matches = None;
         self.next.get_or_insert_with(Instant::now);
     }
 
@@ -33,7 +33,15 @@ impl Tracking {
     }
 
     pub fn checked(&mut self, tip: Result<Resolved, String>) {
-        self.tip = Some(tip);
+        // Preserve the last confirmed title and merge base through a
+        // failed refresh. Only a successful server check clears its error.
+        self.error = match tip {
+            Ok(tip) => {
+                self.tip = Some(tip);
+                None
+            }
+            Err(error) => Some(error),
+        };
         self.defer();
     }
 
@@ -347,80 +355,23 @@ impl App {
                 self.scan(None);
             }
         } else {
-            let old = tracking.tip.as_ref().and_then(|r| r.as_ref().ok()).cloned();
-            self.jobs.check_server(remote.clone(), old);
+            self.jobs.check_server(remote.clone(), tracking.tip.clone());
             tracking.next = None;
         }
     }
 
-    pub(super) fn checkout_bar(&mut self, ui: &mut Ui) {
-        let Location::Checkout {
-            remote, comparison, ..
-        } = &self.review.location
-        else {
+    pub(super) fn update_checkout(&mut self) {
+        let Location::Checkout { remote, .. } = &self.review.location else {
             return;
         };
-        let tracking = &mut self.review.tracking;
-        // A matched, up-to-date checkout needs no second toolbar.
-        let (notice, action, error) = match (tracking.matches, &tracking.tip) {
-            (Some(false), _) => (
-                "Checkout changed · viewing saved revision",
-                "Check out again…".into(),
-                None,
-            ),
-            (_, Some(Err(e))) => (
-                "Server unavailable · viewing saved revision",
-                "Retry".into(),
-                Some(e),
-            ),
-            (_, Some(Ok(tip))) if tip.comparison.target != comparison.target => {
-                let next = crate::git::ref_label(&tip.comparison.target);
-                (
-                    "Server revision changed",
-                    format!("Update to {next}…"),
-                    None,
-                )
-            }
-            (_, Some(Ok(tip))) if tip.comparison.base != comparison.base => (
-                "The comparison base changed.",
-                "Update comparison…".into(),
-                None,
-            ),
-            _ => return,
-        };
-        let mut clicked = false;
-        Panel::top("checkout-state")
-            .exact_size(36.)
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let warning = tracking.matches == Some(false) || error.is_some();
-                    let message = ui.label(label(notice, if warning { MINUS } else { FG }));
-                    if let Some(e) = error {
-                        message.on_hover_text(e);
-                    }
-                    clicked = button(ui, action, true).clicked();
-                });
-            });
-        if clicked {
-            if error.is_some() {
-                tracking.refresh();
-                tracking.tip = None;
-                ui.ctx().request_repaint();
-            } else {
-                // Confirm the exact revision the update button advertised.
-                let update = tracking
-                    .tip
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .filter(|_| tracking.matches != Some(false))
-                    .cloned();
-                self.start_checkout(Goal::Hosted(remote.clone()), update);
-            }
-        }
+        // Confirm the exact revision the update button advertised. If the
+        // worktree moved instead, check the review again before offering it.
+        let tracking = &self.review.tracking;
+        let update = tracking
+            .tip
+            .as_ref()
+            .filter(|_| tracking.matches != Some(false))
+            .cloned();
+        self.start_checkout(Goal::Hosted(remote.clone()), update);
     }
 }

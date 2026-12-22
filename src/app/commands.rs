@@ -468,6 +468,7 @@ impl App {
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
         Popup::close_all(ctx);
         match action {
+            Open(Checkout) => self.update_checkout(),
             Open(d) if self.dialog == Some(d) => self.focus = true,
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),

@@ -327,12 +327,7 @@ impl App {
             return;
         };
         let snapshot = self.review.s.as_ref();
-        let checked = self
-            .review
-            .tracking
-            .tip
-            .as_ref()
-            .and_then(|tip| tip.as_ref().ok());
+        let checked = self.review.tracking.tip.as_ref();
         let pr = snapshot
             .and_then(|s| s.remote.as_ref()?.review.as_ref())
             .or_else(|| checked?.review.as_ref());

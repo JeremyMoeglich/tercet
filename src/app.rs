@@ -1057,9 +1057,6 @@ impl eframe::App for App {
                         .inner_margin(Margin::symmetric(13, 0)),
                 )
                 .show(ui, |ui| self.toolbar(ui));
-            if matches!(self.review.location, Location::Checkout { .. }) {
-                self.checkout_bar(ui);
-            }
             if !self.sidebar_hidden {
                 Panel::left("sidebar")
                     .default_size(314.)

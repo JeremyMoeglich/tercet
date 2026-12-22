@@ -12,7 +12,7 @@ pub(super) struct Warning<'a> {
     pub title: Cow<'a, str>,
     pub detail: &'a str,
     pub action: Action,
-    button: &'static str,
+    button: Cow<'static, str>,
 }
 
 impl Warning<'_> {
@@ -21,7 +21,7 @@ impl Warning<'_> {
             ui.spinner();
             return None;
         }
-        let mut response = ui.button(self.button);
+        let mut response = ui.button(self.button.as_ref());
         if matches!(self.action, Action::Refresh) {
             response = response.on_hover_text(hint(ui, "Refresh", keys::REFRESH));
         }
@@ -100,7 +100,43 @@ impl App {
             title,
             detail,
             action,
+            button: button.into(),
+        })
+    }
+
+    fn checkout_notice(&self) -> Option<Warning<'_>> {
+        let Location::Checkout { comparison, .. } = &self.review.location else {
+            return None;
+        };
+        let tracking = &self.review.tracking;
+        let (title, button) = if tracking.matches == Some(false) {
+            (
+                "Checkout changed · viewing saved revision",
+                "Check out again…".into(),
+            )
+        } else if let Some(detail) = &tracking.error {
+            return Some(Warning {
+                title: "Server unavailable · viewing saved revision".into(),
+                button: "Retry".into(),
+                detail,
+                action: Action::Refresh,
+            });
+        } else {
+            let next = &tracking.tip.as_ref()?.comparison;
+            if next.target != comparison.target {
+                let id = crate::git::ref_label(&next.target);
+                ("Server revision changed", format!("Update to {id}…").into())
+            } else if next.base != comparison.base {
+                ("Base changed on server", "Update comparison…".into())
+            } else {
+                return None;
+            }
+        };
+        Some(Warning {
+            title: title.into(),
             button,
+            detail: &comparison.target,
+            action: Action::Open(Dialog::Checkout),
         })
     }
 
@@ -132,13 +168,17 @@ impl App {
         }
         .filter(|state| !matches!(state, Ok((_, true))));
         let progress = self.progress.iter().find(|(_, (since, _))| ready(since));
-        let warning = self.warning().filter(|_| !self.unavailable());
+        let warnings = [
+            self.warning().filter(|_| !self.unavailable()),
+            self.checkout_notice(),
+        ];
         let activity = self.transfer.busy()
             || lookup.is_some()
             || self.notice.is_some()
             || indexing.is_some()
             || progress.is_some();
-        if !activity && warning.is_none() {
+        let parts = warnings.iter().flatten().count() + usize::from(activity);
+        if parts == 0 {
             return;
         }
         let mut action = None;
@@ -151,18 +191,27 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if let Some(warning) = warning {
-                        let width = ui.available_width() * if activity { 0.53 } else { 1. };
+                    let width = (ui.available_width() + 12.) / parts as f32 - 12.;
+                    let tracking = &self.review.tracking;
+                    let busy = self.busy || (tracking.error.is_some() && tracking.next.is_none());
+                    for (i, warning) in warnings.into_iter().flatten().enumerate() {
                         ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
-                            action = warning.control(ui, self.busy);
+                            let color = if matches!(warning.action, Action::Open(Dialog::Checkout))
+                                && tracking.matches != Some(false)
+                            {
+                                ACCENT
+                            } else {
+                                MINUS
+                            };
+                            action = action.or(warning.control(ui, busy));
                             ui.add(
-                                Label::new(label(warning.title, MINUS))
+                                Label::new(label(warning.title, color))
                                     .truncate()
                                     .show_tooltip_when_elided(false),
                             )
                             .on_hover_text(warning.detail);
                         });
-                        if activity {
+                        if i + 1 < parts {
                             ui.separator();
                         }
                     }
