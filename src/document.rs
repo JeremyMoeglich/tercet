@@ -224,6 +224,9 @@ pub enum Jump {
         column: usize,
         caret: bool,
     },
+    // Current knows the next changed line. A diff may need to find
+    // the next hunk across page boundaries. Neither places a caret.
+    Gutter(usize),
     Change {
         back: bool,
     },

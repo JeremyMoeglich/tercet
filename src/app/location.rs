@@ -182,11 +182,7 @@ impl App {
             let Some(line) = gutter.next(here, back, last) else {
                 return;
             };
-            Jump::Line {
-                side: 1,
-                line,
-                column: 0,
-            }
+            Jump::Gutter(line)
         } else if r.view.step(t, back, false) {
             return;
         } else {

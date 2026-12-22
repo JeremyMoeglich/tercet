@@ -39,6 +39,7 @@ impl View {
             (text, sel.head.0, sel.pane, sel.head.1)
         } else if self.find.open
             && let Some((row, side, col)) = self.find.active(t, self.rows(t))
+            && self.focus == Some(row)
         {
             (t, row, Some(side), col)
         } else if implicit {
@@ -254,6 +255,10 @@ impl View {
                 {
                     self.selection = None;
                 }
+            }
+            Jump::Gutter(line) => {
+                self.jump(t, Some(line), false, 0);
+                self.selection = None;
             }
             Jump::Change { back } => {
                 self.step(t, back, true);
