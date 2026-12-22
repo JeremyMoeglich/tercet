@@ -3,6 +3,11 @@ use crate::jobs::Issue;
 use commands::Action;
 use std::borrow::Cow;
 
+pub(super) enum Notice {
+    Info(String),
+    Error(String),
+}
+
 pub(super) struct Warning<'a> {
     pub title: Cow<'a, str>,
     pub detail: &'a str,
@@ -26,11 +31,14 @@ impl Warning<'_> {
 
 impl App {
     pub(super) fn message(&mut self, text: String) {
-        self.notice = Some((Instant::now(), text, DIM));
+        // Further typing after a rejected edit must not cover the reason.
+        if !matches!(self.notice, Some((_, Notice::Error(_)))) {
+            self.notice = Some((Instant::now() + Duration::from_secs(3), Notice::Info(text)));
+        }
     }
 
     pub(super) fn warn(&mut self, text: String) {
-        self.notice = Some((Instant::now(), text, MINUS));
+        self.notice = Some((Instant::now() + Duration::from_secs(6), Notice::Error(text)));
     }
 
     pub(super) fn unavailable(&self) -> bool {
@@ -98,9 +106,8 @@ impl App {
 
     pub(super) fn status(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
-        if let Some((since, _, color)) = &self.notice {
-            let time = if *color == MINUS { 6 } else { 3 };
-            let left = Duration::from_secs(time).saturating_sub(since.elapsed());
+        if let Some((until, _)) = &self.notice {
+            let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.notice = None;
             } else {
@@ -126,8 +133,7 @@ impl App {
         .filter(|state| !matches!(state, Ok((_, true))));
         let progress = self.progress.iter().find(|(_, (since, _))| ready(since));
         let warning = self.warning().filter(|_| !self.unavailable());
-        let activity = self.edits.error.is_some()
-            || self.transfer.busy()
+        let activity = self.transfer.busy()
             || lookup.is_some()
             || self.notice.is_some()
             || indexing.is_some()
@@ -160,12 +166,7 @@ impl App {
                             ui.separator();
                         }
                     }
-                    if let Some(error) = &self.edits.error {
-                        if ui.button("Reload").clicked() {
-                            action = Some(Action::Refresh);
-                        }
-                        ui.add(Label::new(label(error, MINUS)).truncate());
-                    } else if self.transfer.busy() {
+                    if self.transfer.busy() {
                         ui.add(Spinner::new().size(12.));
                         ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
                     } else if let Some(note) = lookup {
@@ -175,8 +176,12 @@ impl App {
                             Lookup::Step(_) => "Updating search".into(),
                         };
                         ui.label(label(format!("{task}   ·   Esc to cancel"), ACCENT));
-                    } else if let Some((_, text, color)) = &self.notice {
-                        ui.add(Label::new(label(text, *color)).truncate());
+                    } else if let Some((_, notice)) = &self.notice {
+                        let message = match notice {
+                            Notice::Info(text) => label(text, DIM),
+                            Notice::Error(text) => label(text, MINUS),
+                        };
+                        ui.add(Label::new(message).truncate());
                     } else if let Some((name, (_, stage))) = progress {
                         ui.add(Spinner::new().size(12.));
                         ui.label(label(name, ACCENT));

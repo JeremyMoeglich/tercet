@@ -199,7 +199,13 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     // writable directory. Replacing a hard link would silently split it.
     let current = fs::OpenOptions::new().read(true).write(true).open(&path)?;
     let meta = crate::files::edit_metadata(&current)?;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                anyhow::anyhow!("Cannot write to the containing folder")
+            }
+            _ => e.into(),
+        })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, fchown};
@@ -289,7 +295,6 @@ pub(super) struct History {
     next: usize,
     group: Option<Group>,
     pub saved: Option<Instant>,
-    pub error: Option<String>,
 }
 
 fn version(s: &str) -> u64 {
@@ -303,7 +308,6 @@ impl History {
     // and ends the current typing group.
     pub fn leave_file(&mut self) {
         self.saved = None;
-        self.error = None;
     }
 
     fn record(&mut self, change: Change, group: Option<Group>) {
@@ -491,7 +495,6 @@ impl App {
             || ctx.egui_wants_keyboard_input()
             || Popup::is_any_open(ctx)
             || ctx.current_pass_index() != 0
-            || self.edits.error.is_some()
         {
             return;
         }
@@ -578,8 +581,14 @@ impl App {
             }
             Ok(None) => {}
             Err(e) => {
-                self.edits.saved = None;
-                self.edits.error = Some(format!("Could not save · {e:#}"));
+                // Never save the tail of a failed typing gesture. Reload even
+                // without a watcher and let the next deliberate edit retry.
+                self.edits.leave_file();
+                r.leave_text();
+                self.warn(format!(
+                    "Edit not saved · {e:#} · Click in the file to resume editing"
+                ));
+                self.load(None);
             }
         }
     }

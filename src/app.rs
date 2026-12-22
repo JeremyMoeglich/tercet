@@ -295,7 +295,7 @@ pub struct App {
     tree_nav: sidebar::TreeNav,
     sidebar_hidden: bool,
     busy: bool,
-    notice: Option<(Instant, String, Color32)>,
+    notice: Option<(Instant, status::Notice)>,
     transfer: crate::transfer::Transfer,
     viewer_button: Rect,
     lookup: Option<(Instant, Lookup)>,
@@ -401,7 +401,6 @@ impl App {
         }
     }
     fn refresh(&mut self) {
-        self.edits.error = None;
         self.notice = None;
         if self.review.disk() {
             self.sources_changed(crate::watch::Changes::All);

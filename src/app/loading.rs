@@ -316,7 +316,7 @@ impl App {
             self.text_services(t);
         }
         self.review.doc = Some(doc);
-        if cleared && self.notice.is_none() {
+        if cleared {
             self.edits.saved = None;
             self.message("File changed on disk · Click in the file to resume editing".into());
         }
