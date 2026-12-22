@@ -183,11 +183,15 @@ pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {
     let response = field.response.response;
     if focus {
         response.request_focus();
-        field
-            .state
-            .cursor
-            .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
-        field.state.store(ui.ctx(), response.id);
+        // A reused field can already have accepted the next keystrokes.
+        // Its galley can still describe the empty input from before them.
+        if !response.changed() {
+            field
+                .state
+                .cursor
+                .set_char_range(Some(text::CCursorRange::select_all(&field.galley)));
+            field.state.store(ui.ctx(), response.id);
+        }
     }
     response
 }
