@@ -244,7 +244,14 @@ fn picker_scroll(ui: &mut Ui, height: f32, row: f32, center: Option<usize>) -> S
 }
 
 // Two-line destinations share the same clipping and full-name tooltip.
-fn picker_details(ui: &Ui, hit: Response, rect: Rect, ink: &RowInk, title: &str, detail: &str) {
+fn picker_details(
+    ui: &Ui,
+    hit: Option<Response>,
+    rect: Rect,
+    ink: &RowInk,
+    title: &str,
+    detail: &str,
+) {
     let painter = ui.painter().with_clip_rect(rect);
     let mut clipped = false;
     for (line, dy, color) in [(title, -10., ink.fg), (detail, 10., ink.dim)] {
@@ -258,7 +265,7 @@ fn picker_details(ui: &Ui, hit: Response, rect: Rect, ink: &RowInk, title: &str,
             color,
         );
     }
-    if clipped {
+    if clipped && let Some(hit) = hit {
         hit.on_hover_text(format!("{title}\n{detail}"));
     }
 }
@@ -340,6 +347,7 @@ pub struct App {
     outline: crate::lsp::Outline,
     chosen: usize,
     picker_keys: ListKeys,
+    hover_rows: bool,
     searching: bool,
     search_error: String,
     scopes: scopes::Scopes,
@@ -403,6 +411,7 @@ impl App {
             outline: Default::default(),
             chosen: 0,
             picker_keys: ListKeys::default(),
+            hover_rows: false,
             searching: false,
             search_error: String::new(),
             scopes,
@@ -501,6 +510,7 @@ impl App {
     fn dialog(&mut self, d: Dialog) {
         self.close();
         self.dialog = Some(d);
+        self.hover_rows = false;
         self.focus = true;
         self.chosen = 0;
         match d {
@@ -1110,11 +1120,20 @@ impl eframe::App for App {
         if edit::order(&mut raw.events, &mut self.pending_input) {
             self.picker_keys.enter = false;
             self.tree_keys.enter = false;
+            // Keep a parked pointer from obscuring keyboard results.
+            self.hover_rows = false;
         }
         // Feed wheel notches directly to scroll areas, bypassing egui's
         // exponential smoothing. Leave zoom and pixel-precise input intact.
         raw.events.retain(|e| {
-            let eframe::egui::Event::MouseWheel {
+            use eframe::egui::Event::*;
+            if matches!(
+                e,
+                PointerMoved(_) | PointerButton { .. } | MouseWheel { .. }
+            ) {
+                self.hover_rows = true;
+            }
+            let MouseWheel {
                 unit,
                 delta,
                 modifiers,

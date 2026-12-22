@@ -304,8 +304,15 @@ impl App {
                         vec2(width * 0.48, height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            inspect |=
-                                commits(ui, log, &self.foil, height, &mut self.chosen, reset);
+                            inspect |= commits(
+                                ui,
+                                log,
+                                &self.foil,
+                                height,
+                                &mut self.chosen,
+                                reset,
+                                self.hover_rows,
+                            );
                         },
                     );
                     ui.separator();
@@ -365,6 +372,7 @@ fn commits(
     height: f32,
     chosen: &mut usize,
     reset: bool,
+    pointer: bool,
 ) -> bool {
     let mut inspect = false;
     let count = log.matches.len();
@@ -386,7 +394,7 @@ fn commits(
                 Surface::Picker,
                 rect,
                 *chosen == i,
-                hit.hovered(),
+                pointer && hit.hovered(),
             );
             let p = ui.painter().with_clip_rect(rect.shrink2(vec2(9., 0.)));
             p.text(
@@ -408,8 +416,10 @@ fn commits(
                 FontId::proportional(12.),
                 ink.dim,
             );
-            hit.on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(&row.subject);
+            if pointer {
+                hit.on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(&row.subject);
+            }
         }
     });
     inspect

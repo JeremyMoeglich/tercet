@@ -212,7 +212,7 @@ impl App {
                 ink.dim,
             );
         }
-        if response.hovered() {
+        if self.hover_rows && response.hovered() {
             if let Some(old) = change.and_then(|c| c.old.as_deref()) {
                 response.clone().on_hover_text(format!("{old}  →  {path}"));
             } else if measure(ui, path) + 10. > end - start.x {
@@ -427,7 +427,7 @@ impl App {
                         Surface::Picker,
                         rect,
                         self.chosen == i,
-                        response.hovered(),
+                        self.hover_rows && response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -512,7 +512,14 @@ impl App {
                         let text = rect
                             .with_min_x(rect.left() + 40.)
                             .with_max_x(rect.right() - 76.);
-                        picker_details(ui, response, text, &ink, &top, &detail);
+                        picker_details(
+                            ui,
+                            self.hover_rows.then_some(response),
+                            text,
+                            &ink,
+                            &top,
+                            &detail,
+                        );
                         continue;
                     } else {
                         let h = &self.hits[i];
@@ -551,7 +558,7 @@ impl App {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, ink.fg);
                     }
                     let detail = fit_at(ui, &bottom, rect.width() - 20., 12.);
-                    if detail != bottom {
+                    if self.hover_rows && detail != bottom {
                         response.on_hover_text(&bottom);
                     }
                     painter.text(

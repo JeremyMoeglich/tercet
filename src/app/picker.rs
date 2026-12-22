@@ -329,6 +329,7 @@ struct List<'a> {
     pick: Pick,
     graph: bool,
     navigating: bool,
+    pointer: bool,
 }
 
 impl List<'_> {
@@ -354,7 +355,7 @@ impl List<'_> {
             Surface::Picker,
             r,
             selected || (active && !self.navigating),
-            response.hovered(),
+            self.pointer && response.hovered(),
         );
         let mut left = r.left_center();
         let y = left.y;
@@ -363,7 +364,7 @@ impl List<'_> {
         let enabled = row.disabled.is_none();
         let fg = if enabled { ink.fg } else { muted };
         let dim = if enabled { ink.dim } else { muted };
-        let mut hovered = response.hovered().then_some(index);
+        let mut hovered = (self.pointer && response.hovered()).then_some(index);
         if self.graph {
             let w = (18. + self.history.lanes as f32 * 17.).min(r.width() * 0.22);
             let bounds = Rect::from_min_max(r.min, pos2(left.x + w, r.bottom()));
@@ -445,7 +446,7 @@ impl List<'_> {
                 let title = fit_at(ui, item.title(), room, 11.5);
                 let over = response.hover_pos();
                 let rect = badge(&p, left, &title, color, self.current == Some(&item.name));
-                if over.is_some_and(|pos| rect.contains(pos)) {
+                if self.pointer && over.is_some_and(|pos| rect.contains(pos)) {
                     hovered = Some(i);
                     p.rect_stroke(rect, 4, Stroke::new(1., color), StrokeKind::Inside);
                 }
@@ -572,6 +573,7 @@ impl App {
         }
         picker.history.choose(cmp, next);
         self.dialog = Some(Dialog::Revisions(next));
+        self.hover_rows = false;
         self.query.clear();
         self.focus = true;
     }
@@ -704,6 +706,7 @@ impl App {
             pick: kind,
             graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
             navigating: picker.selected.is_some(),
+            pointer: self.hover_rows,
         };
         let mut hover = None;
         let mut inspect = None;

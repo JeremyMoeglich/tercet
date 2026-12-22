@@ -606,7 +606,7 @@ impl App {
                     Surface::Picker,
                     rect,
                     self.chosen == i,
-                    hit.hovered(),
+                    self.hover_rows && hit.hovered(),
                 );
                 let rect = rect.shrink2(vec2(9., 0.));
                 let title = if let Target::Review(n) = row.target {
@@ -615,7 +615,14 @@ impl App {
                     row.title.clone()
                 };
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                picker_details(ui, hit, rect, &ink, &title, &row.detail);
+                picker_details(
+                    ui,
+                    self.hover_rows.then_some(hit),
+                    rect,
+                    &ink,
+                    &title,
+                    &row.detail,
+                );
             }
         });
         let mut more = false;
