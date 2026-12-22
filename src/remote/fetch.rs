@@ -3,6 +3,7 @@
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
 use std::{
+    path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -32,8 +33,21 @@ struct Pool {
     repos: Vec<Weak<Repository>>,
 }
 
+pub struct Preview {
+    pub resolved: Resolved,
+    pub source: PathBuf,
+}
+
+const DEPTH: &str = "--depth=16";
+
+// A fetch by SHA alone leaves no tips to advertise on the next fetch.
+// Anchor only inside the disposable preview, never in the user's clone.
+fn preview_ref(id: &str) -> String {
+    format!("{id}:refs/tercet/{id}")
+}
+
 pub enum Store<'a> {
-    Preview,
+    Preview(Option<&'a Path>),
     Checkout(&'a [&'a str]),
 }
 
@@ -216,10 +230,14 @@ impl Project {
             "Expected full commit IDs"
         );
         let mut cmd = self.fetch_command(root);
+        let mut missing = ids.clone();
         // Never impose a shallow boundary on an existing clone.
         match store {
-            Store::Preview => {
-                cmd.arg("--depth=16");
+            Store::Preview(source) => {
+                cmd.arg(DEPTH);
+                if let Some(source) = source {
+                    self.seed(root, source, &mut missing, &cancel);
+                }
             }
             Store::Checkout(tips) if !tips.is_empty() => {
                 // Git skips detached worktree HEADs when negotiating. Retain the
@@ -231,19 +249,41 @@ impl Project {
             }
             _ => {}
         }
-        self.download(cmd, &ids, cancel)?;
+        ensure!(!cancel(), "Cancelled");
+        if !missing.is_empty() {
+            let specs = missing.into_iter().map(|id| match store {
+                Store::Preview(_) => preview_ref(id),
+                Store::Checkout(_) => id.to_owned(),
+            });
+            self.download(cmd, specs, cancel)?;
+        }
         for hash in ids {
             ensure!(git::resolve(root, hash)? == hash, "Expected commit {hash}");
-            if matches!(store, Store::Preview) {
-                // A fetch by SHA alone leaves no tips to advertise as "have"
-                // on the next fetch. Anchor each in this disposable store.
-                git::run(
-                    git::git(root).args(["update-ref", &format!("refs/tercet/{hash}"), hash]),
-                    None,
-                )?;
-            }
         }
         Ok(true)
+    }
+
+    // Import only server-confirmed commits. An alternate object directory
+    // would keep the preview tied to this clone and advertise its private
+    // refs to the server. If the clone is incomplete, use HTTPS as usual.
+    fn seed(&self, root: &Path, source: &Path, missing: &mut Vec<&str>, cancel: impl Fn() -> bool) {
+        let local: Vec<_> = missing
+            .iter()
+            .copied()
+            .filter(|id| git::resolve(source, id).is_ok_and(|hash| hash == *id))
+            .collect();
+        if local.is_empty() || cancel() {
+            return;
+        }
+        let mut cmd = self.fetch_command(root);
+        cmd.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .arg(DEPTH)
+            .arg(source)
+            .args(local.iter().map(|id| preview_ref(id)));
+        if git::read(&mut cmd, 1024, cancel).is_ok() {
+            missing.retain(|id| !local.contains(id));
+        }
     }
 
     fn fetch_command(&self, root: &Path) -> Command {
@@ -262,8 +302,13 @@ impl Project {
         cmd
     }
 
-    fn download(&self, mut cmd: Command, ids: &[&str], cancel: impl Fn() -> bool) -> Result<()> {
-        cmd.arg(format!("{}.git", self.url())).args(ids);
+    fn download(
+        &self,
+        mut cmd: Command,
+        specs: impl IntoIterator<Item = String>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<()> {
+        cmd.arg(format!("{}.git", self.url())).args(specs);
         let start = Instant::now();
         git::read(&mut cmd, 1024, || {
             cancel() || start.elapsed() > Duration::from_secs(150)
@@ -300,7 +345,7 @@ impl Fetched {
         };
         let mut cmd = repo.project.fetch_command(root);
         cmd.arg("--deepen=64");
-        repo.project.download(cmd, &[tip], cancel)?;
+        repo.project.download(cmd, [tip.to_owned()], cancel)?;
         *count += 1;
         ensure!(
             Some(before) != std::fs::read(&boundary).ok(),
@@ -380,17 +425,21 @@ impl Session {
         &self,
         remote: &Remote,
         previous: Option<&Snapshot>,
-        preview: Option<Resolved>,
+        preview: Option<Preview>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Option<Index>> {
         let old = previous.and_then(|s| s.remote.as_deref());
+        let (resolved, source) = match preview {
+            Some(preview) => (preview.resolved, Some(preview.source)),
+            None => (
+                remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?,
+                None,
+            ),
+        };
         let Resolved {
             comparison: cmp,
             review,
-        } = match preview {
-            Some(resolved) => resolved,
-            None => remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?,
-        };
+        } = resolved;
         if previous.is_some_and(|s| s.right.as_ref() == Some(&cmp.target))
             && old.is_some_and(|s| s.review == review)
         {
@@ -398,9 +447,12 @@ impl Session {
         }
         let repo = self.repository(&remote.project, &cmp.target, &cancel)?;
         let mut fetches = repo.fetches.lock().unwrap();
+        let source = source
+            .as_deref()
+            .filter(|_| *fetches == 0 && !matches!(remote.target, Target::Commit(_)));
         if remote
             .project
-            .fetch(repo.dir.path(), &cmp, Store::Preview, &cancel)?
+            .fetch(repo.dir.path(), &cmp, Store::Preview(source), &cancel)?
         {
             *fetches += 1;
         }

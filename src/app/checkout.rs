@@ -299,7 +299,10 @@ impl App {
                         .on_hover_text("Open read-only without changing any worktree")
                         .clicked()
                 {
-                    preview = Some(plan.resolved.clone());
+                    preview = Some(crate::remote::Preview {
+                        resolved: plan.resolved.clone(),
+                        source: plan.repo.clone(),
+                    });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let title = match picker.selected {
@@ -328,10 +331,10 @@ impl App {
             self.close();
         } else if let Some(path) = open {
             self.open_worktree(ctx, path);
-        } else if let Some(resolved) = preview
+        } else if let Some(preview) = preview
             && let Goal::Hosted(remote) = goal
         {
-            self.switch(ctx, Location::Remote { remote }, Switch::Preview(resolved));
+            self.switch(ctx, Location::Remote { remote }, Switch::Preview(preview));
         } else if retry {
             let path = std::mem::take(&mut picker.path);
             self.start_checkout(goal, None);

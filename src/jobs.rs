@@ -523,7 +523,7 @@ impl Jobs {
         &mut self,
         location: crate::scope::Location,
         previous: Option<Arc<Snapshot>>,
-        preview: Option<remote::Resolved>,
+        preview: Option<remote::Preview>,
     ) {
         // The shortcut to the default branch should never hold up a diff.
         let local = match &location {

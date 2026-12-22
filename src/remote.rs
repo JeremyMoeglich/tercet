@@ -3,7 +3,7 @@
 mod api;
 mod fetch;
 pub use api::{Listing, Page, Row};
-pub use fetch::{Fetched, Resolved, Session, Store};
+pub use fetch::{Fetched, Preview, Resolved, Session, Store};
 
 use crate::git::oid;
 use anyhow::{Context, Result, bail, ensure};

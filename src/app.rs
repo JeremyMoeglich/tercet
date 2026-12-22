@@ -451,7 +451,7 @@ impl App {
             self.review.search.changed();
         }
     }
-    fn scan(&mut self, preview: Option<crate::remote::Resolved>) {
+    fn scan(&mut self, preview: Option<crate::remote::Preview>) {
         self.problem.clear();
         self.review.tracking.resume();
         self.reload_folder();

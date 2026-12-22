@@ -6,7 +6,7 @@ struct Scan {
     id: u64,
     location: Location,
     previous: Option<Arc<Snapshot>>,
-    preview: Option<remote::Resolved>,
+    preview: Option<remote::Preview>,
 }
 
 pub(super) struct Scanner {
@@ -90,7 +90,7 @@ impl Scanner {
         &mut self,
         location: Location,
         previous: Option<Arc<Snapshot>>,
-        preview: Option<remote::Resolved>,
+        preview: Option<remote::Preview>,
     ) {
         // Parallel Git readers share the same generation as the UI. Closing
         // the channel also wakes a sleeping watcher immediately.

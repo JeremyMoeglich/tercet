@@ -9,7 +9,7 @@ const RECENT: usize = 30;
 pub(super) enum Switch {
     Open,
     Compare,
-    Preview(crate::remote::Resolved),
+    Preview(crate::remote::Preview),
 }
 
 fn config() -> PathBuf {
@@ -326,7 +326,7 @@ impl App {
             self.filter();
         }
         self.scan(match how {
-            Switch::Preview(resolved) => Some(resolved),
+            Switch::Preview(preview) => Some(preview),
             _ => None,
         });
         ctx.request_repaint();
