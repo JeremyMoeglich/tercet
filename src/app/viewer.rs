@@ -4,7 +4,7 @@ use crate::{language::Language, pages::FileInfo};
 impl Review {
     pub(super) fn formatted_return(&self) -> bool {
         matches!(self.doc, Some(Document::Json(_)))
-            && self.history.back().is_some_and(|visit| {
+            && self.history.files.back().is_some_and(|visit| {
                 visit.options.format == Format::JsonFormatted
                     && self
                         .current

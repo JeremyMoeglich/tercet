@@ -1,6 +1,59 @@
-//! File navigation stays in the scope. Reuse the two history stacks for
-//! recent files and reading positions, including visits ahead of us.
+//! Back and Forward follow files and comparison choices within a worktree.
+//! A run of file visits shares its comparison. Only the boundary needs
+//! to remember which revisions to reopen if the rendered review expires.
 use super::*;
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub(super) struct History {
+    pub files: VecDeque<Visit>,
+    comparisons: VecDeque<Comparison>,
+}
+
+struct Comparison {
+    location: Location,
+    inspection: Option<log::Inspection>,
+    current: Option<Visit>,
+    files: VecDeque<Visit>,
+}
+
+impl History {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.comparisons.is_empty()
+    }
+
+    fn cross(&mut self, app: &App, current: Option<Visit>) {
+        self.comparisons.push_back(Comparison {
+            location: app.review.location.clone(),
+            inspection: app.inspection.clone(),
+            current,
+            files: std::mem::take(&mut self.files),
+        });
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let count = self.files.len()
+            + self
+                .comparisons
+                .iter()
+                .map(|c| 1 + c.files.len())
+                .sum::<usize>();
+        for _ in 256..count {
+            match self.comparisons.front_mut() {
+                Some(first) if !first.files.is_empty() => {
+                    first.files.pop_front();
+                }
+                Some(_) => {
+                    self.comparisons.pop_front();
+                }
+                None => {
+                    self.files.pop_front();
+                }
+            }
+        }
+    }
+}
 
 impl Review {
     pub(super) fn visit(&self) -> Option<Visit> {
@@ -73,7 +126,7 @@ impl Review {
             hit.line = None;
             true
         };
-        for visit in self.history.iter_mut().chain(&mut self.forward) {
+        for visit in self.history.files.iter_mut().chain(&mut self.forward.files) {
             follow(&mut visit.hit);
         }
         if !self.current.as_mut().is_some_and(follow) {
@@ -95,6 +148,7 @@ impl Review {
         }
         let last = self
             .history
+            .files
             .iter()
             .rev()
             .find(|v| !v.via_result && v.hit.change(Some(s)).is_some())?;
@@ -102,7 +156,11 @@ impl Review {
     }
 
     pub fn visits(&self) -> impl Iterator<Item = &Visit> {
-        self.history.iter().rev().chain(self.forward.iter().rev())
+        self.history
+            .files
+            .iter()
+            .rev()
+            .chain(self.forward.files.iter().rev())
     }
 
     pub fn remember_find(&mut self) {
@@ -116,11 +174,9 @@ impl Review {
     }
 
     pub fn remember(&mut self, visit: Visit) {
-        if self.history.len() >= 256 {
-            self.history.pop_front();
-        }
-        self.history.push_back(visit);
-        self.forward.clear();
+        self.history.files.push_back(visit);
+        self.history.trim();
+        self.forward = History::default();
     }
 
     fn visit_row(&self, ui: &mut Ui, visit: &Visit) -> Response {
@@ -347,29 +403,68 @@ impl App {
         true
     }
 
-    // Transfer the skipped visits to the opposite stack without opening
-    // intermediate files or starting jobs for them.
+    pub(super) fn compare_to(&mut self, ctx: &Context, location: Location, how: Switch) {
+        if self.review.location == location && self.inspection.is_none() {
+            self.close();
+            return;
+        }
+        let mut history = std::mem::take(&mut self.review.history);
+        history.cross(self, self.review.visit());
+        self.review.forward = History::default();
+        self.switch(ctx, location, how);
+        self.review.history = history;
+        self.review.forward = History::default();
+    }
+
+    // Transfer skipped visits without opening intermediate files. A jump
+    // to the previous comparison can skip the rest of the file list.
     pub(super) fn navigate(&mut self, ctx: &Context, forward: bool, steps: usize) {
-        if !forward && self.review.history.is_empty() {
-            self.end_inspection(ctx);
-            return;
-        }
-        let Some(mut target) = self.review.visit() else {
-            return;
-        };
+        let mut current = self.review.visit();
+        let r = &mut self.review;
         let (from, to) = if forward {
-            (&mut self.review.forward, &mut self.review.history)
+            (&mut r.forward, &mut r.history)
         } else {
-            (&mut self.review.history, &mut self.review.forward)
+            (&mut r.history, &mut r.forward)
         };
-        if steps > from.len() {
+        let count = from.files.len();
+        if steps > count && from.comparisons.is_empty() {
+            if !forward {
+                self.end_inspection(ctx);
+            }
             return;
         }
-        for visit in from.drain(from.len() - steps..).rev() {
-            to.push_back(target);
-            target = visit;
+        for file in from.files.drain(count.saturating_sub(steps)..).rev() {
+            if let Some(previous) = current.replace(file) {
+                to.files.push_back(previous);
+            }
         }
-        self.restore(target);
+        if steps <= count {
+            if let Some(file) = current {
+                self.restore(file);
+            }
+            return;
+        }
+        let target = from.comparisons.pop_back().unwrap();
+        from.files = target.files;
+        let (from, mut to) = (std::mem::take(from), std::mem::take(to));
+        to.cross(self, current);
+        let how = if target.inspection.is_some() {
+            Switch::Inspect
+        } else if target.location.remote().is_some() || target.location.folder() {
+            Switch::Open
+        } else {
+            Switch::Compare
+        };
+        self.switch(ctx, target.location, how);
+        self.focus_after_scan = None;
+        self.inspection = target.inspection;
+        let r = &mut self.review;
+        (r.history, r.forward) = if forward { (to, from) } else { (from, to) };
+        if let Some(visit) = target.current
+            && r.visit().as_ref() != Some(&visit)
+        {
+            self.restore(visit);
+        }
     }
 
     pub(super) fn history_button(&mut self, ui: &mut Ui, forward: bool) {
@@ -379,6 +474,8 @@ impl App {
         } else {
             (&r.history, Icon::ArrowLeft, "Back", keys::BACK)
         };
+        let comparison = visits.comparisons.back();
+        let visits = &visits.files;
         let enabled = self.available(commands::Action::Navigate(forward));
         let button = ui
             .add_enabled_ui(enabled, |ui| self.icons.button(ui, icon, "", false))
@@ -390,15 +487,26 @@ impl App {
             ui.label(hint(ui, title, key));
             if let Some(v) = visits.back() {
                 ui.label(label(v.hit.location(r.s.as_deref()), FG));
-                ui.label(label("Right-click for history", DIM));
+            } else if let Some(c) = comparison {
+                ui.label(c.location.label());
             } else if let Some(i) = &self.inspection {
                 ui.label(i.return_to());
             }
+            ui.label(label("Right-click for history", DIM));
         });
         let mut steps = button.clicked().then_some(1);
-        if !visits.is_empty() {
+        if !visits.is_empty() || comparison.is_some() {
             button.context_menu(|ui| {
                 ui.set_width(330.);
+                if let Some(c) = comparison {
+                    if ui.add(Button::new(c.location.label()).truncate()).clicked() {
+                        steps = Some(visits.len() + 1);
+                        ui.close();
+                    }
+                    if !visits.is_empty() {
+                        ui.separator();
+                    }
+                }
                 let list = ScrollArea::vertical().max_height(300.);
                 list.show_rows(ui, 25., visits.len(), |ui, rows| {
                     for i in rows {

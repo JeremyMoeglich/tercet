@@ -35,6 +35,7 @@ fn resolve(data: &Index, pointer: &str, side: usize) -> Option<usize> {
     (data.pointer_on(id, side) == pointer).then_some(id)
 }
 
+#[derive(PartialEq)]
 pub struct Location {
     path: Vec<(Part, Option<Box<str>>)>,
     side: usize,

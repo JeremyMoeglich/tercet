@@ -22,7 +22,7 @@ enum Placement {
     Step,
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
     pub row: usize,
     placement: Placement,

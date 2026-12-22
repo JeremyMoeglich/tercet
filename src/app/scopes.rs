@@ -276,7 +276,7 @@ impl App {
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
         if let Some(root) = self.review.worktree() {
-            self.switch(
+            self.compare_to(
                 ctx,
                 Location::local(root.to_owned(), Some(cmp)),
                 Switch::Compare,

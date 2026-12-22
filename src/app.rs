@@ -251,7 +251,7 @@ enum Focus {
     Source(crate::remote::Source),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Visit {
     hit: Hit,
     via_result: bool,

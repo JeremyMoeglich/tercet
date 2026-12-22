@@ -76,9 +76,9 @@ pub(super) struct Review {
     pub file_mode: Mode,
     pub block: usize,
     pub pending: Option<Arrival>,
-    pub history: VecDeque<Visit>,
+    pub history: visit::History,
     pub json: Option<Arc<crate::json::Location>>,
-    pub forward: VecDeque<Visit>,
+    pub forward: visit::History,
 }
 
 impl Review {

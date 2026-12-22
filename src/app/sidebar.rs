@@ -230,6 +230,7 @@ impl Review {
         // it, keep our place even after a lookup or a change of filters.
         let prior = if !unreviewed && current.is_some_and(|p| !tree.contains(p)) {
             self.history
+                .files
                 .iter()
                 .rev()
                 .map(|v| v.hit.path.as_str())

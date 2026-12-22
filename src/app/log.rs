@@ -32,6 +32,7 @@ impl Log {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Inspection {
     original: Location,
     subject: String,
@@ -168,7 +169,7 @@ impl App {
             .inspection
             .as_ref()
             .map_or_else(|| self.review.location.clone(), |i| i.original.clone());
-        self.switch(ctx, location, Switch::Inspect);
+        self.compare_to(ctx, location, Switch::Inspect);
         self.inspection = Some(Inspection { original, subject });
         self.focus_after_scan = focus.map(Focus::File);
         ctx.request_discard("Inspecting commit");
@@ -176,7 +177,7 @@ impl App {
 
     pub(super) fn end_inspection(&mut self, ctx: &Context) {
         if let Some(i) = &self.inspection {
-            self.switch(ctx, i.original.clone(), Switch::Open);
+            self.compare_to(ctx, i.original.clone(), Switch::Open);
         }
     }
 
