@@ -1322,7 +1322,12 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
 
 #[test]
 fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
-    use crate::{document::Mode, search::Hit, selection::Selection, view::View};
+    use crate::{
+        document::Mode,
+        search::Hit,
+        selection::Selection,
+        view::{TextAction, View},
+    };
     use eframe::egui::{
         Context, Event, OutputCommand, PointerButton, RawInput, Rect, Shape, pos2, vec2,
     };
@@ -1385,24 +1390,21 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
     frame(&mut view, vec![], "");
     for action in ["Copy", "Go to definition", "Select all"] {
         click(&mut view, pos2(85., 11.), PointerButton::Secondary);
-        let (_, button) = frame(&mut view, vec![], action);
-        assert!(view.copying.is_none());
+        let (idle, button) = frame(&mut view, vec![], action);
+        assert!(idle.is_none());
         assert_eq!(view.selection.unwrap().text(&text, &text.split), "sunshine");
         let jump = click(&mut view, button.unwrap(), PointerButton::Primary);
-        match action {
-            "Copy" => assert_eq!(
-                view.copying.take().unwrap().text(&text, &text.split),
-                "sunshine"
-            ),
-            "Go to definition" => {
-                let (p, lsp::Target::Definition) = jump.unwrap() else {
-                    panic!()
-                };
+        match (action, jump) {
+            ("Copy", Some(TextAction::Copy(selection))) => {
+                assert_eq!(selection.text(&text, &text.split), "sunshine")
+            }
+            ("Go to definition", Some(TextAction::Navigate(p, lsp::Target::Definition))) => {
                 assert!(p.base);
                 assert_eq!(p.path, Path::new("old.rs"));
                 assert_eq!(p.word, "sunshine");
             }
-            _ => assert_eq!(view.selection.unwrap().whole, Some(0)),
+            ("Select all", None) => assert_eq!(view.selection.unwrap().whole, Some(0)),
+            _ => panic!("Unexpected response to {action}"),
         }
         frame(&mut view, vec![], "");
     }

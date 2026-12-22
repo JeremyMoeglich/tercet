@@ -178,7 +178,7 @@ impl FragmentSelection {
                 } else {
                     Action::CopyFragment
                 };
-                text_menu::show(&response, copy, &[])
+                text_menu::show(&response, &[&[Some(copy), Some(Action::SelectAll)]])
             } else {
                 None
             };

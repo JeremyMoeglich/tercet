@@ -39,6 +39,7 @@ impl Action {
             Self::Navigate(Target::Definition) => ("Go to definition", Some(Key::F12)),
         };
         let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));
+        let mut pressed = false;
         if let Some(key) = key {
             let mods = if self == Self::Navigate(Target::References) {
                 Modifiers::SHIFT
@@ -47,27 +48,21 @@ impl Action {
             } else {
                 Modifiers::COMMAND
             };
+            pressed = ui.input(|input| input.events.iter().any(|e| {
+                matches!(e, Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.matches_exact(mods))
+            }));
             let hint = ui.ctx().format_shortcut(&KeyboardShortcut::new(mods, key));
             button = button.right_text(label(hint, DIM));
         }
         ui.add(button).clicked()
+            || pressed
+            || ui.input(|input| match self {
+                Self::Copy => input.events.contains(&Event::Copy),
+                Self::Cut => input.events.contains(&Event::Cut),
+                Self::Paste => input.events.iter().any(|e| matches!(e, Event::Paste(_))),
+                _ => false,
+            })
     }
-}
-
-fn navigation(input: &InputState) -> Option<Target> {
-    input.events.iter().find_map(|e| match e {
-        Event::Key {
-            key: Key::F12,
-            pressed: true,
-            modifiers,
-            ..
-        } => Some(if modifiers.shift {
-            Target::References
-        } else {
-            Target::Definition
-        }),
-        _ => None,
-    })
 }
 
 pub fn select_all(input: &InputState) -> bool {
@@ -76,7 +71,7 @@ pub fn select_all(input: &InputState) -> bool {
     })
 }
 
-pub fn show(response: &Response, copy: Action, extras: &[Option<Action>]) -> Option<Action> {
+pub fn show(response: &Response, groups: &[&[Option<Action>]]) -> Option<Action> {
     let frame = Frame::popup(&response.ctx.global_style())
         .fill(POPUP)
         .stroke(Stroke::new(1., BORDER))
@@ -84,31 +79,24 @@ pub fn show(response: &Response, copy: Action, extras: &[Option<Action>]) -> Opt
         .corner_radius(8);
     let mut action = None;
     Popup::context_menu(response).frame(frame).show(|ui| {
-        ui.set_width(if extras.is_empty() { 158. } else { 190. });
+        ui.set_width(if groups.len() == 1 { 158. } else { 190. });
         ui.spacing_mut().item_spacing.y = 1.;
         ui.spacing_mut().button_padding = vec2(9., 3.);
         ui.visuals_mut().widgets.hovered.weak_bg_fill = SELECTION;
-        let mut separate = true;
-        for item in [copy, Action::SelectAll]
-            .into_iter()
-            .chain(extras.iter().flatten().copied())
-        {
-            if separate && matches!(item, Action::Find | Action::Navigate(_)) {
+        let mut separate = false;
+        for group in groups {
+            if group.iter().all(Option::is_none) {
+                continue;
+            }
+            if separate {
                 ui.add(Separator::default().spacing(7.));
-                separate = false;
             }
-            if item.item(ui) {
-                action = Some(item);
+            for &item in group.iter().flatten() {
+                if item.item(ui) {
+                    action = Some(item);
+                }
             }
-        }
-        if ui.input(select_all) {
-            action = Some(Action::SelectAll);
-        } else if copy == Action::Copy && ui.input(|i| i.events.contains(&Event::Copy)) {
-            action = Some(Action::Copy);
-        } else if let Some(target) = ui.input(navigation)
-            && extras.contains(&Some(Action::Navigate(target)))
-        {
-            action = Some(Action::Navigate(target));
+            separate = true;
         }
         if action.is_some() {
             ui.close();

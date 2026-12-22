@@ -1,4 +1,6 @@
 mod images;
+mod menu;
+pub use menu::TextAction;
 mod navigation;
 pub use images::{Background, ImageZoom, images};
 
@@ -8,7 +10,7 @@ use crate::{
     moves::{self, Link},
     search::Hit,
     selection::Selection,
-    text_menu::{self, Action},
+    text_menu,
     theme::*,
 };
 use eframe::egui::{text::LayoutJob, *};
@@ -42,9 +44,6 @@ pub struct View {
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub paging: crate::scroll::Paging,
-    pub copying: Option<Selection>,
-    pub follow: Option<(Link, usize)>,
-    pub line_action: Option<(Action, usize, usize)>,
     pub focus: Option<usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
@@ -149,12 +148,8 @@ impl View {
         snapshot: Option<&crate::git::Snapshot>,
         links: &[Link],
         active: bool,
-    ) -> Option<(Position, Target)> {
-        let change = hit.change(snapshot);
-        let old = change.and_then(|c| c.old.as_deref()).unwrap_or(&hit.path);
-        let mut jump = None;
-        let mut select_all = false;
-        let mut copy = false;
+    ) -> Option<TextAction> {
+        let mut action = None;
         let popup_open = Popup::is_any_open(ui.ctx());
         let mut pointed = None;
         let rows = self.rows(t);
@@ -497,7 +492,10 @@ impl View {
                             if over_link {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 if response.clicked() {
-                                    self.follow = Some((link.clone(), link.destination(line)));
+                                    action = Some(TextAction::Follow(
+                                        link.clone(),
+                                        link.destination(line),
+                                    ));
                                 }
                             }
                             if active
@@ -645,92 +643,14 @@ impl View {
                         }
                     }
                     if menu {
-                        let selection = self.selection.filter(|s| !s.empty());
-                        let copy_action = if selection.is_some() {
-                            Action::Copy
-                        } else {
-                            Action::CopyLine
-                        };
-                        let source =
-                            !hex && self.options.format != crate::pages::Format::JsonFormatted;
-                        let git = source && !hit.disk;
-                        let hosted = snapshot.and_then(|s| {
-                            Some((&s.remote.as_ref()?.project, s.revision(side == 0)?))
-                        });
-                        let writable = side == 1
-                            && t.editable
-                            && self
-                                .selection
-                                .is_some_and(|s| s.editable_range(t, rows).is_some());
-                        let patch = git
-                            && change.is_some_and(|c| c.has_patch(true))
-                            && t.comparison != crate::document::Comparison::Same
-                            && (row.changed || self.mode != Mode::Compare);
-                        match text_menu::show(
-                            &response,
-                            copy_action,
-                            &[
-                                (writable && selection.is_some()).then_some(Action::Cut),
-                                writable.then_some(Action::Paste),
-                                source.then_some(Action::CopyLocation),
-                                (git && hosted.is_some()).then_some(Action::Permalink),
-                                self.json_source(t).then_some(Action::Explore),
-                                patch.then_some(Action::CopyHunk),
-                                git.then_some(Action::Origin),
-                                selection
-                                    .is_some_and(|s| s.single_line())
-                                    .then_some(Action::Find),
-                                (symbol.is_some() && !self.json_source(t))
-                                    .then_some(Action::Navigate(Target::Definition)),
-                                symbol
-                                    .is_some()
-                                    .then_some(Action::Navigate(Target::References)),
-                            ],
-                        ) {
-                            Some(Action::Cut) => {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut)
-                            }
-                            Some(Action::Paste) => {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
-                            }
-                            Some(Action::Copy) => copy = true,
-                            Some(Action::CopyLine) => {
-                                let mut line = Selection::caret(t.page, Some(side), (i, 0));
-                                line.head.1 = usize::MAX;
-                                self.copying = Some(line);
-                            }
-                            Some(
-                                action @ (Action::Origin | Action::CopyHunk | Action::Explore),
-                            ) => {
-                                self.line_action = Some((action, side, t.number(side, n)));
-                            }
-                            Some(action @ (Action::CopyLocation | Action::Permalink)) => {
-                                let path = if side == 0 { old } else { &hit.path };
-                                let line = t.number(side, n);
-                                let text = if action == Action::Permalink
-                                    && let Some((project, id)) = hosted
-                                {
-                                    let lines = selection
-                                        .and_then(|sel| sel.source_lines(t, rows, side, i))
-                                        .unwrap_or((line, line));
-                                    project.permalink(id, path, lines)
-                                } else {
-                                    format!("{path}:{}", line + 1)
-                                };
-                                ui.ctx().copy_text(text);
-                            }
-                            Some(Action::SelectAll) => select_all = true,
-                            Some(Action::Find) => self.open_find(t),
-                            Some(Action::Navigate(target)) => jump = symbol.map(|p| (p, target)),
-                            _ => {}
-                        }
+                        action = self.line_menu(&response, t, hit, snapshot, (i, side), symbol);
                     } else if let Some(p) = symbol {
                         let cmd = ui.input(|s| s.modifiers.command);
                         if cmd {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if cmd && response.clicked() {
-                            jump = Some((p, Target::Definition));
+                            action = Some(TextAction::Navigate(p, Target::Definition));
                         } else if !p.base && !down && !cmd && crate::lsp::supported(language) {
                             if let Some(hover) = &self.hover
                                 && hover.target == p
@@ -971,22 +891,16 @@ impl View {
                 ui.ctx().request_repaint();
             }
         }
-        if keys {
-            select_all |= ui.input(text_menu::select_all);
-            copy |= ui.input(|i| i.events.contains(&Event::Copy));
-        }
-        if select_all && let Some(s) = &mut self.selection {
-            s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
-            s.dragging = false;
-            ui.ctx().request_repaint();
+        if keys && ui.input(text_menu::select_all) {
+            self.select_all(ui.ctx());
         }
         if self.occurrences.update(self.selection, |p| {
             page_at(p).map(|(t, rows, _, _)| (t, rows))
         }) {
             ui.ctx().request_repaint();
         }
-        if copy {
-            self.copying = self.selection.filter(|s| !s.empty());
+        if keys && ui.input(|i| i.events.contains(&Event::Copy)) {
+            action = self.selection.filter(|s| !s.empty()).map(TextAction::Copy);
         }
         if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
             self.hover = pointed.map(|target| Hover {
@@ -996,7 +910,7 @@ impl View {
                 text: None,
             });
         }
-        jump
+        action
     }
 }
 

@@ -854,7 +854,7 @@ impl App {
         match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
-                if let Some((pos, target)) = self.review.view.show(
+                let action = self.review.view.show(
                     ui,
                     t,
                     &hit,
@@ -865,8 +865,29 @@ impl App {
                         viewer::links(&self.review.moves, &hit.path, detected)
                     },
                     self.dialog.is_none() && !self.transfer.modal(),
-                ) {
-                    self.navigate_symbol(pos, target);
+                );
+                if let Some(action) = action {
+                    match action {
+                        TextAction::Copy(selection) => self.transfer.start(
+                            ui.ctx(),
+                            t.clone(),
+                            selection,
+                            self.review.view.split && self.review.view.mode == Mode::Compare,
+                        ),
+                        TextAction::Edit(event) => {
+                            // Apply the menu command after it closes but
+                            // before any further keys from the same frame.
+                            self.pending_input.insert(0, event);
+                            ui.ctx().request_repaint();
+                        }
+                        TextAction::Origin(side, line) => self.line_origin(side, line),
+                        TextAction::CopyHunk(side, line) => {
+                            self.copy_patch(ui.ctx(), hit.path, Some((side, line)))
+                        }
+                        TextAction::Explore => self.explore_json(),
+                        TextAction::Navigate(pos, target) => self.navigate_symbol(pos, target),
+                        TextAction::Follow(link, line) => self.follow(link, line),
+                    }
                 } else {
                     if was_hovering && !self.review.view.hover.as_ref().is_some_and(|h| h.requested)
                     {
@@ -927,27 +948,6 @@ impl App {
                     }
                 });
             }
-        }
-        if let Some((action, side, line)) = self.review.view.line_action.take() {
-            match action {
-                crate::text_menu::Action::Origin => self.line_origin(side, line),
-                crate::text_menu::Action::Explore => self.explore_json(),
-                _ => self.copy_patch(ui.ctx(), hit.path.clone(), Some((side, line))),
-            }
-        }
-        if let Some((link, line)) = self.review.view.follow.take() {
-            self.follow(link, line);
-            return;
-        }
-        if let Some(s) = self.review.view.copying.take()
-            && let Some(Ok(Document::Text(t))) = &self.review.doc
-        {
-            self.transfer.start(
-                ui.ctx(),
-                t.clone(),
-                s,
-                self.review.view.split && self.review.view.mode == Mode::Compare,
-            );
         }
         if !self.loading
             && let Some(target) = self.review.view.paging.target
