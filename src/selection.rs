@@ -492,28 +492,57 @@ impl Selection {
         ))
     }
 
-    pub fn editable_range(self, t: &Text) -> Option<Range<usize>> {
-        let rows = self.rows(t);
-        let line_start = |n| {
-            t.lines[1][..n]
-                .iter()
-                .map(|l| l.raw.len() + l.ending.len())
-                .sum::<usize>()
-        };
+    // Source line and byte column of the two ends of an edit.
+    fn edit_points(self, t: &Text) -> Option<[(usize, usize); 2]> {
         if let Some(side) = self.whole {
-            return (side == 1).then(|| 0..line_start(t.lines[1].len()));
+            return (side == 1).then_some([(0, 0), (t.lines[1].len(), 0)]);
         }
+        let rows = self.rows(t);
         let (a, b) = (self.anchor.min(self.head), self.anchor.max(self.head));
         if self.pane == Some(0)
             || (self.pane.is_none() && rows.get(a.0..=b.0)?.iter().any(|r| r.b.is_none()))
         {
             return None;
         }
-        let byte = |(row, col): (usize, usize)| {
+        let point = |(row, col): (usize, usize)| {
             let n = rows.get(row)?.b?;
-            Some(line_start(n) + byte_at(&t.lines[1][n].raw, col))
+            Some((n, byte_at(&t.lines[1][n].raw, col)))
         };
-        Some(byte(a)?..byte(b)?)
+        Some([point(a)?, point(b)?])
+    }
+
+    pub fn editable_range(self, t: &Text) -> Option<Range<usize>> {
+        let [(first, start), (last, end)] = self.edit_points(t)?;
+        let size = |lines: &[crate::document::Line]| {
+            lines
+                .iter()
+                .map(|l| l.raw.len() + l.ending.len())
+                .sum::<usize>()
+        };
+        let offset = size(&t.lines[1][..first]);
+        Some(offset + start..offset + size(&t.lines[1][first..last]) + end)
+    }
+
+    // Refresh can insert new text between unchanged selection endpoints.
+    // Compare the actual bytes that typing would replace. For a bare caret,
+    // include three context lines on each side so a common brace or blank
+    // line doesn't become a typing target in an unrelated replacement.
+    pub fn edit_target(self, t: &Text) -> Option<impl Iterator<Item = (bool, &str, &str)>> {
+        let [(first, start), (last, end)] = self.edit_points(t)?;
+        let context = if self.empty() { 3 } else { 0 };
+        let rows = t.lines[1]
+            .iter()
+            .enumerate()
+            .take(last + 1 + context)
+            .skip(first.saturating_sub(context));
+        Some(rows.map(move |(n, l)| {
+            if context > 0 {
+                return (n == first, l.raw.as_str(), l.ending);
+            }
+            let a = if n == first { start } else { 0 };
+            let b = if n == last { end } else { l.raw.len() };
+            (false, &l.raw[a..b], if n < last { l.ending } else { "" })
+        }))
     }
 
     pub fn word(&mut self, raw: &str) {

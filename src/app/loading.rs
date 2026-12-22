@@ -250,6 +250,7 @@ impl App {
             return;
         }
         let previous_block = std::mem::replace(&mut r.block, block);
+        let mut cleared = false;
         if let Some((old, new)) = pair
             && let (Some(a), Some(b)) = (&old.book, &new.book)
             && Arc::ptr_eq(a, b)
@@ -268,7 +269,9 @@ impl App {
             };
             r.view.paging = Default::default();
             if let (Some(map), Some(t)) = (remap, text) {
+                let active = t.editable && r.view.selection.is_some();
                 r.view.track(t, &map);
+                cleared = active && r.view.selection.is_none();
                 r.view.find.refresh();
             } else if same {
                 r.view.find.refresh();
@@ -287,6 +290,10 @@ impl App {
             self.text_services(t);
         }
         self.review.doc = Some(doc);
+        if cleared && self.lookup.is_none() {
+            self.edits.saved = None;
+            self.message("File changed on disk · Click in the file to resume editing".into());
+        }
         if self.dialog == Some(Dialog::Symbols) {
             self.load_outline();
         }

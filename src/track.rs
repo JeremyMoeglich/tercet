@@ -126,7 +126,8 @@ impl View {
             let endpoint = |(row, col)| {
                 let r: &Row = old.get(row)?;
                 let (row, col, deleted) = locate(row, s.pane.unwrap_or(r.side()), col)?;
-                (!deleted || s.empty() || s.whole.is_some()).then_some((row, col))
+                (!deleted || (s.empty() && !after.editable) || s.whole.is_some())
+                    .then_some((row, col))
             };
             let (head, anchor) = (endpoint(s.head)?, endpoint(s.anchor)?);
             if head != anchor && head.cmp(&anchor) != s.head.cmp(&s.anchor) {
@@ -140,6 +141,18 @@ impl View {
                 s.include_segments(after);
             }
             Some(s)
+        });
+        let selection = selection.filter(|s| {
+            if after.editable
+                && let Some(target) = s.edit_target(after)
+            {
+                return before.editable
+                    && self
+                        .selection
+                        .and_then(|old| old.edit_target(before))
+                        .is_some_and(|original| original.eq(target));
+            }
+            true
         });
         self.focus = self.focus.and_then(|row| {
             if self.selection.is_some_and(|s| s.head_page != before.page) {
@@ -458,6 +471,38 @@ mod tests {
         reload(&mut view, &moved, &current(rest));
         assert_eq!(view.anchor.row, 7);
         assert!(view.selection.is_none());
+    }
+
+    #[test]
+    fn refresh_never_arms_new_text_for_replacement() {
+        let writable = |data: &str| {
+            let mut t = Text::single(data, "txt", 1);
+            t.allow_input(Mode::Current);
+            Arc::new(t)
+        };
+        let old = writable("start\nword\nend");
+        let new = writable("start\nother\nend");
+        let caret = Selection::caret(0, None, (1, 1));
+        for selection in [
+            caret,
+            Selection {
+                anchor: (0, 1),
+                head: (2, 1),
+                ..caret
+            },
+            Selection {
+                whole: Some(1),
+                ..caret
+            },
+        ] {
+            let mut view = View {
+                selection: Some(selection),
+                ..Default::default()
+            };
+            view.reading.side = 1;
+            reload(&mut view, &old, &new);
+            assert!(view.selection.is_none());
+        }
     }
 
     #[test]
