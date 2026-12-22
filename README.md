@@ -181,7 +181,7 @@ Ctrl+F starts at the selection or caret. It supports literal text and Rust regul
 
 Click the file path to copy it. Right-click for history, location and copy actions. Hover for source sizes, file modes and line endings. Sizes refer to the original files, including in formatted JSON.
 
-Drag to select text or double-click a word. Triple-click or click a line number to select a line, then drag or Shift+click another number to extend it. A colored move marker makes the number a link to the other file. Ctrl+C copies the selection. With just a caret, it copies the line without its final line break. Right-click for **Find selection**, **Go to definition** or **Find references** where available.
+Drag to select text or double-click a word. Triple-click or click a line number to select a line, then drag or Shift+click another number to extend it. Ctrl+C copies the selection. With just a caret, it copies the line without its final line break. Right-click for **Find selection**, **Go to definition** or **Find references** where available.
 
 Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. Tercet checks visible text for selections of up to 16 KiB. Larger selections and Select all skip highlighting.
 
@@ -238,7 +238,7 @@ Image and PDF comparisons share zoom and pan. Scroll over the image to zoom arou
 
 ## Following moved code
 
-A thin blue bar beside the line numbers marks code moved between files. Click the bar or the sign beside a line to follow it. Click the number itself to select the line. Alt+Left returns to the previous view. Right-click the filename and choose **Moved code** to browse the linked ranges.
+A thin blue bar beside the line numbers marks code moved between files. Click the bar, the sign beside a line or the inline label to follow it. Click the number itself to select the line. Alt+Left returns to the previous view. Right-click the filename and choose **Moved code** to browse the linked ranges.
 
 In a diff, additions and deletions keep their usual colors. When viewing one version, a blue-gray background marks lines carried over intact. In a new or deleted file, green or red marks edits within a moved block. A link beside the first line names the other file when space permits.
 
