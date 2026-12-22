@@ -156,7 +156,7 @@ Filter paths with spaces or commas between terms. All terms must match. Prefix a
 
 The path filter follows you between lists. **Changes** remembers its own change type, **Hide reviewed files** and **Hide generated files**. These never hide files in **All files** or **Snapshot**. Choose a folder tree, a flat list by path or **Largest changes first**. Size is added plus removed lines. Files without counts come last. Hover over a folder for totals. Right-click a row for file actions, history and path copying.
 
-In a diff, use the arrows in the file header or Alt+Up and Alt+Down to step through changes. At a file boundary they follow the order and filters in **Changes**, even with **All files** or **Snapshot** open. They skip reviewed files and include files in collapsed folders. Additions, deletions and previews are single stops. If no other file qualifies, the arrows wrap within the file. Alt+Page Up and Alt+Page Down follow the visible list, including reviewed files.
+In a diff, use the arrows in the file header or Alt+Up and Alt+Down to step through changes. A bar marks the active change. If the next change fits on screen, the text stays in place. At a file boundary they follow the order and filters in **Changes**, even with **All files** or **Snapshot** open. They skip reviewed files and include files in collapsed folders. Additions, deletions and previews are single stops. If no other file qualifies, the arrows wrap within the file. Alt+Page Up and Alt+Page Down follow the visible list, including reviewed files.
 
 The header checkmark or Ctrl+Enter marks the file reviewed and opens the next unreviewed file. In **Changes**, hover over the checkmark to see the next path. To mark a file without moving, use its checkmark in the sidebar or Ctrl+Shift+M. Click the progress count to hide reviewed files. When a branch or PR advances, unchanged diffs keep their marks. Changing either version, restaging different content or editing the working file clears the corresponding mark. Marks last only while the review stays in memory. They have no effect on Git or any remote review.
 
@@ -189,7 +189,7 @@ Open **View** and choose **Show whitespace** to see spaces, tabs and line ending
 
 Split lines up related statements when a block gains or loses lines. In both layouts, a stronger highlight marks edits within similar lines. Reindenting a block keeps the line colors without highlighting every indent.
 
-Press Alt+C to keep three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. Collapsing a section clears a caret or selection endpoint inside it. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
+Press Alt+C to fold long unchanged sections, keeping at least three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. Collapsing a section clears a caret or selection endpoint inside it. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
 
 Text wraps to the pane width by default. Press Alt+Z or turn off **Wrap long lines** in the **View** menu to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 

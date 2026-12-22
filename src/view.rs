@@ -106,7 +106,7 @@ impl View {
         self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
             .or_else(|| remap(self.anchor.row, None))
             .unwrap_or_default();
-        self.anchor.jump = true;
+        self.anchor.restore();
         self.focus = self
             .focus
             .and_then(|i| remap(i, self.selection.and_then(|s| s.pane)));
@@ -139,7 +139,7 @@ impl View {
     pub fn toggle_context(&mut self, t: &Text) {
         self.collapse ^= true;
         self.offset = None;
-        self.anchor.jump = true;
+        self.anchor.restore();
         if self.collapse {
             // Keep the active hunk. A caret left in unchanged text should
             // not immediately open the interval we just collapsed.
@@ -292,7 +292,8 @@ impl View {
             self.selection = None;
             self.preferred_column = None;
         }
-        self.scroll = flow.resolve(self.anchor);
+        let change = self.focused_change(t, viewport.height());
+        self.scroll = flow.position(self.anchor, &change, self.scroll.y, viewport.height());
         if wrap {
             self.scroll.x = 0.;
         }
@@ -323,7 +324,7 @@ impl View {
         };
         // Opening a change near EOF should still use the available space
         // for context. Enter the extra space only through manual scrolling.
-        if self.anchor.jump && extent.page + 1 == extent.count {
+        if self.anchor.jumping() && extent.page + 1 == extent.count {
             self.scroll.y = self.scroll.y.min((extent.height - extent.visible).max(0.));
         }
         let page_rows = [
@@ -460,10 +461,13 @@ impl View {
                             },
                         );
                     }
-                    if current == t.page && self.focus == Some(i) {
-                        painter.rect_filled(r, 0, LINE_FOCUS);
+                    if current == t.page && (change.contains(&i) || self.focus == Some(i)) {
+                        if change.is_empty() {
+                            painter.rect_filled(r, 0, LINE_FOCUS);
+                        }
+                        let width = if change.is_empty() { 2. } else { 3. };
                         painter.rect_filled(
-                            Rect::from_min_size(r.min, vec2(2., HEIGHT)),
+                            Rect::from_min_size(r.min, vec2(width, HEIGHT)),
                             0,
                             ACCENT,
                         );
@@ -761,7 +765,7 @@ impl View {
                                 StrokeKind::Inside,
                             );
                             if !wrap
-                                && (reveal || self.anchor.jump && self.focus == Some(i))
+                                && (reveal || self.anchor.jumping() && self.focus == Some(i))
                                 && (a < clip.left() || b > clip.right())
                             {
                                 self.offset =
@@ -815,7 +819,7 @@ impl View {
                         }
                         if !wrap
                             && (moved
-                                || self.anchor.jump
+                                || self.anchor.jumping()
                                 || (sel.kind == SelectionKind::Dragging && !down && sel.empty()))
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
                         {
@@ -867,7 +871,7 @@ impl View {
         }
         // A change reached without a caret is a reading position. Once
         // scrolled away, it must not direct the next jump from off screen.
-        if self.selection.is_none() && !self.anchor.jump {
+        if self.selection.is_none() && !self.anchor.jumping() {
             self.focus = self.focus.filter(|&row| {
                 row >= self.top()
                     && row < rows.len()

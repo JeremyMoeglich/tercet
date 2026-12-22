@@ -201,6 +201,27 @@ impl View {
         self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
         self.anchor.column = self.selection.map_or(0, |s| s.head.1);
     }
+    // Mark the whole change when navigating without a caret. Only a
+    // screenful on either side can be visible, even in a huge rewrite.
+    pub(super) fn focused_change(&self, t: &Text, height: f32) -> std::ops::Range<usize> {
+        let rows = self.rows(t);
+        let Some(i) = self.focus else {
+            return 0..0;
+        };
+        if self.selection.is_some() || self.find.open || !rows.get(i).is_some_and(|r| r.changed) {
+            return 0..0;
+        }
+        let limit = (height / HEIGHT) as usize + 1;
+        let mut range = i..i + 1;
+        while range.start > i.saturating_sub(limit) && rows[range.start - 1].changed {
+            range.start -= 1;
+        }
+        while range.end - i <= limit && rows.get(range.end).is_some_and(|r| r.changed) {
+            range.end += 1;
+        }
+        range
+    }
+
     pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
         let rows = self.rows(t);
         let pos = self.focus.unwrap_or(self.top()).min(rows.len());
@@ -221,6 +242,9 @@ impl View {
         self.selection = None;
         self.preferred_column = None;
         self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+        if !from_edge {
+            self.anchor.step();
+        }
         self.offset = None;
         true
     }
@@ -288,7 +312,7 @@ impl View {
                 self.place(t, line, side == 0, column);
                 self.offset = None;
                 self.anchor = self.reading;
-                self.anchor.jump = true;
+                self.anchor.restore();
                 self.anchor.side = side;
                 if let Some(s) = self.selection {
                     (self.anchor.row, self.anchor.column) = s.head;
@@ -303,6 +327,9 @@ impl View {
             }
             Jump::Gutter(line) => {
                 self.jump(t, Some(line), false, 0);
+                if self.reading_page == t.page {
+                    self.anchor.step();
+                }
                 self.selection = None;
             }
             Jump::Change { back } => {

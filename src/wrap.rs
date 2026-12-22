@@ -13,21 +13,42 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    #[default]
+    Scroll,
+    Restore,
+    Jump,
+    Step,
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Anchor {
     pub row: usize,
-    pub jump: bool,
+    placement: Placement,
     pub side: usize,
     pub column: usize,
     offset: Vec2,
 }
 
 impl Anchor {
+    pub fn jumping(self) -> bool {
+        self.placement != Placement::Scroll
+    }
+
+    pub fn restore(&mut self) {
+        self.placement = Placement::Restore;
+    }
+
+    pub fn step(&mut self) {
+        self.placement = Placement::Step;
+    }
+
     pub fn near(row: usize, x: f32) -> Self {
         Self {
             row,
-            jump: true,
-            offset: vec2(x, -(row.min(6) as f32) * HEIGHT),
+            placement: Placement::Jump,
+            offset: vec2(x, 0.),
             ..Self::default()
         }
     }
@@ -113,7 +134,7 @@ fn gaps(rows: &[Row]) -> Vec<Range<usize>> {
         } else {
             at.saturating_sub(3)
         };
-        if end >= first + 3 {
+        if end >= first + 6 {
             hidden.push(first..end);
         }
     }
@@ -308,7 +329,7 @@ impl Flow {
         };
         Anchor {
             row,
-            jump: false,
+            placement: Placement::Scroll,
             column,
             side,
             offset: scroll - vec2(0., visual as f32 * HEIGHT),
@@ -318,6 +339,35 @@ impl Flow {
         let mut point = anchor.offset;
         point.y += self.visual(anchor.row, anchor.side, anchor.column) as f32 * HEIGHT;
         point
+    }
+
+    // A step within this file can leave the viewport exactly where it
+    // is. Otherwise show context above the target, making room for the
+    // whole change when it fits. Measure wrapped and folded rows here.
+    pub fn position(
+        &self,
+        anchor: Anchor,
+        change: &Range<usize>,
+        previous: f32,
+        height: f32,
+    ) -> Vec2 {
+        let mut target = self.resolve(anchor);
+        if matches!(anchor.placement, Placement::Scroll | Placement::Restore) {
+            return target;
+        }
+        let end = if change.contains(&anchor.row) {
+            self.start(change.end) as f32 * HEIGHT
+        } else {
+            target.y + HEIGHT
+        };
+        if anchor.placement == Placement::Step && target.y >= previous && end <= previous + height {
+            target.y = previous;
+        } else {
+            let room = height - (end - target.y);
+            let above = (height / 3.).min(if room < 0. { 2. * HEIGHT } else { room });
+            target.y = (target.y - (above / HEIGHT).floor() * HEIGHT).max(0.);
+        }
+        target
     }
 
     // Keep a point inside the viewport at the same screen coordinate, even
@@ -336,7 +386,7 @@ impl Flow {
             side,
             column,
             offset: scroll - vec2(0., y),
-            jump: false,
+            placement: Placement::Scroll,
         })
     }
 
