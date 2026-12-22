@@ -512,10 +512,7 @@ impl App {
         let range = match active {
             // Esc clears the caret, but undo still belongs to this file.
             None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
-            None if t.editable
-                && !r.active_base()
-                && matches!(self.lookup, None | Some((_, Lookup::Message(_)))) =>
-            {
+            None if t.editable && !r.active_base() && self.lookup.is_none() => {
                 self.message(format!(
                     "Click in the file to type, or press {} then Enter",
                     ctx.format_shortcut(&keys::LINE)
@@ -577,6 +574,7 @@ impl App {
                 );
                 r.doc = Some(Document::Text(after));
                 self.lookup = None;
+                self.notice = None;
             }
             Ok(None) => {}
             Err(e) => {

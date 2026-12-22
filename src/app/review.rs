@@ -51,7 +51,11 @@ pub(super) struct Review {
     pub tracking: checkout::Tracking,
     pub default_branch: Option<&'static str>,
     pub s: Option<Arc<Snapshot>>,
+    // The last completed check belongs to this comparison, including
+    // while it is suspended, being retried or shown alongside disk files.
+    pub issue: Option<(crate::jobs::Issue, String)>,
     pub tree: Tree,
+    pub disk_warning: Option<String>,
     pub search: results::Search,
     pub filter: tree::Filter,
     pub reviewed: BTreeMap<String, Option<Stamp>>,
@@ -87,7 +91,9 @@ impl Review {
             tracking: Default::default(),
             default_branch: None,
             s: None,
+            issue: None,
             tree: Default::default(),
+            disk_warning: None,
             search: Default::default(),
             filter: tree::Filter {
                 all,

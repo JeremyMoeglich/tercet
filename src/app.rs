@@ -13,6 +13,7 @@ mod review;
 mod scopes;
 mod server;
 mod sidebar;
+mod status;
 pub use scopes::remembered;
 mod viewer;
 mod visit;
@@ -120,6 +121,19 @@ fn anchored<T>(
             draw(ui)
         })
         .expect("always open with a fixed anchor")
+}
+
+// An outside button (including a recovery action) can open a picker.
+// Its press and release may both arrive in the opening frame.
+fn dismiss_picker(ctx: &Context, opening: bool, anchor: Rect, menu: &Response) -> bool {
+    ctx.input(|i| {
+        i.key_pressed(Key::Escape)
+            || !opening
+                && i.pointer.any_pressed()
+                && i.pointer.hover_pos().is_some_and(|p| {
+                    !anchor.expand(4.).contains(p) && !menu.rect.expand(4.).contains(p)
+                })
+    })
 }
 
 // Pickers handle Enter themselves. A failed or disabled choice should
@@ -253,7 +267,6 @@ struct Visit {
 enum Lookup {
     Definition(String),
     Step(isize),
-    Message(String),
 }
 
 enum Loading {
@@ -282,7 +295,7 @@ pub struct App {
     tree_nav: sidebar::TreeNav,
     sidebar_hidden: bool,
     busy: bool,
-    problem: String,
+    notice: Option<(Instant, String, Color32)>,
     transfer: crate::transfer::Transfer,
     viewer_button: Rect,
     lookup: Option<(Instant, Lookup)>,
@@ -346,7 +359,7 @@ impl App {
             tree_nav: Default::default(),
             sidebar_hidden: false,
             busy: false,
-            problem: String::new(),
+            notice: None,
             transfer: Default::default(),
             viewer_button: Rect::NOTHING,
             lookup: None,
@@ -389,6 +402,7 @@ impl App {
     }
     fn refresh(&mut self) {
         self.edits.error = None;
+        self.notice = None;
         if self.review.disk() {
             self.sources_changed(crate::watch::Changes::All);
         }
@@ -398,7 +412,6 @@ impl App {
         self.scan(None);
     }
     fn scan(&mut self, preview: Option<crate::remote::Preview>) {
-        self.problem.clear();
         // Refresh the disk immediately. Even with All files open, an
         // explicit refresh should retry a failed comparison as well.
         if self.review.disk_list() {
@@ -457,6 +470,7 @@ impl App {
         self.dialog = None;
         self.tree_nav = Default::default();
         self.lookup = None;
+        self.notice = None;
         self.review.view.hover = None;
         self.jobs.cancel();
         self.searching = false;
@@ -513,7 +527,7 @@ impl App {
                             self.search_error = e;
                             self.focus = true;
                         }
-                        Err(e) => self.problem = e,
+                        Err(e) => self.warn(e),
                     }
                 }
                 Event::Log(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
@@ -544,6 +558,11 @@ impl App {
                     if let Some(Dialog::Revisions(pick)) = self.dialog {
                         self.load_revisions(pick);
                     }
+                }
+                Event::DiskWatch(id, error)
+                    if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
+                {
+                    self.review.disk_warning = error;
                 }
                 Event::Disk(changes) => {
                     let r = &self.review;
@@ -619,9 +638,10 @@ impl App {
                         self.filter();
                     }
                 }
-                Event::Error(id, msg) if id == self.jobs.generation() => self.problem = msg,
+                Event::Error(id, msg) if id == self.jobs.generation() => self.warn(msg),
                 Event::Current(id) if id == self.jobs.generation() => self.preview_ready(),
-                Event::Done(id) if id == self.jobs.generation() => {
+                Event::Done(id, issue) if id == self.jobs.generation() => {
+                    self.review.issue = issue;
                     self.busy = false;
                     if self.review.location.preview() {
                         self.review.tracking.defer();
@@ -867,104 +887,8 @@ impl App {
             }
         }
     }
-
-    fn status(&mut self, ui: &mut Ui) {
-        let lookup = self.lookup.as_ref().and_then(|(since, note)| {
-            if !matches!(note, Lookup::Message(_)) {
-                let wait = Duration::from_millis(140).saturating_sub(since.elapsed());
-                if !wait.is_zero() {
-                    ui.ctx().request_repaint_after(wait);
-                    return None;
-                }
-            }
-            Some(note)
-        });
-        let indexing = match &self.review.doc {
-            Some(Document::Text(t)) => t.book.as_ref().map(|b| b.count()),
-            _ => None,
-        }
-        .filter(|state| !matches!(state, Ok((_, true))));
-        let progress = self.progress.iter().find(|(_, (since, _))| {
-            let wait = Duration::from_millis(120).saturating_sub(since.elapsed());
-            if !wait.is_zero() {
-                ui.ctx().request_repaint_after(wait);
-            }
-            wait.is_zero()
-        });
-        let message = &self.problem;
-        let error = !message.is_empty() && !self.failed_comparison();
-        if self.edits.error.is_none()
-            && !error
-            && !self.transfer.busy()
-            && lookup.is_none()
-            && indexing.is_none()
-            && progress.is_none()
-        {
-            return;
-        }
-
-        let mut reload = false;
-        Panel::bottom("status")
-            .exact_size(28.)
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(10, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if let Some(error) = &self.edits.error {
-                        reload = ui
-                            .button("Reload")
-                            .on_hover_text(hint(ui, "Reload from disk", keys::REFRESH))
-                            .clicked();
-                        ui.add(Label::new(label(error, MINUS)).truncate());
-                        return;
-                    }
-                    if let Some(result) = indexing {
-                        match result {
-                            Ok(_) => {
-                                ui.add(Spinner::new().size(12.));
-                                ui.label(label("Indexing file", DIM));
-                            }
-                            Err(e) => {
-                                ui.label(label(e.to_string(), MINUS));
-                            }
-                        }
-                    }
-                    if self.transfer.busy() {
-                        ui.add(Spinner::new().size(12.));
-                        ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
-                    } else if let Some(note) = lookup {
-                        if let Lookup::Message(message) = note {
-                            ui.add(Label::new(label(message, DIM)).truncate());
-                        } else {
-                            ui.add(Spinner::new().size(12.));
-                            ui.label(label(
-                                match note {
-                                    Lookup::Definition(word) => {
-                                        format!("Finding {}   ·   Esc to cancel", short(word, 24))
-                                    }
-                                    _ => "Updating search   ·   Esc to cancel".to_owned(),
-                                },
-                                ACCENT,
-                            ));
-                        }
-                    } else if error {
-                        ui.add(Label::new(label(message, MINUS)).truncate());
-                    }
-                    if let Some((name, (_, stage))) = progress {
-                        ui.add(Spinner::new().size(12.));
-                        ui.label(label(name, ACCENT));
-                        ui.add(Label::new(label(stage, DIM)).truncate());
-                    }
-                });
-            });
-        if reload {
-            self.refresh();
-        }
-    }
 }
+
 fn line_summary(files: usize, known: usize, counts: crate::git::Counts) -> String {
     let mut text = match files {
         0 => return "No changed files".into(),
@@ -1105,14 +1029,6 @@ impl eframe::App for App {
             self.jobs.folder(Folder::Open(path));
         }
         self.transfer.receive(&ctx);
-        if let Some((since, Lookup::Message(_))) = &self.lookup {
-            let remaining = Duration::from_secs(3).saturating_sub(since.elapsed());
-            if remaining.is_zero() {
-                self.lookup = None;
-            } else {
-                ctx.request_repaint_after(remaining);
-            }
-        }
         self.shortcuts(&ctx);
         self.check_server(&ctx);
         // The modal supplies its own backdrop. Keep a tooltip that was
@@ -1126,6 +1042,7 @@ impl eframe::App for App {
             ui.disable();
             ui.set_opacity(1.);
         }
+        self.status(ui);
         let welcome = self.review.location.empty();
         if welcome {
             if self.dialog.is_none() {
@@ -1152,7 +1069,6 @@ impl eframe::App for App {
                     .show(ui, |ui| self.sidebar(ui));
             }
         }
-        self.status(ui);
         CentralPanel::no_frame()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {

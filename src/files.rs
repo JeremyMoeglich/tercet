@@ -33,10 +33,12 @@ impl Files {
                 return s.path_key(path, false).is_none();
             }
         }
-        self.root()
-            .join(relative(path))
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        inspect(self.root(), &relative(path), |_| {}).is_err_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        })
     }
 
     pub fn comparison(&self) -> Option<&Arc<Snapshot>> {
@@ -200,19 +202,31 @@ pub fn listed_file(root: &Path, name: &str) -> bool {
 }
 
 pub fn entry_type(root: &Path, path: &Path) -> Option<fs::FileType> {
+    inspect(root, path, |_| {}).ok()
+}
+
+// A directory in a previously valid path may now be a file or a link.
+// The watcher needs the same boundary as the reader, including the last
+// surviving folder when part of the path has disappeared.
+pub fn inspect(
+    root: &Path,
+    path: &Path,
+    mut parent: impl FnMut(&Path),
+) -> std::io::Result<fs::FileType> {
     let mut parts = path.components().peekable();
     let mut file = root.to_owned();
     while let Some(std::path::Component::Normal(part)) = parts.next() {
+        parent(&file);
         file.push(part);
-        let ty = file.symlink_metadata().ok()?.file_type();
+        let ty = file.symlink_metadata()?.file_type();
         if parts.peek().is_none() {
-            return Some(ty);
+            return Ok(ty);
         }
         if !ty.is_dir() {
-            break;
+            return Err(std::io::ErrorKind::NotADirectory.into());
         }
     }
-    None
+    Err(std::io::ErrorKind::InvalidInput.into())
 }
 
 // Use the same restrictions before offering Cut or Paste and at save

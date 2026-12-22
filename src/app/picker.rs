@@ -600,13 +600,7 @@ impl App {
             width,
             |ui| self.revision_list(ui, pick, height),
         );
-        let outside = ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer.hover_pos().is_some_and(|p| {
-                    !anchor.expand(4.).contains(p) && !menu.response.rect.expand(4.).contains(p)
-                })
-        });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) || (!opening && outside) {
+        if dismiss_picker(ctx, opening, anchor, &menu.response) {
             self.close();
         } else if let Some(cmp) = menu.inner
             && let Some(root) = self.review.worktree()

@@ -29,7 +29,6 @@ impl App {
         changes: crate::watch::Changes,
         tree_changed: bool,
     ) {
-        self.problem.clear();
         self.activate_scope();
         let r = &mut self.review;
         let renamed = tree_changed && r.follow_renames(&s);
@@ -317,7 +316,7 @@ impl App {
             self.text_services(t);
         }
         self.review.doc = Some(doc);
-        if cleared && self.lookup.is_none() {
+        if cleared && self.notice.is_none() {
             self.edits.saved = None;
             self.message("File changed on disk · Click in the file to resume editing".into());
         }

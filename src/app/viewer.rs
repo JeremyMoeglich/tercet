@@ -221,14 +221,6 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 }
 
 impl App {
-    pub(super) fn failed_comparison(&self) -> bool {
-        !self.review.disk_list()
-            && !self.review.location.folder()
-            && self.review.s.is_none()
-            && !self.problem.is_empty()
-            && self.review.current.is_none()
-    }
-
     pub(super) fn missing_file(&mut self, ui: &mut Ui) {
         let r = &self.review;
         let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
@@ -251,27 +243,28 @@ impl App {
     pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
         let r = &self.review;
         ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
-        if self.failed_comparison() {
-            ui.label(RichText::new("Comparison unavailable").size(20.));
-            ui.add(Label::new(label(&self.problem, MINUS)).wrap());
-            ui.add_space(6.);
-            if r.location.remote().is_some() {
-                if button(ui, hint(ui, "Retry", keys::REFRESH), true).clicked() {
-                    self.refresh();
-                }
+        if self.unavailable()
+            && let Some(problem) = self.warning()
+        {
+            let title = ui.label(RichText::new(problem.title.as_ref()).size(20.));
+            if matches!(problem.action, commands::Action::Refresh) {
+                ui.add(Label::new(label(problem.detail, DIM)).wrap());
             } else {
-                if button(ui, "Compare HEAD to working tree", true).clicked() {
-                    self.change_comparison(ui.ctx(), Local::All.comparison());
-                }
-                if button(ui, hint(ui, "Switch worktree", keys::WORKTREES), false).clicked() {
-                    self.dialog(Dialog::Trees);
-                }
-                if button(ui, "Browse files on disk", false).clicked() {
-                    self.sidebar_hidden = false;
-                    self.on_disk(ui.ctx());
-                }
+                title.on_hover_text(problem.detail);
             }
-            if button(ui, hint(ui, "Switch scope", keys::SCOPES), false).clicked() {
+            ui.add_space(6.);
+            let open = matches!(problem.action, commands::Action::Open(Dialog::Scopes));
+            if let Some(action) = problem.control(ui, self.busy) {
+                self.run(ui.ctx(), action);
+            }
+            if !open
+                && self.review.location.comparison().is_some()
+                && button(ui, "Browse files on disk", false).clicked()
+            {
+                self.sidebar_hidden = false;
+                self.on_disk(ui.ctx());
+            }
+            if !open && button(ui, hint(ui, "Open project", keys::SCOPES), false).clicked() {
                 self.dialog(Dialog::Scopes);
             }
         } else if (self.busy && !r.disk_list() && r.s.is_none())

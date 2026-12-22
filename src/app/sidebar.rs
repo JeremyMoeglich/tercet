@@ -326,7 +326,7 @@ impl App {
 
     pub(super) fn mark(&mut self, path: &str, advance: bool) {
         if let Err(e) = self.review.mark(path, advance) {
-            self.problem = format!("Could not mark {path} as reviewed · {e}");
+            self.warn(format!("Could not mark {path} as reviewed · {e}"));
             return;
         }
         if advance {
@@ -766,9 +766,6 @@ impl App {
         let all = self.review.filter.all;
         if !all && self.review.s.is_none() {
             return;
-        }
-        if let Some(warning) = &self.review.tree.warning {
-            ui.add(Label::new(label(warning, MINUS)).truncate());
         }
         if self.review.rows.is_empty() && self.review.current.is_some() {
             ui.add_space(16.);

@@ -343,10 +343,6 @@ impl App {
         self.open(hit, mode);
     }
 
-    pub(super) fn message(&mut self, message: String) {
-        self.lookup = Some((Instant::now(), Lookup::Message(message)));
-    }
-
     pub(super) fn search_results(
         &mut self,
         ctx: &Context,
@@ -388,7 +384,7 @@ impl App {
                 }
                 result => self.message(result.err().unwrap_or_else(|| "No matches left".into())),
             },
-            note => self.lookup = note,
+            None => (),
         }
     }
 

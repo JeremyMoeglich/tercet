@@ -202,7 +202,11 @@ impl Source {
         };
         // Unchanged submodules have no raw diff record.
         regular().or_else(|e| {
-            if !cancel() && (rev.is_some() || root.join(crate::files::relative(path)).is_dir()) {
+            if !cancel()
+                && (rev.is_some()
+                    || crate::files::entry_type(root, &crate::files::relative(path))
+                        .is_some_and(|t| t.is_dir()))
+            {
                 Self::gitlink(root, rev, path).map_err(|_| e)
             } else {
                 Err(e)
@@ -210,14 +214,15 @@ impl Source {
         })
     }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
-        let path = root.join(crate::files::relative(path));
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.is_symlink() {
+        let relative = crate::files::relative(path);
+        let ty = crate::files::inspect(root, &relative, |_| {})?;
+        let path = root.join(relative);
+        if ty.is_symlink() {
             return Ok(Self::bytes(
                 fs::read_link(path)?.as_os_str().as_encoded_bytes().to_vec(),
             ));
         }
-        ensure!(meta.is_file(), "Not a regular file");
+        ensure!(ty.is_file(), "Not a regular file");
         let file = File::open(path)?;
         let size = file.metadata()?.len();
         Self::from_input(Input::File(file, 0), size)

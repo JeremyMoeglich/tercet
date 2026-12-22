@@ -230,11 +230,7 @@ impl App {
         let path = source.path;
         if s.path_key(&path, base).is_none() {
             let message = format!("Path missing at this commit · {path}");
-            if self.review.current.is_some() {
-                self.message(message);
-            } else {
-                self.problem = message;
-            }
+            self.warn(message);
             return;
         }
         if !base && !s.changes.contains_key(&path) && !self.review.filter.all {
@@ -319,7 +315,6 @@ impl App {
     // A previous preview reads immutable commits, so a dropped document
     // can open from the object store before the next network check.
     pub(super) fn preview_ready(&mut self) {
-        self.problem.clear();
         self.activate_scope();
         if self.review.doc.is_none() && self.loading.is_none() {
             self.load(None);

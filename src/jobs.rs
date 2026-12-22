@@ -27,6 +27,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub enum Issue {
+    Scan,
+    Revision(String),
+    Removed,
+    Watch,
+    Folder,
+}
+
 pub enum Event {
     Prepared(u64, Result<Option<Arc<Plan>>, String>),
     CheckedOut(Result<crate::scope::Location, String>),
@@ -49,10 +57,11 @@ pub enum Event {
     },
     Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
     Disk(Changes),
+    DiskWatch(u64, Option<String>),
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Ignored(u64, Vec<(usize, Arc<str>)>),
     Stats(u64, Stats),
-    Done(u64),
+    Done(u64, Option<(Issue, String)>),
     Current(u64),
     Error(u64, String),
     File(u64, Document, Option<crate::track::Remap>, Option<Jump>),
@@ -548,14 +557,13 @@ impl Jobs {
     }
     pub fn load(&mut self, r: Request) {
         if r.page.is_none() {
-            let parent = match &r.files {
-                Files::Folder(root) => root
-                    .join(crate::files::relative(&r.path))
-                    .parent()
-                    .map(PathBuf::from),
+            let file = match &r.files {
+                Files::Folder(root) => {
+                    Some((root.clone(), root.join(crate::files::relative(&r.path))))
+                }
                 Files::Comparison(_) => None,
             };
-            let _ = self.filter.send(browser::Task::Parent(parent));
+            let _ = self.filter.send(browser::Task::File(file));
         }
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
@@ -598,7 +606,7 @@ impl Jobs {
     pub fn reset_review(&mut self) {
         self.invalidate_file();
         self.clear_filter();
-        let _ = self.filter.send(browser::Task::Parent(None));
+        let _ = self.filter.send(browser::Task::File(None));
         let _ = self.language.send(Language::Reset);
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {

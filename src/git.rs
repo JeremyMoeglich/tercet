@@ -512,6 +512,15 @@ pub fn ref_label(name: &str) -> &str {
     name
 }
 
+#[derive(Debug)]
+pub struct Unresolved(pub String);
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Can't resolve {:?} to a commit", self.0)
+    }
+}
+
 pub fn resolve(root: &Path, rev: &str) -> Result<String> {
     line(
         root,
@@ -522,7 +531,7 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
             &format!("{rev}^{{commit}}"),
         ],
     )
-    .with_context(|| format!("Can't resolve {rev:?} to a commit"))
+    .with_context(|| Unresolved(rev.to_owned()))
 }
 
 // A named branch at the same commit is still a different checkout.

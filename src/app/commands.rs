@@ -640,7 +640,7 @@ impl App {
             self.refresh_picker(Duration::ZERO);
         } else if self.dialog.is_some() {
             self.dispatch_shortcut(ctx);
-        } else if self.lookup.is_some() && pressed(keys::ESCAPE) {
+        } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {
             self.close();
         } else if pressed(keys::BROWSER_BACK)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))

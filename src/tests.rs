@@ -1660,7 +1660,12 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     assert!(has("src/same.rs") && !has("src/lib.rs"));
     assert!(!has("former.txt"));
     #[cfg(unix)]
-    assert!(has("loop") && !has("loop/src"));
+    {
+        use crate::pages::Source;
+        assert!(has("loop") && !has("loop/src"));
+        assert_eq!(Source::disk(root, "loop")?.all()?, b".");
+        assert!(Source::disk(root, "loop/nested/child").is_err());
+    }
     fs::create_dir_all(root.join("p,a!"))?;
     fs::create_dir_all(root.join("nested/p,a!"))?;
     fs::write(root.join("p,a!/one"), "first")?;

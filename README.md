@@ -150,7 +150,7 @@ Switching lists keeps the open file and your place. Clicking its highlighted row
 
 In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. The folder icon beside Snapshot opens the checkout as a separate **On disk** scope, carrying the file across if it exists. Ctrl+Tab returns to the comparison.
 
-In a standalone folder or snapshot the path filter sits at the top of the sidebar. The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. The browser watches the open file and up to 2,048 directories it has read, including ones where the filter finds nothing. Working comparisons watch the folders in Git’s file list. They also pick up the first file in an empty folder. If more than 2,048 extra folders need watching or Git cannot check ignore rules, a warning appears and the comparison keeps watching the known folders. Ctrl+R refreshes the listing. There is no directory index on disk.
+In a standalone folder or snapshot the path filter sits at the top of the sidebar. The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. Tercet watches the open file’s parent folders inside the project, even when they are collapsed. It also watches up to 2,048 folders it has read. Working comparisons watch known Git paths and up to 2,048 other folders for new files. There is no directory index on disk.
 
 Filter paths with comma-separated terms. All terms must match. Prefix a term with `!` to exclude it. For example, `src/, .rs, !tests` finds Rust files under `src/` outside tests. Renames match either name. **Filter to folder** uses a literal prefix such as `./src/`. This also works for folder names with commas.
 
@@ -254,7 +254,7 @@ For historical revisions or unavailable servers, F12 looks for likely declaratio
 
 ## Large repositories
 
-- Live mode watches known project folders and the Git files that affect the comparison. Background refreshes keep the last counts visible. If a folder cannot be watched or a new file appears inside a previously empty, unwatched folder, use Ctrl+R to refresh.
+- A failed refresh leaves the previous comparison visible with a warning until Tercet can check it again. Hover over the warning for details. Ctrl+R retries the comparison and refreshes the disk listing when open. If Tercet cannot watch all folders, it keeps the working subscriptions and shows **Live updates limited**.
 - When the open file changes, Tercet tries to keep the visible caret or selection endpoint at the same height. If you scrolled away, it follows the text near the middle of the pane. In large files it checks a limited number of blocks, so a distant move can be missed. Selections spanning blocks can be lost on reload.
 - Working-tree rename detection uses a private temporary index with intent-to-add entries. Above 4,096 untracked paths, or if preparing the index fails, new files are listed separately. A move can then appear as deletion and addition. Inexact rename detection is limited to 250 candidates.
 - Automatic move analysis runs separately from file loading and uses one Git batch reader. It skips deferred files, binary and image previews, and files over 16 MiB. It skips the analysis for comparisons above 5,000 eligible files or a million nonblank lines across both sides. These budgets apply only to move discovery.

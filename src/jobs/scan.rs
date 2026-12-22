@@ -156,6 +156,7 @@ impl Worker {
             if stale() {
                 return;
             }
+            let mut issue = None;
             match result {
                 Ok(None) => emit(Event::Current(id)),
                 Ok(Some(s)) => {
@@ -200,30 +201,36 @@ impl Worker {
                     thread::scope(|scope| {
                         scope.spawn(|| match git::scan_stats(&s, &stale) {
                             Ok(stats) => emit(Event::Stats(id, stats)),
-                            Err(e) => emit(Event::Error(id, format!("Counts: {e:#}"))),
+                            Err(e) => {
+                                emit(Event::Error(id, format!("Line counts unavailable · {e:#}")))
+                            }
                         });
                         if let Some(cmp) = watched
                             && let Err(e) = Watch::sync(&mut watch, &s, cmp, &stale)
                         {
-                            emit(Event::Error(
-                                id,
-                                format!("Live updates limited ({e}). Refresh with Ctrl+R."),
-                            ));
+                            issue = Some((Issue::Watch, format!("{e:#}")));
                         }
                     });
                 }
                 Err(e) => {
                     // Include edits from the failed batch on the next successful scan.
                     missed_edits = true;
-                    let message = if previous.is_some() {
-                        format!("Comparison out of date · {e:#} · Retry with Ctrl+R")
+                    let cause = if location
+                        .root()
+                        .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+                    {
+                        Issue::Removed
+                    } else if location.remote().is_none()
+                        && let Some(rev) = e.downcast_ref::<git::Unresolved>()
+                    {
+                        Issue::Revision(git::ref_label(&rev.0).into())
                     } else {
-                        format!("{e:#}")
+                        Issue::Scan
                     };
-                    emit(Event::Error(id, message));
+                    issue = Some((cause, format!("{e:#}")));
                 }
             }
-            emit(Event::Done(id));
+            emit(Event::Done(id, issue));
             let (Some(watch), Some(s)) = (&mut watch, &previous) else {
                 return;
             };

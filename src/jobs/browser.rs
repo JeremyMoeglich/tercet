@@ -4,16 +4,16 @@ use std::collections::HashSet;
 
 pub(super) enum Task {
     List(Filter),
-    Parent(Option<PathBuf>),
+    File(Option<(PathBuf, PathBuf)>),
     Clear,
 }
 
 fn subscribe(
     watcher: &mut Option<Observer>,
     dirs: &HashSet<PathBuf>,
-    parent: &Option<PathBuf>,
+    open: &Option<(PathBuf, PathBuf)>,
 ) -> anyhow::Result<()> {
-    if dirs.is_empty() && parent.is_none() {
+    if dirs.is_empty() && open.is_none() {
         *watcher = None;
         return Ok(());
     }
@@ -22,7 +22,13 @@ fn subscribe(
         None => watcher.insert(Observer::new()?),
     };
     let mut paths = dirs.clone();
-    paths.extend(parent.iter().cloned());
+    // Replacing an ancestor need not generate an event in the leaf
+    // folder. Keep the chain even when Changes hides this directory.
+    if let Some((root, file)) = open {
+        let _ = crate::files::inspect(root, file.strip_prefix(root)?, |dir| {
+            paths.insert(dir.to_owned());
+        });
+    }
     watch.subscribe(paths)
 }
 
@@ -36,7 +42,8 @@ pub(super) fn start(
     thread::spawn(move || {
         let mut observer: Option<Observer> = None;
         let mut dirs = HashSet::new();
-        let mut parent = None;
+        let mut open = None;
+        let mut limited = false;
         loop {
             let task = if let Some(watch) = &mut observer {
                 if let Some(changes) = watch.due() {
@@ -52,15 +59,22 @@ pub(super) fn start(
                 task
             };
             let mut listed = None;
+            let id = current.load(Ordering::Relaxed);
             match task {
-                Task::Clear => dirs.clear(),
-                Task::Parent(dir) => {
-                    let extra = |dir: &PathBuf| !dirs.contains(dir);
-                    if parent == dir || (!parent.iter().any(extra) && !dir.iter().any(extra)) {
-                        parent = dir;
+                Task::Clear => {
+                    dirs.clear();
+                    limited = false;
+                }
+                Task::File(file) => {
+                    let covered =
+                        |(_, f): &(PathBuf, PathBuf)| f.parent().is_some_and(|p| dirs.contains(p));
+                    // The disk tree visits parents before children, so if the
+                    // leaf directory is covered, the entire path is covered.
+                    let unchanged = open.iter().all(covered) && file.iter().all(covered);
+                    open = file;
+                    if unchanged {
                         continue;
                     }
-                    parent = dir;
                 }
                 Task::List(f) => {
                     let cancel = || current.load(Ordering::Relaxed) != f.id;
@@ -76,8 +90,8 @@ pub(super) fn start(
                         }
                     }
                     let mut visited = HashSet::new();
-                    let mut limited = false;
-                    let mut tree = match &f.files {
+                    let mut full = false;
+                    let tree = match &f.files {
                         Files::Comparison(s) => f.filter.build(s, &f.reviewed, &f.stats),
                         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
                             // New matches can appear even in directories where
@@ -85,20 +99,14 @@ pub(super) fn start(
                             if visited.len() < MAX_DIRS {
                                 visited.insert(dir.to_owned());
                             } else {
-                                limited = true;
+                                full = true;
                             }
                         }),
                     };
                     if cancel() {
                         continue;
                     }
-                    if limited {
-                        tree.warning.get_or_insert_with(|| {
-                            format!(
-                                "Live updates limited to {MAX_DIRS} folders. Refresh with Ctrl+R."
-                            )
-                        });
-                    }
+                    limited = full;
                     let rows = tree.rows(&f.expansion, f.filter.all);
                     let groups = match f.files {
                         Files::Folder(root) => repositories(root, &rows),
@@ -108,13 +116,12 @@ pub(super) fn start(
                     listed = Some((f.id, tree, rows, groups));
                 }
             }
-            let result = subscribe(&mut observer, &dirs, &parent);
-            if let Some((id, mut tree, rows, groups)) = listed {
-                if let Err(e) = result {
-                    tree.warning.get_or_insert_with(|| {
-                        format!("Live updates limited ({e}). Refresh with Ctrl+R.")
-                    });
-                }
+            let error = subscribe(&mut observer, &dirs, &open)
+                .err()
+                .map(|e| e.to_string())
+                .or_else(|| limited.then(|| format!("Watching up to {MAX_DIRS} folders")));
+            emit(Event::DiskWatch(id, error));
+            if let Some((id, tree, rows, groups)) = listed {
                 // Files and live updates should work even if Git stalls.
                 emit(Event::Filtered(id, tree, rows));
                 if !groups.is_empty() {
@@ -132,8 +139,6 @@ pub(super) fn start(
                         }
                     });
                 }
-            } else if let Err(e) = result {
-                eprintln!("Folder updates limited ({e})");
             }
         }
     });

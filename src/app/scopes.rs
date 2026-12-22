@@ -228,7 +228,7 @@ impl App {
             .scopes
             .update(|list| Scopes::activate(list, scope, &previous))
         {
-            self.problem = format!("Could not save scopes · {e}");
+            self.warn(format!("Could not save scopes · {e}"));
         }
     }
 
@@ -385,7 +385,7 @@ impl App {
                 .scopes
                 .update(|list| Scopes::activate(list, scope.clone(), &scope))
             {
-                self.problem = format!("Could not keep commit · {e}");
+                self.warn(format!("Could not keep commit · {e}"));
             } else {
                 self.inspection = None;
             }
@@ -411,7 +411,7 @@ impl App {
                 }
             }
         }) {
-            self.problem = format!("Could not pin scope · {e}");
+            self.warn(format!("Could not pin scope · {e}"));
         }
     }
 
@@ -450,7 +450,7 @@ impl App {
                 list.push(scope.clone());
             }
         }) {
-            self.problem = e.to_string();
+            self.warn(e.to_string());
             self.forgotten = Some(scope);
             return;
         }
@@ -469,7 +469,6 @@ impl App {
         self.scope_pending = None;
         self.inspection = None;
         self.focus_after_scan = None;
-        self.problem.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title("Tercet".into()));
         self.dialog(Dialog::Scopes);
     }
@@ -500,26 +499,24 @@ fn entered_path(input: &str, root: &Path) -> Option<PathBuf> {
 
 impl App {
     pub(super) fn scope_picker(&mut self, ctx: &Context) {
-        let (choice, outside) = if self.review.location.empty() {
+        let (choice, dismiss) = if self.review.location.empty() {
             let home = list_modal(ctx, Id::unique("welcome"))
                 .backdrop_color(Color32::TRANSPARENT)
                 .show(ctx, |ui| {
                     ui.set_width(594.);
                     self.scope_list(ui)
                 });
-            (home.inner, false)
+            (home.inner, ctx.input(|i| i.key_pressed(Key::Escape)))
         } else {
             let anchor = self.scope_button;
+            let opening = self.focus;
             let menu = anchored(ctx, Id::unique("scopes"), anchor, false, 500., |ui| {
                 self.scope_list(ui)
             });
-            let outside = ctx.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer.hover_pos().is_some_and(|p| {
-                        !anchor.expand(4.).contains(p) && !menu.response.rect.expand(4.).contains(p)
-                    })
-            });
-            (menu.inner, outside)
+            (
+                menu.inner,
+                dismiss_picker(ctx, opening, anchor, &menu.response),
+            )
         };
         match choice {
             Some(Choice::Link(link)) => self.open_link(ctx, link),
@@ -533,7 +530,7 @@ impl App {
                 self.jobs.folder(request);
             }
             Some(Choice::Undo) => self.undo_forget(ctx),
-            None if ctx.input(|i| i.key_pressed(Key::Escape)) || outside => self.close(),
+            None if dismiss => self.close(),
             None => {}
         }
     }
