@@ -1706,10 +1706,9 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 [[package]]
 name = "imara-diff"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f01d462f766df78ab820dd06f5eb700233c51f0f4c2e846520eaf4ba6aa5c5c"
+source = "git+https://github.com/pascalkuthe/imara-diff.git?rev=f02e46a737c43c0d9c65a42e5e08046bd10fd739#f02e46a737c43c0d9c65a42e5e08046bd10fd739"
 dependencies = [
- "hashbrown 0.15.5",
+ "hashbrown 0.16.1",
  "memchr",
 ]
 
