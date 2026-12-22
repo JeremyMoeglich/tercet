@@ -99,12 +99,13 @@ impl App {
                 }
             });
             ui.add_space(6.);
-            let field = ui.add(query_field(&mut self.query).hint_text(if hex.is_some() {
+            let edit = query_field(&mut self.query).hint_text(if hex.is_some() {
                 "Byte offset, e.g. 512 or 0x200"
             } else {
                 "Line, line:column or relative distance (+10, -5)"
-            }));
-            if std::mem::take(&mut self.focus) || field.changed() {
+            });
+            let field = search_field(ui, edit, std::mem::take(&mut self.focus));
+            if field.changed() {
                 field.request_focus();
             }
             let side = usize::from(!self.go_base);

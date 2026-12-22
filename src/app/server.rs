@@ -562,11 +562,8 @@ impl App {
         } else {
             "Filter live branches or paste a commit ID"
         };
-        let field = ui.add(query_field(&mut self.query).hint_text(hint));
         let reset = std::mem::take(&mut self.focus);
-        if reset {
-            field.request_focus();
-        }
+        let field = search_field(ui, query_field(&mut self.query).hint_text(hint), reset);
         if field.changed() {
             s.filter(&self.query);
             self.chosen = 0;

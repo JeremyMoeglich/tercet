@@ -633,6 +633,8 @@ impl App {
                 self.dialog(Dialog::Revisions(next));
             }
             self.revisions.tab = picker_tab;
+            // Put focus back in the query before the next keystroke.
+            ui.ctx().request_discard("Switch comparison endpoint");
             return None;
         }
         let changed = self.revisions.tab != picker_tab;

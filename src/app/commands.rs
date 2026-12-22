@@ -457,6 +457,7 @@ impl App {
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
         Popup::close_all(ctx);
         match action {
+            Open(d) if self.dialog == Some(d) => self.focus = true,
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),
             BranchChanges => {
@@ -616,18 +617,11 @@ impl App {
             self.transfer.cancel();
             return;
         }
-        if self.dialog == Some(Scopes) {
-            if pressed(keys::REOPEN_SCOPE) {
-                self.undo_forget(ctx);
-                return;
-            }
-            if pressed(keys::PREVIOUS_SCOPE) {
-                self.previous_scope(ctx);
-                return;
-            }
+        if self.dialog == Some(Scopes) && pressed(keys::REOPEN_SCOPE) {
+            self.undo_forget(ctx);
+            return;
         }
-        let picker = matches!(self.dialog, Some(Paths | Content | Commands | Symbols));
-        if self.dialog.is_some() && !picker {
+        if self.dialog == Some(Checkout) || self.review.location.empty() {
             return;
         }
         if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {
@@ -638,19 +632,8 @@ impl App {
         {
             self.disk_names = Default::default();
             self.refresh_picker(Duration::ZERO);
-        } else if picker {
-            let target = if pressed(keys::SEARCH) {
-                Content
-            } else if pressed(keys::FILES) {
-                Paths
-            } else {
-                return;
-            };
-            if self.dialog == Some(target) {
-                self.focus = true;
-            } else if self.available(Open(target)) {
-                self.run(ctx, Open(target));
-            }
+        } else if self.dialog.is_some() {
+            self.dispatch_shortcut(ctx);
         } else if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
         } else if pressed(keys::BROWSER_BACK)
@@ -675,9 +658,25 @@ impl App {
                 self.review.filter.clear();
                 self.refilter();
             }
-        } else if let Some((shortcut, action)) = ctx.input(|i| {
+        } else {
+            self.dispatch_shortcut(ctx);
+        }
+    }
+
+    fn dispatch_shortcut(&mut self, ctx: &Context) {
+        if let Some((shortcut, action)) = ctx.input(|i| {
             keys::presses(i).find_map(|(key, modifiers, repeat)| {
                 bindings(key, modifiers).find(|(_, action)| {
+                    if let Some(picker) = self.dialog {
+                        match action {
+                            // The revision picker switches its own endpoints. In
+                            // text fields Ctrl+W deletes the previous word.
+                            Open(Revisions(_)) if matches!(picker, Revisions(_)) => return false,
+                            Open(Trees) => return false,
+                            Open(_) | FileHistory | Commits | PreviousScope => {}
+                            _ => return false,
+                        }
+                    }
                     if repeat
                         && (matches!(action, Mark(_))
                             || matches!(action, StepChange(_)) && self.loading.is_some())
@@ -690,7 +689,7 @@ impl App {
         }) && (!matches!(action, Symbol(_))
             || (!Popup::is_any_open(ctx)
                 && (self.review.view.find.open || !ctx.egui_wants_keyboard_input())))
-            && pressed(shortcut)
+            && ctx.input_mut(|i| keys::consume(i, shortcut))
         {
             self.run(ctx, action);
         }

@@ -440,15 +440,14 @@ impl App {
             true,
             width,
             |ui| {
-                let edit = ui.add(
+                let first = std::mem::take(&mut self.focus);
+                let edit = search_field(
+                    ui,
                     query_field(&mut self.query)
                         .id_salt("filter-viewers")
                         .hint_text("View, language or file extension"),
+                    first,
                 );
-                let first = std::mem::take(&mut self.focus);
-                if first {
-                    edit.request_focus();
-                }
                 let choices = choices(file, options, &self.query);
                 if choices.is_empty() {
                     ui.label(label("No matching views", DIM));
