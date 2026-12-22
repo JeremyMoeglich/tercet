@@ -52,7 +52,7 @@ impl Tracking {
 
 impl App {
     pub(super) fn start_checkout(&mut self, goal: Goal, update: Option<Resolved>) {
-        let Some(repo) = self.review.worktree().map(Path::to_owned) else {
+        let Some(repo) = self.review.location.root().map(Path::to_owned) else {
             return;
         };
         self.dialog(Dialog::Checkout);
@@ -125,7 +125,7 @@ impl App {
                     .review
                     .current
                     .as_ref()
-                    .filter(|_| self.review.worktree() == location.root())
+                    .filter(|_| self.review.location.root() == location.root())
                     .map(|hit| Hit::file(&hit.path));
                 self.switch(ctx, location, Switch::Open);
                 self.edits = Default::default();

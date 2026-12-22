@@ -590,7 +590,7 @@ impl App {
     pub(super) fn load_revisions(&mut self, pick: Pick) {
         if !self.revisions.checking
             && let Some(cmp) = self.range_input()
-            && let Some(root) = self.review.worktree()
+            && let Some(root) = self.review.location.root()
         {
             self.revisions.loaded = false;
             self.jobs.revisions(root.into(), cmp, pick);
@@ -613,7 +613,7 @@ impl App {
         if dismiss_picker(ctx, opening, anchor, &menu.response) {
             self.close();
         } else if let Some(cmp) = menu.inner
-            && let Some(root) = self.review.worktree()
+            && let Some(root) = self.review.location.root()
         {
             if pick == Pick::Range
                 && let Some(start) = self.revisions.history.start(&cmp.base)

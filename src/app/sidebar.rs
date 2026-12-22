@@ -685,7 +685,7 @@ impl App {
             }
         }
         if snapshot
-            && let Some(root) = self.review.worktree()
+            && let Some(root) = self.review.location.root()
             && self
                 .icons
                 .button(ui, Icon::FolderOpen, "", false)

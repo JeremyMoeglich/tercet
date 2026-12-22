@@ -46,8 +46,6 @@ impl From<Jump> for Arrival {
 // round trip. Only the active review has a watcher and language servers.
 pub(super) struct Review {
     pub location: Location,
-    // Optional return path only. This never supplies repository contents.
-    pub checkout: Option<PathBuf>,
     pub tracking: checkout::Tracking,
     pub default_branch: Option<&'static str>,
     pub s: Option<Arc<Snapshot>>,
@@ -86,7 +84,6 @@ impl Review {
         let all = !location.empty() && !location.has_comparison();
         Self {
             location,
-            checkout: None,
             tracking: Default::default(),
             default_branch: None,
             s: None,
@@ -131,10 +128,6 @@ impl Review {
     // and may still be pending when the reader switches away.
     pub fn preview_complete(&self) -> bool {
         self.tracking.next.is_some() && self.moves.is_some()
-    }
-
-    pub fn worktree(&self) -> Option<&Path> {
-        self.checkout.as_deref().or_else(|| self.location.root())
     }
 
     // The full listing follows the right endpoint. A revision never
@@ -347,7 +340,6 @@ impl Recent {
             next.view.split = current.view.split;
             next
         };
-        next.checkout.take_if(|root| !root.is_dir());
         next.view.wrap = current.view.wrap;
         next.view.whitespace = current.view.whitespace;
         next.view.minimap = current.view.minimap;

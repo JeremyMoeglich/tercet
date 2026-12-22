@@ -153,7 +153,7 @@ impl App {
             }
             return;
         }
-        let location = if let Some(root) = self.review.worktree() {
+        let location = if let Some(root) = self.review.location.root() {
             Location::local(root.to_owned(), Some(Compare::commit(id)))
         } else if let Some(remote) = self.review.location.remote() {
             Location::Remote {

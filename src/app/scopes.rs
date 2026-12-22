@@ -125,19 +125,11 @@ impl Scopes {
             .filter_map(|s| s.location.comparison())
     }
 
-    pub fn pending(&self, location: &Location) -> Scope {
-        self.0
-            .iter()
-            .find(|s| &s.location == location)
-            .cloned()
-            .unwrap_or_else(|| Scope::new(location.clone()))
-    }
-
-    fn activate(list: &mut Vec<Scope>, mut scope: Scope, previous: &Scope) {
-        // Replace the previous scope only if it still matches what this
-        // window saw. Another window may have pinned it during the scan.
+    fn activate(list: &mut Vec<Scope>, mut scope: Scope, requested: &Location) {
+        // The worker can qualify "main" as "refs/heads/main". Keep the pin
+        // from the latest list even if another window set it during the scan.
         list.retain(|entry| {
-            if entry.same(&scope) || entry == previous {
+            if entry.same(&scope) || &entry.location == requested {
                 scope.pinned |= entry.pinned;
                 false
             } else {
@@ -145,14 +137,33 @@ impl Scopes {
             }
         });
         list.insert(0, scope);
-        Self::trim(list);
+        Self::trim(list, requested);
     }
 
-    fn trim(list: &mut Vec<Scope>) {
+    fn trim(list: &mut Vec<Scope>, active: &Location) {
         let mut count = 0;
+        // Only consolidate the worktree just opened. Other projects may
+        // still have distinct saved comparisons from an earlier version.
+        let mut seen = false;
+        let local = |l: &Location| {
+            matches!(
+                l,
+                Location::Local {
+                    comparison: Some(_),
+                    ..
+                }
+            )
+        };
         list.retain(|s| {
             if s.pinned {
                 return true;
+            }
+            if local(active)
+                && local(&s.location)
+                && s.location.root() == active.root()
+                && std::mem::replace(&mut seen, true)
+            {
+                return false;
             }
             count += 1;
             count <= RECENT
@@ -220,20 +231,20 @@ pub fn remembered(root: PathBuf) -> Location {
 impl App {
     // Save a scope only after the folder or comparison opened successfully.
     pub(super) fn activate_scope(&mut self) {
-        let Some(previous) = self.scope_pending.take() else {
+        let Some(requested) = self.scope_pending.take() else {
             return;
         };
         let scope = Scope::new(self.review.location.clone());
         if let Err(e) = self
             .scopes
-            .update(|list| Scopes::activate(list, scope, &previous))
+            .update(|list| Scopes::activate(list, scope, &requested))
         {
             self.warn(format!("Could not save scopes · {e}"));
         }
     }
 
     pub(super) fn on_disk(&mut self, ctx: &Context) {
-        let Some(root) = self.review.worktree().map(Path::to_owned) else {
+        let Some(root) = self.review.location.root().map(Path::to_owned) else {
             return;
         };
         let file = self.review.current.as_ref().and_then(|h| {
@@ -275,7 +286,7 @@ impl App {
     }
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
-        if let Some(root) = self.review.worktree() {
+        if let Some(root) = self.review.location.root() {
             self.compare_to(
                 ctx,
                 Location::local(root.to_owned(), Some(cmp)),
@@ -287,7 +298,7 @@ impl App {
     pub(super) fn switch(&mut self, ctx: &Context, location: Location, how: Switch) {
         let edit = matches!(how, Switch::Compare);
         self.close();
-        let project = self.review.worktree() != location.root();
+        let project = self.review.location.root() != location.root();
         if self.inspection.is_none()
             && self.review.location == location
             && (self.review.s.is_some() || location.folder())
@@ -300,18 +311,7 @@ impl App {
             .as_ref()
             .filter(|_| edit && !project)
             .map(|h| Focus::File(Hit::file(&h.path)));
-        let replace = edit
-            && self.inspection.is_none()
-            && self.review.location.remote().is_none()
-            && self.review.location.repository() == location.repository()
-            && !self.scopes.pinned(&self.review);
-        self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| {
-            self.scopes.pending(if replace {
-                &self.review.location
-            } else {
-                &location
-            })
-        });
+        self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| location.clone());
         self.edits.leave_file();
         self.jobs.reset_review();
         self.progress.clear();
@@ -351,7 +351,7 @@ impl App {
     pub(super) fn previous_checkout(&self) -> Option<&crate::remote::Remote> {
         let previous = &self.scopes.previous(&self.review)?.location;
         if let Location::Checkout { root, remote, .. } = previous
-            && self.review.worktree() == Some(root)
+            && self.review.location.root() == Some(root)
         {
             return Some(remote);
         }
@@ -390,7 +390,7 @@ impl App {
             scope.pinned = true;
             if let Err(e) = self
                 .scopes
-                .update(|list| Scopes::activate(list, scope.clone(), &scope))
+                .update(|list| Scopes::activate(list, scope.clone(), &scope.location))
             {
                 self.warn(format!("Could not keep commit · {e}"));
             } else {
@@ -414,8 +414,8 @@ impl App {
                 if scope.pinned && i > 1 {
                     let entry = list.remove(i);
                     list.insert(1, entry);
-                    Scopes::trim(list);
                 }
+                Scopes::trim(list, &scope.location);
             }
         }) {
             self.warn(format!("Could not pin scope · {e}"));
@@ -861,10 +861,9 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     {
         c.base = "refs/heads/main".into();
     }
-    Scopes::activate(&mut list, exact.clone(), &old);
+    Scopes::activate(&mut list, exact.clone(), &old.location);
     assert_eq!(list.len(), 3);
     assert_eq!(list[0], exact);
-    let stale = list[0].clone();
     list[0].pinned = true;
     let mut live = exact.clone();
     if let Location::Local {
@@ -874,20 +873,29 @@ fn legacy_folders_and_ranges_are_imported_once() -> Result<()> {
     {
         c.target.clear();
     }
-    Scopes::activate(&mut list, live.clone(), &stale);
+    Scopes::activate(&mut list, live.clone(), &live.location);
     assert_eq!(list.len(), 4);
     assert!(!list[0].pinned && list[1].pinned);
-    Scopes::activate(&mut list, exact, &live);
-    assert_eq!(list.len(), 3);
+    Scopes::activate(&mut list, exact.clone(), &exact.location);
+    assert_eq!(list.len(), 4);
+    let newer = Scope::new(Location::local(
+        "alpha".into(),
+        Some(crate::git::Local::All.comparison()),
+    ));
+    Scopes::activate(&mut list, newer.clone(), &newer.location);
+    assert_eq!(list.len(), 4);
+    assert_eq!(list[0], newer);
+    assert!(list[1].pinned && list[1].same(&exact));
+    Scopes::activate(&mut list, exact.clone(), &exact.location);
     assert!(list[0].pinned);
     assert_eq!(
         serde_json::to_string(&live)?,
         r#"{"root":"alpha","comparison":{"base":"refs/heads/main"}}"#
     );
     let folder = Scope::new(Location::local("alpha".into(), None));
-    Scopes::activate(&mut list, folder.clone(), &folder);
+    Scopes::activate(&mut list, folder.clone(), &folder.location);
     assert_eq!(serde_json::to_string(&folder)?, r#"{"root":"alpha"}"#);
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
     assert!(list[1].pinned);
     assert_eq!(
         Scopes(list)

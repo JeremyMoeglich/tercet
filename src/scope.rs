@@ -69,10 +69,6 @@ impl Location {
     pub fn preview(&self) -> bool {
         matches!(self, Self::Remote { .. })
     }
-    pub fn repository(&self) -> bool {
-        matches!(self, Self::Local{comparison:Some(c),..} if c.shared())
-    }
-
     pub fn qualify(&mut self) {
         if let Self::Local {
             root,
@@ -80,15 +76,6 @@ impl Location {
         } = self
         {
             cmp.qualify(root);
-            // Repository views outlive a disposable linked checkout. The
-            // primary worktree is Git's first entry in worktree list.
-            if cmp.shared()
-                && root.join(".git").is_file()
-                && let Ok(trees) = crate::git::worktrees(root, &|| false)
-                && let Some(main) = trees.into_iter().next()
-            {
-                *root = main.root;
-            }
         }
     }
 
@@ -149,10 +136,6 @@ impl Location {
                 remote.label(),
                 crate::git::ref_label(&comparison.target)
             ),
-            Self::Local {
-                comparison: Some(c),
-                ..
-            } if c.shared() => format!("Repository · {}", c.label()),
             Self::Local { comparison, .. } => comparison
                 .as_ref()
                 .map_or_else(|| "Folder".to_owned(), Compare::label),

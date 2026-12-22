@@ -458,8 +458,8 @@ impl App {
                             if chosen {
                                 switch = Some(w.root.clone());
                             }
-                            let current = if Some(w.root.as_path()) == self.review.worktree() {
-                                if self.review.location.repository() {
+                            let current = if Some(w.root.as_path()) == self.review.location.root() {
+                                if self.review.snapshot() {
                                     "On disk"
                                 } else {
                                     "Current"

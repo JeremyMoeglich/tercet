@@ -321,7 +321,7 @@ pub struct App {
     destination: checkout::Picker,
     forgotten: Option<scopes::Scope>,
     scope_button: Rect,
-    scope_pending: Option<scopes::Scope>,
+    scope_pending: Option<Location>,
 }
 impl App {
     pub fn new(
@@ -340,7 +340,7 @@ impl App {
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let scopes = scopes::Scopes::load();
         let mut a = Self {
-            scope_pending: Some(scopes.pending(&location)),
+            scope_pending: Some(location.clone()),
             review: Review::new(location),
             recent: Default::default(),
             edits: Default::default(),
@@ -489,7 +489,7 @@ impl App {
             Dialog::Server => self.begin_server(),
             Dialog::Trees => {
                 self.searching = true;
-                if let Some(root) = self.review.worktree() {
+                if let Some(root) = self.review.location.root() {
                     self.jobs.worktrees(root.into());
                 }
             }
@@ -549,10 +549,6 @@ impl App {
                 Event::Qualified(id, location) if id == self.jobs.generation() => {
                     if self.review.location == location {
                         continue;
-                    }
-                    if self.review.location.root() != location.root() {
-                        self.review.checkout = self.review.location.root().map(Path::to_owned);
-                        ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
                     }
                     self.review.location = location;
                     if let Some(Dialog::Revisions(pick)) = self.dialog {
