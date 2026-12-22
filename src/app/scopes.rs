@@ -294,11 +294,11 @@ impl App {
         {
             return;
         }
-        self.focus_after_scan = self
+        let follow = self
             .review
             .current
             .as_ref()
-            .filter(|h| edit && !project && !h.disk)
+            .filter(|_| edit && !project)
             .map(|h| Focus::File(Hit::file(&h.path)));
         let replace = edit
             && self.inspection.is_none()
@@ -317,8 +317,11 @@ impl App {
         self.progress.clear();
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
         let temporary = self.inspection.take().is_some();
+        // Replacing an unpinned menu entry must not throw away the
+        // review in memory. Carry a file only on the first visit.
         self.recent
-            .switch(&mut self.review, location, !replace && !temporary, &how);
+            .switch(&mut self.review, location, !temporary, &how);
+        self.focus_after_scan = follow.filter(|_| self.review.current.is_none());
         self.focus_filter = false;
         self.tree_nav = Default::default();
         self.loading = None;

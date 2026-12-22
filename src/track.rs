@@ -37,7 +37,7 @@ impl View {
     pub fn visible_caret(&self, t: &Text) -> Caret {
         self.selection
             .filter(|s| {
-                s.kind == crate::selection::SelectionKind::Active
+                s.kind != crate::selection::SelectionKind::Dragging
                     && s.whole.is_none()
                     && s.head_page == self.reading_page
                     && s.head == (self.reading.row, self.reading.column)
@@ -49,7 +49,8 @@ impl View {
         use std::hash::{DefaultHasher, Hash, Hasher};
 
         let point = crate::selection::Selection::caret(s.head_page, s.pane, s.head);
-        if t.editable
+        if s.kind == crate::selection::SelectionKind::Active
+            && t.editable
             && let Some(lines) = point.edit_target(t)
         {
             let mut hash = DefaultHasher::new();
@@ -63,7 +64,13 @@ impl View {
     }
 
     pub fn check_caret(&mut self, t: &Text, expected: Caret) {
-        self.selection = self.selection.filter(|s| Self::caret(t, *s) == expected);
+        // Reading positions can follow the text into an editable file
+        // without granting permission to type there.
+        if expected == Caret::ReadOnly {
+            self.release_cursor();
+        } else {
+            self.selection = self.selection.filter(|s| Self::caret(t, *s) == expected);
+        }
     }
 
     pub fn capture_reading(&self, text: &Arc<Text>) -> Option<Reading> {
