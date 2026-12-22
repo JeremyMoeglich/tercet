@@ -4,6 +4,7 @@ mod hover;
 mod navigation;
 mod symbols;
 use crate::language::Language;
+use crate::process::{launcher, on_path};
 use anyhow::{Context, Result, bail, ensure};
 pub use navigation::Target;
 use serde_json::{Value, json};
@@ -40,46 +41,6 @@ fn server(language: Language) -> Option<(&'static str, &'static str)> {
         "C++" => ("clangd", "cpp"),
         _ => return None,
     })
-}
-
-// npm installs Windows language servers as .cmd launchers alongside a
-// Unix shell script of the same name. Only choose a native launcher.
-fn launcher(path: PathBuf) -> Option<PathBuf> {
-    #[cfg(windows)]
-    return ["exe", "cmd", "bat"]
-        .into_iter()
-        .map(|ext| path.with_extension(ext))
-        .find(|p| p.is_file());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = path.metadata().ok()?;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
-    }
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn npm_launcher_uses_windows_shim() -> Result<()> {
-    let dir = tempfile::Builder::new().prefix("npm bin ").tempdir()?;
-    let base = dir.path().join("vtsls");
-    std::fs::write(&base, "#!/bin/sh\n")?;
-    assert!(launcher(base.clone()).is_none());
-    std::fs::write(base.with_extension("cmd"), "@echo %~1\r\n")?;
-    let out = crate::command(launcher(base.clone()).unwrap())
-        .arg("--stdio")
-        .output()?;
-    assert!(out.status.success());
-    assert_eq!(std::str::from_utf8(&out.stdout)?.trim(), "--stdio");
-    std::fs::write(base.with_extension("exe"), "")?;
-    assert_eq!(launcher(base.clone()), Some(base.with_extension("exe")));
-    Ok(())
-}
-
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .find_map(|dir| launcher(dir.join(name)))
 }
 
 const TS: &str = "typescript-language-server";

@@ -1,0 +1,172 @@
+//! Process handling shared by Git, hosted requests and media previews.
+use anyhow::{Context, Result, ensure};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    process::{ChildStdout, Command, ExitStatus, Output, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+
+// Prevent console windows from flashing for background commands.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+// npm installs Windows language servers as .cmd launchers alongside a
+// Unix shell script of the same name. Only choose a native launcher.
+pub fn launcher(path: PathBuf) -> Option<PathBuf> {
+    #[cfg(windows)]
+    return ["exe", "cmd", "bat"]
+        .into_iter()
+        .map(|ext| path.with_extension(ext))
+        .find(|p| p.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = path.metadata().ok()?;
+        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn npm_launcher_uses_windows_shim() -> Result<()> {
+    let dir = tempfile::Builder::new().prefix("npm bin ").tempdir()?;
+    let base = dir.path().join("vtsls");
+    std::fs::write(&base, "#!/bin/sh\n")?;
+    assert!(launcher(base.clone()).is_none());
+    std::fs::write(base.with_extension("cmd"), "@echo %~1\r\n")?;
+    let out = crate::command(launcher(base.clone()).unwrap())
+        .arg("--stdio")
+        .output()?;
+    assert!(out.status.success());
+    assert_eq!(std::str::from_utf8(&out.stdout)?.trim(), "--stdio");
+    std::fs::write(base.with_extension("exe"), "")?;
+    assert_eq!(launcher(base.clone()), Some(base.with_extension("exe")));
+    Ok(())
+}
+
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| launcher(dir.join(name)))
+}
+
+/// Capture bounded output and interrupt even when waiting for the first byte.
+pub fn capture(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Output> {
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    collect(command, input, limit, cancel)
+}
+
+pub fn collect(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Output> {
+    let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
+        let mut bytes = vec![];
+        out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= limit, "Response too large");
+        Ok((bytes, false))
+    })?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+pub fn pipe<T: Send>(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    cancel: impl Fn() -> bool,
+    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
+) -> Result<(T, bool, ExitStatus, Vec<u8>)> {
+    ensure!(!cancel(), "Cancelled");
+    // Git's HTTPS transport and pack helpers inherit its pipes. Cancel
+    // them with the parent so readers can finish even during a stalled fetch.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    std::thread::scope(|scope| {
+        // EOF on stdout doesn't mean the command or its helpers have exited.
+        // Keep cancellation active until all pipes close and the child exits.
+        let (tx, rx) = mpsc::channel();
+        if let Some(data) = input {
+            let writing = tx.clone();
+            let mut stdin = child.stdin.take().unwrap();
+            scope.spawn(move || {
+                let _ = stdin.write_all(&data);
+                drop(writing);
+            });
+        }
+        let draining = tx.clone();
+        let error = scope.spawn(move || {
+            let mut buf = vec![];
+            let _ = err.by_ref().take(4096).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            drop(draining);
+            buf
+        });
+        scope.spawn(move || {
+            let _ = tx.send(read(out));
+        });
+        let mut complete = None;
+        let mut delay = Duration::from_micros(25);
+        let result = loop {
+            if cancel() {
+                break Err(anyhow::anyhow!("Cancelled"));
+            }
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(Ok((value, false))) => complete = Some(value),
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if child.try_wait()?.is_some() {
+                        break complete
+                            .map(|value| (value, false))
+                            .context("Command reader stopped");
+                    }
+                    // Rarely, a command closes all its descriptors early.
+                    std::thread::sleep(delay);
+                    delay = (delay * 4).min(Duration::from_millis(40));
+                }
+                Err(_) => {}
+            }
+        };
+        if !matches!(result, Ok((_, false))) {
+            #[cfg(unix)]
+            {
+                use rustix::process::{Pid, Signal, kill_process_group};
+                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            }
+            #[cfg(not(unix))]
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let (value, stopped) = result?;
+        Ok((value, stopped, status, error.join().unwrap_or_default()))
+    })
+}

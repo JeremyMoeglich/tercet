@@ -12,7 +12,7 @@ fn request(
     cancel: &impl Fn() -> bool,
 ) -> Result<Output> {
     let start = Instant::now();
-    crate::git::capture(command, input, (16 << 20) + 3, || {
+    crate::process::capture(command, input, (16 << 20) + 3, || {
         cancel() || start.elapsed() > Duration::from_secs(25)
     })
 }

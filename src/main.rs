@@ -19,6 +19,7 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
+mod process;
 mod remote;
 mod reveal;
 mod revisions;
@@ -41,6 +42,7 @@ mod xclipboard;
 
 use anyhow::{Result, bail};
 use eframe::{egui, egui_wgpu};
+use process::command;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -59,18 +61,6 @@ fn project(path: &Path, folder: bool) -> Result<scope::Location> {
         std::fs::read_dir(path)?;
         Ok(scope::Location::local(path.canonicalize()?, None))
     }
-}
-
-// Prevent console windows from flashing for background Git and LSP commands.
-fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.stdin(std::process::Stdio::null());
-    cmd
 }
 
 fn main() -> Result<()> {

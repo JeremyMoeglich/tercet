@@ -1,6 +1,7 @@
 pub mod patch;
 
 use crate::files::{git_paths, native};
+use crate::process::{capture, collect, pipe};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,8 +10,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
-    sync::{Arc, mpsc},
-    time::Duration,
+    sync::Arc,
 };
 
 pub fn git(root: &Path) -> Command {
@@ -105,118 +105,6 @@ pub fn stream<T: Send>(
 // Preserve the input pipe for git blame --contents=-.
 pub fn read(command: &mut Command, limit: u64, cancel: impl Fn() -> bool) -> Result<Vec<u8>> {
     checked(collect(command, None, limit, cancel)?)
-}
-
-/// Also interrupt provider CLIs and credential helpers, including while
-/// waiting for the first byte. Keep their diagnostics private to the caller.
-pub fn capture(
-    command: &mut Command,
-    input: Option<Vec<u8>>,
-    limit: u64,
-    cancel: impl Fn() -> bool,
-) -> Result<Output> {
-    command.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    collect(command, input, limit, cancel)
-}
-
-fn collect(
-    command: &mut Command,
-    input: Option<Vec<u8>>,
-    limit: u64,
-    cancel: impl Fn() -> bool,
-) -> Result<Output> {
-    let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
-        let mut bytes = vec![];
-        out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= limit, "Response too large");
-        Ok((bytes, false))
-    })?;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-fn pipe<T: Send>(
-    command: &mut Command,
-    input: Option<Vec<u8>>,
-    cancel: impl Fn() -> bool,
-    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
-) -> Result<(T, bool, ExitStatus, Vec<u8>)> {
-    ensure!(!cancel(), "Cancelled");
-    // Git's HTTPS transport and pack helpers inherit its pipes. Cancel
-    // them with the parent so readers can finish even during a stalled fetch.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    std::thread::scope(|scope| {
-        // EOF on stdout doesn't mean the command or its helpers have exited.
-        // Keep cancellation active until all pipes close and the child exits.
-        let (tx, rx) = mpsc::channel();
-        if let Some(data) = input {
-            let writing = tx.clone();
-            let mut stdin = child.stdin.take().unwrap();
-            scope.spawn(move || {
-                let _ = stdin.write_all(&data);
-                drop(writing);
-            });
-        }
-        let draining = tx.clone();
-        let error = scope.spawn(move || {
-            let mut buf = vec![];
-            let _ = err.by_ref().take(4096).read_to_end(&mut buf);
-            let _ = std::io::copy(&mut err, &mut std::io::sink());
-            drop(draining);
-            buf
-        });
-        scope.spawn(move || {
-            let _ = tx.send(read(out));
-        });
-        let mut complete = None;
-        let mut delay = Duration::from_micros(25);
-        let result = loop {
-            if cancel() {
-                break Err(anyhow::anyhow!("Cancelled"));
-            }
-            match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(Ok((value, false))) => complete = Some(value),
-                Ok(result) => break result,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if child.try_wait()?.is_some() {
-                        break complete
-                            .map(|value| (value, false))
-                            .context("Command reader stopped");
-                    }
-                    // Rarely, a command closes all its descriptors early.
-                    std::thread::sleep(delay);
-                    delay = (delay * 4).min(Duration::from_millis(40));
-                }
-                Err(_) => {}
-            }
-        };
-        if !matches!(result, Ok((_, false))) {
-            #[cfg(unix)]
-            {
-                use rustix::process::{Pid, Signal, kill_process_group};
-                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-            }
-            #[cfg(not(unix))]
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        let (value, stopped) = result?;
-        Ok((value, stopped, status, error.join().unwrap_or_default()))
-    })
 }
 
 pub fn empty_tree(root: &Path) -> Result<String> {
