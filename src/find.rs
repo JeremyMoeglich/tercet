@@ -811,7 +811,7 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
         dir.path().join("input"),
         format!("abc abc\n{}abc123\n", "other\n".repeat(ROWS * 2)),
     )?;
-    let src = Source::open(dir.path(), None, "input")?;
+    let src = Source::disk(dir.path(), "input")?;
     let book = Book::new(
         [None, Some(src)],
         Mode::Current,
@@ -904,7 +904,7 @@ fn find_uses_source_boundaries_across_rows_and_blocks() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     std::fs::write(tmp.path().join("input"), &line)?;
     let book = Book::new(
-        [None, Some(Source::open(tmp.path(), None, "input")?)],
+        [None, Some(Source::disk(tmp.path(), "input")?)],
         Mode::Current,
         crate::document::Comparison::Same,
         false,

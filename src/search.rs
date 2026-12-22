@@ -794,9 +794,9 @@ pub fn grep(
                 if let Some(rev) = rev
                     && let Some(data) = reader.read(rev, file, SMALL_FILE)?
                 {
-                    return Source::bytes(data);
+                    return Ok(Source::bytes(data));
                 }
-                Source::open(&s.root, rev, file)
+                Source::from_git(&s.root, rev, file, &cancel)
             };
             let old = source(Some(&s.left), change.old.as_deref().unwrap_or(path))?;
             let new = source(s.right.as_deref(), path)?;

@@ -1171,6 +1171,20 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
     })
 }
 
+fn batch_header(reader: &mut impl BufRead) -> Result<Vec<u8>> {
+    let mut header = Vec::new();
+    reader.read_until(0, &mut header)?;
+    ensure!(header.pop() == Some(0), "Git batch reader stopped");
+    Ok(header)
+}
+
+fn batch_bytes(reader: &mut impl Read, size: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; size as usize + 1];
+    reader.read_exact(&mut bytes)?;
+    ensure!(bytes.pop() == Some(0), "Missing Git object terminator");
+    Ok(bytes)
+}
+
 // One child per comparison. Ask for metadata first so a very large blob
 // can be skipped without reading its contents or desynchronizing the pipe.
 pub struct Objects {
@@ -1192,10 +1206,7 @@ impl Objects {
         write!(stdin, "{command} ")?;
         stdin.write_all(native(object).as_encoded_bytes())?;
         stdin.write_all(&[0])?;
-        let mut header = vec![];
-        self.output.read_until(0, &mut header)?;
-        ensure!(header.pop() == Some(0), "Git batch reader stopped");
-        Ok(header)
+        batch_header(&mut self.output)
     }
     pub fn read(&mut self, rev: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         self.object(&format!("{rev}:{path}"), "blob", max)
@@ -1227,10 +1238,7 @@ impl Objects {
             self.header("contents", oid)? == header,
             "Git object changed"
         );
-        let mut bytes = vec![0; size as usize + 1];
-        self.output.read_exact(&mut bytes)?;
-        ensure!(bytes.pop() == Some(0), "Missing Git object terminator");
-        Ok(Some(bytes))
+        batch_bytes(&mut self.output, size).map(Some)
     }
 }
 impl Drop for Objects {
@@ -1278,6 +1286,51 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
         }
     }
     Ok(id.into())
+}
+
+pub enum Blob {
+    Bytes(Vec<u8>),
+    Large { id: String, size: u64 },
+}
+
+// One lookup provides both the size and contents. In particular, re-staging
+// a path cannot pair one blob's size with another blob's contents. Large
+// inputs continue through the pager by immutable object ID.
+pub fn blob(
+    root: &Path,
+    rev: &str,
+    path: &str,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Blob> {
+    let mut command = git(root);
+    command
+        .args(["cat-file", "-Z", "--batch"])
+        .stdin(Stdio::piped());
+    let request = nul(std::iter::once(format!("{rev}:{path}").as_str()));
+    let (result, stopped, status, stderr) = pipe(&mut command, Some(request), cancel, |out| {
+        let mut reader = BufReader::new(out);
+        let header = batch_header(&mut reader)?;
+        let (id, size) = std::str::from_utf8(&header)?
+            .split_once(" blob ")
+            .filter(|(id, _)| oid(id))
+            .context("File not found in Git")?;
+        let size: u64 = size.parse()?;
+        if size > limit {
+            return Ok((
+                Blob::Large {
+                    id: id.into(),
+                    size,
+                },
+                true,
+            ));
+        }
+        Ok((Blob::Bytes(batch_bytes(&mut reader, size)?), false))
+    })?;
+    if !stopped {
+        check_status(status, &stderr)?;
+    }
+    Ok(result)
 }
 
 pub fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {

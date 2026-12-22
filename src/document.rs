@@ -378,7 +378,7 @@ impl Loader {
             } else if modes[side] == crate::git::GITLINK {
                 Source::gitlink(root, rev, name)
             } else {
-                Source::open(root, rev, name)
+                Source::from_git(root, rev, name, &cancelled)
             }
         };
         let mut sources = [

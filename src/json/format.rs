@@ -2,14 +2,14 @@
 use super::input;
 use crate::{
     document::{Line, Spans},
-    pages::{Input, Source},
+    pages::Source,
     theme::{CODE, DIM},
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Color32;
 use oxc_allocator::Allocator;
 use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
-use std::{io::Cursor, sync::OnceLock};
+use std::sync::OnceLock;
 
 fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
     arena.reset();
@@ -101,8 +101,7 @@ pub fn source(
             .context("Cannot format JSON")?
             .into_bytes()
     };
-    let size = bytes.len() as u64;
-    *src = Source::from_input(Input::Bytes(Cursor::new(bytes)), size)?;
+    *src = Source::bytes(bytes);
     src.original_encoding = Some(enc.name());
     Ok(())
 }
@@ -341,8 +340,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut sides = [String::new(), String::new()];
         for (i, bytes) in [old, new].into_iter().enumerate() {
-            let size = bytes.len() as u64;
-            let mut input = Source::from_input(Input::Bytes(Cursor::new(bytes)), size)?;
+            let mut input = Source::bytes(bytes);
             source(&mut input, 0, "data.json", || false)?;
             assert_eq!(input.original_encoding, Some(["UTF-8", "UTF-16LE"][i]));
             assert_eq!(input.encoding(2), encoding_rs::UTF_8);
@@ -363,8 +361,7 @@ mod tests {
             r#"{prefix}{}\u00ff","ok":true}}"#,
             "a".repeat(4095 - prefix.len())
         );
-        let size = raw.len() as u64;
-        let src = Source::from_input(Input::Bytes(Cursor::new(raw.into_bytes())), size)?;
+        let src = Source::bytes(raw.into_bytes());
         let book = Book::new(
             [None, Some(src)],
             Mode::Current,

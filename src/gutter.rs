@@ -59,7 +59,9 @@ impl Gutter {
         let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
         let weak = Arc::downgrade(&edits);
         std::thread::spawn(move || {
-            let Ok(mut source) = Source::open(&root, Some(&base), &path) else {
+            let Ok(mut source) =
+                Source::from_git(&root, Some(&base), &path, || weak.strong_count() == 0)
+            else {
                 return;
             };
             if options.format == Format::JsonFormatted
@@ -177,16 +179,10 @@ mod tests {
     use super::*;
     use crate::{
         document::Mode,
-        pages::{Book, Input, ROWS},
+        pages::{Book, ROWS},
     };
-    use std::io::Cursor;
-
     fn source(value: &str) -> Source {
-        Source::from_input(
-            Input::Bytes(Cursor::new(value.as_bytes().to_vec())),
-            value.len() as u64,
-        )
-        .unwrap()
+        Source::bytes(value.as_bytes().to_vec())
     }
 
     fn changes(old: &str, text: &Text) -> Vec<Edit> {

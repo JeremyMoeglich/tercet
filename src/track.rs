@@ -438,7 +438,7 @@ impl Reading {
 mod tests {
     use super::*;
     use crate::{
-        pages::{Book, Input, ROWS, Source},
+        pages::{Book, ROWS, Source},
         selection::Selection,
         view::HEIGHT,
         wrap::Flow,
@@ -600,8 +600,7 @@ mod tests {
     #[test]
     fn anchor_crosses_a_large_file_page_seam_in_both_directions() -> Result<()> {
         let page = |data: &str| -> Result<_> {
-            let input = Input::Bytes(std::io::Cursor::new(data.as_bytes().to_vec()));
-            let source = Source::from_input(input, data.len() as u64)?;
+            let source = Source::bytes(data.as_bytes().to_vec());
             let book = Book::new(
                 [None, Some(source)],
                 Mode::Current,

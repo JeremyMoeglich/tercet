@@ -323,12 +323,12 @@ pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
             }
             let src = if let Some(rev) = rev {
                 match blobs.read(rev, path[side], MAX_INPUT) {
-                    Ok(Some(bytes)) => Source::bytes(bytes).ok(),
+                    Ok(Some(bytes)) => Some(Source::bytes(bytes)),
                     Ok(None) => None,
                     Err(_) => return Links::new(),
                 }
             } else {
-                Source::open(&s.root, None, path[side]).ok()
+                Source::disk(&s.root, path[side]).ok()
             };
             let Some(data) = src.and_then(|source| read(source, &hash, left)) else {
                 // Both sides must be accounted for before calling a move.

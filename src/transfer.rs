@@ -400,7 +400,7 @@ mod tests {
         let source = format!("{}xyz\t{}", "abcde\r\n".repeat(1024), "Æ".repeat(600_000));
         std::fs::write(dir.path().join("a"), &source)?;
         let book = Book::new(
-            [None, Some(Source::open(dir.path(), None, "a")?)],
+            [None, Some(Source::disk(dir.path(), "a")?)],
             Mode::Current,
             Default::default(),
             false,
@@ -447,7 +447,7 @@ mod tests {
         let open = |side: usize| -> Result<_> {
             let path = side.to_string();
             std::fs::write(dir.path().join(&path), &source[side])?;
-            Ok(Some(Source::open(dir.path(), None, &path)?))
+            Ok(Some(Source::disk(dir.path(), &path)?))
         };
         let book = Book::new(
             [open(0)?, open(1)?],

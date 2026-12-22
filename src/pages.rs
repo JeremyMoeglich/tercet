@@ -134,29 +134,7 @@ impl From<&str> for FileInfo {
 pub enum Input {
     File(File, u64),
     Git(Child),
-    Bytes(Cursor<Vec<u8>>),
-}
-impl Input {
-    pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
-        if let Some(rev) = rev {
-            let child = git::cat_file(root, "blob", rev, path)
-                .stdout(Stdio::piped())
-                .stdin(Stdio::null())
-                .spawn()?;
-            return Ok(Self::Git(child));
-        }
-        Self::local(&root.join(crate::files::relative(path)))
-    }
-    fn local(file: &Path) -> Result<Self> {
-        let meta = fs::symlink_metadata(file)?;
-        if meta.is_symlink() {
-            return Ok(Self::Bytes(Cursor::new(
-                fs::read_link(file)?.as_os_str().as_encoded_bytes().to_vec(),
-            )));
-        }
-        ensure!(meta.is_file(), "Not a regular file");
-        Ok(Self::File(File::open(file)?, 0))
-    }
+    Empty,
 }
 impl Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -175,7 +153,7 @@ impl Read for Input {
                 *offset += n as u64;
                 Ok(n)
             }
-            Self::Bytes(b) => b.read(buf),
+            Self::Empty => Ok(0),
         }
     }
 }
@@ -201,14 +179,30 @@ pub struct Source {
     pub original_encoding: Option<&'static str>,
 }
 impl Source {
-    pub fn open(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
+    pub fn from_git(
+        root: &Path,
+        rev: Option<&str>,
+        path: &str,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Self> {
         let regular = || {
-            let size = git::size(root, rev, path)?;
-            Self::from_input(Input::open(root, rev, path)?, size)
+            let Some(rev) = rev else {
+                return Self::disk(root, path);
+            };
+            match git::blob(root, rev, path, SMALL_FILE, &cancel)? {
+                git::Blob::Bytes(data) => Ok(Self::bytes(data)),
+                git::Blob::Large { id, size } => {
+                    let child = git::git(root)
+                        .args(["cat-file", "blob", &id])
+                        .stdout(Stdio::piped())
+                        .spawn()?;
+                    Self::from_input(Input::Git(child), size)
+                }
+            }
         };
         // Unchanged submodules have no raw diff record.
         regular().or_else(|e| {
-            if rev.is_some() || root.join(crate::files::relative(path)).is_dir() {
+            if !cancel() && (rev.is_some() || root.join(crate::files::relative(path)).is_dir()) {
                 Self::gitlink(root, rev, path).map_err(|_| e)
             } else {
                 Err(e)
@@ -216,19 +210,23 @@ impl Source {
         })
     }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
-        let input = Input::local(&root.join(crate::files::relative(path)))?;
-        let size = match &input {
-            Input::File(file, _) => file.metadata()?.len(),
-            Input::Bytes(bytes) => bytes.get_ref().len() as u64,
-            Input::Git(_) => unreachable!(),
-        };
-        Self::from_input(input, size)
+        let path = root.join(crate::files::relative(path));
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_symlink() {
+            return Ok(Self::bytes(
+                fs::read_link(path)?.as_os_str().as_encoded_bytes().to_vec(),
+            ));
+        }
+        ensure!(meta.is_file(), "Not a regular file");
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        Self::from_input(Input::File(file, 0), size)
     }
     pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);
-        Self::bytes(text.into_bytes())
+        Ok(Self::bytes(text.into_bytes()))
     }
-    pub fn from_input(mut input: Input, size: u64) -> Result<Self> {
+    fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
         input.by_ref().take(16384).read_to_end(&mut prefix)?;
         Ok(Self {
@@ -238,9 +236,18 @@ impl Source {
             original_encoding: None,
         })
     }
-    pub fn bytes(data: Vec<u8>) -> Result<Self> {
-        let size = data.len() as u64;
-        Self::from_input(Input::Bytes(Cursor::new(data)), size)
+    // Already buffered inputs don't need a second copy of the same bytes.
+    pub fn bytes(data: Vec<u8>) -> Self {
+        Self {
+            size: data.len() as u64,
+            prefix: data,
+            input: Input::Empty,
+            original_encoding: None,
+        }
+    }
+
+    fn sample(&self) -> &[u8] {
+        &self.prefix[..self.prefix.len().min(16384)]
     }
 
     // Retain the input for paging when a short file has many or very long lines.
@@ -276,7 +283,7 @@ impl Source {
         Ok(std::mem::take(&mut self.prefix))
     }
     pub fn guess(&self) -> Format {
-        let b = &self.prefix;
+        let b = self.sample();
         if b.starts_with(b"%PDF-") {
             return Format::Pdf;
         }
@@ -300,7 +307,7 @@ impl Source {
         if self.original_encoding.is_some() {
             return UTF_8;
         }
-        let bytes = &self.prefix;
+        let bytes = self.sample();
         if let Some(enc) = Encoding::for_label(ENCODINGS[index].as_bytes()) {
             return enc;
         }
@@ -1392,16 +1399,14 @@ mod tests {
     fn live(data: &[u8]) -> Result<(tempfile::TempDir, Source)> {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("input"), data)?;
-        let src = Source::open(dir.path(), None, "input")?;
+        let src = Source::disk(dir.path(), "input")?;
         Ok((dir, src))
     }
 
     #[test]
-    fn automatic_view_and_source_language_are_independent() -> Result<()> {
-        let input = |data: &[u8]| {
-            Source::from_input(Input::Bytes(Cursor::new(data.to_vec())), data.len() as u64)
-        };
-        let svg = FileInfo::detect("drawing", &[None, Some(input(b"<svg></svg>")?)], 0);
+    fn automatic_view_and_source_language_are_independent() {
+        let input = |data: &[u8]| Source::bytes(data.to_vec());
+        let svg = FileInfo::detect("drawing", &[None, Some(input(b"<svg></svg>"))], 0);
         assert_eq!(svg.format, Format::Image);
         assert_eq!(svg.language, Language::XML);
         assert_eq!(
@@ -1412,16 +1417,15 @@ mod tests {
             .resolve(svg),
             Format::Text
         );
-        let pdf = input(b"%PDF-1.6\n%pdf")?;
+        let pdf = input(b"%PDF-1.6\n%pdf");
         assert_eq!(pdf.guess(), Format::Pdf);
         assert_eq!(
-            FileInfo::detect("pair", &[Some(pdf), Some(input(b"plain")?)], 0).format,
+            FileInfo::detect("pair", &[Some(pdf), Some(input(b"plain"))], 0).format,
             Format::Hex
         );
-        let json = FileInfo::detect("data.json", &[None, Some(input(b"{}")?)], 0);
+        let json = FileInfo::detect("data.json", &[None, Some(input(b"{}"))], 0);
         assert_eq!(json.format, Format::Text);
         assert_eq!(json.language, Language::JSON);
-        Ok(())
     }
 
     #[test]
@@ -1430,7 +1434,7 @@ mod tests {
         let f = File::create(dir.path().join("sparse"))?;
         let offset = 1u64 << 32;
         f.write_all_at(b"\x00Hi!", offset)?;
-        let src = Source::open(dir.path(), None, "sparse")?;
+        let src = Source::disk(dir.path(), "sparse")?;
         assert_eq!(src.guess(), Format::Hex);
         let b = Book::new(
             [None, Some(src)],
@@ -1523,7 +1527,11 @@ mod tests {
         assert_eq!(src.guess(), Format::Text);
         assert_eq!(src.encoding(0), UTF_16LE);
         assert_eq!(src.encoding(1), UTF_8);
-        src.input = Input::Bytes(Cursor::new(src.prefix.split_off(5)));
+        let Input::File(_, offset) = &mut src.input else {
+            unreachable!()
+        };
+        src.prefix.truncate(5);
+        *offset = 5;
         let b = Book::new(
             [Some(src), None],
             Mode::Previous,
@@ -1547,7 +1555,7 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("old"), &original)?;
     fs::write(dir.path().join("new"), &changed)?;
-    let source = |p| Source::open(dir.path(), None, p).map(Some);
+    let source = |p| Source::disk(dir.path(), p).map(Some);
     let b = Book::new(
         [source("old")?, source("new")?],
         Mode::Compare,
