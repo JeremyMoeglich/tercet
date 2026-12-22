@@ -37,6 +37,15 @@ impl Default for Language {
     }
 }
 
+const JSON_EXTENSIONS: &[&str] = &[
+    "jsonc",
+    "jsonl",
+    "ndjson",
+    "code-workspace",
+    "geojson",
+    "webmanifest",
+];
+
 impl Language {
     pub const PLAIN: Self = Self("Plain Text");
     pub const XML: Self = Self("XML");
@@ -45,6 +54,13 @@ impl Language {
     pub fn detect(path: &str, head: &str) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path);
         let ext = name.rsplit('.').next().unwrap_or(name);
+        // Lock files and dotfiles have several unrelated formats.
+        if matches!(name, "composer.lock" | "flake.lock" | "deno.lock")
+            || (matches!(name, ".prettierrc" | ".eslintrc" | ".babelrc" | ".swcrc")
+                && head.trim_start().starts_with('{'))
+        {
+            return Self::JSON;
+        }
         match ext.to_ascii_lowercase().as_str() {
             "h" => return Self("C++"),
             "c" if ext == "C" => return Self("C++"),
@@ -52,7 +68,7 @@ impl Language {
             "mjs" | "cjs" => return Self("JavaScript"),
             "jsx" => return Self("JSX"),
             "tsx" => return Self("TSX"),
-            "jsonc" | "jsonl" | "ndjson" | "code-workspace" => return Self::JSON,
+            ext if JSON_EXTENSIONS.contains(&ext) => return Self::JSON,
             "svg" => return Self::XML,
             _ => {}
         }
@@ -111,7 +127,7 @@ impl Language {
         let extra: &[&str] = match self.0 {
             "JavaScript" => &["cjs", "mjs"],
             "JSX" => &["jsx"],
-            "JSON" => &["jsonc", "jsonl", "ndjson", "code-workspace"],
+            "JSON" => JSON_EXTENSIONS,
             _ => &[],
         };
         self.syntax()
@@ -136,6 +152,9 @@ mod tests {
             ("app.jsx", "JSX"),
             ("lib.cjs", "JavaScript"),
             ("data.jsonc", "JSON"),
+            ("map.geoJSON", "JSON"),
+            ("app.webmanifest", "JSON"),
+            ("composer.lock", "JSON"),
             ("icon.svg", "XML"),
             ("src/main.c", "C"),
             ("Cargo.lock", "TOML"),
@@ -151,6 +170,11 @@ mod tests {
         assert_eq!(
             Language::detect("bin/tool", "#!/usr/bin/env python3\nprint(12)").0,
             "Python"
+        );
+        assert_eq!(Language::detect(".prettierrc", "  {}"), Language::JSON);
+        assert_ne!(
+            Language::detect(".prettierrc", "tabWidth: 4"),
+            Language::JSON
         );
         assert_eq!(Language("TSX").syntax().name, "TypeScriptReact");
         for lang in Language::all() {
