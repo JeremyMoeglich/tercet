@@ -595,7 +595,7 @@ impl App {
                     ui.painter(),
                     Surface::Picker,
                     rect,
-                    self.chosen == i,
+                    (self.chosen == i).then_some(hit.id),
                     self.hover_rows && hit.hovered(),
                 );
                 let rect = rect.shrink2(vec2(9., 0.));

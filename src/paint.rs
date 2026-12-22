@@ -67,7 +67,40 @@ pub enum Surface {
     ModeTab,
     Field,
 }
-const STRIDE: u64 = 5 * 4;
+const STRIDE: u64 = 6 * 4;
+
+// One transient timestamp per list. Scrolling the same selection never
+// restarts the sweep. Rapid navigation and held arrows leave it still.
+fn sweep(ctx: &Context, surface: Surface, selected: Id) -> f32 {
+    let key = Id::unique(("selection light", surface as u32));
+    let (now, repeat) = ctx.input(|i| {
+        (
+            i.time,
+            i.raw
+                .events
+                .iter()
+                .filter_map(crate::keys::press)
+                .any(|(_, _, repeat)| repeat),
+        )
+    });
+    let phase = ctx.data_mut(|d| {
+        let (last, start, moving) = d.get_temp_mut_or(key, (selected, 0., false));
+        if *last != selected {
+            *moving = !repeat && now - *start > 0.10;
+            *last = selected;
+            *start = now;
+        }
+        if *moving {
+            ((now - *start) / 0.25).clamp(0., 1.) as f32
+        } else {
+            1.
+        }
+    });
+    if phase < 1. {
+        ctx.request_repaint_after_secs(1. / 120.);
+    }
+    phase
+}
 
 #[derive(Clone)]
 pub struct Foil {
@@ -88,7 +121,7 @@ impl Foil {
             &[Some(wgpu::VertexBufferLayout {
                 array_stride: STRIDE,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32, 2 => Float32],
             })],
             wgpu::ColorTargetState {
                 format: gpu.target_format,
@@ -107,13 +140,14 @@ impl Foil {
             instances,
         }
     }
-    fn shape(&self, surface: Surface, rect: Rect) -> Shape {
+    fn shape(&self, surface: Surface, rect: Rect, phase: f32) -> Shape {
         Callback::new_paint_callback(
             rect,
             Draw {
                 foil: self.clone(),
                 rect,
                 surface,
+                phase,
             },
         )
         .into()
@@ -139,7 +173,7 @@ impl Foil {
         if active {
             let bounds =
                 Rect::from_x_y_ranges(response.rect.shrink(2.).x_range(), ui.max_rect().y_range());
-            ui.painter().set(backdrop, self.shape(surface, bounds));
+            ui.painter().set(backdrop, self.shape(surface, bounds, 1.));
         }
         response
     }
@@ -148,11 +182,11 @@ impl Foil {
         p: &Painter,
         surface: Surface,
         rect: Rect,
-        selected: bool,
+        selected: Option<Id>,
         hovered: bool,
     ) -> RowInk {
-        if selected {
-            p.add(self.shape(surface, rect));
+        if let Some(selected) = selected {
+            p.add(self.shape(surface, rect, sweep(p.ctx(), surface, selected)));
             SELECTED
         } else {
             if hovered {
@@ -172,6 +206,7 @@ struct Draw {
     foil: Foil,
     rect: Rect,
     surface: Surface,
+    phase: f32,
 }
 
 impl CallbackTrait for Draw {
@@ -190,6 +225,7 @@ impl CallbackTrait for Draw {
             r.width(),
             r.height(),
             screen.pixels_per_point,
+            self.phase,
         ];
         queue.write_buffer(
             &self.foil.instances,

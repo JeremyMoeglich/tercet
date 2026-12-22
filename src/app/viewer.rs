@@ -620,9 +620,13 @@ impl App {
                         let (rect, r) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
                         let p = ui.painter().with_clip_rect(rect);
-                        let ink =
-                            self.foil
-                                .row(&p, Surface::Picker, rect, i == self.chosen, r.hovered());
+                        let ink = self.foil.row(
+                            &p,
+                            Surface::Picker,
+                            rect,
+                            (i == self.chosen).then_some(r.id),
+                            r.hovered(),
+                        );
                         let at = rect.left_center();
                         let icon = at + vec2(16., 0.);
                         let detail = match c.format {

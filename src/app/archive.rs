@@ -269,7 +269,13 @@ impl Place {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
-                let ink = foil.row(&p, Surface::Field, rect, i == cursor, response.hovered());
+                let ink = foil.row(
+                    &p,
+                    Surface::Field,
+                    rect,
+                    (i == cursor).then_some(response.id),
+                    response.hovered(),
+                );
                 let at = rect.left_center();
                 let mut x = 15.;
                 if dir.changed.is_some() {

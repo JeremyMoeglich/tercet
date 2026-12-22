@@ -41,7 +41,7 @@ pub const SELECTED: RowInk = RowInk {
     dim: rgb(0xced3ec),
     accent: rgb(0xe4ddff),
     plus: rgb(0x91f6c3),
-    minus: rgb(0xffaeb1),
+    minus: rgb(0xffbdc1),
 };
 
 pub const CODE: Color32 = rgb(0xdaddee);
@@ -317,8 +317,8 @@ mod tests {
     fn tree_and_picker_ink() {
         for (ink, backgrounds) in [
             (NORMAL, [PANEL, POPUP, HOVER]),
-            // Interior of the selected row, including a margin for the engraving.
-            (SELECTED, [rgb(0x334064), rgb(0x252740), rgb(0x402f50)]),
+            // Interior of the selected row, including a margin for the moving light.
+            (SELECTED, [rgb(0x554f93), rgb(0x343b5e), rgb(0x62477c)]),
         ] {
             for color in [ink.fg, ink.dim, ink.accent, ink.plus, ink.minus] {
                 for bg in backgrounds {

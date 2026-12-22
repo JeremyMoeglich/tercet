@@ -353,7 +353,7 @@ impl List<'_> {
             &p,
             Surface::Picker,
             r,
-            selected || (active && !self.navigating),
+            (selected || (active && !self.navigating)).then_some(response.id),
             self.pointer && response.hovered(),
         );
         let mut left = r.left_center();

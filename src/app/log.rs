@@ -455,7 +455,7 @@ fn commits(
                 ui.painter(),
                 Surface::Picker,
                 rect,
-                *chosen == i,
+                (*chosen == i).then_some(hit.id),
                 pointer && hit.hovered(),
             );
             let detail = format!(

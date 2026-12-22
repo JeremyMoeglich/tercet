@@ -922,7 +922,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|h| h.path == *row.path);
         let paint = ui.painter();
-        let ink = self.foil.row(paint, Surface::File, r, active, hover);
+        let ink = self
+            .foil
+            .row(paint, Surface::File, r, active.then_some(id), hover);
         if ch.is_some() {
             let mark = ui.interact(mark, id.with("review"), Sense::click());
             let (icon, title) = if reviewed {

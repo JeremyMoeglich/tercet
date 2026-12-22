@@ -782,9 +782,13 @@ impl App {
                 let body = row.with_max_x(row.right() - 66.);
                 let hit = ui.interact(body, ui.scope_id().with(("scope", i)), Sense::click());
                 let hover = self.hover_rows && ui.rect_contains_pointer(row);
-                let ink = self
-                    .foil
-                    .row(ui.painter(), Surface::Picker, row, selected, hover);
+                let ink = self.foil.row(
+                    ui.painter(),
+                    Surface::Picker,
+                    row,
+                    selected.then_some(hit.id),
+                    hover,
+                );
                 let clip = ui.painter().with_clip_rect(body);
                 self.icons.paint(
                     &clip,

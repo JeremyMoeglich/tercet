@@ -704,7 +704,7 @@ impl Explorer {
                     &p,
                     Surface::Field,
                     r,
-                    id == self.selected,
+                    (id == self.selected).then_some(response.id),
                     on_path || response.hovered(),
                 );
                 let (_, icon, color) = kind(data, id);
@@ -831,7 +831,7 @@ impl Explorer {
                     &p,
                     Surface::Field,
                     r,
-                    false,
+                    None,
                     path[level + 1] == item || response.hovered(),
                 );
                 if let Some((_, color)) = field.and_then(|n| change(&data.nodes[n])) {

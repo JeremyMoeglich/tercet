@@ -15,11 +15,12 @@ struct Strip {
     @location(0) @interpolate(flat) rect: vec4f,
     @location(1) @interpolate(flat) scale: f32,
     @location(2) @interpolate(flat) kind: u32,
+    @location(3) @interpolate(flat) phase: f32,
 }
 
 @vertex fn strip(@builtin(vertex_index) i: u32, @builtin(instance_index) kind: u32,
-                 @location(0) rect: vec4f, @location(1) scale: f32) -> Strip {
-    return Strip(corner(i), rect, scale, kind);
+                 @location(0) rect: vec4f, @location(1) scale: f32, @location(2) phase: f32) -> Strip {
+    return Strip(corner(i), rect, scale, kind, phase);
 }
 
 fn rgb(hex: u32) -> vec3f {
@@ -35,41 +36,36 @@ fn spectrum(t: f32) -> vec3f {
     return mix(c, rgb(0xc5a5ff), smoothstep(0.8, 1.0, t));
 }
 
-// A fan of three tapered lines. Keeping the geometry in points makes the
-// etching independent of the width of the tree and the picker.
-fn streaks(corner: vec2f, reach: f32, pixel: f32) -> f32 {
-    let t = saturate(1.0 - corner.y / reach);
-    let bend = t * t * vec3f(6.0, 8.5, 11.0);
-    let centers = vec3f(-5.4, -2.8, -0.25) + t * (6.0 + bend);
-    let slope = (6.0 + 3.0 * bend) / reach;
-    let dist = abs(corner.x - centers) * inverseSqrt(1.0 + slope * slope);
-    let radius = vec3f(0.5, 0.78, 0.46) * smoothstep(0.0, 0.48, t);
-    let lines = clamp(0.5 + (radius - dist) / pixel, vec3f(0.0), vec3f(1.0));
-    return dot(lines, vec3f(0.7, 1.0, 0.56)) * smoothstep(0.0, 0.28, t);
-}
-
-fn row(p: vec2f, size: vec2f, pixel: f32, picker: bool) -> vec3f {
+// Diffuse corners and a single pixel of light along each edge.
+// The sweep only adds light. Selection is complete on the first frame.
+fn row(p: vec2f, size: vec2f, pixel: f32, phase: f32) -> vec3f {
     let uv = p / size;
-    let d = min(p, size - p);
-    let sweep = smoothstep(0.0, 1.0, uv.x);
-    let dark = mix(rgb(0x263254), rgb(0x30213f), sweep);
-    let glass = mix(dark, rgb(0x21233a), 0.76 * (1.0 - exp(-d.x / 72.0)));
+    let cool = length((p + vec2f(0, 0.1 * size.y)) / vec2f(99, 35));
+    let warm = length((size - p + vec2f(0, 0.15 * size.y)) / vec2f(108, 32));
+    let base = mix(rgb(0x2d3054), rgb(0x242740), saturate(uv.x * 2.0));
+    var color = mix(base, rgb(0x28233e), saturate(uv.x * 2.0 - 1.0));
+    let a = mix(rgb(0x7166b8), rgb(0x453e7c), saturate(cool / 0.31));
+    let b = mix(rgb(0x844f88), rgb(0x563768), saturate(warm / 0.27));
+    color = mix(color, a, 1.0 - smoothstep(0.25, 1.0, cool));
+    color = mix(color, b, 1.0 - smoothstep(0.21, 1.0, warm));
 
-    // Cool light on the upper left rim, warm on the lower right.
-    let a = exp(-p.x / 42.0) * (1.0 - uv.y);
-    let b = exp((p.x - size.x) / 42.0) * uv.y;
-    let hue = spectrum(mix(0.25, 0.72, sweep) + 0.25 * (b - a));
-    let edge = 1.0 - smoothstep(1.0 - pixel * 0.5, 1.0 + pixel * 0.5, d.y);
-    let rim = edge * (0.06 + 0.64 * (a + b));
-    let band = 0.18 * exp(-d.x / 10.0) + 0.12 * (a + b) * exp(-d.y / 5.0);
-    let base = mix(glass, hue, band + rim);
+    let top = mix(rgb(0x9ce4f9), rgb(0x9894ff), smoothstep(0.0, 0.08, uv.x));
+    let bottom = mix(rgb(0xffc3ac), rgb(0xdd94db), smoothstep(0.0, 0.06, 1.0 - uv.x));
+    let rim = select(bottom, top, uv.y < 0.5);
+    let reach = select(1.0 - uv.x, uv.x, uv.y < 0.5);
+    let edge = saturate(1.5 - min(p.y, size.y - p.y) / pixel);
+    color = mix(color, rim, edge * exp(-reach * 6.3));
 
-    // Keep the accents inside the margins of the label and status icons.
-    let lead = uv.x < 0.5;
-    let corner = select(size - p, p, lead);
-    let shine = streaks(corner, select(27.0, 21.0, picker), pixel);
-    return mix(base, rgb(0xfafcff), shine * select(0.62, 1.0, lead));
+    if phase < 1.0 {
+        let t = 1.0 - (1.0 - phase) * (1.0 - phase);
+        let x = uv.x + 0.35 * (p.y - size.y * 0.5) / size.x;
+        let delta = x - mix(-0.2, 1.03, t);
+        let light = mix(rgb(0x75b9ff), rgb(0xe5a7ff), smoothstep(-0.25, 0.25, delta));
+        color = mix(color, light, 0.16 * sin(phase * 3.141593) * exp(-delta * delta * 21.0));
+    }
+    return color;
 }
+
 
 fn ink(in: Strip) -> vec4f {
     // All distances are in UI points, independent of the clip and window DPI.
@@ -83,7 +79,7 @@ fn ink(in: Strip) -> vec4f {
         let edge = 1.0 - smoothstep(2.0 - 0.5 * pixel, 2.0 + 0.5 * pixel, y);
         return vec4f(mix(rgb(0x9291ff), spectrum(uv.x), edge), max(edge, 0.16 * exp(-y / 11.0)));
     }
-    let color = row(p, size, pixel, in.kind == 1u);
+    let color = row(p, size, pixel, in.phase);
     if in.kind != 1u { return vec4f(color, 1.0); }
     let distance = length(max(vec2f(4.0) - d, vec2f(0))) - 4.0;
     return vec4f(color, clamp(0.5 - distance * in.scale, 0.0, 1.0));

@@ -415,7 +415,7 @@ impl App {
                         &painter,
                         Surface::Picker,
                         rect,
-                        self.chosen == i,
+                        (self.chosen == i).then_some(response.id),
                         self.hover_rows && response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
