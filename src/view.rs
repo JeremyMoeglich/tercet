@@ -204,10 +204,7 @@ impl View {
             })
             .unwrap_or((1, 0, 0));
         let outer = ui.available_rect_before_wrap();
-        // Base this on source rows before wrapping. Making room for a
-        // minimap must not itself cause the file to need one.
-        let minimap = self.minimap && (count > 1 || rows.len() as f32 * HEIGHT > outer.height());
-        let rail = if minimap {
+        let rail = if self.minimap {
             (outer.width() * 0.095).clamp(46., 112.)
         } else {
             14.
@@ -874,7 +871,7 @@ impl View {
                 layout.center_anchor(top, viewport.height(), lines),
             )
         });
-        let map = minimap.then(|| {
+        let map = self.minimap.then(|| {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));

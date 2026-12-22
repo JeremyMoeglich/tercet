@@ -372,10 +372,13 @@ impl App {
                     picked = Some((Mode::Compare, paired));
                 }
             } else {
+                let pad = ui.spacing().button_padding.x;
+                ui.add_space(pad);
                 let status = ui.label(label(version, DIM));
                 if !r.disk() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
+                ui.add_space(pad);
             }
         }
         (menu.rect, picked)
@@ -443,7 +446,7 @@ impl App {
             ui.separator();
             for (title, mut on, a) in [
                 ("Wrap long lines", v.wrap, Action::Wrap),
-                ("Minimap for long files", v.minimap, Action::Minimap),
+                ("Show minimap", v.minimap, Action::Minimap),
                 ("Show whitespace", v.whitespace, Action::Whitespace),
                 ("Collapse unchanged lines", v.collapse, Action::Collapse),
                 (

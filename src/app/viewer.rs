@@ -425,7 +425,6 @@ impl App {
             )
         };
         let mut picked = None;
-        let key = |key| ctx.input(|i| i.key_pressed(key));
         let width = (ctx.content_rect().width() - 32.).clamp(170., 328.);
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
         // The click in the View menu can arrive in one frame with its
@@ -473,7 +472,7 @@ impl App {
                     step,
                 )
                 .id_salt("views");
-                if key(Key::Enter) {
+                if ctx.input(keys::enter) {
                     picked = Some(choices[self.chosen]);
                 }
                 scroll.show_rows(ui, 27., choices.len(), |ui, range| {
@@ -565,11 +564,8 @@ impl App {
         if let Some(c) = picked {
             self.close();
             self.interpret(c);
-        } else if key(Key::Escape)
-            || (!opening
-                && ctx.input(|i| i.pointer.any_pressed())
-                && !menu.contains_pointer()
-                && !ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| anchor.contains(p))))
+        } else if ctx.input(|i| i.key_pressed(Key::Escape))
+            || (!opening && ctx.input(|i| i.pointer.any_pressed()) && !menu.contains_pointer())
         {
             self.close();
         }

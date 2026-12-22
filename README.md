@@ -183,7 +183,7 @@ In unified or split text diffs, press Alt+C to keep three lines of context aroun
 
 Text wraps to the pane width by default. Press Alt+Z or turn off **Wrap long lines** in the **View** menu to switch to horizontal scrolling. Each split pane wraps independently and matching lines stay aligned. Wrapping leaves copied text and line numbers intact. Hex rows keep their fixed columns.
 
-Scroll past the end of a file to bring the last line to the top of the pane. The minimap appears when there are more source rows than fit on screen. Click it to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions. Turn off **Show minimap** in the **View** menu for a narrow scrollbar. Both display preferences carry over between files for the session.
+Scroll past the end of a file to bring the last line to the top of the pane. Use **View → Show minimap** to switch between the minimap and a narrow scrollbar. The setting applies to every text file in the window. Click the minimap to jump or drag its shaded viewport to scroll. Red and green marks show deletions and additions.
 
 Right-click a changed source line for **Copy hunk as patch** or a changed file in the tree for **Copy file patch**. Both are available from the command menu. Git generates the patch against the selected base. A single hunk includes three lines of context on each side when available. File patches include mode changes and binary data. Neither operation changes the index or working tree.
 
