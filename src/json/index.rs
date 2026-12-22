@@ -1,8 +1,11 @@
 //! A structural comparison. Keep original scalar spellings (including big
 //! integers) and object order. Only visible rows need text layout.
-use super::{array, input};
+use super::{
+    array,
+    input::{self, Side},
+};
 use crate::pages::FileInfo;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use indexmap::IndexMap;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -10,7 +13,7 @@ use std::{ops::Range, sync::Arc};
 
 pub(super) type Pair<'a> = [Option<&'a RawValue>; 2];
 
-struct Object<'a>(IndexMap<String, &'a RawValue>);
+struct Object<'a>(Vec<(String, &'a RawValue)>);
 
 impl<'de> Deserialize<'de> for Object<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -21,13 +24,9 @@ impl<'de> Deserialize<'de> for Object<'de> {
                 f.write_str("JSON object")
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut entries = IndexMap::new();
-                while let Some((key, value)) = map.next_entry()? {
-                    if entries.insert(key, value).is_some() {
-                        return Err(serde::de::Error::custom(
-                            "Duplicate key. Switch to JSON source to inspect it.",
-                        ));
-                    }
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
                 }
                 Ok(Object(entries))
             }
@@ -102,7 +101,7 @@ impl Index {
         let compare = data.iter().all(Option::is_some);
         let source = data.map(|s| Arc::new(s.unwrap_or_default()));
         let [a, b] = source.each_ref().map(|s| input::clean(s));
-        let clean = [a?, b?];
+        let clean = [a.context(Side(0))?, b.context(Side(1))?];
         let clean = clean.each_ref().map(|s| s.as_ref());
         let records = lines || clean.into_iter().any(input::looks_like_lines);
         let mut index = Self {
@@ -121,7 +120,7 @@ impl Index {
                 serde_json::from_str::<&RawValue>(s).map(Some)
             }
         });
-        let pair = [a?, b?];
+        let pair = [a.context(Side(0))?, b.context(Side(1))?];
         ensure!(
             records || pair.iter().any(Option::is_some),
             "Empty JSON document"
@@ -149,7 +148,7 @@ impl Index {
                 self.nodes[0].span[i] = 0..self.source[i].len();
                 for record in input::records(clean[i]) {
                     ensure!(!cancel(), "Cancelled");
-                    arrays[i].push(record?);
+                    arrays[i].push(record.context(Side(i))?);
                 }
                 continue;
             }
@@ -158,12 +157,23 @@ impl Index {
             self.nodes[id].span[i] = input::range(clean[i], raw);
             match raw.as_bytes()[0] {
                 b'{' => {
-                    let Object(entries) = serde_json::from_str(raw)?;
+                    let Object(entries) = serde_json::from_str(raw).context(Side(i))?;
                     for (k, v) in entries {
-                        objects.entry(k).or_default()[i] = Some(v);
+                        // This map is also the duplicate-key check. Locate the
+                        // key in the document, not relative to a nested object.
+                        let field = objects.entry(k);
+                        if let indexmap::map::Entry::Occupied(entry) = &field
+                            && entry.get()[i].is_some()
+                        {
+                            let before = &clean[i][..input::range(clean[i], v.get()).start];
+                            let key = before.trim_end_matches([' ', '\n', '\r', '\t', ':']);
+                            let message = format!("Duplicate key {:?}", snippet(entry.key()));
+                            return Err(input::Problem::after(key, message)).context(Side(i));
+                        }
+                        field.or_default()[i] = Some(v);
                     }
                 }
-                b'[' => arrays[i] = serde_json::from_str(raw)?,
+                b'[' => arrays[i] = serde_json::from_str(raw).context(Side(i))?,
                 _ => {}
             }
         }
@@ -502,7 +512,17 @@ mod tests {
         let (before, _) = raw.rsplit_once('4').unwrap();
         let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
         assert_eq!(index.at_source(0, 2, col), 3);
-        assert!(parse("{\"x\":1, /*hey*/ \"x\":2,}", "{}").is_err());
+        let duplicate = parse(
+            "{}",
+            "{\n  \"nested\": {\"x\":1,\n  \"x\" /*hey*/ :\n  2,}}",
+        )
+        .err()
+        .unwrap();
+        assert_eq!(input::problem_line(&duplicate), Some((1, 2)));
+        assert_eq!(
+            duplicate.root_cause().to_string(),
+            r#"Duplicate key "x" on line 3"#
+        );
         Ok(())
     }
 

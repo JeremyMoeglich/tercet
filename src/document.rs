@@ -43,7 +43,7 @@ impl Mode {
 
 pub enum Document {
     Missing,
-    Error(String),
+    Error(anyhow::Error),
     Text(Arc<Text>),
     Images(Pictures),
     Json(Box<crate::json::Explorer>),
@@ -400,10 +400,11 @@ impl Loader {
         }
         let mut format = options.resolve(file_info);
         if format == Format::JsonFormatted {
-            for (src, path) in sources.iter_mut().zip([old, path]) {
+            for (i, (src, path)) in sources.iter_mut().zip([old, path]).enumerate() {
                 let Some(source) = src else { continue };
                 ensure!(!cancelled(), "Cancelled");
-                crate::json::format::source(source, options.encoding, path, &cancelled)?;
+                crate::json::format::source(source, options.encoding, path, &cancelled)
+                    .context(crate::json::input::Side(i))?;
             }
         }
         let max = sources
@@ -447,7 +448,10 @@ impl Loader {
                     encoding = enc.name();
                     let bytes = src.all()?;
                     let (text, errors) = enc.decode_with_bom_removal(&bytes);
-                    ensure!(!errors, "Cannot decode JSON as {encoding}");
+                    if errors {
+                        return Err(anyhow::anyhow!("Cannot decode JSON as {encoding}"))
+                            .context(crate::json::input::Side(i));
+                    }
                     data[i] = Some(text.into_owned());
                 }
             }

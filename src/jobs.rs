@@ -230,27 +230,21 @@ impl Jobs {
                     seek(book, *page)
                         .and_then(|page| read(book, page))
                         .map(Document::Text)
-                        .map_err(|e| format!("{e:#}"))
                 } else if let Some(Page::Pdf(pdf)) = &r.page {
-                    loader.pdf_page(pdf, r.block).map_err(|e| format!("{e:#}"))
+                    loader.pdf_page(pdf, r.block)
                 } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
                     Ok(Document::Text(cache.remove(index).unwrap().1))
                 } else {
-                    loader
-                        .load(&r, r.options, cancel)
-                        .map_err(|e| format!("{e:#}"))
+                    loader.load(&r, r.options, cancel)
                 };
                 let mut remap = None;
                 let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result)
                     && !Arc::ptr_eq(&reading.text, t)
                 {
-                    reading
-                        .reload(t, cancel)
-                        .map(|(text, mapping)| {
-                            remap = Some(mapping);
-                            Document::Text(text)
-                        })
-                        .map_err(|e| e.to_string())
+                    reading.reload(t, cancel).map(|(text, mapping)| {
+                        remap = Some(mapping);
+                        Document::Text(text)
+                    })
                 } else if let Ok(Document::Text(t)) = &result
                     && (r.jump.is_some() || r.block != 0)
                     && r.page.is_none()
@@ -274,7 +268,6 @@ impl Jobs {
                             }
                         })
                         .map(Document::Text)
-                        .map_err(|e| e.to_string())
                 } else {
                     result
                 };

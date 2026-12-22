@@ -4,6 +4,46 @@ use anyhow::{Context, Result, ensure};
 use serde_json::value::RawValue;
 use std::{borrow::Cow, ops::Range};
 
+// Keep the failing side attached until the UI can name the actual revision.
+#[derive(Debug)]
+pub struct Side(pub usize);
+
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(["Previous version", "Current version"][self.0])
+    }
+}
+
+// A nested object or a JSON Lines record can start partway through
+// the document. Report its physical line so Show source lands there.
+#[derive(Debug)]
+pub(super) struct Problem(usize, String);
+impl Problem {
+    pub fn after(prefix: &str, message: impl Into<String>) -> Self {
+        Self(
+            prefix.bytes().filter(|&b| b == b'\n').count() + 1,
+            message.into(),
+        )
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} on line {}", self.1, self.0)
+    }
+}
+impl std::error::Error for Problem {}
+
+pub fn problem_line(error: &anyhow::Error) -> Option<(usize, usize)> {
+    let side = error.downcast_ref::<Side>()?.0;
+    let line = if let Some(at) = error.downcast_ref::<Problem>() {
+        at.0
+    } else {
+        error.downcast_ref::<serde_json::Error>()?.line()
+    };
+    Some((side, line.checked_sub(1)?))
+}
+
 pub fn lines_path(path: &str) -> bool {
     path.rsplit('.')
         .next()
@@ -57,8 +97,11 @@ pub(super) fn clean(raw: &str) -> Result<Cow<'_, str>> {
     let mut previous = "";
     for token in tokens(raw) {
         if token.starts_with("//") || token.starts_with("/*") {
-            if let Some(body) = token.strip_prefix("/*") {
-                ensure!(body.ends_with("*/"), "Unterminated JSON block comment");
+            if let Some(body) = token.strip_prefix("/*")
+                && !body.ends_with("*/")
+            {
+                let before = &raw[..range(raw, token).start];
+                return Err(Problem::after(before, "Unterminated JSON block comment").into());
             }
             let bytes = masked.get_or_insert_with(|| raw.as_bytes().to_vec());
             for b in &mut bytes[range(raw, token)] {
@@ -114,8 +157,9 @@ pub(super) fn records(clean: &str) -> impl Iterator<Item = Result<&RawValue>> {
         .enumerate()
         .filter(|(_, s)| !s.trim().is_empty())
         .map(|(i, s)| {
-            serde_json::from_str(record(s))
-                .with_context(|| format!("Invalid JSON on line {}", i + 1))
+            serde_json::from_str(record(s)).map_err(|e| {
+                Problem(i + 1, format!("Invalid JSON at column {}", e.column())).into()
+            })
         })
 }
 

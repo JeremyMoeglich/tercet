@@ -318,6 +318,10 @@ impl App {
                 self.loading.is_none()
                     && match &r.doc {
                         Some(Document::Json(_)) => true,
+                        Some(Document::Error(_)) => matches!(
+                            r.view.options.format,
+                            Format::JsonExplorer | Format::JsonFormatted
+                        ),
                         Some(Document::Text(t)) => r.view.json_source(t),
                         _ => false,
                     }
@@ -383,6 +387,7 @@ impl App {
             }
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
+            ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => return format!("{name} · {}", r.side_labels()[0]).into(),
             SetMode(Mode::Current) => return format!("{name} · {}", r.side_labels()[1]).into(),

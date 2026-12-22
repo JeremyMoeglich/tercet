@@ -221,6 +221,52 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 }
 
 impl App {
+    pub(super) fn file_error(&mut self, ui: &mut Ui) {
+        let r = &self.review;
+        let Some(Document::Error(error)) = &r.doc else {
+            return;
+        };
+        ui.add_space((ui.available_height() - 112.).max(0.) * 0.4);
+        let format = r.view.options.format;
+        if !matches!(format, Format::JsonExplorer | Format::JsonFormatted) {
+            ui.label(label(format!("{error:#}"), MINUS));
+            if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
+                self.refresh();
+            }
+            return;
+        }
+
+        let labels = r.file_labels();
+        let side = error
+            .downcast_ref::<crate::json::input::Side>()
+            .map(|s| s.0);
+        let comparison = r.view.mode == Mode::Compare && r.change().is_some() && r.only().is_none();
+        let title = if format == Format::JsonExplorer {
+            "Cannot open JSON explorer"
+        } else {
+            "Cannot format JSON"
+        };
+        let title = match side.filter(|_| comparison) {
+            Some(s) => format!("{} · {title}", labels[s]),
+            None => title.to_owned(),
+        };
+        ui.label(RichText::new(title).size(18.));
+        ui.label(label(error.root_cause().to_string(), MINUS));
+        ui.add_space(6.);
+        if button(ui, hint(ui, "Show source", keys::DEFINITION), false).clicked() {
+            self.explore_json();
+        } else if let Some(failed) = side.filter(|_| comparison)
+            && button(ui, format!("Open {} only", labels[1 - failed]), false).clicked()
+        {
+            // The other side is a recovery action for this file only.
+            self.change_mode(if failed == 0 {
+                Mode::Current
+            } else {
+                Mode::Previous
+            });
+        }
+    }
+
     pub(super) fn missing_file(&mut self, ui: &mut Ui) {
         let r = &self.review;
         let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
@@ -322,7 +368,10 @@ impl App {
 
     pub(super) fn explore_json(&mut self) {
         let mut options = self.review.view.options;
-        if options.format == Format::JsonExplorer {
+        if matches!(
+            self.review.doc,
+            Some(Document::Json(_) | Document::Error(_))
+        ) {
             options.format = Format::Text;
             options.language = Some(Language::JSON);
         } else {
@@ -406,12 +455,24 @@ impl App {
             }
             return;
         }
-        self.review.view.find.close();
-        self.review.view.zoom = Default::default();
-        self.review.view.preferred_column = None;
-        self.review.block = 0;
-        self.review.doc = None;
-        self.review.pending = Some(Jump::Start.into());
+        let jump = match &self.review.doc {
+            Some(Document::Error(error)) if options.format == Format::Text => {
+                crate::json::input::problem_line(error).map(|(side, line)| Jump::Line {
+                    side,
+                    line,
+                    column: 0,
+                })
+            }
+            _ => None,
+        };
+        let r = &mut self.review;
+        r.view.find.close();
+        r.view.zoom = Default::default();
+        r.view.preferred_column = None;
+        r.block = 0;
+        r.doc = None;
+        r.pending = Some(jump.unwrap_or(Jump::Start).into());
+        r.leave_text();
         self.load(None);
     }
 

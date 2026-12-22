@@ -223,7 +223,7 @@ In Compare, **Changes only** shows changed fields and their parents. Ctrl+Up and
 
 Arrays keep their order. The explorer aligns records with unique string or numeric `id` fields. Otherwise it uses unchanged entries as anchors and compares equal-length stretches between them by position. Unequal stretches appear as removals and additions. A path like `37 → 38` shows both indices. **JSON Lines** (`.jsonl` and `.ndjson`) uses the same rules, skipping blank and comment-only lines. Records start at `/0`. Formatted JSON expands each record independently. Both views also recognize newline-separated records in other files.
 
-Formatting and the explorer support nesting up to 128 levels per document or record. The explorer requires unique object keys. Both run in memory on a worker. Use source for deeper nesting or files too large to fit comfortably in memory.
+Formatting and the explorer support up to 128 levels per document or record. The explorer requires unique object keys. If one version fails, open the other version on its own or press F12 to show the problem in the source. Both views run in memory on a worker. Use source for larger or deeper files.
 
 Image and PDF comparisons share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. Click the percentage to see 100%. Double-click the image or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 

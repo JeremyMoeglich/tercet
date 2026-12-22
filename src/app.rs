@@ -856,15 +856,8 @@ impl App {
             Some(Document::Missing) => {
                 ui.vertical_centered(|ui| self.missing_file(ui));
             }
-            Some(Document::Error(e)) => {
-                let retry = ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.35);
-                    ui.label(label(e.as_str(), MINUS));
-                    button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked()
-                });
-                if retry.inner {
-                    self.refresh();
-                }
+            Some(Document::Error(_)) => {
+                ui.vertical_centered(|ui| self.file_error(ui));
             }
             None => {
                 ui.vertical_centered(|ui| {
