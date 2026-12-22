@@ -1,11 +1,11 @@
 //! Shared by the formatted document and selected-fragment previews.
 use super::input;
+pub(super) use crate::theme::{FUNCTION as BOOLEAN, MODIFIER as NULL};
 use crate::{
     document::{Line, Spans},
     pages::Source,
     theme::{
-        CODE, COMMENT, CONSTANT as NUMBER, FUNCTION as BOOLEAN, KEYWORD as ESCAPE, MEMBER as KEY,
-        MODIFIER as NULL, PUNCTUATION, STRING,
+        CODE, COMMENT, CONSTANT as NUMBER, KEYWORD as ESCAPE, MEMBER as KEY, PUNCTUATION, STRING,
     },
 };
 use anyhow::{Result, ensure};

@@ -115,18 +115,18 @@ pub fn syntax() -> syntect::highlighting::Theme {
             FUNCTION,
         ),
         (
-            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.impl, entity.name.union, entity.name.namespace, support.type, support.class, storage.type.primitive, storage.type.c, entity.other.inherited-class",
+            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.impl, entity.name.union, entity.name.namespace, support.type, support.class, storage.type.primitive, storage.type.c, storage.type.go, entity.other.inherited-class, entity.name.table.toml",
             TYPE,
         ),
         (
-            "variable.other.member, variable.other.readwrite.member, variable.object.property, variable.other.property, support.variable.property, meta.object-literal.key, entity.other.attribute-name, variable.other.env, variable.parameter.name.nix",
+            "variable.other.member, variable.other.readwrite.member, variable.object.property, variable.other.property, support.variable.property, meta.object-literal.key, entity.other.attribute-name, entity.name.tag.yaml, entity.name.tag.toml, meta.tag.key.toml string, variable.other.env, variable.parameter.name.nix",
             MEMBER,
         ),
         (
             "variable.parameter, meta.annotation.parameters, constant.other.placeholder, punctuation.definition.template-expression",
             rgb(0xf6a7ea),
         ),
-        ("string, markup.inline.raw", STRING),
+        ("string, markup.raw.inline", STRING),
         ("meta.embedded.line, meta.interpolation", CODE),
         ("constant, support.constant, markup.heading", CONSTANT),
         ("constant.character.escape", KEYWORD),

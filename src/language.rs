@@ -49,13 +49,29 @@ impl Highlighter {
             let color = Color32::from_rgb(c.r, c.g, c.b);
             if classify && color == theme::CODE {
                 names(text, range.start, range.end, &mut emit);
-            } else if color == theme::KEYWORD && primitive(self.language, part) {
+            } else if (color == theme::KEYWORD && primitive(self.language, part))
+                || (color == theme::FUNCTION && constructor(self.language, &text[..range.start]))
+            {
                 emit(part, theme::TYPE);
             } else {
                 emit(part, color);
             }
         }
     }
+}
+
+// The scope of a constructor expression also covers calls inside its
+// arguments. Only the name following "new" (possibly qualified) is a type.
+fn constructor(language: Language, before: &str) -> bool {
+    if !matches!(language.0, "TypeScript" | "TSX" | "JavaScript" | "JSX") {
+        return false;
+    }
+    let ident = |c: char| c == '_' || c == '$' || c.is_alphanumeric();
+    before
+        .trim_end_matches(|c| c == '.' || ident(c))
+        .trim_end()
+        .strip_suffix("new")
+        .is_some_and(|s| !s.ends_with(ident))
 }
 
 // The TS grammars know "import type" but tokenize both words of
@@ -309,6 +325,9 @@ mod tests {
                 [theme::KEYWORD, theme::KEYWORD, theme::CODE, theme::MEMBER]
             );
             assert_eq!(colors("Currency"), [theme::TYPE; 2]);
+            let colors = token_colors(lang, "const p = new api.Price(total(order));");
+            assert_eq!(colors("Price"), [theme::TYPE]);
+            assert_eq!(colors("total"), [theme::FUNCTION]);
         }
     }
 

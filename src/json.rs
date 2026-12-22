@@ -106,12 +106,12 @@ fn kind(data: &Index, id: usize) -> (&'static str, Icon, Color32) {
     }
     match data.value(id).as_bytes().first() {
         Some(b'{') => ("Object", Icon::Braces, ACCENT),
-        Some(b'[') => ("Array", Icon::Brackets, Color32::from_rgb(140, 193, 248)),
-        Some(b'"') => ("String", Icon::Quote, Color32::from_rgb(245, 207, 143)),
-        Some(b't' | b'f') => ("Boolean", Icon::ToggleLeft, PLUS),
-        Some(b'n') => ("Null", Icon::CircleOff, DIM),
+        Some(b'[') => ("Array", Icon::Brackets, MEMBER),
+        Some(b'"') => ("String", Icon::Quote, STRING),
+        Some(b't' | b'f') => ("Boolean", Icon::ToggleLeft, format::BOOLEAN),
+        Some(b'n') => ("Null", Icon::CircleOff, format::NULL),
         None => ("Missing", Icon::CircleOff, DIM),
-        _ => ("Number", Icon::Hash, Color32::from_rgb(134, 219, 235)),
+        _ => ("Number", Icon::Hash, CONSTANT),
     }
 }
 

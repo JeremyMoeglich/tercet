@@ -536,7 +536,7 @@ impl App {
                             &top[mark.clone()],
                             0.,
                             TextFormat {
-                                background: ACCENT,
+                                background: MATCH_EDGE,
                                 color: BG,
                                 ..normal.clone()
                             },
