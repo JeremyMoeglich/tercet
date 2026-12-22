@@ -155,7 +155,7 @@ impl Pattern {
             regex::escape(&self.query)
         };
         let pattern = if self.word {
-            format!(r"\b(?:{pattern})\b")
+            crate::search::whole_word(&pattern)
         } else {
             pattern
         };
@@ -790,6 +790,9 @@ fn occurrences_context_and_unicode_columns() {
     assert_eq!(p.scan(&words, false, || false).unwrap().count, 2);
     p.case = true;
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 2);
+    p.query = "cat()".into();
+    let calls = Text::new("", "cat() xcat() cat()x .cat();", "txt");
+    assert_eq!(p.scan(&calls, false, || false).unwrap().count, 2);
     p.regex = true;
     p.query = "[cC]at".into();
     assert_eq!(p.scan(&t, false, || false).unwrap().count, 3);

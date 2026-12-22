@@ -248,10 +248,10 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
 fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     use search::{Kind, Options, grep};
     let t = sample();
-    let prefix = format!("{}\t", "Å😺".repeat(2200));
+    let prefix = format!("éled catα {}\t", "Å😺".repeat(2200));
     fs::write(
         t.path().join("src/long.txt"),
-        format!("catfish CAT\n{prefix}cat 123\n"),
+        format!("catfish CAT λcat caté\n{prefix}cat 123\n"),
     )?;
     let s = git::index(t.path(), &Compare::default_for(t.path()))?;
     let mut options = Options {

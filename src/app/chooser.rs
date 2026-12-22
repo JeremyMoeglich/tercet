@@ -508,7 +508,7 @@ impl App {
                             self.path_row(ui, &response, &ink, h, &name);
                             continue;
                         }
-                        (h.preview.clone(), name)
+                        (h.preview.replace('\t', " "), name)
                     };
                     let font = FontId::monospace(13.);
                     let pos = rect.left_top() + vec2(10., 14.);

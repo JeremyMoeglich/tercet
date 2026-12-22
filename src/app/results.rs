@@ -279,7 +279,7 @@ impl App {
             Query::Paths(self.query.clone(), mode, recent, self.disk_names.clone())
         } else {
             let search = &self.review.search;
-            if self.query.trim().is_empty() {
+            if self.query.is_empty() {
                 return;
             }
             search.content(&self.query, delay)

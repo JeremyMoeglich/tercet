@@ -357,43 +357,85 @@ pub enum Origin {
 
 pub const LIMIT: usize = 300;
 
-// git grep reports a one-based byte column. Count UTF-16 units while
-// skipping long prefixes, then keep just an excerpt around the first hit.
-// A minified file can easily have a single multi-megabyte line.
-fn excerpt(reader: &mut impl BufRead, byte: usize, hit: &mut Hit) -> io::Result<()> {
+const MAX_PATTERN: usize = 4096;
+
+// Keep the preview bounded even for a match in a minified file. Both
+// engines report byte offsets. The viewer navigates by UTF-16 columns.
+fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
+    let skip = span.start.saturating_sub(128);
+    hit.column += crate::pages::utf16_units(&bytes[..skip]);
+    let before = &bytes[skip..span.start];
+    let before = &before[before.iter().take_while(|&&b| b & 0xc0 == 0x80).count()..];
+    let before = String::from_utf8_lossy(before);
+    let start = before.char_indices().rev().nth(24).map_or(0, |(i, _)| i);
+    if start > 0 || hit.column > 0 {
+        hit.preview.push('…');
+    }
+    hit.column += before.encode_utf16().count();
+    hit.preview.push_str(before[start..].trim_start());
+    hit.mark.start = hit.preview.len();
+    let after = &bytes[span.start..(skip + 1024).min(bytes.len())];
+    hit.preview
+        .push_str(String::from_utf8_lossy(after).trim_end_matches(['\n', '\r']));
+    hit.mark.end = hit
+        .preview
+        .ceil_char_boundary((hit.mark.start + span.len()).min(hit.preview.len()));
+}
+
+// Git treats letters outside ASCII as separators for -w. Verify literal
+// words on the original line, including later occurrences if the first
+// one was inside an identifier. Retain enough overlap for any literal,
+// even when a case-insensitive match uses four bytes per character.
+fn git_excerpt(
+    reader: &mut impl BufRead,
+    byte: usize,
+    word: Option<&regex::bytes::Regex>,
+    bytes: &mut Vec<u8>,
+    hit: &mut Hit,
+) -> io::Result<bool> {
     let mut skip = byte.saturating_sub(128);
     while skip > 0 {
-        let bytes = reader.fill_buf()?;
-        if bytes.is_empty() {
+        let data = reader.fill_buf()?;
+        if data.is_empty() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let n = skip.min(bytes.len());
-        hit.column += crate::pages::utf16_units(&bytes[..n]);
+        let n = skip.min(data.len());
+        hit.column += crate::pages::utf16_units(&data[..n]);
         reader.consume(n);
         skip -= n;
     }
-    let mut bytes = vec![];
-    reader.take(1024).read_until(b'\n', &mut bytes)?;
-    if bytes.last() != Some(&b'\n') {
-        reader.skip_until(b'\n')?;
+    const WINDOW: usize = 8 * MAX_PATTERN;
+    let size = if word.is_some() { 2 * WINDOW } else { 1024 };
+    let mut from = byte.min(128);
+    bytes.clear();
+    loop {
+        let room = size - bytes.len();
+        let n = reader.take(room as u64).read_until(b'\n', bytes)?;
+        if from > bytes.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let done = n < room || bytes.ends_with(b"\n");
+        let span = match word {
+            None => Some(from..from),
+            Some(re) => re
+                .find_at(bytes, from)
+                .filter(|m| done || m.end() + 4 < size)
+                .map(|m| m.range()),
+        };
+        if let Some(span) = span {
+            if !done {
+                reader.skip_until(b'\n')?;
+            }
+            excerpt(bytes, span, hit);
+            return Ok(true);
+        }
+        if done {
+            return Ok(false);
+        }
+        hit.column += crate::pages::utf16_units(&bytes[..WINDOW]);
+        bytes.drain(..WINDOW);
+        from = 128;
     }
-    let (before, after) = bytes.split_at(byte.min(128).min(bytes.len()));
-    let before = &before[before.iter().take_while(|&&b| b & 0xc0 == 0x80).count()..];
-    let before = String::from_utf8_lossy(before);
-    hit.column += before.encode_utf16().count();
-    let start = before.char_indices().rev().nth(24).map_or(0, |(i, _)| i);
-    if start > 0 || byte > 128 {
-        hit.preview.push('…');
-    }
-    hit.preview.push_str(before[start..].trim_start());
-    hit.mark.start = hit.preview.len();
-    hit.preview.push_str(
-        String::from_utf8_lossy(after)
-            .trim_end_matches(['\n', '\r'])
-            .as_ref(),
-    );
-    hit.preview = hit.preview.replace('\t', " ");
-    Ok(())
 }
 
 fn number(reader: &mut impl BufRead) -> Result<usize> {
@@ -409,12 +451,14 @@ fn read_hits(
     out: impl Read,
     historical: bool,
     base: bool,
+    word: Option<&regex::bytes::Regex>,
     mut accept: impl FnMut(&str, usize) -> Result<bool>,
     limit: usize,
 ) -> Result<Vec<Hit>> {
     let mut r = BufReader::new(out);
     let mut hits = vec![];
     let mut name = vec![];
+    let mut bytes = vec![];
     while hits.len() < limit {
         name.clear();
         if r.read_until(0, &mut name)? == 0 {
@@ -438,26 +482,54 @@ fn read_hits(
             line: Some(line),
             ..Hit::file(path)
         };
-        excerpt(&mut r, byte, &mut hit)?;
-        hits.push(hit);
+        if git_excerpt(&mut r, byte, word, &mut bytes, &mut hit)? {
+            hits.push(hit);
+        }
     }
     Ok(hits)
 }
 
-fn expression(query: &str, kind: Kind) -> Result<String> {
-    Ok(match kind {
-        Kind::Literal | Kind::Regex => query.to_owned(),
-        Kind::Declaration => declaration(query),
-        Kind::Fuzzy => {
-            ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
-            query
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .map(|c| regex::escape(&c.to_string()))
-                .collect::<Vec<_>>()
-                .join(".*")
+// Only the characters outside the match must be non-word characters.
+// The query itself may start or end in punctuation, e.g. @name or call().
+pub fn whole_word(pattern: &str) -> String {
+    format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}")
+}
+
+impl Options {
+    fn expression(&self, query: &str) -> Result<Option<(String, usize)>> {
+        if query.is_empty() || (self.kind == Kind::Fuzzy && query.trim().is_empty()) {
+            return Ok(None);
         }
-    })
+        ensure!(query.len() <= MAX_PATTERN, "Search pattern is too long");
+        Ok(Some(match self.kind {
+            Kind::Literal | Kind::Regex => (query.to_owned(), LIMIT),
+            Kind::Declaration => (declaration(query), LIMIT),
+            Kind::Fuzzy => {
+                ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
+                let pattern = query
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .map(|c| regex::escape(&c.to_string()))
+                    .collect::<Vec<_>>()
+                    .join(".*");
+                (pattern, LIMIT * 10)
+            }
+        }))
+    }
+
+    fn matcher(&self, expression: &str) -> Result<regex::bytes::Regex> {
+        let mut pattern = match self.kind {
+            Kind::Literal => regex::escape(expression),
+            Kind::Fuzzy => expression.replace(".*", ".*?"),
+            _ => expression.to_owned(),
+        };
+        if self.word {
+            pattern = whole_word(&pattern);
+        }
+        Ok(regex::bytes::RegexBuilder::new(&pattern)
+            .case_insensitive(!self.case)
+            .build()?)
+    }
 }
 
 impl Files {
@@ -588,12 +660,9 @@ pub fn grep(
     options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    if query.trim().is_empty() {
+    let Some((expr, limit)) = options.expression(query)? else {
         return Ok(vec![]);
-    }
-    ensure!(query.len() <= 4096, "Search pattern is too long");
-    let fuzzy = options.kind == Kind::Fuzzy;
-    let limit = if fuzzy { LIMIT * 10 } else { LIMIT };
+    };
     let rev = s.revision(base);
     let mut c = git::git(&s.root);
     c.args([
@@ -618,7 +687,6 @@ pub fn grep(
     if options.word {
         c.arg("-w");
     }
-    let expr = expression(query, options.kind)?;
     c.arg(if options.kind == Kind::Literal {
         "-F"
     } else {
@@ -655,6 +723,9 @@ pub fn grep(
         c.arg(files::native(&options.folder));
     }
 
+    let word = (options.word && options.kind == Kind::Literal)
+        .then(|| options.matcher(&expr))
+        .transpose()?;
     let results = git::stream(&mut c, &cancel, true, |out| {
         let mut blobs = None;
         let mut current: Option<(&str, ChangedLines)> = None;
@@ -691,14 +762,23 @@ pub fn grep(
             let edits = ChangedLines::new(old, new, usize::from(!base))?;
             current.insert((path, edits)).1.contains(line, &cancel)
         };
-        let hits = read_hits(out, commit.is_some(), base, accept, limit)?;
+        let hits = read_hits(out, commit.is_some(), base, word.as_ref(), accept, limit)?;
         let stop = hits.len() == limit;
         Ok((hits, stop))
     })?;
-    Ok(finish(results, query, options, expr))
+    let highlight = word.is_none().then_some(expr);
+    Ok(finish(results, query, options, highlight))
 }
 
-fn finish(mut results: Vec<Hit>, query: &str, options: &Options, expr: String) -> Vec<Hit> {
+fn finish(
+    mut results: Vec<Hit>,
+    query: &str,
+    options: &Options,
+    git_pattern: Option<String>,
+) -> Vec<Hit> {
+    if results.is_empty() {
+        return results;
+    }
     if options.kind == Kind::Fuzzy {
         let case = if options.case {
             CaseMatching::Respect
@@ -711,10 +791,11 @@ fn finish(mut results: Vec<Hit>, query: &str, options: &Options, expr: String) -
     }
     // Git determines membership and the exact start. Its extended regular
     // expressions can differ from Rust's, so the highlight is best effort.
-    let pattern = match options.kind {
-        Kind::Literal | Kind::Declaration => regex::escape(query),
-        Kind::Fuzzy => expr.replace(".*", ".*?"),
-        Kind::Regex => expr,
+    let pattern = match (options.kind, git_pattern) {
+        (Kind::Declaration, _) | (Kind::Literal, Some(_)) => regex::escape(query),
+        (Kind::Fuzzy, Some(expr)) => expr.replace(".*", ".*?"),
+        (Kind::Regex, Some(expr)) => expr,
+        (_, None) => return results,
     };
     let pattern = regex::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
@@ -791,7 +872,7 @@ impl DiskSearch<'_> {
                     line: Some(n),
                     ..Hit::file(format!("{}{path}", self.folder))
                 };
-                excerpt(&mut line.as_slice(), m.start(), &mut hit)?;
+                excerpt(line, m.range(), &mut hit);
                 hits.push(hit);
                 if hits.len() == self.limit {
                     return Ok(());
@@ -825,27 +906,10 @@ pub fn disk_grep(
     options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    if query.trim().is_empty() {
+    let Some((expr, limit)) = options.expression(query)? else {
         return Ok(vec![]);
-    }
-    ensure!(query.len() <= 4096, "Search pattern is too long");
-    let limit = if options.kind == Kind::Fuzzy {
-        LIMIT * 10
-    } else {
-        LIMIT
     };
-    let expr = expression(query, options.kind)?;
-    let mut pattern = match options.kind {
-        Kind::Literal => regex::escape(query),
-        Kind::Fuzzy => expr.replace(".*", ".*?"),
-        _ => expr.clone(),
-    };
-    if options.word {
-        pattern = format!(r"\b(?:{pattern})\b");
-    }
-    let re = regex::bytes::RegexBuilder::new(&pattern)
-        .case_insensitive(!options.case)
-        .build()?;
+    let re = options.matcher(&expr)?;
     let folder = files::relative(&options.folder);
     if !folder.as_os_str().is_empty() {
         ensure!(
@@ -854,7 +918,7 @@ pub fn disk_grep(
         );
     }
     let hits = disk_matches(&root.join(folder), re, &options.folder, limit, cancel)?;
-    Ok(finish(hits, query, options, expr))
+    Ok(finish(hits, query, options, None))
 }
 
 fn disk_matches(
