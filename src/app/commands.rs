@@ -504,7 +504,10 @@ impl App {
                 self.focus_filter = true;
             }
             Sidebar => self.sidebar_hidden ^= true,
-            Locate => self.reveal_current(),
+            Locate => {
+                self.review.view.release_cursor();
+                self.reveal_current();
+            }
             Fold(open) => self.fold(None, open),
             Sort(order) => {
                 self.sidebar_hidden = false;

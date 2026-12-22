@@ -234,6 +234,7 @@ impl App {
 
     pub(super) fn show_all(&mut self, all: bool) {
         let r = &mut self.review;
+        r.view.release_cursor();
         r.filter.all = all;
         r.filter.kind = None;
         r.filter.unreviewed = false;
@@ -551,6 +552,11 @@ impl App {
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
+        if self.focus_filter
+            || (ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()))
+        {
+            self.review.view.release_cursor();
+        }
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 43.),
             Layout::left_to_right(Align::Center),

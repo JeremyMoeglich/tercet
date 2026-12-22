@@ -75,6 +75,19 @@ impl View {
             &t.unified
         }
     }
+    // Keep the reading line when focus moves to the file list. A selection
+    // left in the editor would still be replaced by the next keystroke.
+    pub fn release_cursor(&mut self) {
+        if self
+            .selection
+            .is_some_and(|s| s.kind == SelectionKind::Active)
+        {
+            let focus = self.focus;
+            self.clear_selection();
+            self.focus = focus;
+        }
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection = None;
         self.focus = None;

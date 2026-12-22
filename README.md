@@ -193,7 +193,7 @@ In a diff, switch between **Unified** and **Split** in the file header. Open **V
 
 ## Small edits
 
-Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Press Escape or click empty space below the file to clear the caret or selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff.
+Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Escape, clicking empty space below the file or moving to the sidebar clears the editing selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff.
 
 Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching scopes keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
 

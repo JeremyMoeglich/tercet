@@ -452,8 +452,8 @@ impl History {
                 added: value[at..value.len() - tail].into(),
             };
             if change.added.contains('\n')
-                || change.removed.contains('\n')
-                || (group != Some(Group::Typing) && !change.added.is_empty())
+                || (group != Some(Group::Typing)
+                    && (change.removed.contains('\n') || !change.added.is_empty()))
             {
                 group = None;
             }
