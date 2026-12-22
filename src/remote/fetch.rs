@@ -288,8 +288,6 @@ impl Project {
     fn fetch_command(&self, root: &Path) -> Command {
         let mut cmd = self.git(root);
         cmd.args([
-            "-c",
-            "core.hooksPath=/dev/null",
             "fetch",
             "--quiet",
             "--no-tags",

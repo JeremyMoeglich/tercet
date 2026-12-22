@@ -1,6 +1,6 @@
 //! Copy a file or one Git hunk. Let Git quote names and preserve original
 //! encodings, line endings, mode bits and missing-newline markers.
-use super::{Snapshot, git, raw, stream, with_untracked};
+use super::{Snapshot, git, raw, stream, worktree_index};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, BufRead, BufReader, Read, Write};
 
@@ -43,8 +43,14 @@ pub fn write(
     super::diff_sides(&mut cmd, &s.left, s.right.as_deref());
     cmd.arg(crate::files::native(path))
         .args(change.old.as_deref().map(crate::files::native));
-    let _index = if s.right.is_none() && (s.bulk || matches!(change.kind, 'A' | 'R')) {
-        with_untracked(&s.root, &[path.to_string()], &mut cmd, &cancel)?
+    let _index = if s.right.is_none() {
+        let added = (s.bulk || matches!(change.kind, 'A' | 'R')).then(|| path.to_string());
+        Some(worktree_index(
+            &s.root,
+            added.as_slice(),
+            &mut cmd,
+            &cancel,
+        )?)
     } else {
         None
     };

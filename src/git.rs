@@ -39,6 +39,10 @@ pub fn git(root: &Path) -> Command {
             "--literal-pathspecs",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "diff.autoRefreshIndex=true",
         ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1");
@@ -671,7 +675,12 @@ impl Snapshot {
         let _index = if indexed {
             None
         } else {
-            with_untracked(&self.root, &[name.into()], &mut cmd, cancel)?
+            Some(worktree_index(
+                &self.root,
+                &[name.into()],
+                &mut cmd,
+                cancel,
+            )?)
         };
         let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, indexed)?;
         Ok(renamed.remove(name).and_then(|c| c.old))
@@ -917,17 +926,15 @@ fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
         .collect())
 }
 
-// Intent-to-add lets Git include new paths in rename detection without
-// staging content. Avoid building a second index for mass imports.
-fn with_untracked(
+// Even with --no-optional-locks, git diff can refresh the index after
+// a file was rewritten with identical contents. Disabling refresh reports
+// spurious changes. Let raw, stats and patch reads refresh a private copy.
+fn worktree_index(
     root: &Path,
     new: &[String],
     cmd: &mut Command,
     cancel: &dyn Fn() -> bool,
-) -> Result<Option<tempfile::TempDir>> {
-    if new.is_empty() || new.len() > 4096 {
-        return Ok(None);
-    }
+) -> Result<(tempfile::TempDir, bool)> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("tercet-");
     #[cfg(unix)]
@@ -936,9 +943,19 @@ fn with_untracked(
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     let dir = builder.tempdir()?;
-    let src = root.join(line(root, &["rev-parse", "--git-path", "index"])?);
+    let src = if root.join(".git").is_dir() {
+        root.join(".git/index")
+    } else {
+        // Linked worktrees and submodules have a gitfile.
+        let path = scan_output(
+            cancel,
+            git(root).args(["rev-parse", "--git-path", "index"]),
+            None,
+        )?;
+        root.join(native(git_paths(&path)?.trim_end_matches('\n')))
+    };
     let dst = dir.path().join("index");
-    if src.is_file() {
+    if src.try_exists()? {
         // Git rechecks same-size edits as new as the index. A fresh copy
         // timestamp makes those entries look safely older than the index.
         let mut original = fs::File::open(src)?;
@@ -946,22 +963,23 @@ fn with_untracked(
         std::io::copy(&mut original, &mut copy)?;
         copy.set_modified(original.metadata()?.modified()?)?;
     }
+    cmd.env("GIT_INDEX_FILE", &dst);
+    // Intent-to-add includes new paths in rename detection without
+    // staging their contents. List mass imports separately instead.
+    if new.is_empty() || new.len() > 4096 {
+        return Ok((dir, !new.is_empty()));
+    }
     let mut add = git(root);
     add.env("GIT_INDEX_FILE", &dst).args([
         "-c",
         "core.splitIndex=false",
-        "-c",
-        "core.hooksPath=/dev/null",
         "add",
         "-N",
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ]);
-    if scan_output(cancel, &mut add, Some(nul(new.iter().map(String::as_str)))).is_err() {
-        return Ok(None);
-    }
-    cmd.env("GIT_INDEX_FILE", dst);
-    Ok(Some(dir))
+    let bulk = scan_output(cancel, &mut add, Some(nul(new.iter().map(String::as_str)))).is_err();
+    Ok((dir, bulk))
 }
 
 pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
@@ -1021,10 +1039,11 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             others.unwrap().join().unwrap()?
         };
         let mut cmd = diff(root, &left, right.as_deref(), &["--raw"]);
-        let temp = if right.is_none() {
-            with_untracked(root, &files, &mut cmd, cancel)?
+        let (temp, bulk) = if right.is_none() {
+            let (dir, bulk) = worktree_index(root, &files, &mut cmd, cancel)?;
+            (Some(dir), bulk)
         } else {
-            None
+            (None, false)
         };
         let mut changes = if right.as_ref() == Some(&left) {
             BTreeMap::new()
@@ -1032,7 +1051,6 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             raw(&scan_output(cancel, &mut cmd, None)?, right.is_some())?
         };
 
-        let bulk = right.is_none() && !files.is_empty() && temp.is_none();
         if bulk {
             for file in &files {
                 changes
@@ -1418,7 +1436,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
                 stats.insert(path.into(), Counts { plus, minus });
             }
         }
-        // git diff with the real index cannot see untracked additions.
+        // Bulk imports and files Git didn't count still need line counts.
         if s.right.is_none() {
             for &p in chunk {
                 ensure!(!cancel(), "Cancelled");

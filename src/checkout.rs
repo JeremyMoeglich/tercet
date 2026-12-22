@@ -273,12 +273,7 @@ impl Plan {
         let trees = git::worktrees(&self.repo, &|| false)?;
         let command = |root: &Path| {
             let mut cmd = git::git(root);
-            cmd.args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "submodule.recurse=false",
-            ]);
+            cmd.args(["-c", "submodule.recurse=false"]);
             cmd
         };
         let root = match dest {

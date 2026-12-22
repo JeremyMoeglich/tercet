@@ -19,8 +19,6 @@ fn run(root: &Path, args: &[&str]) {
             "user.name=Tercet",
             "-c",
             "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
         ])
         .args(args)
         .output()
@@ -107,6 +105,25 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     assert_eq!(index, fs::read(root.join(".git/index"))?);
     Ok(())
 }
+#[test]
+fn rewriting_identical_bytes_does_not_refresh_the_real_index() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let file = root.join("tracked");
+    fs::write(&file, "identical")?;
+    commit(root);
+    // No new paths, just a stale stat record with unchanged contents.
+    let index = fs::read(root.join(".git/index"))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))?;
+    let s = git::index(root, &Compare::default_for(root))?;
+    assert!(s.changes.is_empty());
+    assert_eq!(index, fs::read(root.join(".git/index"))?);
+    Ok(())
+}
+
 #[test]
 fn rename_index_preserves_gits_racy_timestamp_check() -> Result<()> {
     let dir = init();
