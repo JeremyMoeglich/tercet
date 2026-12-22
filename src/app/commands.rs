@@ -598,6 +598,16 @@ impl App {
         {
             return;
         }
+        // Clicking empty space ends the selection. Actual controls
+        // (including layout switches) keep the current reading position.
+        if self.dialog.is_none()
+            && self.review.view.selection.is_some()
+            && ctx.input(|i| i.pointer.primary_clicked())
+            && ctx.interaction_snapshot(|s| s.clicked.is_none())
+            && !Popup::is_any_open(ctx)
+        {
+            self.review.view.clear_selection();
+        }
         if self.transfer.busy() && pressed(keys::ESCAPE) {
             self.transfer.cancel();
             return;
@@ -655,11 +665,8 @@ impl App {
             if self.review.view.find.open {
                 self.review.view.find.hide();
                 self.jobs.cancel_find();
-            } else if !ctx.egui_wants_keyboard_input()
-                && self.review.view.selection.take().is_some()
-            {
-                self.review.view.occurrences = Default::default();
-                self.review.view.focus = None;
+            } else if !ctx.egui_wants_keyboard_input() && self.review.view.selection.is_some() {
+                self.review.view.clear_selection();
             } else if self.review.filter.active() {
                 self.review.filter.clear();
                 self.refilter();

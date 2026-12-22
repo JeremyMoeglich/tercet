@@ -68,6 +68,14 @@ impl View {
             &t.unified
         }
     }
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.focus = None;
+        self.preferred_column = None;
+        self.occurrences = Default::default();
+        self.clicks = Default::default();
+    }
+
     pub fn change_split(&mut self, t: &Text, split: bool) {
         let before = self.rows(t);
         let after = if split { &t.split } else { &t.unified };
