@@ -261,7 +261,12 @@ impl App {
             return;
         };
         let r = &mut self.review;
-        r.remember(previous);
+        // Confirming the current position can give the caret focus
+        // without adding a duplicate Back stop.
+        if (previous.hit.base, previous.hit.line, previous.hit.column) != (base, Some(line), column)
+        {
+            r.remember(previous);
+        }
         let (Some(hit), Some(Document::Text(t))) = (&mut r.current, &r.doc) else {
             return;
         };

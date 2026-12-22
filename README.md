@@ -150,7 +150,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 Switching lists keeps the open file and your place. Clicking its highlighted row in **All files** keeps the diff if it already shows the working copy. A different file opens from disk. When Git knows the file, you can open its history and switch to **Diff** if both versions exist and differ. Deleted files stay in **Changes**.
 
-In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. The folder icon beside Snapshot opens the checkout as a separate **On disk** scope, carrying the file across if it exists. Ctrl+Tab returns to the comparison.
+In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. Click the folder beside **Snapshot** to open the working copy in **All files**. Tercet looks for the same passage on disk and shows **Uncommitted changes** alongside the listing. Click in the text to edit. Back returns to the snapshot.
 
 In a standalone folder or snapshot the path filter sits at the top of the sidebar. The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. Tercet watches the open file’s parent folders inside the project, even when they are collapsed. It also watches up to 2,048 folders it has read. Working comparisons watch known Git paths and up to 2,048 other folders for new files. There is no directory index on disk.
 

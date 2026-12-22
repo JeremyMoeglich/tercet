@@ -258,19 +258,19 @@ fn remap_column(a: &str, b: &str, col: usize) -> usize {
     }
 }
 
+fn edits(a: &[Line], b: &[Line]) -> Vec<Hunk> {
+    if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.raw == b.raw) {
+        return vec![];
+    }
+    let mut input = InternedInput::default();
+    input.update_before(a.iter().map(|l| l.raw.trim()));
+    input.update_after(b.iter().map(|l| l.raw.trim()));
+    crate::diff::compute(&input).hunks().collect()
+}
+
 impl Remap {
     fn between(original: &Reading, new: &Text) -> Self {
-        let edits = std::array::from_fn(|side| {
-            let a = &original.text.lines[side];
-            let b = &new.lines[side];
-            if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.raw == b.raw) {
-                return vec![];
-            }
-            let mut input = InternedInput::default();
-            input.update_before(a.iter().map(|l| l.raw.trim()));
-            input.update_after(b.iter().map(|l| l.raw.trim()));
-            crate::diff::compute(&input).hunks().collect()
-        });
+        let edits = std::array::from_fn(|side| edits(&original.text.lines[side], &new.lines[side]));
         Self {
             original: original.clone(),
             edits,
@@ -280,7 +280,6 @@ impl Remap {
 
     // Return the destination and whether the line was deleted outright.
     fn line(&self, side: usize, line: usize, len: usize) -> Option<(usize, bool)> {
-        let last = len.checked_sub(1)?;
         if let Some((s, block)) = &self.moved
             && side == *s
             && block.before.contains(&(line as u32))
@@ -290,7 +289,11 @@ impl Remap {
                 false,
             ));
         }
-        let edits = &self.edits[side];
+        Self::mapped(&self.edits[side], line, len)
+    }
+
+    fn mapped(edits: &[Hunk], line: usize, len: usize) -> Option<(usize, bool)> {
+        let last = len.checked_sub(1)?;
         let i = edits.partition_point(|h| h.before.start as usize <= line);
         let Some(h) = edits[..i].last() else {
             return Some((line.min(last), false));
@@ -312,9 +315,8 @@ impl Reading {
     // A diff is order-preserving, so a moved function can look like a
     // deletion. Only override it for a distinct match, using nearby lines
     // to tell repeated statements and closing braces apart.
-    fn matching_block(&self, new: &Text) -> Option<Hunk> {
+    fn matching_block(&self, b: &[Line]) -> Option<Hunk> {
         let a = &self.text.lines[self.point.side];
-        let b = &new.lines[self.point.side];
         let at = self.line;
         let needle = a[at].raw.trim();
         let same = |x: &Line, y: &Line| x.raw.trim() == y.raw.trim();
@@ -365,6 +367,28 @@ impl Reading {
         })
     }
 
+    // A snapshot can have insertions, deletions and moves relative to
+    // disk. For paged files only trust a match in the destination page.
+    pub fn on_disk(&self, disk: &Text) -> Option<(usize, usize)> {
+        let a = &self.text.lines[self.point.side];
+        let b = &disk.lines[1];
+        let old = &a[self.line].raw;
+        let mapped = if disk.book.is_none() && self.text.book.is_none() {
+            Remap::mapped(&edits(a, b), self.line, b.len()).map(|(line, _)| line)
+        } else {
+            None
+        };
+        let row = mapped
+            .filter(|&n| b[n].raw.trim() == old.trim())
+            .or_else(|| {
+                let block = self.matching_block(b)?;
+                Some(block.after.start as usize + self.line - block.before.start as usize)
+            })
+            .or(mapped)?;
+        let col = remap_column(old, &b[row].raw, self.point.column);
+        Some(disk.source_position(1, row, col))
+    }
+
     // All file reads and alignment work stay on the cancellable loader.
     pub fn reload(
         &self,
@@ -399,7 +423,7 @@ impl Reading {
         {
             return Ok((text, map));
         }
-        let mut block = self.matching_block(&text);
+        let mut block = self.matching_block(lines);
         if block.is_none()
             && let Some(book) = &text.book
         {
@@ -426,7 +450,7 @@ impl Reading {
                 let Ok(other) = book.page(candidate, &cancel) else {
                     continue;
                 };
-                if let Some(matched) = self.matching_block(&other) {
+                if let Some(matched) = self.matching_block(&other.lines[side]) {
                     block = Some(matched);
                     map = Remap::between(self, &other);
                     text = Arc::new(other);

@@ -248,20 +248,41 @@ impl App {
         let Some(root) = self.review.location.root().map(Path::to_owned) else {
             return;
         };
-        let file = self.review.current.as_ref().and_then(|h| {
-            let path = h.relative();
-            if !crate::files::entry_type(&root, &path)?.is_dir() {
-                Some(Hit {
-                    disk: true,
-                    ..Hit::file(&h.path)
-                })
-            } else {
-                None
-            }
+        let file = self.review.visit().filter(|_| {
+            !self
+                .review
+                .change()
+                .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
         });
-        self.switch(ctx, Location::local(root, None), Switch::Open);
-        if let Some(hit) = file {
-            self.open(hit, Mode::Current);
+        let from = match &self.review.doc {
+            Some(Document::Text(t)) => self.review.view.capture_reading(t),
+            _ => None,
+        };
+        // Open the file directly from disk. The initial comparison scan
+        // only supplies optional history, change marks and the Diff button.
+        let live = self.review.snapshot() && !self.unavailable();
+        let cmp = live.then(|| crate::git::Local::All.comparison());
+        self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
+        self.sidebar_hidden = false;
+        let clear = file
+            .as_ref()
+            .is_some_and(|v| !self.review.filter.matches()(&v.hit.path, None));
+        if clear {
+            self.review.filter.query.clear();
+        }
+        if clear || !self.review.filter.all {
+            self.show_all(true);
+        }
+        if let Some(mut visit) = file {
+            visit.hit.disk = true;
+            visit.hit.base = false;
+            visit.mode = Mode::Current;
+            visit.via_result = false;
+            if visit.hit.line.is_some() {
+                visit.viewport = None;
+            }
+            self.restore_at(visit, None, from);
+            self.review.leave_text();
         }
     }
 
@@ -288,16 +309,23 @@ impl App {
 
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
         if let Some(root) = self.review.location.root() {
+            // Carry the file on the first visit only. Back and Forward
+            // already know the exact document to restore.
+            let file = self
+                .review
+                .current
+                .as_ref()
+                .map(|h| Focus::File(Hit::file(&h.path)));
             self.compare_to(
                 ctx,
                 Location::local(root.to_owned(), Some(cmp)),
                 Switch::Compare,
             );
+            self.focus_after_scan = file.filter(|_| self.review.current.is_none());
         }
     }
 
     pub(super) fn switch(&mut self, ctx: &Context, location: Location, how: Switch) {
-        let edit = matches!(how, Switch::Compare);
         self.close();
         let project = self.review.location.root() != location.root();
         if self.review.inspection.is_none()
@@ -306,12 +334,6 @@ impl App {
         {
             return;
         }
-        let follow = self
-            .review
-            .current
-            .as_ref()
-            .filter(|_| edit && !project)
-            .map(|h| Focus::File(Hit::file(&h.path)));
         self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| location.clone());
         self.edits.leave_file();
         let reset = project || location.folder();
@@ -320,13 +342,8 @@ impl App {
             self.progress.clear();
         }
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
-        let keep = self.review.inspection.is_none()
-            || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
-                && !self.review.origin().same_scope(&location);
-        // Replacing an unpinned menu entry must not throw away the
-        // review in memory. Carry a file only on the first visit.
-        self.recent.switch(&mut self.review, location, keep, &how);
-        self.focus_after_scan = follow.filter(|_| self.review.current.is_none());
+        self.recent.switch(&mut self.review, location, &how);
+        self.focus_after_scan = None;
         self.focus_filter = false;
         self.tree_nav = Default::default();
         self.loading = None;
@@ -335,7 +352,7 @@ impl App {
         }
         match how {
             Switch::Preview(preview) => self.scan(Some(preview)),
-            Switch::Open | Switch::Recent
+            Switch::Open | Switch::Recent | Switch::Compare
                 if self.review.location.preview()
                     && let Some(s) = self.review.s.clone() =>
             {

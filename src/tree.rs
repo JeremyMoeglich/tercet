@@ -43,7 +43,7 @@ impl Filter {
         }
     }
 
-    fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
+    pub fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
         // A rooted prefix is literal, even if a folder name contains
         // commas or begins with an exclamation mark.
         let prefix = self.query.strip_prefix("./");

@@ -129,6 +129,7 @@ impl App {
                     .map(|hit| Hit::file(&hit.path));
                 self.switch(ctx, location, Switch::Open);
                 self.edits = Default::default();
+                self.review.leave_text();
                 if same {
                     self.scan(None);
                 } else {

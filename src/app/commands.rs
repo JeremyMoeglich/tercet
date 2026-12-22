@@ -375,6 +375,7 @@ impl App {
                 .inspection
                 .as_ref()
                 .map_or(name, log::Inspection::return_to),
+            FolderScope if r.snapshot() && !self.unavailable() => "Open working copy on disk",
             PinScope if self.review.inspection.is_some() => "Keep commit as pinned scope",
             PinScope if self.scopes.pinned(r) => "Unpin current scope",
             Sidebar if self.sidebar_hidden => "Show sidebar",

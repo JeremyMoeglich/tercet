@@ -14,6 +14,7 @@ struct Comparison {
     location: Location,
     inspection: Option<log::Inspection>,
     current: Option<Visit>,
+    all: bool,
     files: VecDeque<Visit>,
 }
 
@@ -27,6 +28,7 @@ impl History {
             location: review.location.clone(),
             inspection: review.inspection.clone(),
             current,
+            all: review.filter.all,
             files: std::mem::take(&mut self.files),
         });
         self.trim();
@@ -86,7 +88,7 @@ impl Review {
             caret,
             json: self.json.clone(),
             viewport: matches!(
-                self.pending.map(|a| a.jump),
+                self.pending.as_ref().map(|a| a.jump),
                 None | Some(Jump::History { .. })
             )
             .then_some(position),
@@ -307,7 +309,7 @@ impl App {
         if let Some(previous) = previous {
             self.review.remember(previous);
         }
-        self.restore_at(next, jump);
+        self.restore_at(next, jump, None);
     }
     pub(super) fn follow(&mut self, link: crate::moves::Link, line: usize) {
         let mode = if link.side == 0 {
@@ -325,9 +327,14 @@ impl App {
         self.review.leave_text();
     }
     pub(super) fn restore(&mut self, visit: Visit) {
-        self.restore_at(visit, None);
+        self.restore_at(visit, None, None);
     }
-    pub(super) fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
+    pub(super) fn restore_at(
+        &mut self,
+        visit: Visit,
+        jump: Option<Jump>,
+        from: Option<crate::track::Reading>,
+    ) {
         self.edits.leave_file();
         self.close();
         self.review.pending = jump
@@ -353,7 +360,11 @@ impl App {
                     column,
                 }))
             })
-            .map(Into::into);
+            .map(|jump| review::Arrival {
+                jump,
+                focus: from.is_none(),
+                from,
+            });
         self.review.via_result = visit.via_result;
         self.review.current = Some(visit.hit);
         if self.review.via_result && self.review.interrupted().is_none() {
@@ -416,6 +427,37 @@ impl App {
         self.review.forward = History::default();
     }
 
+    // The original comparison might also have been opened during a
+    // detour, for example to look at the working copy of a commit.
+    pub(super) fn end_inspection(&mut self, ctx: &Context) {
+        let Some(i) = &self.review.inspection else {
+            return;
+        };
+        let original = self
+            .review
+            .history
+            .comparisons
+            .iter()
+            .rev()
+            .find(|c| c.inspection.is_none() && c.location == i.original)
+            .map(|c| (c.all, c.current.clone()));
+        self.compare_to(ctx, i.original.clone(), Switch::Compare);
+        if let Some((all, visit)) = original {
+            self.restore_comparison(all, visit);
+        }
+    }
+
+    fn restore_comparison(&mut self, all: bool, file: Option<Visit>) {
+        if self.review.filter.all != all {
+            self.show_all(all);
+        }
+        if let Some(visit) = file
+            && self.review.visit().as_ref() != Some(&visit)
+        {
+            self.restore(visit);
+        }
+    }
+
     // Transfer skipped visits without opening intermediate files. A jump
     // to the previous comparison can skip the rest of the file list.
     pub(super) fn navigate(&mut self, ctx: &Context, forward: bool, steps: usize) {
@@ -450,21 +492,14 @@ impl App {
         to.cross(&self.review, current);
         let how = if target.inspection.is_some() {
             Switch::Inspect
-        } else if target.location.remote().is_some() || target.location.folder() {
-            Switch::Open
         } else {
             Switch::Compare
         };
         self.switch(ctx, target.location, how);
-        self.focus_after_scan = None;
         self.review.inspection = target.inspection;
         let r = &mut self.review;
         (r.history, r.forward) = if forward { (to, from) } else { (from, to) };
-        if let Some(visit) = target.current
-            && r.visit().as_ref() != Some(&visit)
-        {
-            self.restore(visit);
-        }
+        self.restore_comparison(target.all, target.current);
     }
 
     pub(super) fn history_button(&mut self, ui: &mut Ui, forward: bool) {

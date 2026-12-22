@@ -172,12 +172,6 @@ impl App {
         ctx.request_discard("Inspecting commit");
     }
 
-    pub(super) fn end_inspection(&mut self, ctx: &Context) {
-        if let Some(i) = &self.review.inspection {
-            self.compare_to(ctx, i.original.clone(), Switch::Open);
-        }
-    }
-
     pub(super) fn inspection_controls(&mut self, ui: &mut Ui, compact: bool) {
         let Some(i) = &self.review.inspection else {
             return;

@@ -29,15 +29,19 @@ fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
 
 // A jump survives a refresh, but a sidebar press while loading must
 // prevent the destination from taking keyboard focus back.
-#[derive(Clone, Copy)]
 pub(super) struct Arrival {
     pub jump: Jump,
     pub focus: bool,
+    pub from: Option<crate::track::Reading>,
 }
 
 impl From<Jump> for Arrival {
     fn from(jump: Jump) -> Self {
-        Self { jump, focus: true }
+        Self {
+            jump,
+            focus: true,
+            from: None,
+        }
     }
 }
 
@@ -300,6 +304,9 @@ impl Review {
         if self.search.disk {
             self.search.changed();
         }
+        if let Some(arrival) = &mut self.pending {
+            arrival.from = None;
+        }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
         if !matches!(&self.doc, Some(Document::Text(t)) if t.cacheable()) {
@@ -327,8 +334,8 @@ impl Recent {
         self.0.retain(|r| !scope.matches(r));
     }
 
-    pub fn switch(&mut self, current: &mut Review, location: Location, keep: bool, how: &Switch) {
-        if current.inspection.is_none() && keep && current.location.same_scope(&location) {
+    pub fn switch(&mut self, current: &mut Review, location: Location, how: &Switch) {
+        if current.inspection.is_none() && current.location.same_scope(&location) {
             current.location = location;
             return;
         }
@@ -364,6 +371,11 @@ impl Recent {
         next.view.background = current.view.background;
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
+        // A temporary commit belongs to its original review. Only
+        // park it when leaving that review for a different scope.
+        let keep = old.inspection.is_none()
+            || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
+                && !old.origin().same_scope(&current.location);
         if keep
             && !old.location.empty()
             && (old.s.is_some() || old.current.is_some() || !old.rows.is_empty())
@@ -433,13 +445,12 @@ mod tests {
         recent.switch(
             &mut active,
             Location::local("second".into(), None),
-            true,
             &Switch::Open,
         );
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
         assert!(!active.filter.active());
         active.view.wrap = false;
-        recent.switch(&mut active, review("first").location, true, &Switch::Open);
+        recent.switch(&mut active, review("first").location, &Switch::Open);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
@@ -463,18 +474,16 @@ mod tests {
         recent.switch(
             &mut active,
             Location::local("repo".into(), commit.clone()),
-            true,
             &Switch::Open,
         );
         assert!(active.current.is_none());
         active.s = review("repo").s;
         active.filter.query = "tests".into();
-        recent.switch(&mut active, live, true, &Switch::Open);
+        recent.switch(&mut active, live, &Switch::Open);
         assert_eq!(active.filter.query, "main");
         recent.switch(
             &mut active,
             Location::local("repo".into(), commit),
-            true,
             &Switch::Open,
         );
         assert_eq!(active.filter.query, "tests");
@@ -489,7 +498,6 @@ mod tests {
             recent.switch(
                 &mut active,
                 Location::local(name.clone().into(), None),
-                true,
                 &Switch::Open,
             );
             active = review(&name);
@@ -499,7 +507,7 @@ mod tests {
             recent.0.back().unwrap().location.root(),
             Some(Path::new("1"))
         );
-        recent.switch(&mut active, review("1").location, true, &Switch::Open);
+        recent.switch(&mut active, review("1").location, &Switch::Open);
         assert!(active.s.is_some());
         let next = Compare {
             base: "HEAD~3".into(),
@@ -508,8 +516,7 @@ mod tests {
         recent.switch(
             &mut active,
             Location::local("1".into(), Some(next.clone())),
-            false,
-            &Switch::Open,
+            &Switch::Compare,
         );
         assert_eq!(active.location.comparison(), Some(&next));
         assert!(active.s.is_none() && active.current.is_none());
@@ -517,7 +524,7 @@ mod tests {
             recent
                 .0
                 .iter()
-                .all(|r| r.location.root() != Some(Path::new("1")))
+                .any(|r| r.location.root() == Some(Path::new("1")))
         );
     }
 }

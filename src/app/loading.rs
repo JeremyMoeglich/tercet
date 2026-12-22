@@ -146,7 +146,7 @@ impl App {
         } else {
             Loading::File
         });
-        let jump = r.pending.map(|a| a.jump);
+        let jump = r.pending.as_ref().map(|a| a.jump);
         self.jobs.load(Request {
             ignore_space: r.view.ignore_space,
             files,
@@ -162,7 +162,7 @@ impl App {
                 Some(Document::Text(t)) if jump.is_none() && page.is_none() => {
                     r.view.capture_reading(t)
                 }
-                _ => None,
+                _ => r.pending.as_ref().and_then(|a| a.from.clone()),
             },
             page,
             options: r.view.options,
@@ -280,7 +280,7 @@ impl App {
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));
         let land = |view: &mut View, t: &Text, jump| {
             view.land(t, jump, matched.as_deref());
-            if arrival.is_some_and(|a| !a.focus) {
+            if arrival.as_ref().is_some_and(|a| !a.focus) {
                 view.release_cursor();
             }
         };

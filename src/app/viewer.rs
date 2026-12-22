@@ -287,7 +287,7 @@ impl App {
         let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
             Some(crate::git::INDEX) => "File missing from staging area",
             Some(_) => "File not in this revision",
-            None => "File no longer on disk",
+            None => "File not on disk",
         };
         ui.add_space(ui.available_height().max(0.) * 0.4);
         ui.label(RichText::new(title).size(20.));
@@ -446,7 +446,7 @@ impl App {
                 Jump::Line { side, line, column }
             }
         });
-        self.restore_at(visit, jump);
+        self.restore_at(visit, jump, None);
         self.review.leave_text();
         Some(())
     }

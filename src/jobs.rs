@@ -238,7 +238,8 @@ impl Jobs {
                 };
                 let jump = r.jump;
                 let mut remap = None;
-                let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result)
+                let result = if let (Some(reading), Ok(Document::Text(t))) = (&r.reading, &result)
+                    && jump.is_none()
                     && !Arc::ptr_eq(&reading.text, t)
                 {
                     reading.reload(t, cancel).map(|(text, mapping)| {
@@ -287,6 +288,16 @@ impl Jobs {
                     _ => None,
                 };
                 let mut jump = jump;
+                if let Some(Jump::Line {
+                    side: 1,
+                    line,
+                    column,
+                }) = &mut jump
+                    && let (Some(from), Ok(Document::Text(text))) = (&r.reading, &result)
+                    && let Some(point) = from.on_disk(text)
+                {
+                    (*line, *column) = point;
+                }
                 if let Some(Jump::Lines { side, first, last }) = jump
                     && let Ok(Document::Text(t)) = &result
                 {

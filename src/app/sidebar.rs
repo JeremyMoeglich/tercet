@@ -689,10 +689,7 @@ impl App {
             && self
                 .icons
                 .button(ui, Icon::FolderOpen, "", false)
-                .on_hover_text(format!(
-                    "Open on disk in a separate scope · {}",
-                    root.display()
-                ))
+                .on_hover_text(format!("Open working copy on disk · {}", root.display()))
                 .clicked()
         {
             self.on_disk(ui.ctx());
