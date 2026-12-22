@@ -397,6 +397,11 @@ impl App {
         // pointer hasn't moved and the visible source itself is unchanged.
         self.review.view.hover = None;
         if let Some(root) = self.review.location.root() {
+            if self.review.disk()
+                && let Some(Document::Json(explorer)) = &mut self.review.doc
+            {
+                explorer.refresh_schema(|p| changes.touches(&root.join(crate::files::relative(p))));
+            }
             self.jobs.changed(root.into(), changes);
         }
     }
@@ -760,6 +765,7 @@ impl App {
             self.review.remember_find();
         }
         let names = self.review.file_labels();
+        let mut field = None;
         match &mut self.review.doc {
             Some(Document::Text(t)) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
@@ -797,7 +803,7 @@ impl App {
                         }
                         TextAction::Origin(side, line) => self.line_origin(side, line),
                         TextAction::CopyHunk(side, line) => {
-                            self.copy_patch(ui.ctx(), hit.path, Some((side, line)))
+                            self.copy_patch(ui.ctx(), hit.path.clone(), Some((side, line)))
                         }
                         TextAction::Explore => self.explore_json(),
                         TextAction::Navigate(pos, target) => self.navigate_symbol(pos, target),
@@ -812,13 +818,24 @@ impl App {
                         && !hover.requested
                         && self.loading.is_none()
                         && self.lookup.is_none()
-                        && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
-                        && let Some(root) = self.review.location.root()
+                        && (matches!(hover.target, HoverTarget::Field(..))
+                            || hit.disk
+                            || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
                     {
                         let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
                         if wait.is_zero() {
                             hover.requested = true;
-                            self.jobs.hover(root.into(), hover.target.clone());
+                            match &hover.target {
+                                HoverTarget::Symbol(pos) => {
+                                    if let Some(root) = self.review.location.root() {
+                                        self.jobs.hover(root.into(), pos.clone());
+                                    }
+                                }
+                                HoverTarget::Field(side, line, column) => {
+                                    field =
+                                        Some(hover.schema.hover(t.clone(), *side, *line, *column));
+                                }
+                            }
                         } else {
                             ui.ctx().request_repaint_after(wait);
                         }
@@ -828,6 +845,7 @@ impl App {
             Some(Document::Json(explorer)) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
                 explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
+                field = explorer.schema_request();
                 if let Some(location) = explorer.take_location() {
                     self.review.json = Some(Arc::new(location));
                 }
@@ -867,6 +885,11 @@ impl App {
                     ui.spinner();
                 });
             }
+        }
+        if let Some(request) = field
+            && let Some(files) = self.review.files(hit.disk)
+        {
+            self.jobs.schema(files, &hit, request);
         }
         if self.loading.is_none()
             && let Some(target) = self.review.view.paging.target

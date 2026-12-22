@@ -24,8 +24,15 @@ pub enum TextInput {
     Hover,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum HoverTarget {
+    Symbol(Position),
+    Field(usize, usize, usize),
+}
+
 pub struct Hover {
-    pub target: Position,
+    pub target: HoverTarget,
+    pub schema: crate::json::schema::Hint,
     pub since: std::time::Instant,
     pub requested: bool,
     pub text: Option<std::sync::Arc<LayoutJob>>,
@@ -664,7 +671,37 @@ impl View {
                                 Some(Selection::reading(t.page, split.then_some(side), (i, col)));
                         }
                         if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
-                            symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
+                            if language == crate::language::Language::JSON && !menu {
+                                if cmd {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    if response.clicked() {
+                                        self.selection = Some(Selection::reading(
+                                            t.page,
+                                            split.then_some(side),
+                                            (i, idx),
+                                        ));
+                                        action = Some(TextAction::Explore);
+                                    }
+                                } else if t.book.is_none()
+                                    && spans.is_some_and(|spans| {
+                                        let at = crate::selection::byte_at(&line.raw, idx);
+                                        let i = spans.partition_point(|(end, _)| *end <= at);
+                                        spans.get(i).is_some_and(|&(_, color)| {
+                                            color != DIM && color != CODE
+                                        })
+                                    })
+                                {
+                                    let field = HoverTarget::Field(side, n, idx);
+                                    if let Some(h) = &self.hover
+                                        && h.target == field
+                                    {
+                                        h.schema.tooltip(&response);
+                                    }
+                                    pointed = Some(field);
+                                }
+                            } else {
+                                symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
+                            }
                             if cmd && response.clicked() && symbol.is_some() {
                                 // Back should return to the link, even when
                                 // the caret was somewhere else.
@@ -687,8 +724,9 @@ impl View {
                         if cmd && response.clicked() {
                             action = Some(TextAction::Navigate(p, Target::Definition));
                         } else if !cmd && !p.base && crate::lsp::supported(language) {
+                            let target = HoverTarget::Symbol(p);
                             if let Some(hover) = &self.hover
-                                && hover.target == p
+                                && hover.target == target
                                 && let Some(text) = &hover.text
                             {
                                 Tooltip::for_widget(&response)
@@ -700,7 +738,7 @@ impl View {
                                         ui.add(Label::new(text.clone()).wrap());
                                     });
                             }
-                            pointed = Some(p);
+                            pointed = Some(target);
                         }
                     }
                     for range in &line.highlights {
@@ -986,6 +1024,7 @@ impl View {
         if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
             self.hover = pointed.map(|target| Hover {
                 target,
+                schema: Default::default(),
                 since: std::time::Instant::now(),
                 requested: false,
                 text: None,

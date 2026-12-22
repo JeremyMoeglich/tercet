@@ -41,6 +41,17 @@ impl App {
                 .as_ref()
                 .is_some_and(|hit| old.is_none_or(|old| changes.affects(old, &s, &hit.path)));
         let text_changed = old.is_none_or(|old| r.search.affected(old, &s, tree_changed));
+        if let Some(Document::Json(explorer)) = &mut r.doc {
+            explorer.refresh_schema(|path| old.is_none_or(|old| changes.affects(old, &s, path)));
+        }
+        if s.right.is_some()
+            && r.view
+                .hover
+                .as_ref()
+                .is_some_and(|h| matches!(h.target, HoverTarget::Field(..)))
+        {
+            r.view.hover = None;
+        }
         let marks_changed = r.update_marks(&s, &changes);
         if s.right.is_none() {
             self.sources_changed(changes);

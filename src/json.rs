@@ -4,6 +4,7 @@ pub mod format;
 mod index;
 pub mod input;
 mod preview;
+pub mod schema;
 mod search;
 use self::index::{Index, Part, snippet};
 use self::search::Search;
@@ -52,6 +53,9 @@ pub struct Explorer {
     pub focus_search: bool,
     search: Option<Search>,
     preview: preview::Preview,
+    hint: schema::Hint,
+    side: usize,
+    load: Option<String>,
 }
 struct Column {
     parent: usize,
@@ -153,6 +157,9 @@ impl Explorer {
             focus_search: false,
             search: None,
             preview: Default::default(),
+            hint: Default::default(),
+            side: 1,
+            load: None,
         };
         viewer.select(first);
         Ok(viewer)
@@ -170,7 +177,7 @@ impl Explorer {
         if !std::mem::take(&mut self.moved) {
             return None;
         }
-        let side = self.data.nodes[self.selected].side();
+        let side = self.side;
         let path = self
             .data
             .path(self.selected)
@@ -204,6 +211,9 @@ impl Explorer {
             id = next;
         }
         self.select(id);
+        if !self.data.nodes[id].span[side].is_empty() {
+            self.side = side;
+        }
         // Keep both addresses when visiting one side. Refresh them on
         // returning to a comparison, which may have moved the record.
         self.moved = self.data.compare;
@@ -211,6 +221,20 @@ impl Explorer {
 
     pub fn select_source(&mut self, side: usize, line: usize, column: usize) {
         self.select(self.data.at_source(side, line, column));
+        self.side = side;
+    }
+
+    pub fn refresh_schema(&mut self, changed: impl FnOnce(&str) -> bool) {
+        if self.hint.local().is_some_and(changed) {
+            self.hint = Default::default();
+        }
+    }
+
+    pub fn schema_request(&mut self) -> Option<schema::Request> {
+        (self.hint.new_field() || self.load.is_some()).then(|| {
+            self.hint
+                .selected(&self.data, self.selected, self.side, self.load.take())
+        })
     }
 
     pub fn source(&self, preferred: usize) -> (usize, usize, usize) {
@@ -277,6 +301,9 @@ impl Explorer {
     fn select(&mut self, id: usize) {
         self.moved = true;
         self.selected = id;
+        self.hint = Default::default();
+        self.side = self.data.nodes[id].side();
+        self.load = None;
         self.reveal = true;
         let mut keep = 0;
         for parent in self.data.path(id) {
@@ -755,8 +782,10 @@ impl Explorer {
         ui.add(Label::new(RichText::new(short(&data.key(id), 110)).size(17.).strong()).wrap());
         ui.add_space(3.);
         let at = self.array(path);
-        let limit = (ui.available_height() * if at.is_some() { 0.55 } else { 1. }).max(80.);
+        let available = ui.available_height() - self.hint.height(ui);
+        let limit = (available * if at.is_some() { 0.55 } else { 1. }).max(80.);
         self.preview.show(ui, icons, transfer, data, id, limit);
+        self.load = self.hint.inspector(ui, at.is_some());
         let Some(level) = at else {
             return pick;
         };

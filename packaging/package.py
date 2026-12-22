@@ -43,6 +43,8 @@ def notices(target, destination):
         if package["name"] == "epaint_default_fonts":
             for path in sorted((root / "fonts").glob("*.txt")):
                 texts.setdefault(path.read_text(encoding="utf-8").strip(), []).append(name)
+    apache = Path("LICENSE-APACHE").read_text(encoding="utf-8").strip()
+    texts.setdefault(apache, []).append("SchemaStore package.json and tsconfig.json schemas")
     for name in ("Lucide", "Material", "Noto", "Syntaxes", "Oxc"):
         texts[(assets / f"LICENSE-{name}").read_text(encoding="utf-8")] = [name]
     with (destination / "THIRD-PARTY.txt").open("w", encoding="utf-8") as f:

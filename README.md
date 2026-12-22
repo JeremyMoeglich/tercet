@@ -225,7 +225,11 @@ Choose **View → Open as** (Ctrl+Shift+L) and search by language or extension. 
 
 JSON opens as highlighted source. Choose **View → Formatted JSON** for a read-only preview. Tercet formats each revision locally with Oxc, preserving comments and literal spelling and omitting trailing commas. Ctrl+G counts the displayed lines. Choose **Formatted → JSON source** for original line numbers, move links and editing.
 
-Click **Explore** or press F12 in source or formatted JSON to inspect the field at the caret, the Find result or the visible reading position. Press F12 again to return to the same field in the view you came from, even in a one-line file. Back and Forward remember the field and source caret. Use the arrow keys to navigate, click a parent in the path to go back, or use Alt+Up and Alt+Down to follow a field across records.
+Ctrl+click a JSON field to inspect it. **Explore** and F12 use the caret, Find result or visible reading position in source or formatted JSON. Press F12 again to return to the same field in the view you came from, even in a one-line file. Back and Forward remember the field and source caret. Use the arrow keys to navigate, click a parent in the path to go back, or use Alt+Up and Alt+Down to follow a field across records.
+
+Hover a key or value in a small JSON file for schema help. The explorer shows the same descriptions, types, choices and deprecation notes alongside the selected value. A top-level `$schema` takes precedence over the bundled `package.json` and `tsconfig*.json` associations. Relative paths resolve inside the project, in the same revision as the field.
+
+For an HTTPS schema, choose **Load** in the explorer. Tercet uses curl without forge credentials and keeps up to four downloads in memory for the session. Opening a document makes no schema requests. Schema files have a 4 MiB limit. Field help follows JSON Pointer fragments and local `$ref` links within a schema. It skips external references and does not validate or modify the document.
 
 **Find** searches keys and values on both sides. Paste a JSON pointer such as `/users/1/name` to jump to it. When that position refers to different records, Find shows the current match first. Use F3 and Shift+F3 to step through matches. Ctrl+Shift+C copies the current pointer or the previous one for a deletion. Ctrl+C copies selected preview text or the field value. Strings are decoded and numbers keep their spelling. The preview also offers original and formatted JSON.
 
@@ -303,6 +307,6 @@ A manual run of the [Release workflow](https://github.com/JeremyMoeglich/tercet/
 
 Tercet is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
-The interface uses [Noto Sans 2.015](assets/LICENSE-Noto) under the SIL Open Font License 1.1 and the Hack font bundled with egui. Missing glyphs use system fonts. Syntax highlighting uses syntect with the [syntax definitions bundled by two-face](assets/LICENSE-Syntaxes). JSON uses a dedicated highlighter and the [Oxc formatter](assets/LICENSE-Oxc).
+The interface uses [Noto Sans 2.015](assets/LICENSE-Noto) under the SIL Open Font License 1.1 and the Hack font bundled with egui. Missing glyphs use system fonts. Syntax highlighting uses syntect with the [syntax definitions bundled by two-face](assets/LICENSE-Syntaxes). JSON uses a dedicated highlighter and the [Oxc formatter](assets/LICENSE-Oxc). The bundled [SchemaStore configuration schemas](https://github.com/SchemaStore/schemastore/tree/9953c64ebd074d60d5dd3305a9a41d18fb74dfb7/src/schemas/json) use the [Apache 2.0 license](LICENSE-APACHE).
 
 Controls and status icons use [Lucide](https://lucide.dev/) under the [Lucide and Feather licenses](assets/LICENSE-Lucide). File types use [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0 under its [MIT license](assets/LICENSE-Material). The checked-in bundle contains only SVG data and file associations. Run `python3 tools/import-icons.py` to recreate it from the pinned, checksum-verified npm archive. Neither builds nor launches need the importer.

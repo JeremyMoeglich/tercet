@@ -7,6 +7,7 @@ use crate::{
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
     history,
+    json::schema,
     language::Language as Syntax,
     lsp::{self, Position, Target},
     remote,
@@ -79,6 +80,7 @@ enum Language {
     Reset,
     Prepare(u64, PathBuf, PathBuf, Syntax),
     Hover(u64, PathBuf, Position),
+    Schema(u64, Files, String, Arc<schema::Sources>, schema::Request),
     Navigate(u64, Files, Position, Target),
     Outline(u64, Option<(PathBuf, PathBuf)>, Syntax, Arc<Text>, bool),
 }
@@ -113,6 +115,7 @@ pub struct Jobs {
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(u64, Files, Query)>,
     language: Sender<Language>,
+    source_index: Option<Arc<schema::Sources>>,
     highlight: Sender<(u64, Arc<Text>, Syntax)>,
     language_worker: Option<thread::JoinHandle<()>>,
     checkout: Option<thread::JoinHandle<()>>,
@@ -399,7 +402,9 @@ impl Jobs {
         let current = query.clone();
         let file = active_file.clone();
         let emit = send.clone();
+        let repaint = ctx.clone();
         let language_worker = thread::spawn(move || {
+            let mut schemas = schema::Reader::default();
             let progress = emit.clone();
             let mut session = lsp::Session::new(Arc::new(move |name, status| {
                 progress(Event::Progress(name.to_owned(), status));
@@ -411,6 +416,13 @@ impl Jobs {
                         let _ = session.changed(&root, changes);
                     }
                     Language::Reset => session.clear(),
+                    Language::Schema(id, files, path, index, request) => {
+                        if schemas.run(&index, &files, &path, request, || {
+                            file.load(Ordering::Relaxed) != id
+                        }) {
+                            repaint.request_repaint();
+                        }
+                    }
                     Language::Prepare(id, s, path, syntax) => {
                         let cancel = || file.load(Ordering::Relaxed) != id;
                         if !cancel() {
@@ -493,6 +505,7 @@ impl Jobs {
             svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
             search,
             language,
+            source_index: None,
             highlight,
             language_worker: Some(language_worker),
             checkout: None,
@@ -570,8 +583,7 @@ impl Jobs {
             };
             let _ = self.filter.send(browser::Task::File(file));
         }
-        self.file += 1;
-        self.active_file.store(self.file, Ordering::Relaxed);
+        self.next_file();
         if let Some(load) = &self.load {
             let _ = load.send((self.file, Some(r)));
         }
@@ -599,9 +611,13 @@ impl Jobs {
     pub fn cancel_hover(&self) {
         self.hover_id.fetch_add(1, Ordering::Relaxed);
     }
-    pub fn invalidate_file(&mut self) {
+    fn next_file(&mut self) {
+        self.source_index = None;
         self.file += 1;
         self.active_file.store(self.file, Ordering::Relaxed);
+    }
+    pub fn invalidate_file(&mut self) {
+        self.next_file();
         self.cancel_find();
         self.cancel_hover();
         if let Some(load) = &self.load {
@@ -629,6 +645,15 @@ impl Jobs {
         let _ = self
             .language
             .send(Language::Prepare(self.file, s, path, syntax));
+    }
+    pub fn schema(&mut self, files: Files, hit: &Hit, request: schema::Request) {
+        let path = hit
+            .path_on_side(files.comparison().map(Arc::as_ref), request.side == 0)
+            .to_owned();
+        let sources = self.source_index.get_or_insert_default().clone();
+        let _ = self
+            .language
+            .send(Language::Schema(self.file, files, path, sources, request));
     }
     pub fn hover(&self, s: PathBuf, pos: Position) {
         let id = self.hover_id.fetch_add(1, Ordering::Relaxed) + 1;
