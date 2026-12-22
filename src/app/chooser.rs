@@ -161,6 +161,24 @@ impl App {
         reset
     }
 
+    fn result_tag(&self, hit: &Hit) -> String {
+        if hit.lines == 0 {
+            return String::new();
+        }
+        let mut tag = hit
+            .result_change(self.review.s.as_deref())
+            .map(|c| sidebar::change_name(c.status()).to_owned())
+            .unwrap_or_default();
+        if hit.lines > 1 {
+            if !tag.is_empty() {
+                tag.push_str("  ·  ");
+            }
+            let more = if hit.lines > search::LIMIT { "+" } else { "" };
+            tag.push_str(&format!("{}{more} lines", hit.lines.min(search::LIMIT)));
+        }
+        tag
+    }
+
     fn path_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit, path: &str) {
         let r = response.rect;
         let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
@@ -531,7 +549,18 @@ impl App {
                     } else {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, ink.fg);
                     }
-                    let detail = fit_at(ui, &bottom, rect.width() - 20., 12.);
+                    let mut width = rect.width() - 20.;
+                    if d == Dialog::Content {
+                        let bounds = painter.text(
+                            rect.right_top() + vec2(-10., 34.),
+                            Align2::RIGHT_CENTER,
+                            self.result_tag(&self.hits[i]),
+                            FontId::proportional(12.),
+                            ink.dim,
+                        );
+                        width -= bounds.width() + 12.;
+                    }
+                    let detail = fit_at(ui, &bottom, width, 12.);
                     if self.hover_rows && detail != bottom {
                         response.on_hover_text(&bottom);
                     }
@@ -548,13 +577,17 @@ impl App {
                 ui.add_space(7.);
                 ui.add(Label::new(message).wrap());
             } else if count > 0 {
-                let limited = (d == Dialog::Content && count == search::LIMIT)
-                    || (d == Dialog::Paths && count == search::PATH_LIMIT)
-                    || (symbols && self.outline.limited());
-                let more = if limited { "+" } else { "" };
+                let counter = if d == Dialog::Content {
+                    self.review.search.counter(&self.hits, self.chosen)
+                } else {
+                    let limited = (d == Dialog::Paths && count == search::PATH_LIMIT)
+                        || (symbols && self.outline.limited());
+                    let more = if limited { "+" } else { "" };
+                    format!("{} of {count}{more}", self.chosen + 1)
+                };
                 ui.add_space(7.);
                 ui.horizontal(|ui| {
-                    ui.label(label(format!("{} of {count}{more}", self.chosen + 1), DIM));
+                    ui.label(label(counter, DIM));
                     let help = match d {
                         Dialog::Trees if self.chosen < matching.len() => {
                             "Enter   Open existing worktree"

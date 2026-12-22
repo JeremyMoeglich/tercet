@@ -88,7 +88,7 @@ impl Session {
             .context("References unavailable")?
             .iter()
             .filter_map(|loc| location(root, loc))
-            .take(LIMIT)
+            .take(LIMIT + 1)
             .collect::<Vec<_>>();
         hits.sort_unstable_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
         hits.dedup();

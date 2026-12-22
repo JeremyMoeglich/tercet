@@ -21,6 +21,9 @@ pub struct Hit {
     pub line: Option<usize>,
     pub column: usize,
     pub preview: String,
+    // Zero for an individual hit. Grouped results count matching lines
+    // up to LIMIT + 1, which also tells the UI when a count is a lower bound.
+    pub lines: usize,
     // A zero-length regex match still counts as a search result.
     pub mark: Option<std::ops::Range<usize>>,
     pub base: bool,
@@ -44,6 +47,15 @@ impl Hit {
     pub fn change<'a>(&self, snapshot: Option<&'a Snapshot>) -> Option<&'a git::Change> {
         let change = snapshot?.changes.get(&self.path)?;
         self.in_comparison(snapshot).then_some(change)
+    }
+
+    // Search results still use the name on the searched side of a rename.
+    pub fn result_change<'a>(&self, snapshot: Option<&'a Snapshot>) -> Option<&'a git::Change> {
+        if self.base {
+            let s = snapshot?;
+            return s.changes.get(s.path_key(&self.path, true)?);
+        }
+        self.change(snapshot)
     }
 
     pub fn relative(&self) -> std::borrow::Cow<'_, std::path::Path> {
@@ -80,6 +92,7 @@ impl Hit {
             line: None,
             column: 0,
             preview: String::new(),
+            lines: 0,
             mark: None,
             base: false,
             disk: false,
@@ -404,6 +417,63 @@ pub enum Origin {
 }
 
 pub const LIMIT: usize = 300;
+pub const FILE_LIMIT: usize = 3000;
+
+// Both readers emit hits in file order. Keep individual lines while
+// they fit. On overflow, retain one example per file and its line count.
+// Disk workers can return either form, so merging uses the same rule.
+struct Matches {
+    kind: Kind,
+    rows: Vec<Hit>,
+}
+
+impl Matches {
+    fn new(kind: Kind) -> Self {
+        Self { kind, rows: vec![] }
+    }
+
+    fn full(&self) -> bool {
+        self.rows.len()
+            >= match self.kind {
+                Kind::Fuzzy => LIMIT * 10,
+                Kind::Declaration => LIMIT,
+                _ => FILE_LIMIT + 1,
+            }
+    }
+
+    fn counting(&mut self, path: &str) -> Option<&mut usize> {
+        self.rows
+            .last_mut()
+            .filter(|h| h.lines > 0 && h.path == path)
+            .map(|h| &mut h.lines)
+    }
+
+    fn push(&mut self, mut hit: Hit) {
+        if self.rows.last().is_some_and(|h| h.lines == 0)
+            && (hit.lines > 0
+                || self.rows.len() == LIMIT && matches!(self.kind, Kind::Literal | Kind::Regex))
+        {
+            for h in &mut self.rows {
+                h.lines = 1;
+            }
+            self.rows.dedup_by(|next, first| {
+                if next.path != first.path {
+                    return false;
+                }
+                first.lines += 1;
+                true
+            });
+        }
+        if let Some(last) = self.rows.last_mut().filter(|h| h.lines > 0) {
+            hit.lines = hit.lines.max(1);
+            if last.path == hit.path {
+                last.lines += hit.lines;
+                return;
+            }
+        }
+        self.rows.push(hit);
+    }
+}
 
 const MAX_PATTERN: usize = 4096;
 const BOM: &[u8] = b"\xef\xbb\xbf";
@@ -503,11 +573,11 @@ fn git_excerpt(
     }
 }
 
-fn number(reader: &mut impl BufRead) -> Result<usize> {
-    let mut buf = vec![];
-    reader.read_until(0, &mut buf)?;
+fn number(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<usize> {
+    buf.clear();
+    reader.read_until(0, buf)?;
     buf.pop();
-    Ok(std::str::from_utf8(&buf)?
+    Ok(std::str::from_utf8(buf)?
         .parse::<usize>()?
         .saturating_sub(1))
 }
@@ -518,27 +588,37 @@ fn read_hits(
     base: bool,
     word: Option<&regex::bytes::Regex>,
     mut accept: impl FnMut(&str, usize) -> Result<bool>,
-    limit: usize,
-) -> Result<Vec<Hit>> {
+    kind: Kind,
+) -> Result<Matches> {
     let mut r = BufReader::new(out);
-    let mut hits = vec![];
+    let mut hits = Matches::new(kind);
     let mut name = vec![];
     let mut bytes = vec![];
-    while hits.len() < limit {
+    while !hits.full() {
         name.clear();
         if r.read_until(0, &mut name)? == 0 {
             break;
         }
         name.pop();
-        let line = number(&mut r)?;
-        let byte = number(&mut r)?;
+        let line = number(&mut r, &mut bytes)?;
+        let byte = number(&mut r, &mut bytes)?;
         let name = files::git_paths(&name)?;
         let path = if historical && let Some((_, file)) = name.split_once(':') {
             file
         } else {
             &name
         };
-        if !accept(path, line)? {
+        let count = hits.counting(path);
+        if count.as_deref().is_some_and(|&n| n > LIMIT) || !accept(path, line)? {
+            r.skip_until(b'\n')?;
+            continue;
+        }
+        // Only a whole-word literal still needs the contents to verify a
+        // match. Other grouped lines need neither an excerpt nor a column.
+        if word.is_none()
+            && let Some(n) = count
+        {
+            *n += 1;
             r.skip_until(b'\n')?;
             continue;
         }
@@ -561,23 +641,22 @@ pub fn whole_word(pattern: &str) -> String {
 }
 
 impl Options {
-    fn expression(&self, query: &str) -> Result<Option<(String, usize)>> {
+    fn expression(&self, query: &str) -> Result<Option<String>> {
         if query.is_empty() || (self.kind == Kind::Fuzzy && query.trim().is_empty()) {
             return Ok(None);
         }
         ensure!(query.len() <= MAX_PATTERN, "Search pattern is too long");
         Ok(Some(match self.kind {
-            Kind::Literal | Kind::Regex => (query.to_owned(), LIMIT),
-            Kind::Declaration => (declaration(query), LIMIT),
+            Kind::Literal | Kind::Regex => query.to_owned(),
+            Kind::Declaration => declaration(query),
             Kind::Fuzzy => {
                 ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
-                let pattern = query
+                query
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .map(|c| regex::escape(&c.to_string()))
                     .collect::<Vec<_>>()
-                    .join(".*");
-                (pattern, LIMIT * 10)
+                    .join(".*")
             }
         }))
     }
@@ -725,7 +804,7 @@ pub fn grep(
     options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    let Some((expr, limit)) = options.expression(query)? else {
+    let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
     let rev = s.revision(base);
@@ -751,6 +830,14 @@ pub fn grep(
     }
     if options.word {
         c.arg("-w");
+    }
+    // Bound Git's per-file output, including its internal buffers for a
+    // huge log. A later filter must be allowed to reject an entire prefix.
+    if matches!(options.kind, Kind::Literal | Kind::Regex)
+        && options.area != Area::ChangedLines
+        && !(options.word && options.kind == Kind::Literal)
+    {
+        c.arg(format!("--max-count={}", LIMIT + 1));
     }
     c.arg(if options.kind == Kind::Literal {
         "-F"
@@ -827,9 +914,16 @@ pub fn grep(
             let edits = ChangedLines::new(old, new, usize::from(!base))?;
             current.insert((path, edits)).1.contains(line, &cancel)
         };
-        let hits = read_hits(out, commit.is_some(), base, word.as_ref(), accept, limit)?;
-        let stop = hits.len() == limit;
-        Ok((hits, stop))
+        let hits = read_hits(
+            out,
+            commit.is_some(),
+            base,
+            word.as_ref(),
+            accept,
+            options.kind,
+        )?;
+        let stop = hits.full();
+        Ok((hits.rows, stop))
     })?;
     let highlight = word.is_none().then_some(expr);
     Ok(finish(results, query, options, highlight))
@@ -852,7 +946,7 @@ fn finish(
         };
         let mut score = fuzzy(query, case, Config::DEFAULT);
         results.sort_by_cached_key(|hit| std::cmp::Reverse(score(&hit.preview)));
-        results.truncate(LIMIT);
+        results.truncate(LIMIT + 1);
     }
     // Git determines membership and the exact start. Its extended regular
     // expressions can differ from Rust's, so the highlight is best effort.
@@ -890,7 +984,7 @@ fn finish(
 struct DiskSearch<'a> {
     re: regex::bytes::Regex,
     folder: &'a str,
-    limit: usize,
+    kind: Kind,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
@@ -900,12 +994,13 @@ impl DiskSearch<'_> {
         path: &str,
         file: &Path,
         line: &mut Vec<u8>,
-        hits: &mut Vec<Hit>,
+        hits: &mut Matches,
     ) -> io::Result<()> {
         let mut reader = BufReader::new(std::fs::File::open(file)?);
         if reader.fill_buf()?.contains(&0) {
             return Ok(());
         }
+        let mut full_path = None;
         for n in 0.. {
             if (self.cancel)() {
                 return Ok(());
@@ -938,14 +1033,22 @@ impl DiskSearch<'_> {
                 line.as_slice()
             };
             if let Some(m) = self.re.find(line) {
+                let path = full_path.get_or_insert_with(|| format!("{}{path}", self.folder));
+                if let Some(n) = hits.counting(path) {
+                    *n += 1;
+                    if *n > LIMIT {
+                        break;
+                    }
+                    continue;
+                }
                 let mut hit = Hit {
                     disk: true,
                     line: Some(n),
-                    ..Hit::file(format!("{}{path}", self.folder))
+                    ..Hit::file(path.as_str())
                 };
                 excerpt(line, m.range(), &mut hit);
                 hits.push(hit);
-                if hits.len() == self.limit {
+                if hits.full() || hits.rows.last().is_some_and(|h| h.lines > LIMIT) {
                     return Ok(());
                 }
             }
@@ -955,17 +1058,17 @@ impl DiskSearch<'_> {
 
     fn scan(&self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
         let mut line = Vec::new();
-        let mut hits = Vec::new();
+        let mut hits = Matches::new(self.kind);
         let mut error = None;
         for (path, file) in files {
-            if hits.len() == self.limit || (self.cancel)() {
+            if hits.full() || (self.cancel)() {
                 break;
             }
             if let Err(e) = self.file(path, file, &mut line, &mut hits) {
                 error.get_or_insert_with(|| format!("{path} · {e}"));
             }
         }
-        (hits, error)
+        (hits.rows, error)
     }
 }
 
@@ -977,7 +1080,7 @@ pub fn disk_grep(
     options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
-    let Some((expr, limit)) = options.expression(query)? else {
+    let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
     let re = options.matcher(&expr)?;
@@ -988,25 +1091,24 @@ pub fn disk_grep(
             "Folder no longer available"
         );
     }
-    let hits = disk_matches(&root.join(folder), re, &options.folder, limit, cancel)?;
+    let hits = disk_matches(&root.join(folder), re, options, cancel)?;
     Ok(finish(hits, query, options, None))
 }
 
 fn disk_matches(
     root: &Path,
     re: regex::bytes::Regex,
-    folder: &str,
-    limit: usize,
+    options: &Options,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     };
-    let mut hits = Vec::new();
+    let mut hits = Matches::new(options.kind);
     let mut error = None;
     // A fixed number of small batches may be in flight. Collect them in
-    // walk order so worker timing cannot change the top 300 results.
+    // walk order so worker timing cannot change the results.
     let stop = AtomicBool::new(false);
     let stopped = || cancel() || stop.load(Ordering::Relaxed);
     let warning = std::thread::scope(|scope| {
@@ -1016,8 +1118,8 @@ fn disk_matches(
             let (reply, output) = mpsc::channel();
             let reader = DiskSearch {
                 re: re.clone(),
-                limit,
-                folder,
+                kind: options.kind,
+                folder: &options.folder,
                 cancel: &stopped,
             };
             scope.spawn(move || {
@@ -1043,11 +1145,13 @@ fn disk_matches(
                 let Ok((found, err)) = output.recv() else {
                     return Walk::Stop;
                 };
-                hits.extend(found.into_iter().take(limit - hits.len()));
                 error = error.take().or(err);
-                if hits.len() == limit {
-                    stop.store(true, Ordering::Relaxed);
-                    return Walk::Stop;
+                for hit in found {
+                    hits.push(hit);
+                    if hits.full() {
+                        stop.store(true, Ordering::Relaxed);
+                        return Walk::Stop;
+                    }
                 }
             }
             readers.rotate_left(1);
@@ -1076,10 +1180,10 @@ fn disk_matches(
         }
         warning
     });
-    if hits.is_empty()
+    if hits.rows.is_empty()
         && let Some(e) = warning.or(error)
     {
         anyhow::bail!("{e}");
     }
-    Ok(hits)
+    Ok(hits.rows)
 }

@@ -8,6 +8,7 @@ pub(super) struct Search {
     pub hits: Vec<Hit>,
     pub chosen: usize,
     active: Option<usize>,
+    more: bool,
     stale: bool,
     pub base: bool,
     pub disk: bool,
@@ -15,6 +16,16 @@ pub(super) struct Search {
 }
 
 impl Search {
+    pub(super) fn counter(&self, hits: &[Hit], index: usize) -> String {
+        let item = if hits[index].lines > 0 {
+            "File"
+        } else {
+            "Result"
+        };
+        let more = if self.more { "+" } else { "" };
+        format!("{item} {} of {}{more}", index + 1, hits.len())
+    }
+
     pub fn invalidate(&mut self) {
         self.origin = Origin::Search;
         self.hits.clear();
@@ -52,7 +63,8 @@ impl Search {
                 let i = (start as isize + dir * distance).rem_euclid(old.len() as isize);
                 let hit = &old[i as usize];
                 if let Some(next) = locate(hit, &self.hits)
-                    && self.hits[next].preview == hit.preview
+                    && (self.hits[next].preview == hit.preview
+                        || hit.lines > 0 && self.hits[next].lines > 0)
                 {
                     self.active = Some(next);
                     if distance != 0 {
@@ -387,16 +399,42 @@ impl App {
         } else {
             self.list_mode()
         };
+        let grouped = hit.lines > 0;
         self.open(hit, mode);
+        if grouped {
+            self.result_message(index);
+        }
     }
 
     pub(super) fn search_results(
         &mut self,
         ctx: &Context,
         origin: Origin,
-        hits: Result<Vec<Hit>, String>,
+        mut hits: Result<Vec<Hit>, String>,
     ) {
         self.searching = false;
+        // The extra row distinguishes an exact fit from a partial list.
+        if (self.dialog == Some(Dialog::Content)
+            || matches!(self.lookup, Some((_, Lookup::Step(_)))))
+            && let Ok(list) = &mut hits
+        {
+            let grouped = list.first().is_some_and(|h| h.lines > 0);
+            let limit = if grouped {
+                search::FILE_LIMIT
+            } else {
+                search::LIMIT
+            };
+            self.review.search.more = list.len() > limit;
+            list.truncate(limit);
+            // The folder reader never waits for Git. Use change metadata
+            // only if it is already available when the results arrive.
+            if grouped
+                && let Some(s) = &self.review.s
+                && !s.changes.is_empty()
+            {
+                list.sort_by_cached_key(|h| h.result_change(Some(s)).is_none());
+            }
+        }
         if self.dialog == Some(Dialog::Content) {
             self.review.search.origin = origin;
         }
@@ -468,13 +506,21 @@ impl App {
         saved.active = Some(index);
         saved.chosen = index;
         let hit = saved.hits[index].clone();
-        let message = format!(
-            "{}   ·   Result {} of {count}   ·   F4 next   Shift+F4 previous",
-            short(&saved.query, 52),
-            index + 1
-        );
         let mode = saved.result_mode(self.review.preferred_mode);
         self.open(hit, mode);
-        self.message(message);
+        self.result_message(index);
+    }
+    fn result_message(&mut self, index: usize) {
+        let saved = &self.review.search;
+        let keys = if saved.hits[index].lines > 0 {
+            "F4 next file   F3 in file"
+        } else {
+            "F4 next   Shift+F4 previous"
+        };
+        self.message(format!(
+            "{}   ·   {}   ·   {keys}",
+            short(&saved.query, 52),
+            saved.counter(&saved.hits, index)
+        ));
     }
 }

@@ -1695,16 +1695,38 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
 }
 
 #[test]
-fn disk_search_caps_matches_in_path_then_line_order() -> Result<()> {
-    let dir = TempDir::new()?;
-    for n in (0..40).rev() {
-        fs::write(dir.path().join(format!("{n:02}")), "field\n".repeat(10))?;
+fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let options = Default::default();
+    let query = "line_match";
+    for n in (0..30).rev() {
+        fs::write(root.join(format!("{n:02}")), "line_match\n".repeat(10))?;
     }
-    let hits = search::disk_grep(dir.path(), "field", &Default::default(), || false)?;
+    let hits = search::disk_grep(root, query, &options, || false)?;
     assert_eq!(hits.len(), search::LIMIT);
     for (i, hit) in hits.iter().enumerate() {
         assert_eq!(hit.path, format!("{:02}", i / 10));
         assert_eq!(hit.line, Some(i % 10));
+        assert_eq!(hit.lines, 0);
+    }
+    fs::write(root.join("a.log"), "line_match\n".repeat(5000))?;
+    fs::write(root.join("z.rs"), "first\nline_match\n")?;
+    commit(root);
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+    for hits in [
+        search::disk_grep(root, query, &options, || false)?,
+        search::grep(&s, query, false, &options, || false)?,
+    ] {
+        assert_eq!(hits.len(), 32);
+        assert!(
+            hits[..30]
+                .iter()
+                .all(|h| h.lines == 10 && h.line == Some(0))
+        );
+        assert_eq!(hits[30].lines, search::LIMIT + 1);
+        assert_eq!(hits[31].path, "z.rs");
+        assert_eq!(hits[31].line, Some(1));
     }
     Ok(())
 }
