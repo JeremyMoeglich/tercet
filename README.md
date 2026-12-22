@@ -119,7 +119,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+W | Find a worktree or switch local branches |
 | Ctrl+D / Ctrl+Shift+D | Change the excluded start / included end |
 | Ctrl+Shift+G / Ctrl+Shift+H / Alt+H | Commit history / file history / line origin |
-| Ctrl+L | Filter the tree. Use Up, Down and Enter to open a match |
+| Ctrl+L | Filter paths. Use Up/Down to select, Left/Right to navigate folders and Enter to open |
 | Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |
 | Alt+Page Down / Alt+Page Up | Next or previous file in Changes or All files. On disk, walks the files already listed |
 | Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file |

@@ -1,5 +1,61 @@
 use super::*;
+use std::collections::VecDeque;
 use tree::Order;
+
+#[derive(Default)]
+pub(super) struct TreeNav {
+    pub row: Option<usize>,
+    // Expanding a directory can require another disk listing. Preserve the
+    // order of Left/Right and vertical movement across that boundary.
+    pending: VecDeque<Key>,
+}
+
+impl TreeNav {
+    pub fn cancel_open(&mut self) {
+        if self.pending.back() == Some(&Key::Enter) {
+            self.pending.pop_back();
+        }
+    }
+
+    pub fn reanchor(&mut self, ctx: &Context, old: &[tree::Row], rows: &[tree::Row]) {
+        if let Some(old) = self.row.and_then(|i| old.get(i)) {
+            self.row = rows
+                .iter()
+                .position(|row| row.path == old.path && row.folder == old.folder);
+            if self.row.is_none() {
+                self.pending.clear();
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            }
+        }
+    }
+
+    fn capture(&mut self, ui: &Ui) {
+        use Key::*;
+        ui.input_mut(|i| {
+            i.events.retain(|e| {
+                let key = match *e {
+                    eframe::egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.any() => key,
+                    _ => return true,
+                };
+                let take = match key {
+                    ArrowUp | ArrowDown | PageUp | PageDown | Enter => true,
+                    // Until a row is selected, Left and Right edit the filter.
+                    ArrowLeft | ArrowRight => self.row.is_some() || !self.pending.is_empty(),
+                    _ => false,
+                };
+                if take {
+                    self.pending.push_back(key);
+                }
+                !take
+            });
+        });
+    }
+}
 
 const ROW: f32 = 27.;
 
@@ -176,8 +232,7 @@ impl App {
     }
 
     pub(super) fn refilter(&mut self) {
-        self.tree_cursor = None;
-        self.tree_keys = ListKeys::default();
+        self.tree_nav = Default::default();
         self.review.expansions[1] = Default::default();
         self.review.reset_scroll = true;
         self.review.reveal = !self.review.filter.active();
@@ -356,47 +411,54 @@ impl App {
         }
     }
 
-    fn tree_input(&mut self, field: &Response, step: isize) {
-        if !field.has_focus() {
-            self.tree_cursor = None;
-            self.tree_keys = ListKeys::default();
+    fn tree_input(&mut self, field: &Response) {
+        if !field.has_focus() || field.clicked() {
+            self.tree_nav = Default::default();
             return;
         }
-        let enter = field
-            .ctx
-            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let keys = self.tree_keys.read(self.review.filtering, step, enter);
-        if keys.step != 0
-            && let Some(last) = self.review.rows.len().checked_sub(1)
+        while !self.review.filtering
+            && let Some(key) = self.tree_nav.pending.pop_front()
         {
-            let row = match self.tree_cursor {
-                Some(i) => i.saturating_add_signed(keys.step).min(last),
-                None if keys.step > 0 => (keys.step as usize - 1).min(last),
-                None => (last + 1).saturating_add_signed(keys.step),
+            let rows = &self.review.rows;
+            let Some(last) = rows.len().checked_sub(1) else {
+                continue;
             };
-            self.tree_cursor = Some(row);
-            self.review.scroll_to = Some(row);
-        }
-        if !keys.enter {
-            return;
-        }
-        let rows = &self.review.rows;
-        let row = self
-            .tree_cursor
-            .take()
-            .and_then(|i| rows.get(i))
-            .or_else(|| rows.iter().find(|r| !r.folder))
-            .or_else(|| rows.first());
-        match row {
-            Some(row) if row.folder => {
-                self.fold(Some(row.path.to_string()), false);
-                self.focus_filter = true;
-            }
-            Some(row) => {
-                field.surrender_focus();
-                self.open(self.review.tree_hit(&row.path), self.list_mode());
-            }
-            None => self.focus_filter = true,
+            let current = self.tree_nav.row.filter(|i| *i <= last);
+            let i = match current {
+                Some(i) => i,
+                None if key == Key::Enter => rows.iter().position(|r| !r.folder).unwrap_or(0),
+                None => 0,
+            };
+            let row = &rows[i];
+            let step = if matches!(key, Key::PageDown | Key::PageUp) {
+                let height = field.ctx.content_rect().bottom() - field.rect.bottom();
+                ((height / ROW) as usize).max(1)
+            } else {
+                1
+            };
+            let next = match key {
+                Key::ArrowDown | Key::PageDown => current.map_or(step - 1, |i| i + step).min(last),
+                Key::ArrowUp | Key::PageUp => current.unwrap_or(rows.len()).saturating_sub(step),
+                Key::ArrowLeft if !row.open => rows[..i]
+                    .iter()
+                    .rposition(|r| r.indent < row.indent)
+                    .unwrap_or(i),
+                Key::ArrowRight if row.open || !row.folder => {
+                    i + usize::from(rows.get(i + 1).is_some_and(|r| r.indent > row.indent))
+                }
+                Key::Enter if !row.folder => {
+                    field.surrender_focus();
+                    self.open(self.review.tree_hit(&row.path), self.list_mode());
+                    self.tree_nav = Default::default();
+                    return;
+                }
+                _ => {
+                    self.fold(Some(row.path.to_string()), false);
+                    i
+                }
+            };
+            self.tree_nav.row = Some(next);
+            self.review.scroll_to = Some(next);
         }
     }
 
@@ -453,11 +515,11 @@ impl App {
             "Filter paths"
         };
         let id = Id::unique("filter");
-        let step = if ui.memory(|m| m.has_focus(id)) {
-            list_step(ui, 10)
-        } else {
-            0
-        };
+        if self.focus_filter {
+            self.tree_nav = Default::default();
+        } else if ui.memory(|m| m.has_focus(id)) {
+            self.tree_nav.capture(ui);
+        }
         let edit = query_field(&mut f.query)
             .margin(0)
             .frame(Frame::NONE)
@@ -481,7 +543,7 @@ impl App {
         if clear || response.changed() {
             self.refilter();
         }
-        self.tree_input(&response, step);
+        self.tree_input(&response);
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
@@ -775,7 +837,7 @@ impl App {
             }
         }
         let muted = row.ignored && !active && !hover;
-        if self.tree_cursor == Some(i) {
+        if self.tree_nav.row == Some(i) {
             paint.rect_stroke(
                 r.shrink(1.),
                 4.,

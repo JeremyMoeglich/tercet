@@ -320,7 +320,7 @@ impl App {
         self.recent
             .switch(&mut self.review, location, !replace && !temporary);
         self.focus_filter = false;
-        self.tree_cursor = None;
+        self.tree_nav = Default::default();
         self.loading = None;
         if self.review.filtering && !self.review.disk_list() {
             self.filter();

@@ -329,8 +329,7 @@ pub struct App {
     jobs: Jobs,
     go_base: bool,
     focus_filter: bool,
-    tree_cursor: Option<usize>,
-    tree_keys: ListKeys,
+    tree_nav: sidebar::TreeNav,
     sidebar_hidden: bool,
     busy: bool,
     problem: String,
@@ -395,8 +394,7 @@ impl App {
             foil,
             go_base: false,
             focus_filter: false,
-            tree_cursor: None,
-            tree_keys: ListKeys::default(),
+            tree_nav: Default::default(),
             sidebar_hidden: false,
             busy: false,
             problem: String::new(),
@@ -506,7 +504,7 @@ impl App {
         self.destination = Default::default();
         self.outline = Default::default();
         self.dialog = None;
-        self.tree_keys = ListKeys::default();
+        self.tree_nav = Default::default();
         self.lookup = None;
         self.review.view.hover = None;
         self.jobs.cancel();
@@ -627,19 +625,12 @@ impl App {
                     {
                         self.activate_scope();
                     }
-                    if let Some(old) = self.tree_cursor.and_then(|i| self.review.rows.get(i)) {
-                        self.tree_cursor = rows
-                            .iter()
-                            .position(|row| row.path == old.path && row.folder == old.folder);
-                        if self.tree_cursor.is_none() {
-                            self.tree_keys.cancel_open(ctx);
-                        }
-                    }
+                    self.tree_nav.reanchor(ctx, &self.review.rows, &rows);
                     self.review.tree = tree;
                     self.review.rows = rows;
                     self.review.filtering = false;
                     self.review.reveal_file();
-                    if let Some(cursor) = self.tree_cursor {
+                    if let Some(cursor) = self.tree_nav.row {
                         self.review.scroll_to = Some(cursor);
                     }
                 }
@@ -1144,7 +1135,7 @@ impl eframe::App for App {
         // use the picker (even selecting its query) cancels that open.
         if edit::order(&mut raw.events, &mut self.pending_input) {
             self.picker_keys.enter = false;
-            self.tree_keys.enter = false;
+            self.tree_nav.cancel_open();
             // Keep a parked pointer from obscuring keyboard results.
             self.hover_rows = false;
         }
