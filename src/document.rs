@@ -374,12 +374,17 @@ impl Loader {
         }
         let modes = ch.map_or([0; 2], |c| c.modes);
         let source = |side: usize, rev, name| {
-            if s.is_none() {
+            let raw = if s.is_none() {
                 Source::disk(root, name)
             } else if modes[side] == crate::git::GITLINK {
                 Source::gitlink(root, rev, name)
             } else {
                 Source::from_git(root, rev, name, &cancelled)
+            }?;
+            if options.format == Format::Compressed {
+                Ok::<_, anyhow::Error>(raw)
+            } else {
+                raw.decompress(&cancelled)
             }
         };
         let mut sources = [
@@ -391,6 +396,12 @@ impl Loader {
                 .transpose()?,
         ];
         let name = if mode == Mode::Previous { old } else { path };
+        let name = sources
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .map_or(name, |src| src.inner(name));
         let mut file_info = FileInfo::detect(name, &sources, options.encoding);
         if modes
             .iter()
@@ -415,7 +426,7 @@ impl Loader {
                 let target = crate::json::format::source(
                     source,
                     options.encoding,
-                    path,
+                    source.inner(path),
                     render,
                     point,
                     &cancelled,
@@ -521,6 +532,7 @@ impl Loader {
             .page(0, cancelled)?
         } else {
             let editable = format == Format::Text
+                && !file_info.compressed()
                 && encoding == "UTF-8"
                 && sources[1]
                     .as_ref()
@@ -716,7 +728,11 @@ impl Text {
     }
 
     pub fn contents(&self, side: usize) -> String {
-        let mut data = String::with_capacity(self.file_info.bytes[side].unwrap_or(0) as usize);
+        let mut data = String::with_capacity(
+            self.file_info.bytes[side]
+                .unwrap_or(0)
+                .min(crate::pages::SMALL_FILE) as usize,
+        );
         data.extend(
             self.lines[side]
                 .iter()

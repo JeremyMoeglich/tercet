@@ -218,6 +218,7 @@ impl App {
         }
         self.jobs.highlight(t, lang);
         if t.book.is_none()
+            && !t.file_info.compressed()
             && r.view.mode != Mode::Previous
             && crate::lsp::primary(lang)
             && let Some(hit) = &r.current

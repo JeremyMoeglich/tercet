@@ -25,7 +25,11 @@ impl Review {
                 } else {
                     Format::Text
                 },
-                t.encoding,
+                if t.book.as_ref().is_some_and(|b| b.hex) {
+                    ""
+                } else {
+                    t.encoding
+                },
             ),
             Some(Document::Images(images)) => (
                 images.file_info,
@@ -70,6 +74,7 @@ pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Image if svg => "SVG preview",
         Format::Image => "Image preview",
         Format::Hex => "Hex",
+        Format::Compressed => "Compressed bytes",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
         Format::JsonFormatted => "Formatted JSON",
@@ -150,6 +155,9 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     }
     add(Format::Text, Some(Language::PLAIN));
     add(Format::Hex, None);
+    if file.compressed() {
+        add(Format::Compressed, None);
+    }
     // Keep relevant views at the top. Unlikely overrides remain searchable.
     let pinned = list.len();
     for &language in Language::all() {
@@ -192,6 +200,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                     "svg", "png", "jpeg", "jpg", "gif", "webp", "bmp", "ico", "preview",
                 ],
                 Format::Hex => &["binary", "bytes"],
+                Format::Compressed => &["raw", "gzip", "zstd"],
                 Format::Text if lang == Language::PLAIN => &["text", "source"],
                 Format::Text if lang == Language::XML => &["svg source"],
                 Format::Text if lang == Language::JSON => &["json source"],
@@ -245,7 +254,14 @@ impl App {
         let format = r.view.options.format;
         if !matches!(format, Format::JsonExplorer | Format::JsonFormatted) {
             ui.label(label(format!("{error:#}"), MINUS));
-            if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
+            let raw = format != Format::Compressed
+                && error.downcast_ref::<crate::pages::Compression>().is_some();
+            if raw && button(ui, "Show compressed bytes", false).clicked() {
+                self.interpret(Options {
+                    format: Format::Compressed,
+                    ..Default::default()
+                });
+            } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
                 self.refresh();
             }
             return;
@@ -590,7 +606,7 @@ impl App {
                                 self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
                                 ""
                             }
-                            Format::Hex => {
+                            Format::Hex | Format::Compressed => {
                                 self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
                                 "Binary"
                             }
@@ -668,11 +684,18 @@ impl App {
 
 impl FileInfo {
     pub(super) fn description(self) -> Option<String> {
-        match self.bytes {
+        let size = match self.bytes {
             [Some(a), Some(b)] => Some(format!("{a} → {b} bytes   ({:+})", b as i128 - a as i128)),
             [Some(n), None] | [None, Some(n)] => Some(format!("{n} bytes")),
             _ => None,
-        }
+        }?;
+        let Some(method) = self.packed.into_iter().rev().flatten().next() else {
+            return Some(size);
+        };
+        Some(format!(
+            "{size}   ·   {}   ·   Decompressed preview",
+            method.label()
+        ))
     }
 
     pub(super) fn for_path(path: &str) -> Self {

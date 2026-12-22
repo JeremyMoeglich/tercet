@@ -163,7 +163,7 @@ impl App {
             .filter(|(since, _)| ready(since))
             .map(|(_, note)| note);
         let indexing = match &self.review.doc {
-            Some(Document::Text(t)) => t.book.as_ref().map(|b| b.count()),
+            Some(Document::Text(t)) => t.book.as_ref().map(|b| b.status()),
             _ => None,
         }
         .filter(|state| !matches!(state, Ok((_, true))));
@@ -245,7 +245,10 @@ impl App {
                                 ui.label(label("Indexing file", DIM));
                             }
                             Err(e) => {
-                                ui.add(Label::new(label(e.to_string(), MINUS)).truncate());
+                                ui.add(
+                                    Label::new(label(format!("Incomplete file · {e}"), MINUS))
+                                        .truncate(),
+                                );
                             }
                         }
                     }

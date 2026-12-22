@@ -186,6 +186,11 @@ impl Reader {
         stale: impl Fn() -> bool,
     ) -> bool {
         let side = request.side;
+        let file = match &request.field {
+            Field::Position(t, ..) => t.file_info,
+            Field::Selected(index, _) => index.file_info,
+        };
+        let path = file.packed[side].map_or(path, |c| c.inner(path));
         let cancel = || stale() || (request.load.is_none() && request.reply.strong_count() == 0);
         if cancel() || input::lines_path(path) {
             return false;

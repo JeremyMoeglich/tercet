@@ -58,6 +58,7 @@ impl App {
         };
         let language = r.view.options.language.unwrap_or(t.file_info.language);
         let live = (!self.go_base
+            && !t.file_info.compressed()
             && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
             && crate::lsp::supported(language))
         .then(|| {
@@ -112,7 +113,10 @@ impl App {
             }
             let side = usize::from(!self.go_base);
             let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
-            let bytes = hex.map(|_| {
+            let bytes = hex.map(|book| {
+                if t.file_info.packed[side].is_some() {
+                    return book.bytes(side).unwrap_or_default();
+                }
                 let sizes = t.file_info.bytes;
                 sizes[side].or(sizes[1]).unwrap_or_default()
             });

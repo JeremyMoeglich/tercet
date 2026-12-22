@@ -1,11 +1,13 @@
 // Stream large sources once. Decode a small window of blocks into lines and
 // diff rows. Live binary files can be read directly by offset.
+mod compressed;
 use crate::{
     document::{Comparison, Mode, Text},
     git,
     language::Language,
 };
 use anyhow::{Result, ensure};
+pub use compressed::Compression;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::{
     fmt::Write as _,
@@ -49,6 +51,7 @@ pub enum Format {
     Auto,
     Text,
     Hex,
+    Compressed,
     Image,
     Pdf,
     JsonExplorer,
@@ -68,6 +71,7 @@ impl Format {
 pub struct FileInfo {
     /// Original source lengths, before decoding or pretty printing.
     pub bytes: [Option<u64>; 2],
+    pub packed: [Option<Compression>; 2],
     pub format: Format,
     pub language: Language,
 }
@@ -80,21 +84,28 @@ pub struct Options {
 
 impl Options {
     pub fn resolve(self, detected: FileInfo) -> Format {
-        if self.format == Format::Auto {
-            detected.format
-        } else {
-            self.format
+        match self.format {
+            Format::Auto => detected.format,
+            Format::Compressed => Format::Hex,
+            format => format,
         }
     }
 }
 
 impl FileInfo {
     pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
-        let bytes = sources.each_ref().map(|s| s.as_ref().map(|s| s.size));
+        let bytes = sources.each_ref().map(|s| {
+            s.as_ref()
+                .map(|s| s.packed.map_or(s.size, |(_, size)| size))
+        });
+        let packed = sources
+            .each_ref()
+            .map(|s| s.as_ref()?.packed.map(|(method, _)| method));
         let mut inputs = sources.iter().rev().flatten().filter(|s| s.size > 0);
         let Some(src) = inputs.next() else {
             return Self {
                 bytes,
+                packed,
                 format: Format::Text,
                 language: Language::detect(path, ""),
             };
@@ -114,9 +125,14 @@ impl FileInfo {
         };
         Self {
             bytes,
+            packed,
             format,
             language,
         }
+    }
+
+    pub fn compressed(self) -> bool {
+        self.packed.iter().any(Option::is_some)
     }
 }
 
@@ -134,6 +150,7 @@ impl From<&str> for FileInfo {
 pub enum Input {
     File(File, u64),
     Git(Child),
+    Stream(Box<dyn Read + Send>),
     Empty,
 }
 impl Read for Input {
@@ -153,6 +170,7 @@ impl Read for Input {
                 *offset += n as u64;
                 Ok(n)
             }
+            Self::Stream(reader) => reader.read(buf),
             Self::Empty => Ok(0),
         }
     }
@@ -174,7 +192,9 @@ pub fn fits_in_memory(text: &str) -> bool {
 
 pub struct Source {
     pub input: Input,
+    // A lower bound while a decompression stream is still open.
     pub size: u64,
+    pub packed: Option<(Compression, u64)>,
     pub prefix: Vec<u8>,
     pub original_encoding: Option<&'static str>,
 }
@@ -239,6 +259,7 @@ impl Source {
             size,
             prefix,
             original_encoding: None,
+            packed: None,
         })
     }
     // Already buffered inputs don't need a second copy of the same bytes.
@@ -248,6 +269,7 @@ impl Source {
             prefix: data,
             input: Input::Empty,
             original_encoding: None,
+            packed: None,
         }
     }
 
@@ -283,8 +305,12 @@ impl Source {
                 == decoded.as_bytes()
     }
 
+    pub fn inner<'a>(&self, path: &'a str) -> &'a str {
+        self.packed.map_or(path, |(method, _)| method.inner(path))
+    }
+
     pub fn all(&mut self) -> Result<Vec<u8>> {
-        self.input.read_to_end(&mut self.prefix)?;
+        self.buffer()?;
         Ok(std::mem::take(&mut self.prefix))
     }
     pub fn guess(&self) -> Format {
@@ -607,7 +633,13 @@ fn stream(
     };
     let mut start = at;
     while weak.strong_count() > 0 {
-        let n = input.read(&mut raw)?;
+        let n = match input.read(&mut raw) {
+            Ok(n) => n,
+            Err(error) => {
+                flush(&mut block, start, rows)?;
+                return Err(error.into());
+            }
+        };
         if hex {
             let mut bytes = &raw[..n];
             while !bytes.is_empty() {
@@ -1009,11 +1041,28 @@ impl Book {
             file_info,
         }))
     }
+    // Keep already published pages readable after an interrupted stream.
+    // The full-file copy and diff workers still require a complete input.
     pub fn count(&self) -> Result<(usize, bool)> {
+        self.extent(true)
+    }
+
+    pub fn status(&self) -> Result<(usize, bool)> {
+        self.extent(false)
+    }
+
+    fn extent(&self, partial: bool) -> Result<(usize, bool)> {
         let mut ready = usize::MAX;
         let mut total = 0;
         for side in self.sides.iter().flatten() {
-            let (n, done) = side.count()?;
+            let (n, done) = side.count().or_else(|e| {
+                let n = side.index.lock().unwrap().blocks.len();
+                if partial && n != 0 {
+                    Ok((n, true))
+                } else {
+                    Err(e)
+                }
+            })?;
             if !done {
                 ready = ready.min(n);
             }
@@ -1074,7 +1123,9 @@ impl Book {
         };
         let len = loop {
             let idx = side.index.lock().unwrap();
-            if let Some(error) = &idx.error {
+            if idx.blocks.is_empty()
+                && let Some(error) = &idx.error
+            {
                 anyhow::bail!("{error}")
             }
             let available = idx.blocks.last().unwrap().end() - block.end();
@@ -1174,7 +1225,9 @@ impl Book {
         loop {
             ensure!(!cancel(), "Cancelled");
             let idx = target.index.lock().unwrap();
-            if let Some(error) = &idx.error {
+            if idx.blocks.is_empty()
+                && let Some(error) = &idx.error
+            {
                 anyhow::bail!("{error}");
             }
             let pages = &idx.changes;
@@ -1304,7 +1357,7 @@ impl Book {
         Ok(())
     }
 
-    pub fn output_size(&self, side: usize) -> Option<u64> {
+    pub fn bytes(&self, side: usize) -> Option<u64> {
         let input = self.input(side)?;
         let index = input.index.lock().unwrap();
         let size = if let Some(size) = input.direct {
@@ -1315,6 +1368,11 @@ impl Book {
             }
             index.blocks.last()?.end() - index.blocks[0].offset
         };
+        Some(size)
+    }
+
+    pub fn output_size(&self, side: usize) -> Option<u64> {
+        let size = self.bytes(side)?;
         if !self.hex {
             return Some(size);
         }
@@ -1340,7 +1398,9 @@ impl Book {
         }
         loop {
             let idx = side.index.lock().unwrap();
-            if let Some(error) = &idx.error {
+            if idx.blocks.is_empty()
+                && let Some(error) = &idx.error
+            {
                 anyhow::bail!("{error}");
             }
             let end = idx.blocks.partition_point(|b| b.at <= at);

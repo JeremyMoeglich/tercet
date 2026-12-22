@@ -292,7 +292,7 @@ impl App {
             LineOrigin if !r.in_comparison() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
-                matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
+                matches!(&r.doc, Some(Document::Text(t)) if !t.file_info.compressed() && !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
             }
             Navigate(forward) => {
                 if forward {

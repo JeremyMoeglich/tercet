@@ -92,6 +92,9 @@ impl View {
         n: usize,
         col: usize,
     ) -> Option<Position> {
+        if t.file_info.compressed() {
+            return None;
+        }
         let language = self.options.language.unwrap_or(t.file_info.language);
         let (column, word) = language.identifier(&t.lines[side][n].raw, col)?;
         let (line, start) = t.position(side, n);

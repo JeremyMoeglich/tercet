@@ -61,14 +61,16 @@ impl Gutter {
         std::thread::spawn(move || {
             let Ok(mut source) =
                 Source::from_git(&root, Some(&base), &path, || weak.strong_count() == 0)
+                    .and_then(|src| src.decompress(|| weak.strong_count() == 0))
             else {
                 return;
             };
+            let path = source.inner(&path);
             if options.format == Format::JsonFormatted
                 && crate::json::format::source(
                     &mut source,
                     options.encoding,
-                    &path,
+                    path,
                     true,
                     None,
                     || weak.strong_count() == 0,

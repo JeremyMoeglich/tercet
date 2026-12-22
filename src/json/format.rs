@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 use eframe::egui::Color32;
 use oxc_allocator::Allocator;
 use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
-use std::{io::Read, sync::OnceLock};
+use std::sync::OnceLock;
 
 fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
     arena.reset();
@@ -95,7 +95,7 @@ pub fn source(
     let enc = src.encoding(encoding);
     // Keep the original file and bytes when leaving a preview. Returning
     // to source must also work if the file became invalid in the meantime.
-    src.input.read_to_end(&mut src.prefix)?;
+    src.buffer()?;
     let (text, errors) = enc.decode_with_bom_removal(&src.prefix);
     if errors && !render {
         return Ok(None);
