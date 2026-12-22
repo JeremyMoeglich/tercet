@@ -618,7 +618,7 @@ impl App {
             return;
         }
         if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {
-            self.dialog(Commands);
+            self.run(ctx, Open(Commands));
         } else if (self.dialog == Some(Paths) && self.review.disk_list()
             || self.dialog == Some(Content) && self.review.search.origin == Origin::Search)
             && pressed(keys::REFRESH)
@@ -636,7 +636,7 @@ impl App {
             if self.dialog == Some(target) {
                 self.focus = true;
             } else if self.available(Open(target)) {
-                self.dialog(target);
+                self.run(ctx, Open(target));
             }
         } else if self.lookup.is_some() && pressed(keys::ESCAPE) {
             self.close();
