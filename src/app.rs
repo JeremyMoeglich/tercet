@@ -296,7 +296,6 @@ pub struct App {
     // Toolbar choices persist. Tree shortcuts and history affect this file
     // only, and added/deleted files can further restrict the visible mode.
     preferred_mode: Mode,
-    from_bottom: bool,
     viewer_button: Rect,
     lookup: Option<Lookup>,
     progress: BTreeMap<String, (Instant, String)>,
@@ -359,7 +358,6 @@ impl App {
             busy: false,
             problem: String::new(),
             preferred_mode: Mode::Compare,
-            from_bottom: false,
             transfer: Default::default(),
             viewer_button: Rect::NOTHING,
             lookup: None,
@@ -465,8 +463,6 @@ impl App {
                     self.review.view.gutter = None;
                     self.review.view.paging = Default::default();
                 }
-                self.from_bottom = false;
-                self.review.view.landing = None;
                 self.jobs.cancel_find();
             }
             self.review.view.hover = None;
@@ -868,45 +864,7 @@ impl App {
                         && let (Some(a), Some(b)) = (&old.book, &new.book)
                         && Arc::ptr_eq(a, b)
                     {
-                        let paging = &mut self.review.view.paging;
-                        paging.neighbors = [None, None];
-                        if old.page.abs_diff(new.page) == 1 {
-                            paging.neighbors[usize::from(old.page > new.page)] = Some(old.clone());
-                        }
-                        paging.landing = if self.from_bottom {
-                            Some(crate::scroll::Position::Bottom)
-                        } else {
-                            paging
-                                .target
-                                .take_if(|target| target.page == new.page)
-                                .map(|target| target.position)
-                        };
-                        self.review.view.offset = Some(vec2(self.review.view.scroll.x, 0.));
-                        self.review.view.focus = None;
-                        self.review.view.preferred_column = None;
-                        self.review.view.anchor = Default::default();
-                        if self.from_bottom {
-                            self.review.view.focus =
-                                self.review.view.rows(new).len().checked_sub(1);
-                        }
-                        if self.review.view.landing.is_some() {
-                            // Wait for the new pane widths to position the caret
-                            // on the first or last visual row of this page.
-                            self.review
-                                .view
-                                .paging
-                                .landing
-                                .get_or_insert(crate::scroll::Position::Pixels(0.));
-                        } else if self
-                            .review
-                            .view
-                            .selection
-                            .as_ref()
-                            .is_some_and(|s| s.empty() && !s.dragging && s.head_page != new.page)
-                        {
-                            self.review.view.selection = None;
-                        }
-                        self.review.view.find.turn_page(new.page);
+                        self.review.view.change_page(old, new);
                     } else {
                         // Keep the gutter with its document until the replacement
                         // arrives. Page turns above reuse the same whole-file map.
@@ -949,7 +907,6 @@ impl App {
                             self.review.view.resume(t, previous_block, caret);
                         }
                     }
-                    self.from_bottom = false;
                     self.review.doc = Some(doc);
                     if self.dialog == Some(Dialog::Symbols) {
                         self.load_outline();
@@ -1162,35 +1119,16 @@ impl App {
                 self.review.view.split && self.review.view.mode == Mode::Compare,
             );
         }
-        let turn = std::mem::take(&mut self.review.view.turn);
         if !self.loading
             && let Some(target) = self.review.view.paging.target
             && let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book
         {
             if target.page == t.page {
-                self.review.view.paging.landing = Some(target.position);
-                self.review.view.paging.target = None;
+                self.review.view.paging.arrive(t.page);
                 ui.ctx().request_repaint();
             } else {
                 self.load(Some((book.clone(), target.page)));
-            }
-        } else if turn != 0
-            && !self.loading
-            && let Some(Ok(Document::Text(t))) = &self.review.doc
-            && let Some(book) = &t.book
-            && let Ok((count, _)) = book.count()
-        {
-            let page = match turn {
-                -2 => 0,
-                2 => usize::MAX,
-                _ => t.page.saturating_add_signed(turn as isize),
-            };
-            if page != t.page && (page < count || turn == 2) {
-                self.from_bottom = matches!(turn, -1 | 2);
-                self.load(Some((book.clone(), page)));
-            } else {
-                self.review.view.landing = None;
             }
         }
     }

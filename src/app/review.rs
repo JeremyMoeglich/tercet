@@ -215,8 +215,6 @@ impl Review {
         self.view.find.close();
         self.view.hover = None;
         self.view.paging = Default::default();
-        self.view.landing = None;
-        self.view.turn = 0;
         if let Some(selection) = &mut self.view.selection {
             selection.dragging = false;
         }

@@ -454,14 +454,32 @@ mod tests {
     }
 
     #[test]
-    fn up_across_a_page_enters_the_final_continuation() {
+    fn page_up_carries_unused_visual_rows_and_keeps_the_anchor() {
         let previous = Text::single("zero\nabcdefghijk", "txt", 1);
         let flow = Flow::new(&previous, [4, 0]);
-        let mut cursor = Selection::caret(1, None, (0, 1));
-        cursor.enter(&previous, &previous.unified, &flow, true, true, 1);
-        assert_eq!((cursor.head_page, cursor.head), (0, (1, 9)));
-        assert_eq!((cursor.anchor_page, cursor.anchor), (1, (0, 1)));
-        assert_eq!(cursor.text(&previous, &previous.unified), "jk");
+        let next = Text::single("one\ntwo", "txt", 1);
+        let next_flow = Flow::new(&next, [4, 0]);
+        for (height, col, expected) in [(2, 9, "jk"), (3, 5, "fghijk")] {
+            let mut cursor = Selection::caret(1, None, (1, 1));
+            let movement = cursor
+                .move_key(
+                    &next,
+                    &next.unified,
+                    Key::PageUp,
+                    Modifiers::SHIFT,
+                    (height, &next_flow),
+                    &mut None,
+                )
+                .unwrap();
+            assert!(
+                cursor
+                    .enter(&previous, &previous.unified, &flow, movement)
+                    .is_none()
+            );
+            assert_eq!((cursor.head_page, cursor.head), (0, (1, col)));
+            assert_eq!((cursor.anchor_page, cursor.anchor), (1, (1, 1)));
+            assert_eq!(cursor.text(&previous, &previous.unified), expected);
+        }
     }
 
     #[test]

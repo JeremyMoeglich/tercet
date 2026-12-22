@@ -310,7 +310,6 @@ impl App {
             .switch(&mut self.review, location, !replace && !temporary);
         self.focus_filter = false;
         self.tree_cursor = None;
-        self.from_bottom = false;
         self.loading = false;
         if self.review.filtering && !self.review.disk_list() {
             self.filter();

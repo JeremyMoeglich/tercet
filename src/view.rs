@@ -1,4 +1,5 @@
 mod images;
+mod navigation;
 pub use images::{Background, ImageZoom, images};
 
 use crate::{
@@ -41,8 +42,6 @@ pub struct View {
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub paging: crate::scroll::Paging,
-    pub turn: i8,
-    pub landing: Option<(bool, usize)>,
     pub copying: Option<Selection>,
     pub follow: Option<(Link, usize)>,
     pub line_action: Option<(Action, usize, usize)>,
@@ -139,175 +138,6 @@ impl View {
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && self.options.language.unwrap_or(t.file_info.language)
                 == crate::language::Language::JSON
-    }
-
-    pub fn location(&self, t: &Text) -> Option<(usize, usize)> {
-        self.source_position(t).map(|(side, line, _)| (side, line))
-    }
-
-    pub fn source_position(&self, t: &Text) -> Option<(usize, usize, usize)> {
-        let (text, row, side, column) = if self.find.open
-            && self.selection.is_none()
-            && let Some((row, side, col)) = self.find.active(t, self.rows(t))
-        {
-            (t, row, side, col)
-        } else {
-            let cursor = self.selection.as_ref();
-            let text = cursor
-                .and_then(|sel| {
-                    self.paging
-                        .neighbors
-                        .iter()
-                        .flatten()
-                        .find(|other| other.page == sel.head_page)
-                })
-                .map_or(t, |other| other.as_ref());
-            let (index, col) =
-                cursor.map_or_else(|| (self.focus.unwrap_or(self.top()), 0), |s| s.head);
-            let row = self.rows(text).get(index)?;
-            let side = cursor.and_then(|s| s.pane).unwrap_or(row.side());
-            (text, index, side, col)
-        };
-        let row = self.rows(text).get(row)?;
-        let n = row.line(side)?;
-        let (line, column) = text.source_position(side, n, column);
-        Some((side, line, column))
-    }
-
-    pub fn resume(&mut self, t: &Text, page: usize, caret: Option<(usize, bool, usize)>) {
-        let count = self.rows(t).len();
-        if t.page < page || self.anchor.row >= count {
-            // Show the last real line with context, without arming an edit
-            // at a location that no longer exists.
-            let insertion = t.editable && !t.missing_newline(1);
-            self.focus = count.checked_sub(1 + usize::from(insertion));
-            self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
-        } else if self.focus.is_some_and(|row| row >= count) {
-            self.focus = None;
-        } else if let Some((line, base, column)) = caret {
-            // History can restore a caret independently of the viewport.
-            self.place(t, line, base, column);
-        }
-    }
-
-    pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
-        let side = usize::from(self.mode != Mode::Previous && !base);
-        let mut target = None;
-        for (i, row) in self.rows(t).iter().enumerate() {
-            let Some(n) = row.line(side) else {
-                continue;
-            };
-            target = Some((i, 0));
-            let (number, start) = t.position(side, n);
-            if number < line
-                || t.positions[side]
-                    .get(n + 1)
-                    .is_some_and(|p| *p <= (line, column))
-            {
-                continue;
-            }
-            // Source coordinates use UTF-16. Layout counts characters after expanding tabs.
-            let mut remaining = column.saturating_sub(start);
-            let mut col = 0;
-            for ch in t.lines[side][n].raw.chars() {
-                let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
-                    break;
-                };
-                remaining = rest;
-                col += if ch == '\t' { 4 } else { 1 };
-            }
-            target = Some((i, col));
-            break;
-        }
-        self.focus = target.map(|(i, _)| i);
-        self.selection = target.map(|point| {
-            Selection::caret(
-                t.page,
-                (self.split && self.mode == Mode::Compare).then_some(side),
-                point,
-            )
-        });
-        self.preferred_column = None;
-    }
-
-    pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
-        if let Some(line) = line {
-            self.place(t, line, base, column);
-        } else {
-            self.focus = self.rows(t).iter().position(|r| r.changed);
-            self.selection = None;
-            self.preferred_column = None;
-        }
-        self.offset = None;
-        self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
-        self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
-        self.anchor.column = self.selection.map_or(0, |s| s.head.1);
-    }
-    pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
-        let rows = self.rows(t);
-        let pos = self.focus.unwrap_or(self.top()).min(rows.len());
-        let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
-        let start =
-            |&i: &usize| rows[i].changed && if i == 0 { first } else { !rows[i - 1].changed };
-        let row = if back {
-            (0..if from_edge { rows.len() } else { pos })
-                .rev()
-                .find(start)
-        } else {
-            ((if from_edge { 0 } else { pos + 1 })..rows.len()).find(start)
-        };
-        let Some(row) = row else {
-            return false;
-        };
-        self.focus = Some(row);
-        self.selection = None;
-        self.preferred_column = None;
-        self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
-        self.offset = None;
-        true
-    }
-
-    pub fn land(&mut self, t: &Text, jump: crate::document::Jump) {
-        use crate::document::Jump;
-        self.paging.landing = None;
-        self.paging.target = None;
-        match jump {
-            Jump::Start => self.jump(t, None, false, 0),
-            Jump::Lines { side, first, .. } => self.jump(t, Some(first), side == 0, 0),
-            Jump::Selection(selection) => {
-                self.focus = Some(selection.head.0);
-                self.selection = Some(selection);
-                self.offset = None;
-                self.anchor = crate::wrap::Anchor::near(selection.head.0, 0.);
-                self.anchor.side = usize::from(self.mode != Mode::Previous);
-                self.preferred_column = None;
-            }
-            Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
-            Jump::Version {
-                side,
-                line,
-                column,
-                caret,
-            } => {
-                self.place(t, line, side == 0, column);
-                self.offset = None;
-                self.anchor = self.reading;
-                self.anchor.side = side;
-                if let Some(s) = self.selection {
-                    (self.anchor.row, self.anchor.column) = s.head;
-                }
-                if !caret
-                    || self
-                        .selection
-                        .is_some_and(|s| s.pane.is_none() && self.rows(t)[s.head.0].side() != side)
-                {
-                    self.selection = None;
-                }
-            }
-            Jump::Change { back } => {
-                self.step(t, back, true);
-            }
-        }
     }
 
     pub fn show(
@@ -424,9 +254,6 @@ impl View {
         if wrap {
             self.scroll.x = 0.;
         }
-        let visible = ((viewport.height() / HEIGHT) as usize)
-            .saturating_sub(1)
-            .max(1);
         if let Some((row, side, column)) = found {
             // Moving to a match must not leave the previous typing target
             // active behind it. A click in the document sets a new one.
@@ -438,18 +265,7 @@ impl View {
             }
         }
         let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
-        let mut moved = std::mem::take(&mut self.reveal_caret);
-        let top = self.top();
-        let initial = self
-            .focus
-            .filter(|&row| {
-                row >= top
-                    && row < rows.len()
-                    && flow.start(row) as f32 * HEIGHT < self.scroll.y + viewport.height()
-            })
-            .unwrap_or(top)
-            .min(rows.len() - 1);
-        let (count, tail_rows) = t
+        let (count, tail_rows, last_page) = t
             .book
             .as_ref()
             .and_then(|b| {
@@ -461,9 +277,14 @@ impl View {
                     } else {
                         crate::pages::ROWS
                     },
+                    if done {
+                        count.saturating_sub(1)
+                    } else {
+                        usize::MAX
+                    },
                 ))
             })
-            .unwrap_or((1, 0));
+            .unwrap_or((1, 0, 0));
         let height = |text: &Text, flow: &crate::wrap::Flow| {
             flow.start(self.rows(text).len()) as f32 * HEIGHT
         };
@@ -498,113 +319,20 @@ impl View {
                 .flatten()
                 .find(|(text, _, _, _)| text.page == page)
         };
-        // An initial scroll target is not a user-placed caret. A stray
-        // keystroke after opening a file must never change the file.
-        let implicit = self.selection.is_none() && self.landing.is_none();
-        let cursor = self.selection.get_or_insert_with(|| {
-            Selection::caret(t.page, split.then_some(rows[initial].side()), (initial, 0))
-        });
-        if let Some(position) = self.paging.landing
-            && let Some((extend, col)) = self.landing.take()
+        let (cursor, moved) = self.move_cursor(ui, keys, extent, last_page, page_at);
+        if keys
+            && !cursor.dragging
+            && !hex
+            && let Some(target) = ui.input(text_menu::navigation)
+            && let Some((t, rows, _, _)) = page_at(cursor.head_page)
         {
-            cursor.enter(
-                t,
-                rows,
-                &flow,
-                matches!(position, crate::scroll::Position::Bottom),
-                extend,
-                col,
-            );
-            self.focus = Some(cursor.head.0);
-        }
-        if keys && !cursor.dragging {
-            ui.input(|input| {
-                for event in &input.events {
-                    if let Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                        && !modifiers.alt
-                        && crate::selection::motion(*key)
-                    {
-                        if page_at(cursor.head_page).is_none()
-                            || (cursor.head_page != t.page
-                                && modifiers.command
-                                && matches!(key, Key::Home | Key::End))
-                        {
-                            cursor.enter(t, rows, &flow, false, modifiers.shift, 0);
-                        }
-                        let Some((text, lines, map, _)) = page_at(cursor.head_page) else {
-                            continue;
-                        };
-                        self.turn = cursor.move_key(
-                            text,
-                            lines,
-                            *key,
-                            *modifiers,
-                            (visible, map),
-                            &mut self.preferred_column,
-                        );
-                        if modifiers.command
-                            && matches!(key, Key::Home | Key::End)
-                            && t.book.is_some()
-                        {
-                            self.turn = if *key == Key::Home { -2 } else { 2 };
-                        }
-                        if self.turn != 0 {
-                            let col = match key {
-                                Key::ArrowLeft | Key::End => usize::MAX,
-                                Key::ArrowRight | Key::Home => 0,
-                                _ => self.preferred_column.unwrap_or(cursor.head.1),
-                            };
-                            if self.turn.abs() == 1
-                                && let Some(page) = text.page.checked_add_signed(self.turn as isize)
-                                && let Some((dest, rows, layout, _)) = page_at(page)
-                            {
-                                cursor.enter(
-                                    dest,
-                                    rows,
-                                    layout,
-                                    self.turn < 0,
-                                    modifiers.shift,
-                                    col,
-                                );
-                                self.turn = 0;
-                            } else if t.book.is_some() {
-                                self.landing = Some((modifiers.shift, col));
-                            }
-                        }
-                        moved = true;
-                    }
-                }
-            });
-            if moved && let Some((_, lines, map, origin)) = page_at(cursor.head_page) {
-                let row = cursor.head.0;
-                self.focus = (cursor.head_page == t.page).then_some(row);
-                let side = cursor.pane.unwrap_or(lines[row].side());
-                let y = origin + map.visual(row, side, cursor.head.1) as f32 * HEIGHT;
-                let top = self.scroll.y.clamp(y - (visible - 1) as f32 * HEIGHT, y);
-                if top != self.scroll.y {
-                    self.offset = Some(vec2(self.scroll.x, top));
-                }
-            }
-            if !hex
-                && let Some(target) = ui.input(text_menu::navigation)
-                && let Some((t, rows, _, _)) = page_at(cursor.head_page)
-            {
-                let (i, col) = cursor.head;
-                let r = rows[i];
-                let side = cursor.pane.unwrap_or(r.side());
-                jump = r
-                    .line(side)
-                    .and_then(|n| symbol_at(t, side, n, col))
-                    .map(|p| (p, target));
-            }
-        }
-        if implicit && !moved && !(keys && ui.input(text_menu::select_all)) {
-            self.selection = None;
+            let (i, col) = cursor.head;
+            let r = rows[i];
+            let side = cursor.pane.unwrap_or(r.side());
+            jump = r
+                .line(side)
+                .and_then(|n| symbol_at(t, side, n, col))
+                .map(|p| (p, target));
         }
         let mut offset = self.offset.take().unwrap_or(self.scroll);
         if let Some(position) = self.paging.landing.take() {

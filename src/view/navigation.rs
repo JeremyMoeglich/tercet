@@ -1,0 +1,323 @@
+//! Keep source locations and caret movement independent of painting.
+use super::*;
+use crate::{
+    document::Row,
+    scroll::{Extent, Position as PagePosition, Target as PageTarget},
+    selection::PageMove,
+    wrap::Flow,
+};
+use std::sync::Arc;
+
+// A rendered block, its rows and wrapping, and its vertical origin.
+type Layout<'a> = (&'a Text, &'a [Row], &'a Flow, f32);
+impl View {
+    pub fn location(&self, t: &Text) -> Option<(usize, usize)> {
+        self.source_position(t).map(|(side, line, _)| (side, line))
+    }
+
+    pub fn source_position(&self, t: &Text) -> Option<(usize, usize, usize)> {
+        let (text, row, side, column) = if self.find.open
+            && self.selection.is_none()
+            && let Some((row, side, col)) = self.find.active(t, self.rows(t))
+        {
+            (t, row, side, col)
+        } else {
+            let cursor = self.selection.as_ref();
+            let text = cursor
+                .and_then(|sel| {
+                    self.paging
+                        .neighbors
+                        .iter()
+                        .flatten()
+                        .find(|other| other.page == sel.head_page)
+                })
+                .map_or(t, |other| other.as_ref());
+            let (index, col) =
+                cursor.map_or_else(|| (self.focus.unwrap_or(self.top()), 0), |s| s.head);
+            let row = self.rows(text).get(index)?;
+            let side = cursor.and_then(|s| s.pane).unwrap_or(row.side());
+            (text, index, side, col)
+        };
+        let row = self.rows(text).get(row)?;
+        let n = row.line(side)?;
+        let (line, column) = text.source_position(side, n, column);
+        Some((side, line, column))
+    }
+
+    pub fn resume(&mut self, t: &Text, page: usize, caret: Option<(usize, bool, usize)>) {
+        let count = self.rows(t).len();
+        if t.page < page || self.anchor.row >= count {
+            // Show the last real line with context, without arming an edit
+            // at a location that no longer exists.
+            let insertion = t.editable && !t.missing_newline(1);
+            self.focus = count.checked_sub(1 + usize::from(insertion));
+            self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
+        } else if self.focus.is_some_and(|row| row >= count) {
+            self.focus = None;
+        } else if let Some((line, base, column)) = caret {
+            // History can restore a caret independently of the viewport.
+            self.place(t, line, base, column);
+        }
+    }
+
+    pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
+        let side = usize::from(self.mode != Mode::Previous && !base);
+        let mut target = None;
+        for (i, row) in self.rows(t).iter().enumerate() {
+            let Some(n) = row.line(side) else {
+                continue;
+            };
+            target = Some((i, 0));
+            let (number, start) = t.position(side, n);
+            if number < line
+                || t.positions[side]
+                    .get(n + 1)
+                    .is_some_and(|p| *p <= (line, column))
+            {
+                continue;
+            }
+            // Source coordinates use UTF-16. Layout counts characters after expanding tabs.
+            let mut remaining = column.saturating_sub(start);
+            let mut col = 0;
+            for ch in t.lines[side][n].raw.chars() {
+                let Some(rest) = remaining.checked_sub(ch.len_utf16()) else {
+                    break;
+                };
+                remaining = rest;
+                col += if ch == '\t' { 4 } else { 1 };
+            }
+            target = Some((i, col));
+            break;
+        }
+        self.focus = target.map(|(i, _)| i);
+        self.selection = target.map(|point| {
+            Selection::caret(
+                t.page,
+                (self.split && self.mode == Mode::Compare).then_some(side),
+                point,
+            )
+        });
+        self.preferred_column = None;
+    }
+
+    pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
+        if let Some(line) = line {
+            self.place(t, line, base, column);
+        } else {
+            self.focus = self.rows(t).iter().position(|r| r.changed);
+            self.selection = None;
+            self.preferred_column = None;
+        }
+        self.offset = None;
+        self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
+        self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
+        self.anchor.column = self.selection.map_or(0, |s| s.head.1);
+    }
+    pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
+        let rows = self.rows(t);
+        let pos = self.focus.unwrap_or(self.top()).min(rows.len());
+        let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
+        let start =
+            |&i: &usize| rows[i].changed && if i == 0 { first } else { !rows[i - 1].changed };
+        let row = if back {
+            (0..if from_edge { rows.len() } else { pos })
+                .rev()
+                .find(start)
+        } else {
+            ((if from_edge { 0 } else { pos + 1 })..rows.len()).find(start)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        self.focus = Some(row);
+        self.selection = None;
+        self.preferred_column = None;
+        self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+        self.offset = None;
+        true
+    }
+
+    pub fn change_page(&mut self, old: &Arc<Text>, new: &Text) {
+        self.paging.neighbors = [None, None];
+        if old.page.abs_diff(new.page) == 1 {
+            self.paging.neighbors[usize::from(old.page > new.page)] = Some(old.clone());
+        }
+        self.paging.arrive(new.page);
+        self.offset = Some(vec2(self.scroll.x, 0.));
+        self.focus = None;
+        self.anchor = Default::default();
+        if !matches!(self.paging.landing, Some(PagePosition::Caret(_))) {
+            self.preferred_column = None;
+            if self
+                .selection
+                .is_some_and(|s| s.empty() && !s.dragging && s.head_page != new.page)
+            {
+                self.selection = None;
+            }
+        }
+        self.find.turn_page(new.page);
+    }
+
+    pub fn land(&mut self, t: &Text, jump: crate::document::Jump) {
+        use crate::document::Jump;
+        self.paging.landing = None;
+        self.paging.target = None;
+        self.paging.motions.clear();
+        match jump {
+            Jump::Start => self.jump(t, None, false, 0),
+            Jump::Lines { side, first, .. } => self.jump(t, Some(first), side == 0, 0),
+            Jump::Selection(selection) => {
+                self.focus = Some(selection.head.0);
+                self.selection = Some(selection);
+                self.offset = None;
+                self.anchor = crate::wrap::Anchor::near(selection.head.0, 0.);
+                self.anchor.side = usize::from(self.mode != Mode::Previous);
+                self.preferred_column = None;
+            }
+            Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
+            Jump::Version {
+                side,
+                line,
+                column,
+                caret,
+            } => {
+                self.place(t, line, side == 0, column);
+                self.offset = None;
+                self.anchor = self.reading;
+                self.anchor.side = side;
+                if let Some(s) = self.selection {
+                    (self.anchor.row, self.anchor.column) = s.head;
+                }
+                if !caret
+                    || self
+                        .selection
+                        .is_some_and(|s| s.pane.is_none() && self.rows(t)[s.head.0].side() != side)
+                {
+                    self.selection = None;
+                }
+            }
+            Jump::Change { back } => {
+                self.step(t, back, true);
+            }
+        }
+    }
+
+    pub(super) fn move_cursor<'a>(
+        &mut self,
+        ui: &Ui,
+        keys: bool,
+        extent: Extent,
+        last_page: usize,
+        page_at: impl Fn(usize) -> Option<Layout<'a>>,
+    ) -> (Selection, bool) {
+        let (t, rows, flow, _) = page_at(extent.page).unwrap();
+        let count = extent.count;
+        let split = self.split && self.mode == Mode::Compare;
+        let visible = ((extent.visible / HEIGHT) as usize)
+            .saturating_sub(1)
+            .max(1);
+        let mut moved = std::mem::take(&mut self.reveal_caret);
+        let top = self.top();
+        let initial = self
+            .focus
+            .filter(|&row| {
+                row >= top
+                    && row < rows.len()
+                    && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
+            })
+            .unwrap_or(top)
+            .min(rows.len() - 1);
+        // Reading a line must never arm it for editing.
+        let implicit = self.selection.is_none()
+            && !matches!(self.paging.landing, Some(PagePosition::Caret(_)));
+        let mut cursor = self.selection.unwrap_or_else(|| {
+            Selection::caret(t.page, split.then_some(rows[initial].side()), (initial, 0))
+        });
+        if let Some(PagePosition::Caret(movement)) = self.paging.landing {
+            self.paging.target = cursor
+                .enter(t, rows, flow, movement)
+                .and_then(|next| PageTarget::adjacent(t.page, count, next));
+            self.focus = Some(cursor.head.0);
+        }
+        if !keys || cursor.dragging {
+            self.paging.motions.clear();
+        } else {
+            // Later keys in the same frame are relative to the destination,
+            // even when Ctrl+End has to wait for the last block.
+            ui.input(|input| {
+                for event in &input.events {
+                    if let Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                        && !modifiers.alt
+                        && crate::selection::motion(*key)
+                    {
+                        self.paging.motions.push_back((*key, *modifiers));
+                    }
+                }
+            });
+            while !matches!(
+                self.paging.target,
+                Some(PageTarget {
+                    position: PagePosition::Caret(_),
+                    ..
+                })
+            ) && let Some((key, modifiers)) = self.paging.motions.pop_front()
+            {
+                let edge = modifiers.command && matches!(key, Key::Home | Key::End);
+                if page_at(cursor.head_page).is_none() || (cursor.head_page != t.page && edge) {
+                    cursor.enter(t, rows, flow, PageMove::edge(false, modifiers.shift));
+                }
+                let Some((text, lines, map, _)) = page_at(cursor.head_page) else {
+                    continue;
+                };
+                let movement = cursor.move_key(
+                    text,
+                    lines,
+                    key,
+                    modifiers,
+                    (visible, map),
+                    &mut self.preferred_column,
+                );
+                if edge && t.book.is_some() {
+                    let end = key == Key::End;
+                    let page = if end { last_page } else { 0 };
+                    if page != t.page {
+                        self.paging.target = Some(PageTarget {
+                            page,
+                            position: PagePosition::Caret(PageMove::edge(end, modifiers.shift)),
+                        });
+                    }
+                } else if let Some(movement) = movement
+                    && let Some(target) = PageTarget::adjacent(text.page, count, movement)
+                {
+                    self.paging.target = if let Some((dest, rows, layout, _)) = page_at(target.page)
+                    {
+                        cursor
+                            .enter(dest, rows, layout, movement)
+                            .and_then(|next| PageTarget::adjacent(dest.page, count, next))
+                    } else {
+                        Some(target)
+                    };
+                }
+                moved = true;
+            }
+            if moved && let Some((_, lines, map, origin)) = page_at(cursor.head_page) {
+                let row = cursor.head.0;
+                self.focus = (cursor.head_page == t.page).then_some(row);
+                let side = cursor.pane.unwrap_or(lines[row].side());
+                let y = origin + map.visual(row, side, cursor.head.1) as f32 * HEIGHT;
+                let top = self.scroll.y.clamp(y - (visible - 1) as f32 * HEIGHT, y);
+                if top != self.scroll.y {
+                    self.offset = Some(vec2(self.scroll.x, top));
+                }
+            }
+        }
+        self.selection =
+            (!implicit || moved || (keys && ui.input(text_menu::select_all))).then_some(cursor);
+        (cursor, moved)
+    }
+}

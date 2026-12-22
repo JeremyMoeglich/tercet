@@ -136,6 +136,27 @@ pub struct Selection {
     pub head: Point,
     pub dragging: bool,
 }
+// A block boundary may be partway through a Page Up/Down gesture.
+// The destination has its own wrap layout, so carry the remaining rows.
+#[derive(Clone, Copy, Debug)]
+pub struct PageMove {
+    pub bottom: bool,
+    extend: bool,
+    column: usize,
+    extra: usize,
+}
+
+impl PageMove {
+    pub fn edge(bottom: bool, extend: bool) -> Self {
+        Self {
+            bottom,
+            extend,
+            column: if bottom { usize::MAX } else { 0 },
+            extra: 0,
+        }
+    }
+}
+
 impl Selection {
     // A permalink always opens a single side. Resolve both endpoints, even
     // when the last line is in a later block, and land on the first one.
@@ -176,7 +197,7 @@ impl Selection {
         mods: Modifiers,
         (height, flow): (usize, &crate::wrap::Flow),
         preferred: &mut Option<usize>,
-    ) -> i8 {
+    ) -> Option<PageMove> {
         self.whole = None;
         let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
         let line = |row: usize| {
@@ -189,7 +210,8 @@ impl Selection {
         let col = col.min(columns(raw));
         let byte = byte_at(raw, col);
         let mut next = (row, col);
-        let mut turn = 0;
+        let mut turn = false;
+        let mut extra = 0;
         let vertical = matches!(
             key,
             Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown
@@ -205,7 +227,7 @@ impl Selection {
                 (from + 1..rows.len()).find(|&i| line(i).is_some())
             };
             found.unwrap_or_else(|| {
-                turn = if back { -1 } else { 1 };
+                turn = true;
                 from
             })
         };
@@ -283,9 +305,7 @@ impl Selection {
                     };
                     remaining -= 1;
                 }
-                if remaining < distance {
-                    turn = 0;
-                }
+                extra = remaining.saturating_sub(1);
                 let raw = line(next.0).unwrap_or_default();
                 let piece = flow.piece(next.0, side_at(next.0), part, raw.len());
                 let target = (piece.start + goal).min(piece.end - 1);
@@ -298,7 +318,16 @@ impl Selection {
             self.anchor = next;
             self.anchor_page = self.head_page;
         }
-        turn
+        turn.then(|| PageMove {
+            bottom: back,
+            extend: mods.shift,
+            column: match key {
+                Key::ArrowLeft => usize::MAX,
+                Key::ArrowRight => 0,
+                _ => preferred.unwrap_or(next.1),
+            },
+            extra,
+        })
     }
 
     pub fn start(page: usize, pane: Option<usize>, point: Point) -> Self {
@@ -321,10 +350,14 @@ impl Selection {
         t: &Text,
         rows: &[Row],
         flow: &crate::wrap::Flow,
-        bottom: bool,
-        extend: bool,
-        col: usize,
-    ) {
+        movement: PageMove,
+    ) -> Option<PageMove> {
+        let PageMove {
+            bottom,
+            extend,
+            column,
+            extra,
+        } = movement;
         let valid = |i: &usize| {
             self.pane
                 .is_none_or(|s| [rows[*i].a, rows[*i].b][s].is_some())
@@ -335,14 +368,14 @@ impl Selection {
         } else {
             indices.next()
         }) else {
-            return;
+            return Some(movement);
         };
         let row = rows[i];
         let side = self.pane.unwrap_or(row.side());
         let raw = &t.lines[side][row.line(side).unwrap()].raw;
         let part = if bottom { flow.pieces(i, side) - 1 } else { 0 };
         let piece = flow.piece(i, side, part, raw.len());
-        let target = piece.start.saturating_add(col).min(piece.end - 1);
+        let target = piece.start.saturating_add(column).min(piece.end - 1);
         self.head_page = t.page;
         self.head = (i, columns(&raw[..byte_at(raw, target)]));
         self.whole = None;
@@ -350,6 +383,20 @@ impl Selection {
             self.anchor = self.head;
             self.anchor_page = t.page;
         }
+        if extra == 0 {
+            return None;
+        }
+        self.move_key(
+            t,
+            rows,
+            if bottom { Key::PageUp } else { Key::PageDown },
+            Modifiers {
+                shift: extend,
+                ..Default::default()
+            },
+            (extra, flow),
+            &mut Some(column),
+        )
     }
     // A permalink points at one revision. A unified selection containing
     // both added and deleted lines falls back to the clicked line.

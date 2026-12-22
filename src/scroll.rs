@@ -1,18 +1,18 @@
 use crate::{
     document::Text,
     pages::ROWS,
+    selection::PageMove,
     theme::{ACCENT, DIM},
     view::HEIGHT,
 };
-use eframe::egui::{Color32, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use std::sync::Arc;
+use eframe::egui::{Color32, CursorIcon, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::{collections::VecDeque, sync::Arc};
 
 // Only the thumb uses file-wide coordinates. Keep wheel deltas and row
 // geometry local so a single pixel still moves the view past 2^24 pixels.
 #[derive(Clone, Copy, Debug)]
 pub enum Position {
-    // Arrive from the following page with the last row at the bottom.
-    Bottom,
+    Caret(PageMove),
     Pixels(f32),
     Fraction(f64),
 }
@@ -23,11 +23,21 @@ pub struct Target {
     pub position: Position,
 }
 
+impl Target {
+    pub fn adjacent(page: usize, count: usize, movement: PageMove) -> Option<Self> {
+        let page = page.checked_add_signed(if movement.bottom { -1 } else { 1 })?;
+        (page < count).then_some(Self {
+            page,
+            position: Position::Caret(movement),
+        })
+    }
+}
 #[derive(Default)]
 pub struct Paging {
     pub neighbors: [Option<Arc<Text>>; 2],
     pub target: Option<Target>,
     pub landing: Option<Position>,
+    pub motions: VecDeque<(Key, Modifiers)>,
     grab: Option<f32>,
 }
 
@@ -123,7 +133,8 @@ impl Extent {
 
     pub fn offset(self, position: Position) -> f32 {
         match position {
-            Position::Bottom => self.height - self.visible,
+            Position::Caret(movement) if movement.bottom => self.height - self.visible,
+            Position::Caret(_) => 0.,
             Position::Pixels(y) => y,
             Position::Fraction(f) => (f * f64::from(self.limit())) as f32,
         }
@@ -158,6 +169,12 @@ impl Extent {
 }
 
 impl Paging {
+    pub fn arrive(&mut self, page: usize) {
+        self.landing = self
+            .target
+            .take_if(|target| target.page == page || target.page == usize::MAX)
+            .map(|target| target.position);
+    }
     pub fn scroll(&mut self, extent: Extent, origin: f32, y: f32) -> f32 {
         // Restoring a line near the start of this page can leave some of
         // the previous page visible. Keep the caret's page active until
@@ -371,7 +388,10 @@ mod tests {
             ..extent(1, ROWS + 1)
         };
         assert_eq!(last.offset(target.position), last.height - HEIGHT);
-        assert_eq!(last.offset(Position::Bottom), last.height - last.visible);
+        assert_eq!(
+            last.offset(Position::Caret(PageMove::edge(true, false))),
+            last.height - last.visible
+        );
     }
 
     #[test]
@@ -386,7 +406,7 @@ mod tests {
         assert_eq!(b.advance(b.offset(target.position)).0, 0.);
         assert_eq!(a.progress(y), b.progress(0.));
         assert_eq!(b.progress(0.), 1.);
-        let bottom = b.offset(Position::Bottom);
+        let bottom = b.offset(Position::Caret(PageMove::edge(true, false)));
         assert!(b.advance(bottom).1.is_none());
         assert_eq!(b.progress(bottom), a.progress(a.height + bottom));
         let back = b.advance(bottom - 1.).1.unwrap();
