@@ -90,7 +90,9 @@ A partially staged file can appear in both layers. The staged view ignores subse
 
 **One commit** shows only what that commit introduced. Click a commit in the graph or use `--commit REF`. A merge is compared with its first parent, an initial commit with an empty tree. Selecting a branch in this mode resolves its current commit once.
 
-In **Compare revisions**, choose **After** to exclude a starting commit and **Through** to include the final one. For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
+**Compare revisions** asks for both ends before changing the view. Start with the last commit to leave out, then choose the final version to include. Click the start to revise it. Escape cancels the whole choice. To change just the start or end of the current comparison, press Ctrl+D or Ctrl+Shift+D.
+
+For example, **After HEAD~3** and **Through HEAD** shows the net change made by the last three commits along the first-parent chain. Choose **Staged** as the end or use `--base REF --staged` to include work up to the index.
 
 **Local branches** lists branches in the repository. **Last fetched** lists the remote-tracking refs that Git has stored here. Neither contacts a server. The graph lists up to 1,000 recent commits. Search by name, commit message, author or hash, or type a Git revision such as `HEAD~3`. Use Up and Down to navigate and Enter to select. Hover a disabled choice for its reason.
 

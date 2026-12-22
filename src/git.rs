@@ -445,7 +445,7 @@ impl Compare {
                     .output()?
                     .status
                     .success(),
-                "The source commit must be an ancestor of the target"
+                "The start must be an ancestor of the end commit"
             );
         }
         if check {

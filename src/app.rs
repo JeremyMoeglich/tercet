@@ -562,16 +562,7 @@ impl App {
                     self.revisions_loaded(rows);
                 }
                 Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
-                    match result {
-                        Ok(cmp) if self.review.location.comparison() == Some(&cmp) => self.close(),
-                        Ok(cmp) => {
-                            self.change_comparison(ctx, cmp);
-                        }
-                        Err(error) => {
-                            self.revisions.reject(error);
-                            self.focus = true;
-                        }
-                    }
+                    self.range_ready(ctx, result);
                 }
                 Event::DefaultBranch(id, branch) if id == self.jobs.generation() => {
                     self.review.default_branch = branch;

@@ -9,6 +9,7 @@ use crate::{
     language::Language as Syntax,
     lsp::{self, Position, Target},
     remote,
+    revisions::{Choice, History, Pick},
     search::{self, Hit, Origin},
     tree::Tree,
     watch::{Changes, Watch},
@@ -35,8 +36,8 @@ pub enum Event {
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<crate::history::Page, String>),
-    Revisions(u64, Result<crate::revisions::History, String>),
-    Range(u64, Result<Compare, String>),
+    Revisions(u64, Result<History, String>),
+    Range(u64, Result<Choice, String>),
     Folder(u64, Result<Option<crate::scope::Location>, String>),
     Found(u64, Result<Matches, String>),
     Snapshot {
@@ -724,25 +725,20 @@ impl Jobs {
             Event::Log(id, load().map_err(|e| e.to_string()))
         });
     }
-    pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: crate::revisions::Pick) {
+    pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: Pick) {
         self.lookup(move |id, cancel| {
             Event::Revisions(
                 id,
-                crate::revisions::History::load(&root, &cmp, pick.range(), cancel)
-                    .map_err(|e| e.to_string()),
+                History::load(&root, &cmp, pick.range(), cancel).map_err(|e| e.to_string()),
             )
         });
     }
-    pub fn check_range(&self, root: PathBuf, mut cmp: Compare) {
+    pub fn check_range(&self, root: PathBuf, cmp: Compare, pick: Pick) {
         self.lookup(move |id, _| {
-            let result = if cmp.base == git::PARENT {
-                git::resolve(&root, &cmp.target).map(Compare::commit)
-            } else {
-                cmp.qualify(&root);
-                cmp.check(&root).map(|_| cmp)
-            }
-            .map_err(|e| e.to_string());
-            Event::Range(id, result)
+            Event::Range(
+                id,
+                Choice::check(&root, cmp, pick).map_err(|e| e.to_string()),
+            )
         });
     }
     pub fn reveal(&self, root: PathBuf, path: PathBuf) {

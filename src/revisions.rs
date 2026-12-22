@@ -8,13 +8,40 @@ use std::{collections::HashMap, path::Path};
 pub enum Pick {
     Commit,
     Snapshot,
+    Range,
     After,
     Through,
 }
 
 impl Pick {
     pub fn range(self) -> bool {
-        matches!(self, Self::After | Self::Through)
+        matches!(self, Self::Range | Self::After | Self::Through)
+    }
+}
+
+pub enum Choice {
+    Start { name: String, oid: String },
+    View(Compare),
+}
+
+impl Choice {
+    pub fn check(root: &Path, mut cmp: Compare, pick: Pick) -> Result<Self> {
+        if pick == Pick::Commit {
+            return Ok(Self::View(Compare::commit(git::resolve(
+                root,
+                &cmp.target,
+            )?)));
+        }
+        cmp.qualify(root);
+        if pick == Pick::Range {
+            let oid = git::resolve(root, &cmp.base)?;
+            return Ok(Self::Start {
+                name: cmp.base,
+                oid,
+            });
+        }
+        cmp.check(root)?;
+        Ok(Self::View(cmp))
     }
 }
 
@@ -211,6 +238,20 @@ impl History {
         })
     }
 
+    pub fn start(&self, name: &str) -> Option<Choice> {
+        let row = self.rows.iter().find(|r| r.name == name)?;
+        Some(Choice::Start {
+            name: row.name.clone(),
+            oid: row.oid.clone(),
+        })
+    }
+
+    pub fn set_start(&mut self, oid: &str) {
+        self.base = self.rows[..self.graph_len()]
+            .iter()
+            .position(|r| r.kind == Kind::Commit && r.oid == oid);
+    }
+
     // Switching endpoints only changes which choices are legal. Keep the
     // graph for this picker and recheck the selected pair with Git on submit.
     pub fn choose(&mut self, cmp: &Compare, pick: Pick) {
@@ -221,14 +262,19 @@ impl History {
             row.disabled = None;
             row.split = None;
         }
-        let source = pick == Pick::After;
-        if let Some(pivot) = if source { self.target } else { self.base } {
+        let source = pick != Pick::Through;
+        let pivot = match pick {
+            Pick::After => self.target,
+            Pick::Through => self.base,
+            _ => None,
+        };
+        if let Some(pivot) = pivot {
             restrict(&mut self.rows, &self.parents, pivot, cmp, source);
         }
         if source {
             self.rows[0].disabled = Some("The working tree can only be the final snapshot");
-            self.rows[1].disabled =
-                (!cmp.live()).then_some("Choose Working tree as the end to see unstaged changes");
+            self.rows[1].disabled = (pick == Pick::After && !cmp.live())
+                .then_some("Choose Working tree as the end to see unstaged changes");
         } else if cmp.base == git::INDEX {
             for row in &mut self.rows[1..] {
                 row.disabled = Some(
@@ -303,11 +349,11 @@ fn restrict(
         row.disabled = if branch && common[i].is_none() && !incomplete[i] && !incomplete[pivot] {
             Some("This branch and the target have no shared history")
         } else if branch && after && !live {
-            Some("The target is already on the source branch. Choose an earlier source commit")
+            Some("The end is already on this branch. Its branch point would be the end itself.")
         } else if !branch && i == pivot && !live {
             Some("Choose two different commits")
         } else if !branch && !before {
-            Some("The source commit must be an ancestor of the target")
+            Some("The start must be an ancestor of the end commit")
         } else {
             None
         };

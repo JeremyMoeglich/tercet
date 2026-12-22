@@ -310,7 +310,7 @@ impl App {
                 single,
             ),
             (
-                Pick::After,
+                Pick::Range,
                 "Compare revisions…",
                 "Choose start and end",
                 !local && !single && !snapshot,

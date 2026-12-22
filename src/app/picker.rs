@@ -1,5 +1,5 @@
 use super::*;
-use crate::revisions::{History, Kind, Node, Row};
+use crate::revisions::{Choice, History, Kind, Node, Row};
 
 const HEIGHT: f32 = 30.;
 const BLUE: Color32 = Color32::from_rgb(141, 211, 251);
@@ -17,6 +17,7 @@ enum Tab {
 #[derive(Default)]
 pub(super) struct Picker {
     history: History,
+    start: Option<(String, String)>,
     tab: Tab,
     loaded: bool,
     checking: bool,
@@ -27,9 +28,78 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub fn reject(&mut self, error: String) {
-        self.error = error;
-        self.checking = false;
+    fn header(&self, ui: &mut Ui, kind: Pick, cmp: &Compare) -> (Pick, Tab) {
+        let both = kind == Pick::Range || self.start.is_some();
+        let start = if both { Pick::Range } else { Pick::After };
+        let mut next = ui.input_mut(|i| {
+            // egui's logical shortcut matching allows extra Shift.
+            if i.consume_shortcut(&keys::TARGET) && kind != Pick::Range {
+                Pick::Through
+            } else if i.consume_shortcut(&keys::BASE) {
+                start
+            } else {
+                kind
+            }
+        });
+        let mut picker_tab = self.tab;
+        ui.horizontal(|ui| {
+            if kind == Pick::Range {
+                ui.label(RichText::new("Choose start").size(16.).strong());
+                ui.label(label("→   Choose end", DIM));
+            } else if kind.range() {
+                let first = if crate::git::branch_ref(&cmp.base) {
+                    "Branch point with"
+                } else {
+                    "After"
+                };
+                for (pick, title, rev, shortcut) in [
+                    (start, first, &cmp.base, keys::BASE),
+                    (Pick::Through, "Through", &cmp.target, keys::TARGET),
+                ] {
+                    if both && pick == Pick::Through {
+                        ui.label(RichText::new("→   Choose end").size(16.).strong());
+                        break;
+                    }
+                    let rev = crate::git::ref_label(rev);
+                    let name = fit(ui, rev, 109.);
+                    if button(ui, format!("{title}  {name}"), pick == kind)
+                        .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut))
+                        .clicked()
+                    {
+                        next = pick;
+                    }
+                }
+            } else {
+                let title = if kind == Pick::Commit {
+                    "Show one commit"
+                } else {
+                    "Browse a snapshot"
+                };
+                ui.label(RichText::new(title).size(16.).strong());
+            }
+            if !self.loaded || self.checking {
+                ui.add(Spinner::new().size(14.));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (tab, name) in [
+                    (Tab::Tags, "Tags"),
+                    (Tab::Fetched, "Last fetched"),
+                    (Tab::Branches, "Local branches"),
+                    (Tab::Graph, "Graph"),
+                ] {
+                    let response = button(ui, name, picker_tab == tab);
+                    if response.clicked() {
+                        picker_tab = tab;
+                    }
+                    if tab == Tab::Fetched {
+                        response.on_hover_text(
+                            "Remote-tracking branches stored in this repository. No server request.",
+                        );
+                    }
+                }
+            });
+        });
+        (next, picker_tab)
     }
 
     fn filter(&mut self, text: &str) {
@@ -143,17 +213,20 @@ impl Picker {
             Pick::Commit => {
                 "Only the selected commit · compare it with its first parent, or an empty tree for the first commit"
             }
-            Pick::After if row.is_some_and(|r| r.kind == Kind::Index) => {
+            Pick::Range | Pick::After if row.is_some_and(|r| r.kind == Kind::Index) => {
                 "Only unstaged changes · compare the staged snapshot with the working tree"
             }
-            Pick::After if let Some(start) = row.and_then(|r| r.split) => {
+            Pick::After | Pick::Through if let Some(start) = row.and_then(|r| r.split) => {
                 let at = &self.history.rows[start];
                 return (
                     format!("After the split at {}   ·   {}", &at.oid[..8], at.title()),
                     BLUE,
                 );
             }
-            Pick::After => {
+            Pick::Range if row.is_none() => {
+                "Choose the last commit to leave out. Then choose the final version to include."
+            }
+            Pick::Range | Pick::After => {
                 "Exclude the selected commit. A branch label starts after the last shared commit."
             }
             Pick::Through if row.is_some_and(|r| r.kind == Kind::Index) => {
@@ -250,8 +323,9 @@ struct List<'a> {
     history: &'a History,
     foil: &'a Foil,
     icons: &'a Icons,
-    cmp: &'a Compare,
-    snapshot: Option<&'a Snapshot>,
+    after: Option<&'a str>,
+    through: Option<&'a str>,
+    current: Option<&'a str>,
     pick: Pick,
     graph: bool,
     navigating: bool,
@@ -264,26 +338,8 @@ impl List<'_> {
         let (r, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
         let p = ui.painter().with_clip_rect(r);
-        let source = if self.cmp.base == crate::git::INDEX {
-            row.kind == Kind::Index
-        } else {
-            row.kind == Kind::Commit && self.snapshot.is_some_and(|s| s.left == row.oid)
-        };
-        let target = match self.cmp.target.as_str() {
-            "" => row.kind == Kind::Worktree,
-            crate::git::INDEX => row.kind == Kind::Index,
-            _ => {
-                row.kind == Kind::Commit
-                    && self
-                        .snapshot
-                        .is_some_and(|s| s.right.as_ref() == Some(&row.oid))
-            }
-        };
-        let current = if self.pick == Pick::After {
-            &self.cmp.base
-        } else {
-            &self.cmp.target
-        };
+        let source = self.after == Some(&row.name);
+        let target = self.through == Some(&row.name);
         let active = if self.graph {
             if self.pick == Pick::After {
                 source
@@ -291,7 +347,7 @@ impl List<'_> {
                 target
             }
         } else {
-            row.name == *current
+            self.current == Some(&row.name)
         };
         let ink = self.foil.row(
             &p,
@@ -384,7 +440,7 @@ impl List<'_> {
                 }
                 let title = fit_at(ui, item.title(), room, 11.5);
                 let over = response.hover_pos();
-                let rect = badge(&p, left, &title, color, item.name == *current);
+                let rect = badge(&p, left, &title, color, self.current == Some(&item.name));
                 if over.is_some_and(|pos| rect.contains(pos)) {
                     hovered = Some(i);
                     p.rect_stroke(rect, 4, Stroke::new(1., color), StrokeKind::Inside);
@@ -446,6 +502,9 @@ impl List<'_> {
 
 impl App {
     fn range_input(&self) -> Option<Compare> {
+        if let Some((name, _)) = &self.revisions.start {
+            return Some(Compare::since(name));
+        }
         let mut cmp = self.review.location.comparison()?.clone();
         if cmp.base == crate::git::PARENT || cmp.snapshot_only() {
             cmp.base = self
@@ -474,25 +533,55 @@ impl App {
         }
     }
 
-    fn change_end(&mut self, cmp: &Compare, next: Pick) {
+    pub(super) fn range_ready(&mut self, ctx: &Context, result: Result<Choice, String>) {
+        self.revisions.checking = false;
+        match result {
+            Ok(Choice::Start { name, oid }) => {
+                let cmp = Compare::since(&name);
+                self.revisions.history.set_start(&oid);
+                self.revisions.start = Some((name, oid));
+                self.revisions.tab = Tab::Graph;
+                self.change_end(&cmp, Pick::Through);
+            }
+            Ok(Choice::View(cmp)) if self.review.location.comparison() == Some(&cmp) => {
+                self.close()
+            }
+            Ok(Choice::View(cmp)) => self.change_comparison(ctx, cmp),
+            Err(error) => {
+                self.revisions.error = error;
+                self.focus = true;
+            }
+        }
+    }
+
+    fn reset_revisions(&mut self) {
         let picker = &mut self.revisions;
-        if picker.checking {
+        if std::mem::take(&mut picker.checking) {
             self.jobs.cancel();
-            picker.checking = false;
+        }
+        picker.reset = true;
+        picker.error.clear();
+        self.picker_keys = ListKeys::default();
+    }
+
+    fn change_end(&mut self, cmp: &Compare, next: Pick) {
+        self.reset_revisions();
+        let picker = &mut self.revisions;
+        if next == Pick::Range {
+            picker.start = None;
         }
         picker.history.choose(cmp, next);
-        picker.error.clear();
-        picker.reset = true;
         self.dialog = Some(Dialog::Revisions(next));
         self.query.clear();
-        self.picker_keys = ListKeys::default();
         self.focus = true;
     }
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
-        if let Some(cmp) = self.range_input()
+        if !self.revisions.checking
+            && let Some(cmp) = self.range_input()
             && let Some(root) = self.review.worktree()
         {
+            self.revisions.loaded = false;
             self.jobs.revisions(root.into(), cmp, pick);
         }
     }
@@ -521,75 +610,21 @@ impl App {
         } else if let Some(cmp) = menu.inner
             && let Some(root) = self.review.worktree()
         {
-            self.revisions.checking = true;
-            self.revisions.error.clear();
-            self.jobs.check_range(root.into(), cmp);
+            if pick == Pick::Range
+                && let Some(start) = self.revisions.history.start(&cmp.base)
+            {
+                self.range_ready(ctx, Ok(start));
+            } else {
+                self.revisions.checking = true;
+                self.revisions.error.clear();
+                self.jobs.check_range(root.into(), cmp, pick);
+            }
         }
     }
 
     fn revision_list(&mut self, ui: &mut Ui, kind: Pick, height: f32) -> Option<Compare> {
         let mut cmp = self.range_input()?;
-        let mut next = ui.input_mut(|i| {
-            // egui's logical shortcut matching allows extra Shift.
-            if i.consume_shortcut(&keys::TARGET) {
-                Pick::Through
-            } else if i.consume_shortcut(&keys::BASE) {
-                Pick::After
-            } else {
-                kind
-            }
-        });
-        let mut picker_tab = self.revisions.tab;
-        ui.horizontal(|ui| {
-            if kind.range() {
-                let first = if crate::git::branch_ref(&cmp.base) {
-                    "Branch point with"
-                } else {
-                    "After"
-                };
-                for (pick, title, rev, shortcut) in [
-                    (Pick::After, first, &cmp.base, keys::BASE),
-                    (Pick::Through, "Through", &cmp.target, keys::TARGET),
-                ] {
-                    let rev = crate::git::ref_label(rev);
-                    let name = fit(ui, rev, 109.);
-                    if button(ui, format!("{title}  {name}"), pick == kind)
-                        .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut))
-                        .clicked()
-                    {
-                        next = pick;
-                    }
-                }
-            } else {
-                let title = if kind == Pick::Commit {
-                    "Show one commit"
-                } else {
-                    "Browse a snapshot"
-                };
-                ui.label(RichText::new(title).size(16.).strong());
-            }
-            if !self.revisions.loaded || self.revisions.checking {
-                ui.add(Spinner::new().size(14.));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (tab, name) in [
-                    (Tab::Tags, "Tags"),
-                    (Tab::Fetched, "Last fetched"),
-                    (Tab::Branches, "Local branches"),
-                    (Tab::Graph, "Graph"),
-                ] {
-                    let response = button(ui, name, picker_tab == tab);
-                    if response.clicked() {
-                        picker_tab = tab;
-                    }
-                    if tab == Tab::Fetched {
-                        response.on_hover_text(
-                            "Remote-tracking branches stored in this repository. No server request.",
-                        );
-                    }
-                }
-            });
-        });
+        let (next, picker_tab) = self.revisions.header(ui, kind, &cmp);
         if kind != next {
             if kind.range() {
                 self.change_end(&cmp, next);
@@ -599,28 +634,21 @@ impl App {
             self.revisions.tab = picker_tab;
             return None;
         }
-        let picker = &mut self.revisions;
-        if picker.tab != picker_tab {
-            self.picker_keys = ListKeys::default();
-            picker.tab = picker_tab;
-            picker.reset = true;
+        let changed = self.revisions.tab != picker_tab;
+        if changed {
+            self.revisions.tab = picker_tab;
             self.focus = true;
         }
-        let edit = query_field(&mut self.query).hint_text(match picker.tab {
+        let edit = query_field(&mut self.query).hint_text(match picker_tab {
             Tab::Graph => "Search commits, authors or branches, or enter a revision",
             Tab::Branches => "Filter local branches",
             Tab::Fetched => "Filter last-fetched branches",
             Tab::Tags => "Filter tags",
         });
-        if search_field(ui, edit, std::mem::take(&mut self.focus)).changed() {
-            picker.error.clear();
-            picker.reset = true;
-            self.picker_keys = ListKeys::default();
-            if picker.checking {
-                self.jobs.cancel();
-                picker.checking = false;
-            }
+        if search_field(ui, edit, std::mem::take(&mut self.focus)).changed() || changed {
+            self.reset_revisions();
         }
+        let picker = &mut self.revisions;
         let reset = std::mem::take(&mut picker.reset);
         if reset {
             picker.filter(&self.query);
@@ -639,12 +667,40 @@ impl App {
             None
         };
 
+        let s = self.review.s.as_deref();
+        let (after, through, current) = if let Some((name, oid)) = &picker.start {
+            let from = if name == crate::git::INDEX {
+                Some(crate::git::INDEX)
+            } else {
+                (!crate::git::branch_ref(name)).then_some(oid.as_str())
+            };
+            (from, None, None)
+        } else if kind == Pick::Range {
+            (None, None, None)
+        } else {
+            let after = if cmp.base == crate::git::INDEX {
+                Some(crate::git::INDEX)
+            } else {
+                s.map(|s| s.left.as_str())
+            };
+            let through = match cmp.target.as_str() {
+                name @ ("" | crate::git::INDEX) => Some(name),
+                _ => s.and_then(|s| s.right.as_deref()),
+            };
+            let current = if kind == Pick::After {
+                &cmp.base
+            } else {
+                &cmp.target
+            };
+            (after, through, Some(current.as_str()))
+        };
         let list = List {
             history: &picker.history,
             foil: &self.foil,
             icons: &self.icons,
-            snapshot: self.review.s.as_deref(),
-            cmp: self.review.location.comparison()?,
+            after,
+            through,
+            current,
             pick: kind,
             graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
             navigating: picker.selected.is_some(),
@@ -687,6 +743,7 @@ impl App {
         match kind {
             Pick::Commit => return Some(Compare::commit(name)),
             Pick::Snapshot => return Some(Compare::snapshot(name)),
+            Pick::Range => return Some(Compare::since(&name)),
             Pick::After => cmp.base = name,
             Pick::Through => cmp.target = name,
         }
