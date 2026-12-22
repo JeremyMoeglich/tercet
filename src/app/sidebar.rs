@@ -176,7 +176,7 @@ impl Review {
 
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
-    fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
+    pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<&str> {
         let current = self
             .current
             .as_ref()
@@ -202,7 +202,6 @@ impl Review {
         } else {
             after.or(first)
         }
-        .map(str::to_owned)
     }
 }
 
@@ -294,10 +293,22 @@ impl App {
         }
     }
 
-    pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) {
-        if let Some(path) = self.review.neighbor(back, unreviewed) {
-            self.open(self.review.tree_hit(&path), self.list_mode());
-        }
+    pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) -> bool {
+        let Some(path) = self.review.neighbor(back, unreviewed) else {
+            return false;
+        };
+        let hit = self.review.tree_hit(path);
+        // Reviewing follows the hunks in list order. Ordinary file
+        // navigation keeps the reader's last position in each file.
+        let mode = if unreviewed && self.follows_changes() {
+            Mode::Compare
+        } else {
+            self.list_mode()
+        };
+        let jump = (unreviewed && mode == Mode::Compare && self.review.only_for(&hit).is_none())
+            .then_some(Jump::Change { back });
+        self.open_at(hit, mode, jump);
+        true
     }
 
     pub(super) fn mark(&mut self, path: &str, advance: bool) {
@@ -636,34 +647,43 @@ impl App {
             }
             let r = &self.review;
             let listed = r.tree.total;
+            let count = |long: String, short: String| {
+                [long, short]
+                    .into_iter()
+                    .find(|text| measure(ui, text) <= ui.available_width())
+            };
             if !r.filter.all
                 && let Some(s) = &r.s
-                && !r.reviewed.is_empty()
+                && (!r.reviewed.is_empty() || r.filter.unreviewed)
             {
                 let reviewed = r.reviewed.len();
                 let total = s.changes.len();
-                let count = format!("{reviewed}/{total}");
-                if measure(ui, &count) <= ui.available_width() {
-                    let progress = ui.add(Label::new(label(count, PLUS)).sense(Sense::click()));
-                    let tip = format!(
-                        "{reviewed} of {total} files reviewed\n{listed} files listed\n\
-                         Click to toggle unreviewed changes"
-                    );
-                    if progress
-                        .on_hover_text(tip)
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.review.filter.unreviewed ^= true;
-                        self.refilter();
-                    }
+                let long = format!("{reviewed} of {total} reviewed");
+                let Some(text) = count(long, format!("{reviewed}/{total}")) else {
+                    return;
+                };
+                let progress = ui.add(Label::new(label(text, PLUS)).sense(Sense::click()));
+                let tip = format!(
+                    "{reviewed} of {total} files reviewed\n{listed} files listed\n\
+                     Click to toggle unreviewed changes"
+                );
+                if progress
+                    .on_hover_text(tip)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.review.filter.unreviewed ^= true;
+                    self.refilter();
                 }
-            } else if listed > 0
-                && (!r.filter.all || r.filter.active())
-                && measure(ui, &listed.to_string()) <= ui.available_width()
-            {
-                ui.label(label(listed.to_string(), DIM))
-                    .on_hover_text("Files listed");
+            } else if listed > 0 && (!r.filter.all || r.filter.active()) {
+                let long = if listed == 1 {
+                    "1 file".into()
+                } else {
+                    format!("{listed} files")
+                };
+                if let Some(text) = count(long, listed.to_string()) {
+                    ui.label(label(text, DIM)).on_hover_text("Files listed");
+                }
             }
         });
     }

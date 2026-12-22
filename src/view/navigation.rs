@@ -260,7 +260,9 @@ impl View {
                 self.selection = None;
             }
             Jump::Change { back } => {
-                self.step(t, back, true);
+                if !self.step(t, back, true) {
+                    self.jump(t, None, false, 0);
+                }
             }
         }
     }
@@ -280,16 +282,7 @@ impl View {
             .saturating_sub(1)
             .max(1);
         let mut moved = std::mem::take(&mut self.reveal_caret);
-        let top = self.top();
-        let initial = self
-            .focus
-            .filter(|&row| {
-                row >= top
-                    && row < rows.len()
-                    && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
-            })
-            .unwrap_or(top)
-            .min(rows.len() - 1);
+        let initial = self.focus.unwrap_or(self.top()).min(rows.len() - 1);
         // Reading a line must never arm it for editing.
         let implicit = self.selection.is_none()
             && !matches!(self.paging.landing, Some(PagePosition::Caret(_)));

@@ -126,15 +126,25 @@ impl App {
         remap: Option<Remap>,
         jump: Option<Jump>,
     ) {
-        let r = &mut self.review;
+        let loading = self.loading.take();
+        self.review.pending_jump = None;
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.
-        if let Some(Loading::Match(page)) = self.loading.take()
-            && r.view.find.destination() != Some(page)
+        if let Some(Loading::Match(page)) = loading
+            && self.review.view.find.destination() != Some(page)
         {
             return;
         }
-        r.pending_jump = None;
+        // Wrapping to the first or last hunk in a paged diff crosses
+        // a file boundary when there are more files to review.
+        if let (Some(Loading::Page), Some(Jump::Change { back }), Ok(Document::Text(t))) =
+            (loading, jump, &doc)
+            && (t.page == self.review.block || (t.page > self.review.block) == back)
+            && self.cross_file(back)
+        {
+            return;
+        }
+        let r = &mut self.review;
         // A location belongs to this visit. A later reload must not
         // resurrect a caret the user cleared.
         let caret = r

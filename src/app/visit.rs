@@ -184,6 +184,7 @@ impl App {
         r.view.options = visit.options;
         r.block = visit.block;
         r.view.preferred_column = None;
+        r.view.scroll = Vec2::ZERO;
         r.view.offset = None;
         r.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
         r.view.focus = visit.viewport.and_then(|(_, focus)| focus);

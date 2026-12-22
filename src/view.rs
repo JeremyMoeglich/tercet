@@ -835,6 +835,15 @@ impl View {
             self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
             ui.ctx().request_repaint();
         }
+        // A change reached without a caret is a reading position. Once
+        // scrolled away, it must not direct the next jump from off screen.
+        if self.selection.is_none() && !self.anchor.jump {
+            self.focus = self.focus.filter(|&row| {
+                row >= self.top()
+                    && row < rows.len()
+                    && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
+            });
+        }
         // A visible selection or the middle of the viewport can belong to
         // either adjacent page while the top row still belongs to this one.
         let caret = self.selection.and_then(|s| {

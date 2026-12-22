@@ -505,8 +505,10 @@ impl App {
                 self.refilter();
             }
             Mark(advance) => self.mark_current(advance),
-            StepFile(back) => self.step_file(back, false),
-            StepChange(back) => self.step_change(back),
+            StepFile(back) => {
+                self.step_file(back, false);
+            }
+            StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
             Symbol(target) => {
                 if let Some(position) = self.review.symbol() {
@@ -671,7 +673,13 @@ impl App {
                     return None;
                 };
                 bindings(*key, *modifiers).find(|(_, action)| {
-                    !(*repeat && matches!(action, Mark(_))) && self.available(*action)
+                    if *repeat
+                        && (matches!(action, Mark(_))
+                            || matches!(action, StepChange(_)) && self.loading.is_some())
+                    {
+                        return false;
+                    }
+                    self.available(*action)
                 })
             })
         }) && (!matches!(action, Symbol(_))

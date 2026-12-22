@@ -58,48 +58,8 @@ impl App {
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
             ui.spacing_mut().item_spacing.x = 2.;
-            let title = match format {
-                Format::JsonFormatted => "Formatted",
-                Format::JsonExplorer => "Explorer",
-                Format::Hex => "Hex",
-                _ => "View",
-            };
-            let menu = ui
-                .add(
-                    Button::new(label(title, if title == "View" { FG } else { ACCENT }))
-                        .right_text(self.icons.image(Icon::ChevronDown, DIM))
-                        .frame_when_inactive(false),
-                )
-                .on_hover_text(if format == Format::JsonFormatted {
-                    "Formatted preview · Choose JSON source to see original line numbers"
-                } else {
-                    "Viewer, encoding and display options"
-                });
-            anchor = menu.rect;
-            Popup::menu(&menu).show(|ui| self.display_menu(ui, info, &mut options, &mut action));
-            ui.separator();
-            layout = self.version_tabs(ui, format);
-            if self.can_step_change() && ui.available_width() > 200. {
-                ui.add_space(8.);
-                for (back, icon, name, key) in [
-                    (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
-                    (
-                        true,
-                        Icon::ArrowUp,
-                        "Previous change",
-                        keys::PREVIOUS_CHANGE,
-                    ),
-                ] {
-                    if self
-                        .icons
-                        .button(ui, icon, "", false)
-                        .on_hover_text(hint(ui, name, key))
-                        .clicked()
-                    {
-                        action = Some(Action::StepChange(back));
-                    }
-                }
-            }
+            action = self.review_controls(ui, hit);
+            (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
             if !links.is_empty() && ui.available_width() > 216. {
                 ui.menu_button(label(format!("Moves {}", links.len()), ACCENT), |ui| {
                     let width =
@@ -254,86 +214,173 @@ impl App {
         Some(format)
     }
 
-    fn version_tabs(&self, ui: &mut Ui, format: Format) -> Option<(Mode, bool)> {
+    // Keep review actions against a fixed edge. The file type and its
+    // available versions can change under the pointer on every step.
+    fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
         let r = &self.review;
-        let [before, after] = r.side_labels();
-        if r.disk() {
-            ui.label(label("On disk", DIM));
-            return None;
-        }
-        let details = |response: Response, mode| {
-            response.on_hover_ui(|ui| {
-                if r.location.remote().is_none()
-                    && let Some(cmp) = r.location.comparison()
-                {
-                    ui.label(cmp.label());
-                }
-                r.endpoints(ui, mode);
-            })
-        };
-        if let Some(mode) = r.only() {
-            let name = if mode == Mode::Previous {
-                before
+        let mut action = None;
+        let mark = !r.filter.all && r.change().is_some();
+        let step = self.can_step_change();
+        if mark {
+            let checked = r.reviewed.contains_key(&hit.path);
+            let (icon, color) = if checked {
+                (Icon::CircleCheck, PLUS)
             } else {
-                after
+                (Icon::Check, FG)
             };
-            details(ui.label(label(name, DIM)), mode);
-            return None;
+            let button = Button::image(self.icons.image(icon, color))
+                .min_size(vec2(28., 27.))
+                .frame_when_inactive(false);
+            let response = ui
+                .add_enabled(self.loading.is_none() && !r.filtering, button)
+                .on_hover_ui(|ui| {
+                    if checked {
+                        ui.label(hint(ui, "Mark unreviewed", keys::REVIEWED));
+                    } else {
+                        ui.label(hint(ui, "Mark reviewed", keys::ADVANCE));
+                        if let Some(next) = r.neighbor(false, true) {
+                            ui.label(label(format!("Then open {next}"), DIM));
+                        }
+                    }
+                });
+            if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
+                action = Some(Action::Mark(!checked));
+            }
         }
-        let (first, second, paired) = match format {
-            _ if r.change().is_none() && r.view.mode != Mode::Compare => ("", "", false),
+        if step {
+            for (back, icon, name, key) in [
+                (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
+                (
+                    true,
+                    Icon::ArrowUp,
+                    "Previous change",
+                    keys::PREVIOUS_CHANGE,
+                ),
+            ] {
+                let button = self.icons.button(ui, icon, "", false);
+                let tip = button.on_hover_ui(|ui| {
+                    ui.label(hint(ui, name, key));
+                    if self.follows_changes() && r.tree.total > 1 {
+                        ui.weak("Continues through unreviewed files in Changes");
+                    }
+                });
+                if tip.clicked() {
+                    action = Some(Action::StepChange(back));
+                }
+            }
+        }
+        if mark || step {
+            ui.separator();
+        }
+        action
+    }
+
+    fn display_controls(
+        &self,
+        ui: &mut Ui,
+        info: (FileInfo, Format, &str),
+        options: &mut Options,
+        action: &mut Option<Action>,
+    ) -> (Rect, Option<(Mode, bool)>) {
+        let r = &self.review;
+        let mode = r.view.mode;
+        let [before, after] = r.side_labels();
+        let (first, second, paired) = match info.1 {
             Format::Text | Format::JsonFormatted | Format::Hex => {
                 ("Unified", "Split", r.view.split)
             }
             Format::Image | Format::Pdf => ("Side by side", "Wipe", r.view.wipe),
             _ => ("Compare", "", false),
         };
-        let choices = [
-            (before, Mode::Previous, false),
-            (first, Mode::Compare, false),
-            (second, Mode::Compare, true),
-            (after, Mode::Current, false),
-        ];
-        let current = (r.view.mode, r.view.mode == Mode::Compare && paired);
-        let mut picked = None;
-        if ui.available_width() < 504. {
-            let title = choices
-                .iter()
-                .find(|row| (row.1, row.2) == current)
-                .unwrap()
-                .0;
-            let menu = ComboBox::from_id_salt("mode")
-                .selected_text(title)
-                .width(112.)
-                .show_ui(ui, |ui| {
-                    for (title, mode, flag) in choices {
-                        if !title.is_empty() {
-                            let row = ui.selectable_label(current == (mode, flag), title);
-                            if details(row, mode).clicked() {
-                                picked = Some((mode, flag));
-                            }
-                        }
-                    }
-                });
-            details(menu.response, current.0);
-        } else {
-            for (title, mode, flag) in choices.into_iter().rev() {
-                if title.is_empty() {
-                    continue;
+        let version = match mode {
+            _ if r.disk() => "On disk",
+            Mode::Previous => before,
+            Mode::Current => after,
+            Mode::Compare if paired => second,
+            Mode::Compare => first,
+        };
+        let can_compare = r.only().is_none() && (mode == Mode::Compare || r.change().is_some());
+        let compact = ui.available_width() < 480.;
+        let tabs = !compact && mode == Mode::Compare && !second.is_empty();
+        let title = match info.1 {
+            Format::JsonFormatted => "Formatted",
+            Format::JsonExplorer => "Explorer",
+            Format::Hex => "Hex",
+            _ if compact && can_compare => version,
+            _ => "View",
+        };
+        let menu = ui
+            .add(
+                Button::new(label(title, FG))
+                    .right_text(self.icons.image(Icon::ChevronDown, DIM))
+                    .frame_when_inactive(false),
+            )
+            .on_hover_ui(|ui| {
+                if info.1 == Format::JsonFormatted {
+                    ui.label("Formatted preview · Choose JSON source to see original line numbers");
+                } else {
+                    ui.label("Versions and display options");
                 }
-                let tab = self.foil.tab(
-                    ui,
-                    Surface::ModeTab,
-                    title,
-                    current == (mode, flag),
-                    Sense::click(),
-                );
-                if details(tab, mode).clicked() {
-                    picked = Some((mode, flag));
+                if !r.disk() {
+                    r.endpoints(ui, mode);
+                }
+            });
+        let mut picked = None;
+        Popup::menu(&menu).show(|ui| {
+            if r.only().is_none() {
+                let mut choose = |name: &str, choice: Mode, flag: bool| {
+                    let selected = mode == choice && (choice != Mode::Compare || paired == flag);
+                    if ui
+                        .selectable_label(selected, name)
+                        .on_hover_ui(|ui| r.endpoints(ui, choice))
+                        .clicked()
+                    {
+                        picked = Some((choice, flag));
+                        ui.close();
+                    }
+                };
+                if !tabs && can_compare {
+                    choose(first, Mode::Compare, false);
+                    if !second.is_empty() {
+                        choose(second, Mode::Compare, true);
+                    }
+                }
+                choose(&format!("{before} only"), Mode::Previous, false);
+                choose(&format!("{after} only"), Mode::Current, false);
+                ui.separator();
+            }
+            self.display_menu(ui, info, options, action);
+        });
+        if title != version {
+            ui.separator();
+            if tabs {
+                for (title, flag) in [(second, true), (first, false)] {
+                    let tab =
+                        self.foil
+                            .tab(ui, Surface::ModeTab, title, paired == flag, Sense::click());
+                    if tab.on_hover_ui(|ui| r.endpoints(ui, mode)).clicked() {
+                        picked = Some((mode, flag));
+                    }
+                }
+            } else if mode != Mode::Compare && can_compare && !compact {
+                self.foil
+                    .tab(ui, Surface::ModeTab, version, true, Sense::hover())
+                    .on_hover_ui(|ui| r.endpoints(ui, mode));
+                if self
+                    .foil
+                    .tab(ui, Surface::ModeTab, "Diff", false, Sense::click())
+                    .clicked()
+                {
+                    picked = Some((Mode::Compare, paired));
+                }
+            } else {
+                let status = ui.label(label(version, DIM));
+                if !r.disk() {
+                    status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
             }
         }
-        picked
+        (menu.rect, picked)
     }
 
     fn display_menu(

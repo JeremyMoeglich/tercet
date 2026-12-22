@@ -148,23 +148,50 @@ impl App {
         }
     }
 
-    pub(super) fn can_step_change(&self) -> bool {
+    // A one-sided addition or deletion still belongs to the diff. An
+    // explicitly chosen single version keeps navigation inside this file.
+    pub(super) fn follows_changes(&self) -> bool {
         let r = &self.review;
-        r.change().is_some()
-            && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
-            && matches!(&r.doc, Some(Ok(Document::Text(_))))
+        !r.filter.all && r.file_mode == Mode::Compare && r.change().is_some()
     }
 
-    pub(super) fn step_change(&mut self, back: bool) {
-        if self.loading.is_some() {
-            return;
+    pub(super) fn can_step_change(&self) -> bool {
+        let r = &self.review;
+        (self.follows_changes() && r.tree.total > 1)
+            || (r.change().is_some()
+                && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
+                && matches!(&r.doc, Some(Ok(Document::Text(_)))))
+    }
+
+    pub(super) fn cross_file(&mut self, back: bool) -> bool {
+        self.follows_changes() && !self.review.filtering && self.step_file(back, true)
+    }
+
+    // Finish each jump before counting the next one, including when
+    // reaching the next hunk requires another file or a later block.
+    pub(super) fn step_changes(&mut self, mut count: isize) {
+        while count != 0 && self.loading.is_none() {
+            self.step_change(count < 0);
+            count -= count.signum();
         }
+        self.queued_changes += count;
+    }
+
+    fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
-        let Some(Ok(Document::Text(t))) = &r.doc else {
-            return;
+        let t = match &r.doc {
+            Some(Ok(Document::Text(t)))
+                if r.view.mode == Mode::Compare || r.view.gutter.is_some() =>
+            {
+                t.clone()
+            }
+            _ => {
+                self.cross_file(back);
+                return;
+            }
         };
         let jump = if let Some(gutter) = &r.view.gutter {
-            let Some((_, here)) = r.view.location(t) else {
+            let Some((_, here)) = r.view.location(&t) else {
                 return;
             };
             let last = if t.book.as_ref().is_none_or(|b| b.at_end(1, t.page)) {
@@ -176,7 +203,7 @@ impl App {
                 return;
             };
             Jump::Gutter(line)
-        } else if r.view.step(t, back, false) {
+        } else if r.view.step(&t, back, false) {
             return;
         } else {
             Jump::Change { back }
@@ -185,8 +212,8 @@ impl App {
             let target = Page::Text(book.clone(), t.page);
             r.pending_jump = Some(jump);
             self.load(Some(target));
-        } else {
-            r.view.land(t, jump);
+        } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
+            self.review.view.land(&t, jump);
         }
     }
 

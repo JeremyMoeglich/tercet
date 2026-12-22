@@ -319,6 +319,7 @@ pub struct App {
     recent: Recent,
     edits: edit::History,
     pending_input: Vec<eframe::egui::Event>,
+    queued_changes: isize,
     log: log::Log,
     inspection: Option<log::Inspection>,
     focus_after_scan: Option<Focus>,
@@ -384,6 +385,7 @@ impl App {
             recent: Default::default(),
             edits: Default::default(),
             pending_input: vec![],
+            queued_changes: 0,
             log: Default::default(),
             inspection: None,
             focus_after_scan: source.map(Focus::Source),
@@ -478,6 +480,7 @@ impl App {
         }
     }
     fn close(&mut self) {
+        self.queued_changes = 0;
         if self.dialog == Some(Dialog::Paths) {
             self.disk_names = Default::default();
         }
@@ -762,7 +765,9 @@ impl App {
                     }
                 }
                 Event::File(id, doc, remap, jump) if id == self.jobs.file => {
+                    let steps = std::mem::take(&mut self.queued_changes);
                     self.loaded(ctx, doc, remap, jump);
+                    self.step_changes(steps);
                 }
                 Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
@@ -1142,6 +1147,18 @@ impl eframe::App for App {
         if edit::order(&mut raw.events, &mut self.pending_input) {
             self.picker_keys.enter = false;
             self.tree_nav.cancel_open();
+            if raw.events.iter().any(|e| {
+                matches!(
+                    e,
+                    eframe::egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            }) {
+                self.queued_changes = 0;
+            }
             // Keep a parked pointer from obscuring keyboard results.
             self.hover_rows = false;
         }

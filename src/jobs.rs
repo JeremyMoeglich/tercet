@@ -249,7 +249,16 @@ impl Jobs {
                     && r.page.is_none()
                     && let Some(book) = &t.book
                 {
-                    seek(book, r.block)
+                    // On entry the first block may already contain the
+                    // first change. A step within this file would skip it.
+                    let target = if matches!(jump, Some(Jump::Change { back: false }))
+                        && t.unified.iter().any(|row| row.changed)
+                    {
+                        Ok(t.page)
+                    } else {
+                        seek(book, r.block)
+                    };
+                    target
                         .and_then(|page| {
                             if page == t.page {
                                 Ok(t.clone())
