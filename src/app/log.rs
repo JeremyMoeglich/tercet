@@ -259,6 +259,7 @@ impl App {
                     field.request_focus();
                 }
                 if field.changed() {
+                    self.picker_keys = ListKeys::default();
                     log.filter(&self.query);
                     self.chosen = 0;
                     reset = true;
@@ -269,6 +270,17 @@ impl App {
                 ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
             }
             let count = log.matches.len();
+            let available = (ctx.content_rect().height() - list_top(ctx) - 190.).min(410.);
+            let step = if list {
+                list_step(ui, (available / ROW_HEIGHT) as usize)
+            } else {
+                0
+            };
+            let keys = self.picker_keys.read(
+                self.searching && count == 0,
+                step,
+                ctx.input(|i| i.key_pressed(Key::Enter)),
+            );
             if count == 0 {
                 if !self.searching && self.search_error.is_empty() {
                     let message = if log.shallow && !list {
@@ -290,13 +302,12 @@ impl App {
                 }
                 return;
             }
-            let available = (ctx.content_rect().height() - list_top(ctx) - 190.).min(410.);
             let height = if list {
                 available.min((ROW_HEIGHT * count as f32).max(155.))
             } else {
                 available
             };
-            let mut inspect = ctx.input(|i| i.key_pressed(Key::Enter));
+            let mut inspect = keys.enter;
             if list {
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
@@ -304,13 +315,21 @@ impl App {
                         vec2(width * 0.48, height),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            let area = picker_list(
+                                ui,
+                                height,
+                                ROW_HEIGHT,
+                                count,
+                                &mut self.chosen,
+                                reset,
+                                keys.step,
+                            );
                             inspect |= commits(
                                 ui,
                                 log,
                                 &self.foil,
-                                height,
+                                area,
                                 &mut self.chosen,
-                                reset,
                                 self.hover_rows,
                             );
                         },
@@ -355,10 +374,10 @@ impl App {
                 open = Some(entry.clone());
             }
         });
-        if let Some(entry) = open {
-            self.inspect(ctx, entry);
-        } else if modal.should_close() || dismiss {
+        if modal.should_close() || dismiss {
             self.close();
+        } else if let Some(entry) = open {
+            self.inspect(ctx, entry);
         }
     }
 }
@@ -369,17 +388,13 @@ fn commits(
     ui: &mut Ui,
     log: &Log,
     foil: &Foil,
-    height: f32,
+    area: ScrollArea,
     chosen: &mut usize,
-    reset: bool,
     pointer: bool,
 ) -> bool {
     let mut inspect = false;
     let count = log.matches.len();
-    let step = list_step(ui, (height / ROW_HEIGHT) as usize);
-    let list = picker_list(ui, height, ROW_HEIGHT, count, chosen, reset, step)
-        .id_salt("commits")
-        .auto_shrink([false, false]);
+    let list = area.id_salt("commits").auto_shrink([false, false]);
     list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
         for i in range {
             let row = &log.rows[log.matches[i]];
@@ -396,30 +411,21 @@ fn commits(
                 *chosen == i,
                 pointer && hit.hovered(),
             );
-            let p = ui.painter().with_clip_rect(rect.shrink2(vec2(9., 0.)));
-            p.text(
-                rect.left_top() + vec2(10., 16.),
-                Align2::LEFT_CENTER,
+            let detail = format!(
+                "{}     {}     {}",
+                crate::git::ref_label(&row.id),
+                row.date,
+                row.author
+            );
+            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+            picker_details(
+                ui,
+                pointer.then_some(hit),
+                rect.shrink2(vec2(10., 0.)),
+                &ink,
                 &row.subject,
-                FontId::proportional(14.),
-                ink.fg,
+                &detail,
             );
-            p.text(
-                rect.left_top() + vec2(10., 37.),
-                Align2::LEFT_CENTER,
-                format!(
-                    "{}     {}     {}",
-                    crate::git::ref_label(&row.id),
-                    row.date,
-                    row.author
-                ),
-                FontId::proportional(12.),
-                ink.dim,
-            );
-            if pointer {
-                hit.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(&row.subject);
-            }
         }
     });
     inspect
