@@ -742,7 +742,7 @@ impl App {
         let row = &self.review.rows[i];
         let all = self.review.filter.all;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        let hover = ui.rect_contains_pointer(r);
+        let hover = self.hover_rows && ui.rect_contains_pointer(r);
         let id = ui.scope_id().with(("tree-row", &row.path, row.folder));
         let ch = self
             .review
@@ -904,7 +904,7 @@ impl App {
         let mut action = None;
         if res.secondary_clicked() || res.context_menu_opened() {
             res.context_menu(|ui| action = self.review.row_menu(ui, row, ch, reviewed));
-        } else if res.hovered() {
+        } else if hover && res.hovered() {
             res.on_hover_ui(|ui| self.review.row_info(ui, row, ch));
         }
         action

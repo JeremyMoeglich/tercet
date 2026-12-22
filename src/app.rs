@@ -864,6 +864,13 @@ impl App {
         match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
+                // Clicking in the document places a caret or finishes a
+                // selection. Let the reader see it until the pointer moves.
+                if ui.rect_contains_pointer(ui.available_rect_before_wrap())
+                    && ui.input(|i| i.pointer.primary_released())
+                {
+                    self.hover_rows = false;
+                }
                 let action = self.review.view.show(
                     ui,
                     t,
@@ -874,7 +881,13 @@ impl App {
                     } else {
                         viewer::links(&self.review.moves, &hit.path, detected)
                     },
-                    self.dialog.is_none() && !self.transfer.modal(),
+                    if self.dialog.is_some() || self.transfer.modal() {
+                        TextInput::Blocked
+                    } else if self.hover_rows {
+                        TextInput::Hover
+                    } else {
+                        TextInput::Active
+                    },
                 );
                 if let Some(action) = action {
                     match action {

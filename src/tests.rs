@@ -3,7 +3,7 @@ use crate::{
     git::{self, Compare},
     lsp, search,
     tree::Filter,
-    view::identifier,
+    view::{TextInput, identifier},
     watch::{Changes, Watch},
 };
 use anyhow::Result;
@@ -1336,7 +1336,14 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
                 ..Default::default()
             };
             let output = Context::default().run_ui(input, |ui| {
-                view.show(ui, &t, &Hit::file("active.rs"), None, links, false);
+                view.show(
+                    ui,
+                    &t,
+                    &Hit::file("active.rs"),
+                    None,
+                    links,
+                    TextInput::Blocked,
+                );
             });
             let mut colors = vec![];
             let mut text = vec![];
@@ -1396,7 +1403,14 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
         };
         let mut jump = None;
         let output = ctx.run_ui(input, |ui| {
-            jump = view.show(ui, &text, &Hit::file("new.rs"), Some(&snapshot), &[], true);
+            jump = view.show(
+                ui,
+                &text,
+                &Hit::file("new.rs"),
+                Some(&snapshot),
+                &[],
+                TextInput::Hover,
+            );
         });
         assert!(
             !output
@@ -1468,7 +1482,14 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            view.show(ui, &text, &Hit::file("example.txt"), None, &[], true);
+            view.show(
+                ui,
+                &text,
+                &Hit::file("example.txt"),
+                None,
+                &[],
+                TextInput::Hover,
+            );
         })
         .drop_without_applying_deltas();
     };
@@ -1519,7 +1540,14 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
                 ..Default::default()
             },
             |ui| {
-                view.show(ui, &text, &Hit::file("file.txt"), None, &[], true);
+                view.show(
+                    ui,
+                    &text,
+                    &Hit::file("file.txt"),
+                    None,
+                    &[],
+                    TextInput::Hover,
+                );
             },
         )
         .drop_without_applying_deltas();

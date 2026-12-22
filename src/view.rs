@@ -18,6 +18,12 @@ use eframe::egui::{text::LayoutJob, *};
 
 pub const HEIGHT: f32 = 22.;
 
+pub enum TextInput {
+    Blocked,
+    Active,
+    Hover,
+}
+
 pub struct Hover {
     pub target: Position,
     pub since: std::time::Instant,
@@ -156,8 +162,9 @@ impl View {
         hit: &Hit,
         snapshot: Option<&crate::git::Snapshot>,
         links: &[Link],
-        active: bool,
+        input: TextInput,
     ) -> Option<TextAction> {
+        let active = !matches!(input, TextInput::Blocked);
         let mut action = None;
         let popup_open = Popup::is_any_open(ui.ctx());
         let mut pointed = None;
@@ -358,6 +365,8 @@ impl View {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
+        let hover = matches!(input, TextInput::Hover) && !down && !popup_open;
+        let cmd = ui.input(|s| s.modifiers.command);
         let current = t.page;
         let mut expand = None;
         let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
@@ -509,11 +518,7 @@ impl View {
                                     ));
                                 }
                             }
-                            if active
-                                && !popup_open
-                                && !down
-                                && (over_link || strip.contains(pointer.x))
-                            {
+                            if hover && (over_link || strip.contains(pointer.x)) {
                                 response.clone().on_hover_ui_at_pointer(|ui| {
                                     ui.set_max_width(ui.spacing().tooltip_width);
                                     let direction = if side == 0 { "to" } else { "from" };
@@ -610,7 +615,7 @@ impl View {
                         response.interact_pointer_pos()
                     } else if menu {
                         Popup::position_of_id(ui.ctx(), Popup::default_response_id(&response))
-                    } else if active && !popup_open {
+                    } else if hover || (cmd && active && !popup_open) {
                         response.hover_pos()
                     } else {
                         None
@@ -637,13 +642,12 @@ impl View {
                     if menu {
                         action = self.line_menu(&response, t, hit, snapshot, (i, side), symbol);
                     } else if let Some(p) = symbol {
-                        let cmd = ui.input(|s| s.modifiers.command);
                         if cmd {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if cmd && response.clicked() {
                             action = Some(TextAction::Navigate(p, Target::Definition));
-                        } else if !p.base && !down && !cmd && crate::lsp::supported(language) {
+                        } else if !cmd && !p.base && crate::lsp::supported(language) {
                             if let Some(hover) = &self.hover
                                 && hover.target == p
                                 && let Some(text) = &hover.text
