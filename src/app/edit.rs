@@ -529,7 +529,7 @@ impl App {
                     return;
                 };
                 self.jobs.invalidate_file();
-                self.loading = false;
+                self.loading = None;
                 let Some(Ok(Document::Text(text))) = r.doc.take() else {
                     unreachable!()
                 };

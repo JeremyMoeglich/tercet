@@ -308,6 +308,11 @@ enum Lookup {
     Message(String),
 }
 
+enum Loading {
+    File,
+    Match(usize),
+}
+
 pub struct App {
     review: Review,
     recent: Recent,
@@ -337,7 +342,7 @@ pub struct App {
     lookup: Option<(Instant, Lookup)>,
     progress: BTreeMap<String, (Instant, String)>,
     wheel: Vec2,
-    loading: bool,
+    loading: Option<Loading>,
     dialog: Option<Dialog>,
     focus: bool,
     query: String,
@@ -401,7 +406,7 @@ impl App {
             lookup: None,
             progress: BTreeMap::new(),
             wheel: Vec2::ZERO,
-            loading: false,
+            loading: None,
             dialog: None,
             focus: false,
             query: String::new(),
@@ -739,7 +744,10 @@ impl App {
                 Event::Current(id) if id == self.jobs.generation() => {
                     self.problem.clear();
                     self.activate_scope();
-                    if self.review.current.is_some() && self.review.doc.is_none() && !self.loading {
+                    if self.review.current.is_some()
+                        && self.review.doc.is_none()
+                        && self.loading.is_none()
+                    {
                         self.load(None);
                     }
                 }
@@ -844,9 +852,14 @@ impl App {
         if let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book
             && let Some(page) = self.review.view.find.destination()
-            && !self.loading
+            && match self.loading {
+                None => true,
+                Some(Loading::Match(p)) => p != page,
+                Some(Loading::File) => false,
+            }
         {
             self.load(Some((book.clone(), page)));
+            self.loading = Some(Loading::Match(page));
         }
         match &mut self.review.doc {
             Some(Ok(Document::Text(t))) => {
@@ -892,7 +905,7 @@ impl App {
                     }
                     if let Some(hover) = &mut self.review.view.hover
                         && !hover.requested
-                        && !self.loading
+                        && self.loading.is_none()
                         && self.lookup.is_none()
                         && (hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none()))
                         && let Some(root) = self.review.location.root()
@@ -916,7 +929,13 @@ impl App {
             }
             Some(Ok(Document::Images(pics))) => {
                 let page = pics.pdf.as_ref().and_then(|pdf| {
-                    viewer::pdf_controls(ui, &self.icons, pdf, self.dialog.is_none(), self.loading)
+                    viewer::pdf_controls(
+                        ui,
+                        &self.icons,
+                        pdf,
+                        self.dialog.is_none(),
+                        self.loading.is_some(),
+                    )
                 });
                 images(
                     ui,
@@ -946,7 +965,7 @@ impl App {
                 });
             }
         }
-        if !self.loading
+        if self.loading.is_none()
             && let Some(target) = self.review.view.paging.target
             && let Some(Ok(Document::Text(t))) = &self.review.doc
             && let Some(book) = &t.book

@@ -274,8 +274,8 @@ impl App {
             Sort(order) => !r.filter.all && r.filter.order != order && r.tree.total > 0,
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
-            Open(Symbols) => !self.loading && self.available(Whitespace),
-            Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && !self.loading,
+            Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
+            Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && self.loading.is_none(),
             EndInspection => self.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
             CopyHunk => {
@@ -294,7 +294,7 @@ impl App {
                 }
             }
             Mark(true) if r.filter.all => false,
-            Mark(_) => r.change().is_some() && !self.loading,
+            Mark(_) => r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
             SetMode(mode) => {
@@ -304,12 +304,12 @@ impl App {
                     && (mode != Mode::Compare || r.change().is_some())
             }
             Symbol(target) => {
-                !self.loading
+                self.loading.is_none()
                     && (target == Target::References || !self.available(ExploreJson))
                     && r.symbol().is_some()
             }
             ExploreJson => {
-                !self.loading
+                self.loading.is_none()
                     && match &r.doc {
                         Some(Ok(Document::Json(_))) => true,
                         Some(Ok(Document::Text(t))) => r.view.json_source(t),

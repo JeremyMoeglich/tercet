@@ -786,7 +786,7 @@ impl App {
         let at = |x| pos2(r.left() + x, r.center().y);
         let x = (14. + 14. * row.indent as f32).min((r.width() - 160.).clamp(14., 154.));
 
-        if active && self.loading {
+        if active && self.loading.is_some() {
             Spinner::new()
                 .color(ink.accent)
                 .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));

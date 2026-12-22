@@ -354,7 +354,7 @@ impl App {
         self.review.view.hover = None;
         self.jobs.cancel_hover();
         if previous.encoding == options.encoding
-            && !self.loading
+            && self.loading.is_none()
             && let Some(Ok(Document::Text(t))) = &self.review.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && previous.format != Format::JsonFormatted

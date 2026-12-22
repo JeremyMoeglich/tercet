@@ -348,20 +348,30 @@ impl Matches {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+enum Start {
+    #[default]
+    Top,
+    At(Selection),
+    Match(usize),
+    KeepScroll,
+}
+
 #[derive(Default)]
 pub struct Find {
     pattern: Pattern,
     pub open: bool,
     focus: bool,
     dirty: bool,
-    pending: bool,
+    // Net next/previous steps while this query is running.
+    pending: Option<isize>,
     error: Option<String>,
     results: Option<Matches>,
+    // Keep the displayed match until a jump to another block arrives.
+    // Escape can discard the target without skipping a result on the next F3.
     current: usize,
-    pub reveal: bool,
-    refreshing: bool,
-    requested: Option<usize>,
-    origin: Option<Selection>,
+    target: Option<usize>,
+    start: Start,
 }
 impl Find {
     pub fn show(&mut self, seed: Option<String>, origin: Option<Selection>) {
@@ -375,8 +385,7 @@ impl Find {
         }
         self.open = true;
         self.focus = true;
-        self.invalidate();
-        self.origin = origin;
+        self.reset(origin.map_or(Start::Top, Start::At));
     }
     pub fn close(&mut self) {
         self.open = false;
@@ -384,79 +393,91 @@ impl Find {
     }
     pub fn hide(&mut self) {
         self.open = false;
-        self.reveal = false;
+        self.pending = None;
+        self.target = None;
     }
     pub fn has_matches(&self) -> bool {
         self.results.as_ref().is_some_and(|m| m.count > 0)
     }
     pub fn step(&mut self, back: bool) {
-        let Some(m) = self.results.as_ref() else {
-            if !self.open {
-                self.show(None, None);
-            }
-            return;
-        };
-        self.open = true;
-        self.origin = None;
-        if m.count > 0 {
-            self.current = if back {
-                (self.current + m.count - 1) % m.count
-            } else {
-                (self.current + 1) % m.count
-            };
-            self.reveal = true;
+        let delta = if back { -1 } else { 1 };
+        if self.results.is_some() {
+            self.open = true;
+            self.advance(delta);
+        } else if !self.open {
+            self.show(None, None);
+        } else if let Some(steps) = &mut self.pending {
+            *steps += delta;
         }
     }
-    pub fn invalidate(&mut self) {
-        self.origin = None;
-        self.reset_query();
+
+    fn advance(&mut self, steps: isize) {
+        if let Some(m) = &self.results
+            && m.count > 0
+        {
+            let from = self.target.unwrap_or(self.current);
+            let next = (from as isize + steps).rem_euclid(m.count as isize) as usize;
+            self.target = Some(next);
+            if m.page_for(next) == m.page {
+                self.current = next;
+            }
+            self.start = Start::Top;
+        }
     }
-    fn reset_query(&mut self) {
-        self.refreshing = false;
+
+    pub fn invalidate(&mut self) {
+        self.reset(Start::Top);
+    }
+    fn reset(&mut self, start: Start) {
+        self.start = start;
         self.pattern.index = None;
-        self.requested = None;
         self.dirty = true;
+        self.pending = (self.open && !self.pattern.query.is_empty()).then_some(0);
         self.results = None;
         self.error = None;
-        self.reveal = false;
+        self.target = None;
     }
     pub fn refresh(&mut self) {
-        self.invalidate();
-        self.refreshing = true;
+        self.reset(Start::KeepScroll);
     }
     pub fn turn_page(&mut self, page: usize) {
-        self.origin = None;
-        if let Some(matches) = self.results.take() {
-            if matches.page_for(self.current) == page {
-                self.requested = Some(self.current);
-            }
-            self.pattern.index = Some(matches.index);
-            self.dirty = true;
+        let start = if let Some(target) = self.target
+            && self.destination() == Some(page)
+        {
+            Start::Match(target)
         } else {
-            self.invalidate();
-        }
+            Start::KeepScroll
+        };
+        let index = self.results.take().map(|matches| matches.index);
+        self.reset(start);
+        self.pattern.index = index;
     }
     pub fn destination(&self) -> Option<usize> {
         let m = self.results.as_ref()?;
-        let page = m.page_for(self.current);
-        (self.reveal && m.page != page).then_some(page)
+        let page = m.page_for(self.target?);
+        (m.page != page).then_some(page)
+    }
+    pub fn reveal(&mut self) -> bool {
+        self.destination().is_none() && self.target.take().is_some()
     }
     pub fn receive(&mut self, result: Result<Matches, String>, t: &Text, rows: &[Row], top: usize) {
         if self.dirty || !self.open {
             return;
         }
-        self.pending = false;
+        let steps = self.pending.take().unwrap_or_default();
         match result {
             Ok(m) => {
-                self.reveal = !self.refreshing
-                    && m.count != 0
-                    && (self.pattern.index.is_none() || self.requested.is_some());
-                self.refreshing = false;
-                self.current = self
-                    .requested
-                    .take()
-                    .unwrap_or_else(|| m.first_from(t, rows, self.origin, top));
+                self.current = match self.start {
+                    Start::Match(index) => index,
+                    Start::At(s) => m.first_from(t, rows, Some(s), top),
+                    _ => m.first_from(t, rows, None, top),
+                };
+                self.target = (m.count > 0 && !matches!(self.start, Start::KeepScroll))
+                    .then_some(self.current);
                 self.results = Some(m);
+                if steps != 0 {
+                    self.advance(steps);
+                }
             }
             Err(e) => self.error = Some(e),
         }
@@ -607,20 +628,22 @@ impl Find {
                 }
             }
             if changed {
-                self.reset_query();
+                self.reset(match self.start {
+                    Start::At(s) => Start::At(s),
+                    _ => Start::Top,
+                });
             }
             if self.dirty {
-                self.pending = !self.pattern.query.is_empty();
                 jobs.find(t.clone(), split, self.pattern.clone());
                 self.dirty = false;
             }
             let count = self.results.as_ref().map_or(0, |m| m.count);
             let status = if self.error.is_some() {
                 "Search failed".to_owned()
-            } else if self.pending {
+            } else if self.pending.is_some() {
                 "Searching…".to_owned()
             } else if count > 0 {
-                format!("{} of {count}", self.current + 1)
+                format!("{} of {count}", self.target.unwrap_or(self.current) + 1)
             } else if self.pattern.query.is_empty() {
                 String::new()
             } else {
@@ -732,18 +755,27 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
         Default::default(),
     )?;
     let first = book.page(0, || false)?;
-    let mut pattern = Pattern {
-        query: "abc".into(),
-        ..Default::default()
+    let mut find = Find::default();
+    find.show(Some("abc".into()), None);
+    let resolve = |find: &mut Find, t: &Text| {
+        find.dirty = false;
+        find.receive(find.pattern.scan(t, false, || false), t, &t.unified, 0);
     };
-    let hits = pattern.scan(&first, false, || false).unwrap();
-    assert_eq!(hits.count, 3);
-    assert_eq!(hits.page_for(1), 0);
-    assert_eq!(hits.page_for(2), 2);
-    pattern.index = Some(hits.index);
+    find.step(false);
+    resolve(&mut find, &first);
+    assert_eq!(find.active(&first, &first.unified), Some((0, 1, 4)));
+    find.step(false);
+    assert_eq!(find.destination(), Some(2));
+    find.hide();
+    assert_eq!(find.destination(), None);
+    find.step(false);
+    assert_eq!(find.destination(), Some(2));
     let last = book.page(2, || false)?;
-    let next = pattern.scan(&last, false, || false).unwrap();
-    assert_eq!(next.on_line(1, 1).map(|l| l.first), Some(2));
+    find.turn_page(2);
+    resolve(&mut find, &last);
+    assert_eq!(find.active(&last, &last.unified), Some((1, 1, 0)));
+    find.step(false);
+    assert_eq!(find.destination(), Some(0));
     Ok(())
 }
 
@@ -760,7 +792,7 @@ fn refreshing_matches_does_not_scroll_to_a_distant_result() {
         }
         find.dirty = false;
         find.receive(find.pattern.scan(&t, false, || false), &t, &t.unified, 2);
-        assert_eq!(find.reveal, reveal);
+        assert_eq!(find.reveal(), reveal);
         assert_eq!(find.active(&t, &t.unified), Some((0, 1, 0)));
     }
 }

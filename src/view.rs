@@ -254,7 +254,7 @@ impl View {
         let mut flow = self.layouts.get(t, widths, collapsed);
         let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths, false));
         let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths, false));
-        let reveal = std::mem::take(&mut self.find.reveal);
+        let reveal = self.find.reveal();
         let found = reveal.then(|| self.find.active(t, rows)).flatten();
         if collapsed
             && let Some(row) = found.map(|p| p.0).or(self.focus)

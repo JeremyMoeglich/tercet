@@ -321,7 +321,7 @@ impl App {
             .switch(&mut self.review, location, !replace && !temporary);
         self.focus_filter = false;
         self.tree_cursor = None;
-        self.loading = false;
+        self.loading = None;
         if self.review.filtering && !self.review.disk_list() {
             self.filter();
         }
@@ -456,7 +456,7 @@ impl App {
         self.progress.clear();
         self.review = Review::new(Location::local(PathBuf::new(), None));
         self.busy = false;
-        self.loading = false;
+        self.loading = None;
         self.scope_pending = None;
         self.inspection = None;
         self.focus_after_scan = None;

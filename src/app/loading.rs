@@ -41,7 +41,7 @@ impl App {
         }
         r.view.hover = None;
         self.jobs.cancel_hover();
-        self.loading = true;
+        self.loading = Some(Loading::File);
         self.jobs.load(Request {
             ignore_space: r.view.ignore_space,
             files,
@@ -123,8 +123,14 @@ impl App {
         remap: Option<Remap>,
         jump: Option<Jump>,
     ) {
-        self.loading = false;
         let r = &mut self.review;
+        // A new query, Escape or reversing direction can leave the
+        // latest match in the block that's still on screen.
+        if let Some(Loading::Match(page)) = self.loading.take()
+            && r.view.find.destination() != Some(page)
+        {
+            return;
+        }
         r.pending_jump = None;
         // A location belongs to this visit. A later reload must not
         // resurrect a caret the user cleared.

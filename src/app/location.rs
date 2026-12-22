@@ -156,7 +156,7 @@ impl App {
     }
 
     pub(super) fn step_change(&mut self, back: bool) {
-        if self.loading {
+        if self.loading.is_some() {
             return;
         }
         let r = &mut self.review;
