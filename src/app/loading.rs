@@ -16,16 +16,17 @@ impl App {
 
         // Once open, preserve the layout and caret even if an edit
         // removes the last hunk.
-        if r.file_mode == Mode::Compare && r.change().is_none() {
-            r.file_mode = if r.doc.is_some() {
+        let mode = if r.file_mode == Mode::Compare && r.change().is_none() {
+            if r.doc.is_some() {
                 r.view.mode
             } else if hit.base {
                 Mode::Previous
             } else {
                 Mode::Current
-            };
-        }
-        let mode = r.only().unwrap_or(r.file_mode);
+            }
+        } else {
+            r.only().unwrap_or(r.file_mode)
+        };
         if r.view.mode != mode {
             r.doc = None;
             r.view.mode = mode;
@@ -57,7 +58,7 @@ impl App {
             },
             mode,
             reading: match &r.doc {
-                Some(Ok(Document::Text(t))) if r.pending_jump.is_none() && page.is_none() => {
+                Some(Document::Text(t)) if r.pending_jump.is_none() && page.is_none() => {
                     r.view.capture_reading(t)
                 }
                 _ => None,
@@ -72,10 +73,8 @@ impl App {
         let r = &mut self.review;
         r.pending_jump = match &r.doc {
             // PDF page numbers are shared by the two revisions.
-            Some(Ok(Document::Images(pics))) if pics.pdf.is_some() => None,
-            Some(Ok(Document::Text(t))) => {
-                Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start))
-            }
+            Some(Document::Images(pics)) if pics.pdf.is_some() => None,
+            Some(Document::Text(t)) => Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start)),
             _ => Some(Jump::Start),
         };
         if let Some(file) = &mut r.current {
@@ -108,7 +107,7 @@ impl App {
     }
 
     pub(super) fn neighbor(&mut self, text: Arc<Text>) {
-        if let Some(Ok(Document::Text(t))) = &self.review.doc
+        if let Some(Document::Text(t)) = &self.review.doc
             && t.page.abs_diff(text.page) == 1
         {
             let side = usize::from(text.page > t.page);
@@ -122,7 +121,7 @@ impl App {
     pub(super) fn loaded(
         &mut self,
         ctx: &Context,
-        mut doc: Result<Document, String>,
+        mut doc: Document,
         remap: Option<Remap>,
         jump: Option<Jump>,
     ) {
@@ -137,7 +136,7 @@ impl App {
         }
         // Wrapping to the first or last hunk in a paged diff crosses
         // a file boundary when there are more files to review.
-        if let (Some(Loading::Page), Some(Jump::Change { back }), Ok(Document::Text(t))) =
+        if let (Some(Loading::Page), Some(Jump::Change { back }), Document::Text(t)) =
             (loading, jump, &doc)
             && (t.page == self.review.block || (t.page > self.review.block) == back)
             && self.cross_file(back)
@@ -152,19 +151,19 @@ impl App {
             .as_mut()
             .and_then(|hit| hit.line.take().map(|line| (line, hit.base, hit.column)));
         let old = match &r.doc {
-            Some(Ok(Document::Text(t))) => Some(t),
+            Some(Document::Text(t)) => Some(t),
             _ => None,
         };
         let (text, block) = match &mut doc {
-            Ok(Document::Text(t)) => (Some(&*t), t.page),
-            Ok(Document::Images(pics)) => (None, pics.pdf.as_ref().map_or(0, |p| p.page)),
-            Ok(Document::Json(explorer)) => {
+            Document::Text(t) => (Some(&*t), t.page),
+            Document::Images(pics) => (None, pics.pdf.as_ref().map_or(0, |p| p.page)),
+            Document::Json(explorer) => {
                 if let Some(path) = &r.json {
                     explorer.restore(path);
                 }
                 (None, 0)
             }
-            Err(_) => (None, 0),
+            Document::Missing | Document::Error(_) => (None, 0),
         };
         let pair = old.zip(text);
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));

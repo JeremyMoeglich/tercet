@@ -179,7 +179,7 @@ impl App {
         let r = &mut self.review;
         let base = r.active_base();
         let seed = match (&r.doc, &r.view.selection) {
-            (Some(Ok(Document::Text(t))), Some(s))
+            (Some(Document::Text(t)), Some(s))
                 if s.head_page == t.page
                     && s.single_line()
                     && s.head.1.abs_diff(s.anchor.1) <= 512 =>
@@ -332,7 +332,7 @@ impl App {
         if self.dialog == Some(Dialog::Paths)
             && let Some(n) = hit.line
             && search::location(&self.query).0.is_empty()
-            && matches!(self.review.doc, Some(Ok(Document::Text(_))))
+            && matches!(self.review.doc, Some(Document::Text(_)))
         {
             self.seek(hit.base, n, hit.column);
             return;

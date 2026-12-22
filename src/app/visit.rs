@@ -5,7 +5,7 @@ use super::*;
 impl Review {
     pub(super) fn visit(&self) -> Option<Visit> {
         let mut hit = self.current.clone()?;
-        if let Some(Ok(Document::Text(t))) = &self.doc {
+        if let Some(Document::Text(t)) = &self.doc {
             // A scroll position isn't an editing caret. Back and Forward
             // must not turn a line we merely read into a typing target.
             hit.line = None;

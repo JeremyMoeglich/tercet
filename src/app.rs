@@ -547,7 +547,7 @@ impl App {
         while let Ok(event) = self.jobs.events.try_recv() {
             match event {
                 Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
-                    if let Some(Ok(Document::Text(t))) = &self.review.doc {
+                    if let Some(Document::Text(t)) = &self.review.doc {
                         let view = &mut self.review.view;
                         view.find.receive(result, t, view.rows(t), view.top());
                     }
@@ -834,11 +834,11 @@ impl App {
         let Some(detected) = self.file_header(ui, &hit) else {
             return;
         };
-        if viewer::file_info(ui, &self.review, detected) {
+        if viewer::file_notes(ui, &self.review, detected) {
             self.toggle_ignore_space();
         }
         if self.review.view.find.open
-            && let Some(Ok(Document::Text(t))) = &self.review.doc
+            && let Some(Document::Text(t)) = &self.review.doc
         {
             let split = self.review.view.split && self.review.view.mode == Mode::Compare;
             self.review
@@ -846,7 +846,7 @@ impl App {
                 .find
                 .bar(ui, &self.icons, &mut self.jobs, t, split);
         }
-        if let Some(Ok(Document::Text(t))) = &self.review.doc
+        if let Some(Document::Text(t)) = &self.review.doc
             && let Some(book) = &t.book
             && let Some(page) = self.review.view.find.destination()
             && match self.loading {
@@ -864,7 +864,7 @@ impl App {
             self.review.side_labels()
         };
         match &mut self.review.doc {
-            Some(Ok(Document::Text(t))) => {
+            Some(Document::Text(t)) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
                 // Clicking in the document places a caret or finishes a
                 // selection. Let the reader see it until the pointer moves.
@@ -932,14 +932,14 @@ impl App {
                     }
                 }
             }
-            Some(Ok(Document::Json(explorer))) => {
+            Some(Document::Json(explorer)) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
                 explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
                 if let Some(location) = explorer.take_location() {
                     self.review.json = Some(Arc::new(location));
                 }
             }
-            Some(Ok(Document::Images(pics))) => {
+            Some(Document::Images(pics)) => {
                 let page = ImageView {
                     images: pics,
                     names,
@@ -962,24 +962,29 @@ impl App {
                     self.load(source);
                 }
             }
-            other => {
+            Some(Document::Missing) => {
+                ui.vertical_centered(|ui| self.missing_file(ui));
+            }
+            Some(Document::Error(e)) => {
+                let retry = ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.35);
+                    ui.label(label(e.as_str(), MINUS));
+                    button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked()
+                });
+                if retry.inner {
+                    self.refresh();
+                }
+            }
+            None => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.35);
-                    match other {
-                        None => {
-                            ui.spinner();
-                        }
-                        Some(Err(e)) => {
-                            ui.label(label(e.as_str(), MINUS));
-                        }
-                        _ => {}
-                    }
+                    ui.spinner();
                 });
             }
         }
         if self.loading.is_none()
             && let Some(target) = self.review.view.paging.target
-            && let Some(Ok(Document::Text(t))) = &self.review.doc
+            && let Some(Document::Text(t)) = &self.review.doc
             && let Some(book) = &t.book
         {
             if target.page == t.page {
@@ -1003,7 +1008,7 @@ impl App {
             Some(note)
         });
         let indexing = match &self.review.doc {
-            Some(Ok(Document::Text(t))) => t.book.as_ref().map(|b| b.count()),
+            Some(Document::Text(t)) => t.book.as_ref().map(|b| b.count()),
             _ => None,
         }
         .filter(|state| !matches!(state, Ok((_, true))));

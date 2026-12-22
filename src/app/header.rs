@@ -33,13 +33,8 @@ impl App {
             self.review.view.mode == Mode::Previous,
         );
         let mut options = self.review.view.options;
-        let info = match &self.review.doc {
-            Some(Ok(doc)) => doc.info(options),
-            _ => {
-                let file = FileInfo::for_path(path);
-                (file, options.resolve(file), "")
-            }
-        };
+        let info = self.review.file_info(path);
+        let missing = matches!(self.review.doc, Some(Document::Missing));
         let (file, format, encoding) = info;
         let links = if hit.disk {
             &[][..]
@@ -59,7 +54,9 @@ impl App {
             ui.add_space(6.);
             ui.spacing_mut().item_spacing.x = 2.;
             action = self.review_controls(ui, hit);
-            (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
+            if !missing {
+                (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
+            }
             if !links.is_empty() && ui.available_width() > 216. {
                 ui.menu_button(label(format!("Moves {}", links.len()), ACCENT), |ui| {
                     let width =
@@ -93,7 +90,8 @@ impl App {
                     );
                 });
             }
-            if ui.available_width() > 254.
+            if !missing
+                && ui.available_width() > 254.
                 && let Some((icon, title, new_format, language)) =
                     viewer::alternative(file, format, options)
                 && self
@@ -158,7 +156,7 @@ impl App {
                         }
                         viewer::file_details(ui, &self.review, format);
                         ui.weak("Click to copy path · Right-click for file actions");
-                        if matches!(&self.review.doc,Some(Ok(Document::Text(t))) if t.editable) {
+                        if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
                             ui.label("Edits save automatically · Ctrl+Z to undo");
                         }
                     });
@@ -192,7 +190,7 @@ impl App {
             let view = &mut self.review.view;
             if mode == Mode::Compare {
                 match &self.review.doc {
-                    Some(Ok(Document::Text(t)))
+                    Some(Document::Text(t))
                         if view.mode == Mode::Compare && paired != view.split =>
                     {
                         view.change_split(t, paired)

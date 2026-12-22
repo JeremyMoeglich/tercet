@@ -54,12 +54,7 @@ pub enum Event {
     Done(u64),
     Current(u64),
     Error(u64, String),
-    File(
-        u64,
-        Result<Document, String>,
-        Option<crate::track::Remap>,
-        Option<Jump>,
-    ),
+    File(u64, Document, Option<crate::track::Remap>, Option<Jump>),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, Origin),
     Hover(u64, Arc<egui::text::LayoutJob>),
@@ -304,7 +299,12 @@ impl Jobs {
                         jump = Some(Jump::Selection(selection));
                     }
                 }
-                emit(Event::File(id, result, remap, jump));
+                let doc = match result {
+                    Ok(doc) => doc,
+                    Err(_) if r.files.missing(&r.path) => Document::Missing,
+                    Err(e) => Document::Error(e),
+                };
+                emit(Event::File(id, doc, remap, jump));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {

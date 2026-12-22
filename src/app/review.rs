@@ -51,7 +51,7 @@ pub(super) struct Review {
     pub stats: Arc<Stats>,
     pub moves: crate::moves::Links,
     pub current: Option<Hit>,
-    pub doc: Option<Result<Document, String>>,
+    pub doc: Option<Document>,
     pub view: View,
     pub file_mode: Mode,
     pub block: usize,
@@ -143,7 +143,7 @@ impl Review {
     pub fn active_base(&self) -> bool {
         self.view.mode == Mode::Previous
             || self.view.mode == Mode::Compare
-                && matches!(&self.doc, Some(Ok(Document::Text(t))) if self.view.active_side(t) == Some(0))
+                && matches!(&self.doc, Some(Document::Text(t)) if self.view.active_side(t) == Some(0))
     }
 
     pub fn side_labels(&self) -> [&'static str; 2] {
@@ -240,7 +240,7 @@ impl Review {
         }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
-        if !matches!(&self.doc, Some(Ok(Document::Text(t))) if t.cacheable()) {
+        if !matches!(&self.doc, Some(Document::Text(t)) if t.cacheable()) {
             self.doc = None;
             self.view.gutter = None;
             self.view.layouts = Default::default();
@@ -351,7 +351,7 @@ mod tests {
         let mut recent = Recent::default();
         let mut active = review("first");
         let text = Arc::new(Text::new("one", "two", "rs"));
-        active.doc = Some(Ok(Document::Text(text.clone())));
+        active.doc = Some(Document::Text(text.clone()));
         active.view.selection = Some(Selection::caret(0, None, (1, 2)));
         active.view.anchor.row = 1;
         active.view.split = true;
@@ -362,7 +362,7 @@ mod tests {
         active.view.wrap = false;
         recent.switch(&mut active, review("first").location, true);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
-        assert!(matches!(active.doc, Some(Ok(Document::Text(t))) if Arc::ptr_eq(&text, &t)));
+        assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
         assert_eq!(active.rows[1].path.as_ref(), "src/main.rs");
         assert_eq!(active.filter.query, "main");

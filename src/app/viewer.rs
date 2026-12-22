@@ -1,10 +1,11 @@
 use super::*;
 use crate::{language::Language, pages::FileInfo};
 
-impl Document {
-    pub(super) fn info(&self, options: Options) -> (FileInfo, Format, &'static str) {
-        match self {
-            Self::Text(t) => (
+impl Review {
+    pub(super) fn file_info(&self, path: &str) -> (FileInfo, Format, &'static str) {
+        let options = self.view.options;
+        match &self.doc {
+            Some(Document::Text(t)) => (
                 t.file_info,
                 if t.book.as_ref().is_some_and(|b| b.hex) {
                     Format::Hex
@@ -15,7 +16,7 @@ impl Document {
                 },
                 t.encoding,
             ),
-            Self::Images(images) => (
+            Some(Document::Images(images)) => (
                 images.file_info,
                 if images.pdf.is_some() {
                     Format::Pdf
@@ -24,9 +25,13 @@ impl Document {
                 },
                 "",
             ),
-            Self::Json(tree) => {
+            Some(Document::Json(tree)) => {
                 let (file, encoding) = tree.info();
                 (file, Format::JsonExplorer, encoding)
+            }
+            _ => {
+                let file = FileInfo::for_path(path);
+                (file, options.resolve(file), "")
             }
         }
     }
@@ -221,6 +226,25 @@ impl App {
             && self.review.current.is_none()
     }
 
+    pub(super) fn missing_file(&mut self, ui: &mut Ui) {
+        let r = &self.review;
+        let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
+            Some(crate::git::INDEX) => "File missing from staging area",
+            Some(_) => "File not in this revision",
+            None => "File no longer on disk",
+        };
+        ui.add_space(ui.available_height().max(0.) * 0.4);
+        ui.label(RichText::new(title).size(20.));
+        ui.add_space(8.);
+        if self.can_step_change() {
+            if button(ui, hint(ui, "Next change", keys::NEXT_CHANGE), true).clicked() {
+                self.step_changes(1);
+            }
+        } else if button(ui, hint(ui, "Go to file", keys::FILES), false).clicked() {
+            self.dialog(Dialog::Paths);
+        }
+    }
+
     pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
         let r = &self.review;
         ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
@@ -311,7 +335,7 @@ impl App {
     fn json_navigation(&self, options: Options) -> Option<(Visit, Visit)> {
         let r = &self.review;
         let view = &r.view;
-        let position = match (r.doc.as_ref()?.as_ref().ok()?, options.format) {
+        let position = match (r.doc.as_ref()?, options.format) {
             (Document::Text(t), Format::JsonExplorer) if view.json_source(t) => {
                 if view.selection.is_some() || view.find.open || view.focus.is_some() {
                     view.source_position(t)
@@ -348,14 +372,19 @@ impl App {
             return;
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);
-        if options == previous && self.review.doc.as_ref().is_some_and(Result::is_ok) {
+        if options == previous
+            && !matches!(
+                self.review.doc,
+                None | Some(Document::Missing | Document::Error(_))
+            )
+        {
             return;
         }
         self.review.view.hover = None;
         self.jobs.cancel_hover();
         if previous.encoding == options.encoding
             && self.loading.is_none()
-            && let Some(Ok(Document::Text(t))) = &self.review.doc
+            && let Some(Document::Text(t)) = &self.review.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && previous.format != Format::JsonFormatted
             && options.resolve(t.file_info) == Format::Text
@@ -381,13 +410,7 @@ impl App {
             self.close();
             return;
         };
-        let file = self
-            .review
-            .doc
-            .as_ref()
-            .and_then(|d| d.as_ref().ok())
-            .map(|doc| doc.info(self.review.view.options).0)
-            .unwrap_or_else(|| FileInfo::for_path(&hit.path));
+        let file = self.review.file_info(&hit.path).0;
         let mut options = self.review.view.options;
         if options.format == Format::Text && options.language.is_none() {
             options.language = Some(file.language);
@@ -615,7 +638,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     if let Some(summary) = r.change().and_then(git_info) {
         ui.weak(summary);
     }
-    if let Some(Ok(Document::Images(pics))) = &r.doc
+    if let Some(Document::Images(pics)) = &r.doc
         && let Some(pdf) = &pics.pdf
     {
         let names = r.side_labels();
@@ -638,7 +661,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     {
         return;
     }
-    let Some(Ok(Document::Text(t))) = &r.doc else {
+    let Some(Document::Text(t)) = &r.doc else {
         return;
     };
     let names = r.side_labels();
@@ -659,7 +682,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     }
 }
 
-pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
+pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
     use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
     let conflict = change.is_some_and(|c| c.unmerged);
@@ -676,7 +699,7 @@ pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
         }
     }
     if format == Format::Text
-        && let Some(Ok(Document::Text(t))) = &r.doc
+        && let Some(Document::Text(t)) = &r.doc
         && t.endings[0] != t.endings[1]
         && !t.endings.contains(&"")
     {
@@ -688,7 +711,7 @@ pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
         };
         notes.push(format!("Line endings{block}   {a} → {b}"));
     }
-    let ignoring = matches!(&r.doc, Some(Ok(Document::Text(t))) if t.comparison == crate::document::Comparison::IgnoreSpace);
+    let ignoring = matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
     if notes.is_empty() && !ignoring {
         return false;
     }

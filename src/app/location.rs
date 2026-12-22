@@ -40,7 +40,7 @@ impl App {
 
     pub(super) fn copy_location(&self, ctx: &Context) {
         let r = &self.review;
-        if let Some(Ok(Document::Text(t))) = &r.doc
+        if let Some(Document::Text(t)) = &r.doc
             && let Some(hit) = &r.current
             && let Some((side, line)) = r.view.location(t)
         {
@@ -52,7 +52,7 @@ impl App {
 
     pub(super) fn load_outline(&mut self) {
         let r = &self.review;
-        let (Some(Ok(Document::Text(t))), Some(hit)) = (&r.doc, &r.current) else {
+        let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current) else {
             self.close();
             return;
         };
@@ -75,7 +75,7 @@ impl App {
 
     pub(super) fn line_picker(&mut self, ctx: &Context) {
         let r = &self.review;
-        let Some(Ok(Document::Text(t))) = &r.doc else {
+        let Some(Document::Text(t)) = &r.doc else {
             self.close();
             return;
         };
@@ -152,15 +152,18 @@ impl App {
     // explicitly chosen single version keeps navigation inside this file.
     pub(super) fn follows_changes(&self) -> bool {
         let r = &self.review;
-        !r.filter.all && r.file_mode == Mode::Compare && r.change().is_some()
+        !r.filter.all
+            && r.current.as_ref().is_some_and(|hit| !hit.disk)
+            && (r.file_mode == Mode::Compare || matches!(r.doc, Some(Document::Missing)))
     }
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.review;
-        (self.follows_changes() && r.tree.total > 1)
-            || (r.change().is_some()
-                && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
-                && matches!(&r.doc, Some(Ok(Document::Text(_)))))
+        (r.change().is_some()
+            && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
+            && matches!(&r.doc, Some(Document::Text(_))))
+            || (self.follows_changes()
+                && (r.tree.total > 1 + r.reviewed.len() || r.neighbor(false, true).is_some()))
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
@@ -180,8 +183,9 @@ impl App {
     fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
         let t = match &r.doc {
-            Some(Ok(Document::Text(t)))
-                if r.view.mode == Mode::Compare || r.view.gutter.is_some() =>
+            Some(Document::Text(t))
+                if r.change().is_some()
+                    && (r.view.mode == Mode::Compare || r.view.gutter.is_some()) =>
             {
                 t.clone()
             }
@@ -224,7 +228,7 @@ impl App {
         };
         let r = &mut self.review;
         r.remember(previous);
-        let (Some(hit), Some(Ok(Document::Text(t)))) = (&mut r.current, &r.doc) else {
+        let (Some(hit), Some(Document::Text(t))) = (&mut r.current, &r.doc) else {
             return;
         };
 

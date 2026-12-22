@@ -243,13 +243,13 @@ pub(super) fn bindings(
 impl Review {
     fn has_matches(&self) -> bool {
         match &self.doc {
-            Some(Ok(Document::Json(e))) => e.has_matches(),
+            Some(Document::Json(e)) => e.has_matches(),
             _ => self.view.find.has_matches(),
         }
     }
 
     fn symbol(&self) -> Option<crate::lsp::Position> {
-        let Ok(Document::Text(t)) = self.doc.as_ref()? else {
+        let Document::Text(t) = self.doc.as_ref()? else {
             return None;
         };
         self.view
@@ -268,14 +268,17 @@ impl App {
             FolderScope => r.location.comparison().is_some(),
             ReopenScope => self.forgotten.is_some(),
             Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
-            Open(Viewer) | CopyPath(false) | Locate => r.current.is_some(),
+            CopyPath(false) => r.current.is_some(),
+            Open(Viewer) | Locate => {
+                r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
+            }
             FileHistory => r.current.is_some() && !r.disk(),
             List(all) => r.location.has_comparison() && all != r.filter.all,
             Sort(order) => !r.filter.all && r.filter.order != order && r.tree.total > 0,
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
-            Open(Line) => matches!(&r.doc, Some(Ok(Document::Text(_)))) && self.loading.is_none(),
+            Open(Line) => matches!(&r.doc, Some(Document::Text(_))) && self.loading.is_none(),
             EndInspection => self.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
             CopyHunk => {
@@ -284,7 +287,7 @@ impl App {
             LineOrigin if r.disk() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
-                matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
+                matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
             }
             Navigate(forward) => {
                 if forward {
@@ -293,12 +296,13 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
-            Mark(true) if r.filter.all => false,
+            Mark(true) if r.filter.all || r.filtering => false,
             Mark(_) => r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
+                    && !matches!(r.doc, Some(Document::Missing))
                     && r.view.mode != mode
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())
@@ -311,28 +315,28 @@ impl App {
             ExploreJson => {
                 self.loading.is_none()
                     && match &r.doc {
-                        Some(Ok(Document::Json(_))) => true,
-                        Some(Ok(Document::Text(t))) => r.view.json_source(t),
+                        Some(Document::Json(_)) => true,
+                        Some(Document::Text(t)) => r.view.json_source(t),
                         _ => false,
                     }
             }
-            JsonChange(_) => matches!(&r.doc,Some(Ok(Document::Json(e))) if e.changes()>0),
-            JsonPointer | JsonValue => matches!(&r.doc, Some(Ok(Document::Json(_)))),
+            JsonChange(_) => matches!(&r.doc,Some(Document::Json(e)) if e.changes()>0),
+            JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             StepMatch(_) | Find => {
-                matches!(&r.doc, Some(Ok(Document::Text(_) | Document::Json(_))))
+                matches!(&r.doc, Some(Document::Text(_) | Document::Json(_)))
             }
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
-                matches!(&r.doc, Some(Ok(Document::Text(t))) if !t.book.as_ref().is_some_and(|b| b.hex))
+                matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex))
             }
-            Minimap => matches!(&r.doc, Some(Ok(Document::Text(_)))),
+            Minimap => matches!(&r.doc, Some(Document::Text(_))),
             StepChange(_) => self.can_step_change(),
             Collapse => {
                 r.view.mode == Mode::Compare
                     && r.can_ignore_space()
-                    && matches!(&r.doc, Some(Ok(Document::Text(t))) if t.book.is_none())
+                    && matches!(&r.doc, Some(Document::Text(t)) if t.book.is_none())
             }
-            Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Ok(Document::Text(_)))),
+            Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Document::Text(_))),
             BranchChanges => r.default_branch.is_some_and(|base| {
                 r.location
                     .comparison()
@@ -370,9 +374,7 @@ impl App {
                 "Mark file unreviewed"
             }
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
-            ExploreJson if matches!(&r.doc, Some(Ok(Document::Json(_)))) => {
-                "Show field in JSON source"
-            }
+            ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => return format!("{name} · {}", r.side_labels()[0]).into(),
             SetMode(Mode::Current) => return format!("{name} · {}", r.side_labels()[1]).into(),
@@ -468,7 +470,7 @@ impl App {
                 }
             }
             LineOrigin | CopyHunk => {
-                if let Some(Ok(Document::Text(t))) = &self.review.doc
+                if let Some(Document::Text(t)) = &self.review.doc
                     && let Some((side, line)) = self.review.view.location(t)
                 {
                     if matches!(action, LineOrigin) {
@@ -517,27 +519,27 @@ impl App {
             }
             ExploreJson => self.explore_json(),
             StepMatch(back) => match &mut self.review.doc {
-                Some(Ok(Document::Json(e))) => e.step_match(back),
+                Some(Document::Json(e)) => e.step_match(back),
                 _ => self.review.view.find.step(back),
             },
             JsonChange(back) => {
-                if let Some(Ok(Document::Json(e))) = &mut self.review.doc {
+                if let Some(Document::Json(e)) = &mut self.review.doc {
                     e.step_change(back);
                 }
             }
             JsonPointer => {
-                if let Some(Ok(Document::Json(e))) = &self.review.doc {
+                if let Some(Document::Json(e)) = &self.review.doc {
                     ctx.copy_text(e.pointer());
                 }
             }
             JsonValue => {
-                if let Some(Ok(Document::Json(e))) = &self.review.doc {
+                if let Some(Document::Json(e)) = &self.review.doc {
                     e.copy_value(ctx, &mut self.transfer);
                 }
             }
             Find => match &mut self.review.doc {
-                Some(Ok(Document::Json(explorer))) => explorer.focus_search = true,
-                Some(Ok(Document::Text(t))) => self.review.view.open_find(t),
+                Some(Document::Json(explorer)) => explorer.focus_search = true,
+                Some(Document::Text(t)) => self.review.view.open_find(t),
                 _ => {}
             },
             Wrap => self.review.view.wrap ^= true,
@@ -545,7 +547,7 @@ impl App {
             IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.review.view.minimap ^= true,
             Split | Collapse => {
-                if let Some(Ok(Document::Text(t))) = &self.review.doc {
+                if let Some(Document::Text(t)) = &self.review.doc {
                     let view = &mut self.review.view;
                     if matches!(action, Collapse) {
                         view.toggle_context(t);
@@ -646,7 +648,7 @@ impl App {
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra2))
         {
             self.navigate(ctx, true, 1);
-        } else if matches!(&self.review.doc,Some(Ok(Document::Json(e))) if e.handles_escape())
+        } else if matches!(&self.review.doc,Some(Document::Json(e)) if e.handles_escape())
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
             // Clear a JSON selection or search before the file filter.

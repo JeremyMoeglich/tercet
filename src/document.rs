@@ -42,6 +42,8 @@ impl Mode {
 }
 
 pub enum Document {
+    Missing,
+    Error(String),
     Text(Arc<Text>),
     Images(Pictures),
     Json(Box<crate::json::Explorer>),

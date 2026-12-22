@@ -488,7 +488,7 @@ impl App {
             return;
         }
         let r = &mut self.review;
-        let Some(Ok(Document::Text(t))) = &r.doc else {
+        let Some(Document::Text(t)) = &r.doc else {
             return;
         };
         if r.pending_jump.is_some() || r.view.selection.is_some_and(|s| s.dragging) {
@@ -530,7 +530,7 @@ impl App {
                 };
                 self.jobs.invalidate_file();
                 self.loading = None;
-                let Some(Ok(Document::Text(text))) = r.doc.take() else {
+                let Some(Document::Text(text)) = r.doc.take() else {
                     unreachable!()
                 };
                 let view = &mut r.view;
@@ -549,7 +549,7 @@ impl App {
                     &after,
                     view.options.language.unwrap_or(after.file_info.language),
                 );
-                r.doc = Some(Ok(Document::Text(after)));
+                r.doc = Some(Document::Text(after));
                 self.lookup = None;
             }
             Ok(None) => {}

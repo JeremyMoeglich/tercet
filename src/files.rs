@@ -24,6 +24,21 @@ impl Files {
         }
     }
 
+    pub fn missing(&self, path: &str) -> bool {
+        if let Self::Comparison(s) = self {
+            if s.changes.contains_key(path) {
+                return false;
+            }
+            if s.right.is_some() {
+                return s.path_key(path, false).is_none();
+            }
+        }
+        self.root()
+            .join(relative(path))
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
     pub fn comparison(&self) -> Option<&Arc<Snapshot>> {
         match self {
             Self::Comparison(s) => Some(s),
