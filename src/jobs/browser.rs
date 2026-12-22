@@ -78,13 +78,7 @@ pub(super) fn start(
                     let mut visited = HashSet::new();
                     let mut limited = false;
                     let mut tree = match &f.files {
-                        Files::Comparison(s) => {
-                            let mut tree = f.filter.build(s, &f.reviewed);
-                            if !f.filter.all && f.filter.order == crate::tree::Order::Size {
-                                tree.largest_first(&f.stats);
-                            }
-                            tree
-                        }
+                        Files::Comparison(s) => f.filter.build(s, &f.reviewed, &f.stats),
                         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
                             // New matches can appear even in directories where
                             // the current filter found nothing.

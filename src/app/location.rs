@@ -153,8 +153,7 @@ impl App {
     // explicitly chosen single version keeps navigation inside this file.
     pub(super) fn follows_changes(&self) -> bool {
         let r = &self.review;
-        !r.filter.all
-            && r.current.as_ref().is_some_and(|hit| !hit.disk)
+        r.current.as_ref().is_some_and(|hit| !hit.disk)
             && (r.file_mode == Mode::Compare || matches!(r.doc, Some(Document::Missing)))
     }
 
@@ -165,15 +164,27 @@ impl App {
         if matches!(r.doc, Some(Document::Json(_))) {
             return false;
         }
-        (r.change().is_some()
+        if r.change().is_some()
             && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
-            && matches!(&r.doc, Some(Document::Text(_))))
-            || (self.follows_changes()
-                && (r.tree.total > 1 + r.reviewed.len() || r.neighbor(false, true).is_some()))
+            && matches!(&r.doc, Some(Document::Text(_)))
+        {
+            return true;
+        }
+        if !self.follows_changes() {
+            return false;
+        }
+        if !r.filter.all {
+            return r.tree.total > 1 + r.reviewed.len() || r.neighbor(false, true).is_some();
+        }
+        r.s.as_ref().is_some_and(|s| {
+            r.filter.changes(s).any(|(path, _)| {
+                r.current.as_ref().is_none_or(|h| h.path != *path) && !r.reviewed.contains_key(path)
+            })
+        })
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
-        self.follows_changes() && !self.review.filtering && self.step_file(back, true)
+        self.follows_changes() && !self.review.filtering_changes() && self.step_file(back, true)
     }
 
     // Finish each jump before counting the next one, including when

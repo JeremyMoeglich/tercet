@@ -398,7 +398,7 @@ mod tests {
             ..Default::default()
         });
         r.filter.query = "main".into();
-        r.tree = r.filter.build(&s, &Default::default());
+        r.tree = r.filter.build(&s, &Default::default(), &r.stats);
         r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));

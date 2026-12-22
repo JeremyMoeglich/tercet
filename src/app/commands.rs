@@ -298,7 +298,7 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
-            Mark(true) if r.filter.all || r.filtering => false,
+            Mark(true) if r.filtering_changes() => false,
             Mark(_) => r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),

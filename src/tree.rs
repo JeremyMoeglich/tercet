@@ -69,13 +69,25 @@ impl Filter {
         }
     }
 
-    pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>) -> Tree {
+    pub fn changes<'a>(
+        &'a self,
+        s: &'a Snapshot,
+    ) -> impl Iterator<Item = (&'a String, &'a Change)> {
         let matches = self.matches();
+        s.changes.iter().filter(move |(path, ch)| {
+            self.kind.is_none_or(|kind| ch.status() == kind)
+                && !(self.hide_deferred && ch.deferred)
+                && matches(path, ch.old.as_deref())
+        })
+    }
+
+    pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>, stats: &Stats) -> Tree {
         let mut tree = Tree {
             filtered: !self.query.trim().is_empty(),
             ..Tree::default()
         };
         if self.all {
+            let matches = self.matches();
             for path in &s.files {
                 if matches(path, None) {
                     tree.insert(path, None, false);
@@ -84,12 +96,8 @@ impl Filter {
             tree.sort_folders();
             return tree;
         }
-        for (path, ch) in &s.changes {
-            if self.kind.is_some_and(|kind| ch.status() != kind)
-                || (self.hide_deferred && ch.deferred)
-                || (self.unreviewed && reviewed.contains(path))
-                || !matches(path, ch.old.as_deref())
-            {
+        for (path, ch) in self.changes(s) {
+            if self.unreviewed && reviewed.contains(path) {
                 continue;
             }
             if self.order == Order::Folders {
@@ -99,8 +107,10 @@ impl Filter {
                 tree.total += 1;
             }
         }
-        if self.order == Order::Folders {
-            tree.sort_folders();
+        match self.order {
+            Order::Folders => tree.sort_folders(),
+            Order::Size => tree.largest_first(stats),
+            Order::Paths => {}
         }
         tree
     }
@@ -219,7 +229,7 @@ impl Tree {
 
     // A flat listing starts in lexicographic path order. Keep that order
     // for ties, including files with no usable line counts.
-    pub fn largest_first(&mut self, stats: &Stats) {
+    fn largest_first(&mut self, stats: &Stats) {
         if !stats.is_empty() {
             self.leaves.sort_by_cached_key(|p| {
                 std::cmp::Reverse(stats.get(p.as_ref()).map(|c| c.plus + c.minus))

@@ -242,7 +242,7 @@ fn main() -> Result<()> {
     };
     cmp.qualify(repo);
     let s = git::index(repo, &cmp)?;
-    let t = tree::Filter::default().build(&s, &Default::default());
+    let t = tree::Filter::default().build(&s, &Default::default(), &Default::default());
     println!(
         "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
         s.files.len(),

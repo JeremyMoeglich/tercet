@@ -213,7 +213,7 @@ impl App {
     fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
         let r = &self.review;
         let mut action = None;
-        let mark = !r.filter.all && r.change().is_some();
+        let mark = r.change().is_some();
         let step = self.can_step_change();
         if mark {
             let checked = r.reviewed.contains_key(&hit.path);
@@ -225,20 +225,23 @@ impl App {
             let button = Button::image(self.icons.image(icon, color))
                 .min_size(vec2(28., 27.))
                 .frame_when_inactive(false);
+            let mark = Action::Mark(!checked);
             let response = ui
-                .add_enabled(self.loading.is_none() && !r.filtering, button)
+                .add_enabled(self.available(mark), button)
                 .on_hover_ui(|ui| {
                     if checked {
                         ui.label(hint(ui, "Mark unreviewed", keys::REVIEWED));
                     } else {
                         ui.label(hint(ui, "Mark reviewed", keys::ADVANCE));
-                        if let Some(next) = r.neighbor(false, true) {
+                        if r.filter.all {
+                            ui.weak("Continues through unreviewed files in Changes");
+                        } else if let Some(next) = r.neighbor(false, true) {
                             ui.label(label(format!("Then open {next}"), DIM));
                         }
                     }
                 });
             if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
-                action = Some(Action::Mark(!checked));
+                action = Some(mark);
             }
         }
         if step {
@@ -254,7 +257,7 @@ impl App {
                 let button = self.icons.button(ui, icon, "", false);
                 let tip = button.on_hover_ui(|ui| {
                     ui.label(hint(ui, name, key));
-                    if self.follows_changes() && r.tree.total > 1 {
+                    if self.follows_changes() && r.s.as_ref().is_some_and(|s| s.changes.len() > 1) {
                         ui.weak("Continues through unreviewed files in Changes");
                     }
                 });

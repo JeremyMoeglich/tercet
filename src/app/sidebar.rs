@@ -168,13 +168,28 @@ impl Review {
             .position(|row| !row.folder && *row.path == hit.path);
     }
 
+    pub(super) fn filtering_changes(&self) -> bool {
+        !self.filter.all && self.filtering
+    }
+
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
-    pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<&str> {
+    pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
+        // Review commands always follow Changes. Only reconstruct its
+        // order for a deliberate step while a different list is visible.
+        let changes;
+        let tree = if self.filter.all && unreviewed {
+            let mut filter = self.filter.clone();
+            filter.all = false;
+            changes = filter.build(self.s.as_ref()?, &Default::default(), &self.stats);
+            &changes
+        } else {
+            &self.tree
+        };
         let current = self.current.as_ref().map(|h| h.path.as_str());
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
-        self.tree.visit(&mut |path| {
+        tree.visit(&mut |path| {
             if Some(path) == current {
                 passed = true;
             } else if !unreviewed || !self.reviewed.contains_key(path) {
@@ -192,6 +207,7 @@ impl Review {
         } else {
             after.or(first)
         }
+        .map(str::to_owned)
     }
 }
 
@@ -292,13 +308,15 @@ impl App {
         let Some(path) = self.review.neighbor(back, unreviewed) else {
             return false;
         };
-        let hit = self.review.tree_hit(path);
-        // Reviewing follows the hunks in list order. Ordinary file
-        // navigation keeps the reader's last position in each file.
-        let mode = if unreviewed && self.follows_changes() {
-            Mode::Compare
+        let (hit, mode) = if unreviewed {
+            let mode = if self.follows_changes() {
+                Mode::Compare
+            } else {
+                self.review.preferred_mode
+            };
+            (Hit::file(path), mode)
         } else {
-            self.list_mode()
+            (self.review.tree_hit(&path), self.list_mode())
         };
         let jump = (unreviewed && mode == Mode::Compare && self.review.only_for(&hit).is_none())
             .then_some(Jump::Change { back });

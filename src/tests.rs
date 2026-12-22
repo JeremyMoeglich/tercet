@@ -551,7 +551,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         let tree = if all {
             filter.folder(root, &Default::default(), || false, |_| {})
         } else {
-            filter.build(&s, &Default::default())
+            filter.build(&s, &Default::default(), &Default::default())
         };
         let rows = tree.rows(&Default::default(), all);
         assert_eq!(tree.total, count);
@@ -1087,14 +1087,14 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let unavailable = crate::app::change_summary(&s, &Default::default());
     assert!(unavailable.contains("Line counts unavailable"));
     assert!(!unavailable.contains("Added"));
-    let tree = Filter::default().build(&s, &Default::default());
+    let tree = Filter::default().build(&s, &Default::default(), &stats);
     assert!(!tree.rows(&Default::default(), false)[0].open);
     assert_eq!(
         Filter {
             query: "gen/4095".into(),
             ..Default::default()
         }
-        .build(&s, &Default::default())
+        .build(&s, &Default::default(), &stats)
         .total,
         1
     );
