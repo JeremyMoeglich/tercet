@@ -181,6 +181,7 @@ impl App {
         let seed = match (&r.doc, &r.view.selection) {
             (Some(Document::Text(t)), Some(s))
                 if s.head_page == t.page
+                    && s.kind != SelectionKind::Search
                     && s.single_line()
                     && s.head.1.abs_diff(s.anchor.1) <= 512 =>
             {

@@ -150,6 +150,15 @@ impl Clicks {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionKind {
+    #[default]
+    Active,
+    Dragging,
+    // Copy, Find and symbol lookup can use the match. Typing cannot.
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     pub anchor_page: usize,
     pub head_page: usize,
@@ -161,7 +170,7 @@ pub struct Selection {
     pub pane: Option<usize>,
     pub anchor: Point,
     pub head: Point,
-    pub dragging: bool,
+    pub kind: SelectionKind,
 }
 // A block boundary may be partway through a Page Up/Down gesture.
 // The destination has its own wrap layout, so carry the remaining rows.
@@ -219,11 +228,9 @@ impl Selection {
             pane,
             head_page: page,
             anchor_page: page,
-            whole: None,
-            fragments: [None; 2],
             head: point,
             anchor: point,
-            dragging: false,
+            ..Default::default()
         }
     }
 
@@ -236,6 +243,7 @@ impl Selection {
         preferred: &mut Option<usize>,
     ) -> Option<PageMove> {
         let rows = self.rows(t);
+        self.kind = SelectionKind::Active;
         self.whole = None;
         self.fragments = [None; 2];
         let side_at = |row: usize| self.pane.unwrap_or(rows[row].side());
@@ -371,7 +379,7 @@ impl Selection {
 
     pub fn start(page: usize, pane: Option<usize>, point: Point) -> Self {
         Self {
-            dragging: true,
+            kind: SelectionKind::Dragging,
             ..Self::caret(page, pane, point)
         }
     }
@@ -512,6 +520,9 @@ impl Selection {
     }
 
     pub fn editable_range(self, t: &Text) -> Option<Range<usize>> {
+        if self.kind != SelectionKind::Active {
+            return None;
+        }
         let [(first, start), (last, end)] = self.edit_points(t)?;
         let size = |lines: &[crate::document::Line]| {
             lines
@@ -593,7 +604,10 @@ impl Selection {
         let a = (self.anchor_page, self.anchor);
         let b = (self.head_page, self.head);
         let ((ap, (ar, ac)), (bp, (br, bc))) = (a.min(b), a.max(b));
-        if (page, row) < (ap, ar) || (page, row) > (bp, br) || a == b {
+        if (page, row) < (ap, ar)
+            || (page, row) > (bp, br)
+            || (a == b && self.kind != SelectionKind::Search)
+        {
             return None;
         }
         Some(

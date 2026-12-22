@@ -10,7 +10,7 @@ use crate::{
     lsp::{Position, Target},
     moves::{self, Link},
     search::Hit,
-    selection::Selection,
+    selection::{Selection, SelectionKind},
     text_menu,
     theme::*,
 };
@@ -589,7 +589,7 @@ impl View {
                         ));
                     }
                     if let Some(sel) = &mut self.selection
-                        && sel.dragging
+                        && sel.kind == SelectionKind::Dragging
                         && sel.pane.is_none_or(|s| s == side)
                         && let Some(ptr) = pointer
                     {
@@ -692,14 +692,23 @@ impl View {
                             |p| page_at(p).map(|v| v.0),
                             &mut occurrences[side],
                         );
-                        // Wrapped pieces share one pass. On a jump, include
-                        // the destination even when it is offscreen.
-                        let visible = if wrap || found.is_some_and(|(row, ..)| row == i) {
-                            0..line.raw.len()
+                        if let Some(s) = &self.selection
+                            && s.kind == SelectionKind::Search
+                        {
+                            marks[side].clear();
+                            if let Some(span) = s.range(t, i, side) {
+                                marks[side].push((span.start, span.end, true));
+                            }
                         } else {
-                            strip.bytes.clone()
-                        };
-                        self.find.ranges(t, i, side, n, visible, &mut marks[side]);
+                            // Wrapped pieces share one pass. On a jump, include
+                            // the destination even when it is offscreen.
+                            let visible = if wrap || found.is_some_and(|(row, ..)| row == i) {
+                                0..line.raw.len()
+                            } else {
+                                strip.bytes.clone()
+                            };
+                            self.find.ranges(t, i, side, n, visible, &mut marks[side]);
+                        }
                         marked[side] = Some((t.page, i));
                     }
                     let matches = &occurrences[side];
@@ -742,16 +751,21 @@ impl View {
                                 Stroke::new(1., MATCH_EDGE),
                                 StrokeKind::Inside,
                             );
-                            if !wrap && reveal && (a < clip.left() || b > clip.right()) {
+                            if !wrap
+                                && (reveal || self.anchor.jump && self.focus == Some(i))
+                                && (a < clip.left() || b > clip.right())
+                            {
                                 self.offset =
                                     Some(vec2((dx + a - clip.left() - 24.).max(0.), self.scroll.y));
                                 ui.ctx().request_repaint();
                             }
                         }
                     }
-                    if let Some(span) = self
+                    let cursor = self
                         .selection
                         .as_ref()
+                        .filter(|s| s.kind != SelectionKind::Search);
+                    if let Some(span) = cursor
                         .and_then(|s| s.range(t, i, side))
                         .and_then(|range| piece.local(range))
                     {
@@ -763,7 +777,7 @@ impl View {
                     }
                     // The picker can still own keyboard focus on the
                     // frame that positions the caret at a distant column.
-                    if let Some(sel) = &self.selection
+                    if let Some(sel) = cursor
                         && sel.head_page == t.page
                         && sel.whole.is_none()
                         && sel.head.0 == i
@@ -783,7 +797,9 @@ impl View {
                             );
                         }
                         if !wrap
-                            && (moved || self.anchor.jump || (sel.dragging && !down && sel.empty()))
+                            && (moved
+                                || self.anchor.jump
+                                || (sel.kind == SelectionKind::Dragging && !down && sel.empty()))
                             && (cx < clip.left() + 2. || cx > clip.right() - 8.)
                         {
                             let x = dx + cx - clip.left();
@@ -893,10 +909,10 @@ impl View {
             divider(ui, out.inner_rect, split_at, &mut self.split_fraction);
         }
         if let Some(sel) = &mut self.selection
-            && sel.dragging
+            && sel.kind == SelectionKind::Dragging
         {
             if !down {
-                sel.dragging = false;
+                sel.kind = SelectionKind::Active;
                 ui.ctx().request_repaint();
             } else if let Some(ptr) = pointer {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);

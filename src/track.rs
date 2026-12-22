@@ -37,7 +37,8 @@ impl View {
     pub fn visible_caret(&self, t: &Text) -> Caret {
         self.selection
             .filter(|s| {
-                s.whole.is_none()
+                s.kind != crate::selection::SelectionKind::Search
+                    && s.whole.is_none()
                     && s.head_page == self.reading_page
                     && s.head == (self.reading.row, self.reading.column)
             })
@@ -532,9 +533,9 @@ mod tests {
         view.reading.column = 1;
         view.reading.side = 1;
         let saved = view.version_jump(&old, Mode::Current).unwrap();
-        view.land(&old, saved);
+        view.land(&old, saved, None);
         assert!(view.selection.is_some());
-        view.land(&new, saved);
+        view.land(&new, saved, None);
         assert!(view.selection.is_none());
 
         for selection in [

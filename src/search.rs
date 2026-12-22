@@ -21,7 +21,8 @@ pub struct Hit {
     pub line: Option<usize>,
     pub column: usize,
     pub preview: String,
-    pub mark: std::ops::Range<usize>,
+    // A zero-length regex match still counts as a search result.
+    pub mark: Option<std::ops::Range<usize>>,
     pub base: bool,
     pub disk: bool,
 }
@@ -50,13 +51,21 @@ impl Hit {
         }
     }
 
+    pub fn take_match(&mut self) -> Option<String> {
+        let mut preview = std::mem::take(&mut self.preview);
+        let mark = self.mark.take()?;
+        preview.truncate(mark.end);
+        preview.drain(..mark.start);
+        Some(preview)
+    }
+
     pub fn file(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),
             line: None,
             column: 0,
             preview: String::new(),
-            mark: 0..0,
+            mark: None,
             base: false,
             disk: false,
         }
@@ -358,6 +367,7 @@ pub enum Origin {
 pub const LIMIT: usize = 300;
 
 const MAX_PATTERN: usize = 4096;
+const BOM: &[u8] = b"\xef\xbb\xbf";
 
 // Keep the preview bounded even for a match in a minified file. Both
 // engines report byte offsets. The viewer navigates by UTF-16 columns.
@@ -373,13 +383,14 @@ fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
     }
     hit.column += before.encode_utf16().count();
     hit.preview.push_str(before[start..].trim_start());
-    hit.mark.start = hit.preview.len();
+    let start = hit.preview.len();
     let after = &bytes[span.start..(skip + 1024).min(bytes.len())];
     hit.preview
         .push_str(String::from_utf8_lossy(after).trim_end_matches(['\n', '\r']));
-    hit.mark.end = hit
+    let end = hit
         .preview
-        .ceil_char_boundary((hit.mark.start + span.len()).min(hit.preview.len()));
+        .ceil_char_boundary((start + span.len()).min(hit.preview.len()));
+    hit.mark = Some(start..end);
 }
 
 // Git treats letters outside ASCII as separators for -w. Verify literal
@@ -393,7 +404,24 @@ fn git_excerpt(
     bytes: &mut Vec<u8>,
     hit: &mut Hit,
 ) -> io::Result<bool> {
-    let mut skip = byte.saturating_sub(128);
+    // Git counts a UTF-8 BOM in its byte offset. The viewer removes
+    // it, even when the match is far beyond the retained preview.
+    bytes.clear();
+    let mut from = byte;
+    if hit.line == Some(0) && byte >= BOM.len() {
+        bytes.resize(BOM.len(), 0);
+        reader.read_exact(bytes)?;
+        if bytes == BOM {
+            bytes.clear();
+            from -= BOM.len();
+        }
+    }
+    let mut skip = from.saturating_sub(128 + bytes.len());
+    if skip > 0 {
+        hit.column = crate::pages::utf16_units(bytes);
+        bytes.clear();
+        from = 128;
+    }
     while skip > 0 {
         let data = reader.fill_buf()?;
         if data.is_empty() {
@@ -406,8 +434,6 @@ fn git_excerpt(
     }
     const WINDOW: usize = 8 * MAX_PATTERN;
     let size = if word.is_some() { 2 * WINDOW } else { 1024 };
-    let mut from = byte.min(128);
-    bytes.clear();
     loop {
         let room = size - bytes.len();
         let n = reader.take(room as u64).read_until(b'\n', bytes)?;
@@ -802,7 +828,8 @@ fn finish(
         .build()
         .ok();
     for hit in &mut results {
-        let start = hit.mark.start;
+        let Some(mark) = &mut hit.mark else { continue };
+        let start = mark.start;
         if let Some(m) = pattern
             .as_ref()
             .and_then(|re| re.find_at(&hit.preview, start))
@@ -811,9 +838,9 @@ fn finish(
             if options.kind == Kind::Declaration {
                 hit.column += hit.preview[start..m.start()].encode_utf16().count();
             }
-            hit.mark = m.range();
+            *mark = m.range();
         } else {
-            hit.mark.end = hit
+            mark.end = hit
                 .preview
                 .ceil_char_boundary((start + 1).min(hit.preview.len()));
         }
@@ -866,6 +893,11 @@ impl DiskSearch<'_> {
                 }
                 continue;
             }
+            let line = if n == 0 {
+                line.strip_prefix(BOM).unwrap_or(line)
+            } else {
+                line.as_slice()
+            };
             if let Some(m) = self.re.find(line) {
                 let mut hit = Hit {
                     disk: true,

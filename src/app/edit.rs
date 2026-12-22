@@ -499,12 +499,16 @@ impl App {
         let Some(Document::Text(t)) = &r.doc else {
             return;
         };
-        if r.pending_jump.is_some() || r.view.selection.is_some_and(|s| s.dragging) {
+        if r.pending_jump.is_some()
+            || r.view
+                .selection
+                .is_some_and(|s| s.kind == SelectionKind::Dragging)
+        {
             return;
         }
         let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
         let Some(first) = actions.first() else { return };
-        let range = match r.view.selection {
+        let range = match r.view.selection.filter(|s| s.kind == SelectionKind::Active) {
             // Esc clears the caret, but undo still belongs to this file.
             None if !r.view.find.open && matches!(first, Action::Undo(_)) => Some(0..0),
             None => return,

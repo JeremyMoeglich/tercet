@@ -64,7 +64,9 @@ impl View {
     ) -> Option<Position> {
         if t.book.as_ref().is_some_and(|b| b.hex)
             || self.options.format == crate::pages::Format::JsonFormatted
-            || self.selection.is_some_and(|s| s.dragging)
+            || self
+                .selection
+                .is_some_and(|s| s.kind == SelectionKind::Dragging)
         {
             return None;
         }
@@ -118,8 +120,7 @@ impl View {
         false
     }
 
-    pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
-        let side = usize::from(self.mode != Mode::Previous && !base);
+    fn point(&self, t: &Text, side: usize, line: usize, column: usize) -> Option<(usize, usize)> {
         let mut target = None;
         for (i, row) in self.rows(t).iter().enumerate() {
             let Some(n) = row.line(side) else {
@@ -147,6 +148,12 @@ impl View {
             target = Some((i, col));
             break;
         }
+        target
+    }
+
+    pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
+        let side = usize::from(self.mode != Mode::Previous && !base);
+        let target = self.point(t, side, line, column);
         self.focus = target.map(|(i, _)| i);
         self.selection = target.map(|point| {
             Selection::caret(
@@ -156,6 +163,29 @@ impl View {
             )
         });
         self.preferred_column = None;
+    }
+
+    // Keep the head at the beginning so Back, line origin and Ctrl+F use
+    // the same location. A live file may have changed since the search.
+    fn mark_result(&mut self, t: &Text, side: usize, line: usize, column: usize, word: &str) {
+        let Some(mut s) = self.selection.take() else {
+            return;
+        };
+        let Some(n) = self.rows(t)[s.head.0].line(side) else {
+            return;
+        };
+        if t.source_position(side, n, s.head.1) != (line, column) {
+            return;
+        }
+        let end = column + word.encode_utf16().count();
+        let Some(tail) = self.point(t, side, line, end) else {
+            return;
+        };
+        s.anchor = tail;
+        s.kind = SelectionKind::Search;
+        if s.text(t) == word {
+            self.selection = Some(s);
+        }
     }
 
     pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
@@ -206,17 +236,16 @@ impl View {
         self.anchor = Default::default();
         if !matches!(self.paging.landing, Some(PagePosition::Caret(_))) {
             self.preferred_column = None;
-            if self
-                .selection
-                .is_some_and(|s| s.empty() && !s.dragging && s.head_page != new.page)
-            {
+            if self.selection.is_some_and(|s| {
+                s.empty() && s.kind != SelectionKind::Dragging && s.head_page != new.page
+            }) {
                 self.selection = None;
             }
         }
         self.find.turn_page(new.page);
     }
 
-    pub fn land(&mut self, t: &Text, jump: crate::document::Jump) {
+    pub fn land(&mut self, t: &Text, jump: crate::document::Jump, matched: Option<&str>) {
         use crate::document::Jump;
         self.paging.landing = None;
         self.paging.target = None;
@@ -232,7 +261,12 @@ impl View {
                 self.anchor.side = usize::from(self.mode != Mode::Previous);
                 self.preferred_column = None;
             }
-            Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
+            Jump::Line { side, line, column } => {
+                self.jump(t, Some(line), side == 0, column);
+                if let Some(word) = matched {
+                    self.mark_result(t, side, line, column, word);
+                }
+            }
             Jump::History {
                 page,
                 line,
@@ -307,7 +341,7 @@ impl View {
                 .and_then(|next| PageTarget::adjacent(t.page, count, next));
             self.focus = Some(cursor.head.0);
         }
-        if !keys || cursor.dragging {
+        if !keys || cursor.kind == SelectionKind::Dragging {
             self.paging.motions.clear();
         } else {
             // Later keys in the same frame are relative to the destination,

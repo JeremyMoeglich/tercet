@@ -44,7 +44,7 @@ impl Session {
                 .unwrap_or_else(|| std::slice::from_ref(&v));
             let mut import = None;
             for loc in locations {
-                let Some(hit) = location(root, loc) else {
+                let Some(mut hit) = location(root, loc) else {
                     continue;
                 };
                 let line = hit.line.unwrap();
@@ -64,6 +64,8 @@ impl Session {
                     import = Some((line, hit.column));
                     continue;
                 }
+                hit.preview.clone_from(&pos.word);
+                hit.mark = Some(0..pos.word.len());
                 return Ok(hit);
             }
             // Some TS servers resolve to the import first. Follow it immediately.
@@ -106,7 +108,12 @@ impl Session {
                 let _ = reader.read_to_string(&mut text);
                 budget -= limit - reader.limit();
             }
-            let mut lines = text.lines().enumerate().peekable();
+            let mut lines = text
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&text)
+                .lines()
+                .enumerate()
+                .peekable();
             for spans in group.chunk_by_mut(|a, b| a.line == b.line) {
                 let n = spans[0].line.unwrap();
                 while lines.next_if(|(i, _)| *i < n).is_some() {}
@@ -117,6 +124,7 @@ impl Session {
                 } else {
                     for hit in spans {
                         hit.preview.clone_from(&pos.word);
+                        hit.mark = Some(0..pos.word.len());
                     }
                 }
             }
@@ -146,6 +154,6 @@ fn preview(hits: &mut [Hit], line: &str) {
             .find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
             .unwrap_or(tail.len());
         hit.preview = format!("{prefix}{tail}").replace('\t', " ");
-        hit.mark = prefix.len()..prefix.len() + word;
+        hit.mark = Some(prefix.len()..prefix.len() + word);
     }
 }

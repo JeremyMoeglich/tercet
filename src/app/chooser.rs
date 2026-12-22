@@ -513,7 +513,7 @@ impl App {
                     let font = FontId::monospace(13.);
                     let pos = rect.left_top() + vec2(10., 14.);
                     if matches!(d, Dialog::Content | Dialog::Definition)
-                        && let mark = &self.hits[i].mark
+                        && let Some(mark) = &self.hits[i].mark
                         && !mark.is_empty()
                     {
                         let mut job = text::LayoutJob::default();

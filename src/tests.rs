@@ -249,10 +249,8 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     use search::{Kind, Options, grep};
     let t = sample();
     let prefix = format!("éled catα {}\t", "Å😺".repeat(2200));
-    fs::write(
-        t.path().join("src/long.txt"),
-        format!("catfish CAT λcat caté\n{prefix}cat 123\n"),
-    )?;
+    let text = format!("{prefix}cat 123\ncatfish CAT λcat caté\n");
+    fs::write(t.path().join("src/long.txt"), format!("\u{feff}{text}"))?;
     let s = git::index(t.path(), &Compare::default_for(t.path()))?;
     let mut options = Options {
         area: search::Area::ChangedFiles,
@@ -269,11 +267,23 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     );
     options.case = true;
     options.word = true;
-    let hits = grep(&s, "cat", false, &options, || false)?;
+    let mut hits = grep(&s, "cat", false, &options, || false)?;
     assert_eq!(hits.len(), 1);
-    let hit = &hits[0];
+    let hit = &mut hits[0];
     assert_eq!(hit.column, prefix.encode_utf16().count());
-    assert_eq!(&hit.preview[hit.mark.clone()], "cat");
+    let jump = crate::document::Jump::Line {
+        side: 1,
+        line: hit.line.unwrap(),
+        column: hit.column,
+    };
+    let t = Text::single(&text, "txt", 1);
+    let mut view = crate::view::View::default();
+    view.land(&t, jump, hit.take_match().as_deref());
+    let found = view.selection.unwrap();
+    assert_eq!(found.text(&t), "cat");
+    assert!(found.editable_range(&t).is_none());
+    view.land(&t, jump, Some("stale"));
+    assert!(view.selection.is_none());
     options.kind = Kind::Regex;
     assert_eq!(grep(&s, "cat [0-9]+", false, &options, || false)?.len(), 1);
     assert!(grep(&s, "[", false, &options, || false).is_err());
@@ -802,7 +812,7 @@ fn rust_definition_across_modules() -> Result<()> {
     assert!(refs.iter().any(|hit| hit.path == "src/math.rs"));
     assert!(
         refs.iter()
-            .any(|hit| hit.path == "src/lib.rs" && &hit.preview[hit.mark.clone()] == "sum")
+            .any(|hit| hit.path == "src/lib.rs" && &hit.preview[hit.mark.clone().unwrap()] == "sum")
     );
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));

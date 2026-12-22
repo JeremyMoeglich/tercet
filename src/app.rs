@@ -28,6 +28,7 @@ use crate::{
     revisions::Pick,
     scope::Location,
     search::{Hit, Origin},
+    selection::SelectionKind,
     theme::*,
     tree::{self, Tree},
     view::*,

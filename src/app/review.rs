@@ -245,8 +245,10 @@ impl Review {
             && self.view.visible_caret(t) == crate::track::Caret::None
         {
             self.view.clear_selection();
-        } else if let Some(selection) = &mut self.view.selection {
-            selection.dragging = false;
+        } else if let Some(selection) = &mut self.view.selection
+            && selection.kind == SelectionKind::Dragging
+        {
+            selection.kind = SelectionKind::Active;
         }
         // Disk results are rebuilt from the filesystem on return.
         if self.disk_list() {

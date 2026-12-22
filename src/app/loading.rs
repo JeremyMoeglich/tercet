@@ -222,9 +222,10 @@ impl App {
             return;
         }
         let r = &mut self.review;
-        if let Some(hit) = &mut r.current {
+        let matched = r.current.as_mut().and_then(|hit| {
             hit.line = None;
-        }
+            hit.take_match()
+        });
         let old = match &r.doc {
             Some(Document::Text(t)) => Some(t),
             _ => None,
@@ -243,7 +244,7 @@ impl App {
         let pair = old.zip(text);
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));
         if same && let (Some(t), Some(jump)) = (text, jump) {
-            r.view.land(t, jump);
+            r.view.land(t, jump, matched.as_deref());
             return;
         }
         let previous_block = std::mem::replace(&mut r.block, block);
@@ -266,7 +267,10 @@ impl App {
             };
             r.view.paging = Default::default();
             if let (Some(map), Some(t)) = (remap, text) {
-                let active = t.editable && r.view.selection.is_some();
+                let active = t.editable
+                    && r.view
+                        .selection
+                        .is_some_and(|s| s.kind == SelectionKind::Active);
                 r.view.track(t, &map);
                 cleared = active && r.view.selection.is_none();
                 r.view.find.refresh();
@@ -280,7 +284,7 @@ impl App {
         }
         if let Some(t) = text {
             if let Some(jump) = jump {
-                r.view.land(t, jump);
+                r.view.land(t, jump, matched.as_deref());
             } else if r.doc.is_none() {
                 r.view.resume(t, previous_block);
             }

@@ -486,7 +486,10 @@ impl Server {
         {
             return Ok(());
         }
-        let text = std::fs::read_to_string(path)?;
+        let mut text = std::fs::read_to_string(path)?;
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
         if let Some(f) = self
             .file
             .as_mut()

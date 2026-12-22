@@ -223,7 +223,7 @@ impl App {
             r.pending_jump = Some(jump);
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
-            self.review.view.land(&t, jump);
+            self.review.view.land(&t, jump, None);
         }
     }
 

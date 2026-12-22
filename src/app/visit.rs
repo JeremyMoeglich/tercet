@@ -152,8 +152,6 @@ impl App {
             }
             return;
         }
-        hit.preview = String::new();
-        hit.mark = 0..0;
         // Look in both stacks before navigation clears Forward. An ordinary
         // file open restores the viewport, never a typing target.
         let prior = self

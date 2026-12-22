@@ -27,7 +27,7 @@ impl View {
         if let Some(s) = &mut self.selection {
             s.fragments = [None; 2];
             s.whole = Some(s.pane.unwrap_or(usize::from(self.mode != Mode::Previous)));
-            s.dragging = false;
+            s.kind = SelectionKind::Active;
             ctx.request_repaint();
         }
     }
