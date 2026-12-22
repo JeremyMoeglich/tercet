@@ -346,8 +346,8 @@ impl Selection {
                 };
                 let side = side_at(row);
                 let mut part = flow.visual(row, side, col) - flow.start(row);
-                let start = flow.piece(row, side, part, raw.len()).start;
-                let goal = *preferred.get_or_insert(col - start);
+                let piece = flow.piece(row, side, part, raw.len());
+                let goal = *preferred.get_or_insert(col - piece.start + piece.indent);
                 let mut remaining = distance;
                 while remaining > 0 {
                     let end = flow.pieces(next.0, side_at(next.0)) - 1;
@@ -372,7 +372,7 @@ impl Selection {
                 extra = remaining.saturating_sub(1);
                 let raw = line(next.0).unwrap_or_default();
                 let piece = flow.piece(next.0, side_at(next.0), part, raw.len());
-                let target = (piece.start + goal).min(piece.end - 1);
+                let target = piece.target(goal);
                 next.1 = columns(&raw[..byte_at(raw, target)]);
             }
             _ => {}
@@ -464,7 +464,7 @@ impl Selection {
         let raw = &t.lines[side][row.line(side).unwrap()].raw;
         let part = if bottom { flow.pieces(i, side) - 1 } else { 0 };
         let piece = flow.piece(i, side, part, raw.len());
-        let target = piece.start.saturating_add(column).min(piece.end - 1);
+        let target = piece.target(column);
         self.head_page = t.page;
         self.head = (i, columns(&raw[..byte_at(raw, target)]));
         self.whole = None;

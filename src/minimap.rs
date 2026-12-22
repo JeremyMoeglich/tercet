@@ -184,8 +184,8 @@ impl Overview {
                 if marks_only {
                     continue;
                 }
-                let (raw, colors, offset) = if let Some(samples) = samples {
-                    (samples[first].text.as_str(), None, 0)
+                let (raw, colors, offset, indent) = if let Some(samples) = samples {
+                    (samples[first].text.as_str(), None, 0, 0)
                 } else {
                     let row = flow.row(first);
                     if flow.hidden(row).is_some() && changed == [false, false] {
@@ -203,6 +203,7 @@ impl Overview {
                         &line.raw[piece.bytes],
                         styles.and_then(|s| s.lines[side][index].get()),
                         start,
+                        piece.indent,
                     )
                 };
                 let ink = match changed {
@@ -212,7 +213,7 @@ impl Overview {
                     _ => DIM.gamma_multiply(0.45),
                 };
                 let cell = ((rect.width() - 13.) / 92.).max(0.65);
-                let mut x = rect.left() + 6.;
+                let mut x = rect.left() + 6. + indent as f32 * cell;
                 let mut run = None;
                 for (byte, ch) in raw.char_indices().chain(std::iter::once((raw.len(), ' '))) {
                     let full = x + cell > rect.right() - 8.;

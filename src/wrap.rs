@@ -65,11 +65,16 @@ struct Cut {
     column: usize,
 }
 
+struct Breaks {
+    cuts: Vec<Cut>,
+    indent: usize,
+}
+
 #[derive(Default)]
 pub struct Flow {
     // One sentinel beyond the final row. An empty table is the identity.
     starts: Vec<usize>,
-    cuts: [HashMap<usize, Vec<Cut>>; 2],
+    lines: [HashMap<usize, Breaks>; 2],
     hidden: Vec<Range<usize>>,
 }
 
@@ -146,14 +151,17 @@ fn gaps(rows: &[Row]) -> Vec<Range<usize>> {
     hidden
 }
 
-// Use whitespace when possible, and split long runs at grapheme boundaries.
+// Prefer whitespace and closing delimiters in the latter half of a row.
+// Otherwise fill the row, keeping graphemes together.
 // The common ASCII path needs no allocation or shaping of off-screen text.
-fn breaks(mut raw: &str, width: usize) -> Vec<Cut> {
+fn breaks(mut raw: &str, mut width: usize) -> Breaks {
+    let boundary = |b: u8| b.is_ascii_whitespace() || matches!(b, b',' | b';' | b')' | b'}' | b']');
+    let mut indent = 0;
     let mut cuts = Vec::new();
     let mut start = Cut::default();
     while raw.len().saturating_mul(4) > width {
         let mut end = Cut::default();
-        let mut space = None;
+        let mut split = None;
         let mut cells = 0;
         let prefix = &raw.as_bytes()[..raw.len().min(width + 1)];
         if prefix.is_ascii() && !prefix.contains(&b'\t') {
@@ -162,8 +170,10 @@ fn breaks(mut raw: &str, width: usize) -> Vec<Cut> {
             }
             let n = prefix[..width]
                 .iter()
-                .rposition(u8::is_ascii_whitespace)
-                .filter(|&i| prefix[..i].iter().any(|b| !b.is_ascii_whitespace()))
+                .rposition(|&b| boundary(b))
+                .filter(|&i| {
+                    i >= width / 2 && prefix[..=i].iter().any(|b| !b.is_ascii_whitespace())
+                })
                 .map_or(width, |i| i + 1);
             end = Cut { byte: n, column: n };
         } else {
@@ -179,33 +189,54 @@ fn breaks(mut raw: &str, width: usize) -> Vec<Cut> {
                 cells += w;
                 end.byte += g.len();
                 end.column += columns;
-                if g.trim().is_empty() {
-                    space = Some(end);
+                if cells > width / 2
+                    && (g.trim().is_empty() || (g.len() == 1 && boundary(g.as_bytes()[0])))
+                {
+                    split = Some(end);
                 }
             }
             if end.byte == raw.len() {
                 break;
             }
-            if let Some(boundary) = space
+            if let Some(boundary) = split
                 && !raw[..boundary.byte].trim().is_empty()
             {
                 end = boundary;
             }
+        }
+        // The continuation margin is never part of the selected text.
+        if cuts.is_empty() {
+            let cap = width / 4;
+            indent = raw
+                .bytes()
+                .take(cap)
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .map(|b| if b == b'\t' { 4 } else { 1 })
+                .sum::<usize>()
+                .min(cap);
+            width -= indent;
         }
         start.byte += end.byte;
         start.column += end.column;
         cuts.push(start);
         raw = &raw[end.byte..];
     }
-    cuts
+    Breaks { cuts, indent }
 }
 
 pub struct Piece {
+    pub indent: usize,
     pub bytes: Range<usize>,
     pub start: usize,
     pub end: usize,
 }
 impl Piece {
+    pub fn target(&self, x: usize) -> usize {
+        self.start
+            .saturating_add(x.saturating_sub(self.indent))
+            .min(self.end - 1)
+    }
+
     pub fn local(&self, range: Range<usize>) -> Option<Range<usize>> {
         if range.start >= self.end
             || range.end < self.start
@@ -267,13 +298,13 @@ impl Flow {
                 if !split && s == 0 && row.b.is_some() {
                     continue;
                 }
-                let cuts = breaks(
+                let line = breaks(
                     &t.lines[s][n].raw,
                     if split { widths[s] } else { widths[0] },
                 );
-                if !cuts.is_empty() {
-                    height = height.max(cuts.len() + 1);
-                    flow.cuts[s].insert(i, cuts);
+                if !line.cuts.is_empty() {
+                    height = height.max(line.cuts.len() + 1);
+                    flow.lines[s].insert(i, line);
                 }
             }
             total += height;
@@ -296,17 +327,26 @@ impl Flow {
             .partition_point(|&s| s <= visual)
             .saturating_sub(1)
     }
-    fn cuts(&self, row: usize, side: usize) -> &[Cut] {
-        self.cuts[side].get(&row).map_or(&[], Vec::as_slice)
+    fn line(&self, row: usize, side: usize) -> &Breaks {
+        static PLAIN: Breaks = Breaks {
+            cuts: Vec::new(),
+            indent: 0,
+        };
+        self.lines[side].get(&row).unwrap_or(&PLAIN)
     }
     pub fn visual(&self, row: usize, side: usize, column: usize) -> usize {
-        self.start(row) + self.cuts(row, side).partition_point(|c| c.column <= column)
+        self.start(row)
+            + self
+                .line(row, side)
+                .cuts
+                .partition_point(|c| c.column <= column)
     }
     pub fn pieces(&self, row: usize, side: usize) -> usize {
-        self.cuts(row, side).len() + 1
+        self.line(row, side).cuts.len() + 1
     }
     pub fn piece(&self, row: usize, side: usize, part: usize, len: usize) -> Piece {
-        let cuts = self.cuts(row, side);
+        let line = self.line(row, side);
+        let cuts = &line.cuts;
         let first = if part == 0 {
             Cut::default()
         } else {
@@ -317,6 +357,7 @@ impl Flow {
             column: usize::MAX,
         });
         Piece {
+            indent: if part == 0 { 0 } else { line.indent },
             bytes: first.byte..last.byte,
             start: first.column,
             end: last.column,
@@ -330,7 +371,7 @@ impl Flow {
         let column = if part == 0 {
             0
         } else {
-            self.cuts(row, side)[part - 1].column
+            self.line(row, side).cuts[part - 1].column
         };
         Anchor {
             row,
@@ -466,11 +507,13 @@ mod tests {
         for (raw, width, expected) in [
             ("    abcdefghij", 8, vec!["    abcd", "efghij"]),
             ("hello there", 7, vec!["hello ", "there"]),
+            ("x verylong", 7, vec!["x veryl", "ong"]),
+            ("[1234,5678]", 8, vec!["[1234,", "5678]"]),
             ("\t東京a", 6, vec!["\t東", "京a"]),
             ("abce\u{301}👩‍💻ab", 4, vec!["abce\u{301}", "👩‍💻ab"]),
             ("", 5, vec![""]),
         ] {
-            let cuts = breaks(raw, width);
+            let cuts = breaks(raw, width).cuts;
             let mut rest = raw;
             let mut out = vec![];
             for cut in cuts {
@@ -481,6 +524,19 @@ mod tests {
             out.push(rest);
             assert_eq!(out, expected);
         }
+    }
+
+    #[test]
+    fn continuation_indent_moves_the_caret_without_adding_spaces() {
+        let t = Text::single("    abcdefghijkl\nother", "txt", 1);
+        let flow = Flow::new(&t, [8, 0]);
+        let mut sel = Selection::caret(0, None, (0, 5));
+        let mut goal = None;
+        sel.move_key(&t, Key::ArrowDown, Modifiers::SHIFT, (5, &flow), &mut goal);
+        assert_eq!(sel.head, (0, 11));
+        assert_eq!(sel.text(&t), "bcdefg");
+        sel.move_key(&t, Key::ArrowUp, Modifiers::SHIFT, (5, &flow), &mut goal);
+        assert_eq!(sel.head, (0, 5));
     }
 
     #[test]

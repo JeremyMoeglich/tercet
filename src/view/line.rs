@@ -76,7 +76,7 @@ impl Strip {
             shape(bytes.clone())
         };
         let origin = pos2(
-            clip.left() + 4. + (left - dx),
+            clip.left() + 4. + piece.indent as f32 * advance + (left - dx),
             clip.center().y - galley.size().y * 0.5,
         );
         Self {
