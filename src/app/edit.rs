@@ -32,14 +32,14 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
     let mut previous = None;
     for (i, event) in events.iter().enumerate() {
         let batch = match event {
-            Input::Text(_) | Input::Paste(_) | Input::Cut | Input::Ime(ImeEvent::Commit(_)) => Text,
+            Input::Text(_) | Input::Ime(ImeEvent::Commit(_)) => Text,
             // egui hit-tests at the last pointer position in a frame. Keep
             // the press on its original row when a quick drag crosses lines.
             Input::PointerMoved(_) if previous == Some(Click) => Click,
             Input::PointerButton { pressed: true, .. } => Click,
             Input::PointerButton { .. } if previous == Some(Click) => continue,
             Input::PointerButton { .. } => Click,
-            Input::Copy => Shortcut,
+            Input::Copy | Input::Cut | Input::Paste(_) => Shortcut,
             Input::Key {
                 key,
                 pressed: true,
@@ -83,6 +83,7 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
 
 enum Action {
     Insert(String),
+    Paste(String),
     Delete { back: bool, word: bool },
     Newline,
     Cut,
@@ -91,7 +92,8 @@ enum Action {
 
 fn input(e: &Input) -> Option<Action> {
     match e {
-        Input::Text(s) | Input::Paste(s) | Input::Ime(ImeEvent::Commit(s)) if !s.is_empty() => {
+        Input::Paste(s) if !s.is_empty() => Some(Action::Paste(s.clone())),
+        Input::Text(s) | Input::Ime(ImeEvent::Commit(s)) if !s.is_empty() => {
             Some(Action::Insert(s.clone()))
         }
         Input::Cut => Some(Action::Cut),
@@ -237,11 +239,30 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
     Ok(())
 }
 
-struct Saved {
-    data: String,
+struct Edit {
+    data: Option<String>,
     bom: bool,
     line: usize,
     col: usize,
+}
+
+impl Edit {
+    fn at(value: &str, caret: usize, bom: bool) -> Self {
+        let prefix = &value[..caret];
+        Self {
+            data: None,
+            bom,
+            line: prefix.bytes().filter(|&b| b == b'\n').count(),
+            col: prefix.rsplit('\n').next().unwrap().encode_utf16().count(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Typing,
+    Backspace,
+    Delete,
 }
 
 struct Change {
@@ -256,7 +277,7 @@ pub(super) struct History {
     version: u64,
     changes: VecDeque<Change>,
     next: usize,
-    typing: bool,
+    group: Option<Group>,
     pub saved: Option<Instant>,
     pub error: Option<String>,
 }
@@ -275,23 +296,30 @@ impl History {
         self.error = None;
     }
 
-    fn record(&mut self, change: Change) {
+    fn record(&mut self, change: Change, group: Option<Group>) {
         self.changes.truncate(self.next);
-        let join = !change.added.is_empty() && !change.added.contains('\n');
-        if join
-            && change.removed.is_empty()
-            && self.typing
-            && self
-                .saved
-                .is_some_and(|i| i.elapsed() < Duration::from_millis(750))
-            && let Some(last) = self.changes.back_mut()
-            && last.at + last.added.len() == change.at
-        {
-            last.added.push_str(&change.added);
-        } else {
-            self.changes.push_back(change);
+        let last = self.changes.back_mut().filter(|_| {
+            group == self.group
+                && self
+                    .saved
+                    .is_some_and(|i| i.elapsed() < Duration::from_millis(750))
+        });
+        match (last, group) {
+            (Some(last), Some(Group::Typing))
+                if change.removed.is_empty() && last.at + last.added.len() == change.at =>
+            {
+                last.added.push_str(&change.added)
+            }
+            (Some(last), Some(Group::Backspace)) if change.at + change.removed.len() == last.at => {
+                last.at = change.at;
+                last.removed.insert_str(0, &change.removed);
+            }
+            (Some(last), Some(Group::Delete)) if change.at == last.at => {
+                last.removed.push_str(&change.removed)
+            }
+            _ => self.changes.push_back(change),
         }
-        self.typing = join;
+        self.group = group;
         let mut bytes: usize = self
             .changes
             .iter()
@@ -311,7 +339,7 @@ impl History {
         t: &Text,
         mut range: Range<usize>,
         actions: Vec<Action>,
-    ) -> Result<Option<Saved>> {
+    ) -> Result<Option<Edit>> {
         let hit = r.current.as_ref().unwrap();
         let relative = hit.relative();
         let root = r.location.root().context("Remote snapshot is read-only")?;
@@ -322,6 +350,15 @@ impl History {
         let mut value = old.clone();
         let mut cut = None;
         let mut next = self.next;
+        let mut group = match actions[0] {
+            Action::Insert(_) => Some(Group::Typing),
+            Action::Delete { back, word: false } if range.is_empty() => Some(if back {
+                Group::Backspace
+            } else {
+                Group::Delete
+            }),
+            _ => None,
+        };
         let (caret, record) = if let Action::Undo(redo) = actions[0] {
             if !same || (redo && next == self.changes.len()) || (!redo && next == 0) {
                 return Ok(None);
@@ -351,7 +388,7 @@ impl History {
             for action in actions {
                 let added = match action {
                     Action::Undo(_) => break,
-                    Action::Insert(s) => {
+                    Action::Insert(s) | Action::Paste(s) => {
                         ensure!(
                             s.len() <= crate::pages::SMALL_FILE as usize && !s.contains('\0'),
                             "Only small text edits are supported"
@@ -389,7 +426,10 @@ impl History {
                 range = pos..pos;
             }
             if value == old {
-                return Ok(None);
+                // Pasting the same text still replaces the selection. Move
+                // the caret without rewriting the file or changing undo.
+                self.group = None;
+                return Ok(Some(Edit::at(&value, range.start, bom)));
             }
             ensure!(
                 value.len() + 3 * usize::from(bom) <= crate::pages::SMALL_FILE as usize
@@ -401,6 +441,12 @@ impl History {
                 removed: old[at..old.len() - tail].into(),
                 added: value[at..value.len() - tail].into(),
             };
+            if change.added.contains('\n')
+                || change.removed.contains('\n')
+                || (group != Some(Group::Typing) && !change.added.is_empty())
+            {
+                group = None;
+            }
             (range.start, Some(change))
         };
         replace(root, &relative, &old, &value, bom)?;
@@ -414,27 +460,17 @@ impl History {
                     ..Default::default()
                 };
             }
-            self.record(change);
+            self.record(change, group);
         } else {
             self.next = next;
-            self.typing = false;
+            self.group = None;
         }
         self.version = version(&value);
         self.saved = Some(Instant::now());
 
-        let line = value[..caret].bytes().filter(|&b| b == b'\n').count();
-        let col = value[..caret]
-            .rsplit('\n')
-            .next()
-            .unwrap()
-            .encode_utf16()
-            .count();
-        Ok(Some(Saved {
-            data: value,
-            bom,
-            line,
-            col,
-        }))
+        let mut edit = Edit::at(&value, caret, bom);
+        edit.data = Some(value);
+        Ok(Some(edit))
     }
 }
 
@@ -449,7 +485,7 @@ impl App {
         {
             return;
         }
-        let r = &self.review;
+        let r = &mut self.review;
         let Some(Ok(Document::Text(t))) = &r.doc else {
             return;
         };
@@ -484,19 +520,23 @@ impl App {
             return;
         };
         match self.edits.apply(ctx, r, t, range, actions) {
-            Ok(Some(saved)) => {
+            Ok(Some(edit)) => {
+                let Some(data) = edit.data else {
+                    r.view.place(t, edit.line, false, edit.col);
+                    r.view.reveal_caret = true;
+                    return;
+                };
                 self.jobs.invalidate_file();
                 self.loading = false;
-                let r = &mut self.review;
                 let Some(Ok(Document::Text(text))) = r.doc.take() else {
                     unreachable!()
                 };
                 let view = &mut r.view;
-                let after = Arc::new(text.edited(&saved.data, view.mode, saved.bom));
+                let after = Arc::new(text.edited(&data, view.mode, edit.bom));
                 view.hover = None;
                 view.find.refresh();
                 view.occurrences = Default::default();
-                view.place(&after, saved.line, false, saved.col);
+                view.place(&after, edit.line, false, edit.col);
                 view.anchor.row = view
                     .anchor
                     .row
