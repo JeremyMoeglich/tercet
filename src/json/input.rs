@@ -55,6 +55,54 @@ pub(super) fn range(source: &str, part: &str) -> Range<usize> {
     start..start + part.len()
 }
 
+pub(super) fn offset(source: &str, line: usize, column: usize) -> usize {
+    let mut at = source
+        .split_inclusive('\n')
+        .take(line)
+        .map(str::len)
+        .sum::<usize>();
+    let mut left = column;
+    for c in source[at..].chars() {
+        if c == '\n' || left < c.len_utf16() {
+            break;
+        }
+        left -= c.len_utf16();
+        at += c.len_utf8();
+    }
+    at
+}
+
+pub(super) fn position(before: &str) -> (usize, usize) {
+    let line = before.bytes().filter(|&b| b == b'\n').count();
+    let column = before.rsplit('\n').next().unwrap().encode_utf16().count();
+    (line, column)
+}
+
+// Locate one field across pretty printing. Comments, whitespace and
+// optional separators can move or disappear. The values keep their
+// original spelling. Never keep a second source map for a large file.
+pub(super) fn translate(
+    from: &str,
+    to: &str,
+    (line, col): (usize, usize),
+) -> Option<(usize, usize)> {
+    fn significant(s: &str) -> impl Iterator<Item = &str> {
+        tokens(s).filter(|token| !token.starts_with('/') && *token != ",")
+    }
+    let at = offset(from, line, col);
+    for (a, b) in significant(from).zip(significant(to)) {
+        if a != b {
+            return None;
+        }
+        let span = range(from, a);
+        if at < span.end || (at == span.end && !matches!(a, "{" | "[" | ":")) {
+            let dest = range(to, b).start + at.saturating_sub(span.start);
+            return Some(position(&to[..dest]));
+        }
+    }
+    None
+}
+
 // Keep strings and comments opaque. Serde validates the resulting values,
 // so this scanner doesn't need to interpret escapes, numbers or keywords.
 pub(super) fn tokens(mut text: &str) -> impl Iterator<Item = &str> {

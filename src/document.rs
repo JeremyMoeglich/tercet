@@ -187,6 +187,13 @@ pub enum Jump {
         line: usize,
         column: usize,
     },
+    // Resolve this position between JSON source and its formatted
+    // presentation on the loader, before finding the destination page.
+    JsonField {
+        side: usize,
+        line: usize,
+        column: usize,
+    },
     Version {
         side: usize,
         line: usize,
@@ -221,7 +228,7 @@ pub struct Request {
     pub ignore_space: bool,
     pub block: usize,
     pub mode: Mode,
-    pub options: crate::pages::Options,
+    pub options: Options,
     pub page: Option<Page>,
     pub reading: Option<crate::track::Reading>,
 }
@@ -349,10 +356,10 @@ impl Loader {
 
     pub fn load(
         &mut self,
-        request: &Request,
-        options: Options,
+        request: &mut Request,
         cancelled: impl Fn() -> bool,
     ) -> Result<Document> {
+        let options = request.options;
         let root = request.files.root();
         let s = request.files.comparison();
         let path = request.path.as_str();
@@ -399,12 +406,34 @@ impl Loader {
             file_info.language = Language::PLAIN;
         }
         let mut format = options.resolve(file_info);
-        if format == Format::JsonFormatted {
+        let render = format == Format::JsonFormatted;
+        if render || matches!(request.jump, Some(Jump::JsonField { .. })) {
             for (i, (src, path)) in sources.iter_mut().zip([old, path]).enumerate() {
                 let Some(source) = src else { continue };
+                let point = match request.jump {
+                    Some(Jump::JsonField { side, line, column }) if i == side => {
+                        Some((line, column))
+                    }
+                    _ if render => None,
+                    _ => continue,
+                };
                 ensure!(!cancelled(), "Cancelled");
-                crate::json::format::source(source, options.encoding, path, &cancelled)
-                    .context(crate::json::input::Side(i))?;
+                let target = crate::json::format::source(
+                    source,
+                    options.encoding,
+                    path,
+                    render,
+                    point,
+                    &cancelled,
+                )
+                .context(crate::json::input::Side(i))?;
+                if point.is_some() {
+                    request.jump = Some(target.map_or(Jump::Start, |(line, column)| Jump::Line {
+                        side: i,
+                        line,
+                        column,
+                    }));
+                }
             }
         }
         let max = sources
@@ -422,14 +451,8 @@ impl Loader {
                     }
                     // The decoder consumed the inputs. Reopen for the fallback.
                     Err(_) => {
-                        return self.load(
-                            request,
-                            Options {
-                                format: Format::Hex,
-                                ..options
-                            },
-                            cancelled,
-                        );
+                        request.options.format = Format::Hex;
+                        return self.load(request, cancelled);
                     }
                 }
             }

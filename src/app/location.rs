@@ -87,6 +87,8 @@ impl App {
             ui.horizontal(|ui| {
                 let title = if hex.is_some() {
                     "Go to byte"
+                } else if r.view.options.format == Format::JsonFormatted {
+                    "Go to formatted line"
                 } else {
                     "Go to line"
                 };

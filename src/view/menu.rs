@@ -65,7 +65,7 @@ impl View {
             && change.is_some_and(|c| c.has_patch(true))
             && t.comparison != crate::document::Comparison::Same
             && (row.changed || self.mode != Mode::Compare);
-        let json = self.json_source(t);
+        let json = self.json_text(t);
         let action = text_menu::show(
             response,
             &[

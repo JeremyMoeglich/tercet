@@ -5,11 +5,11 @@ use crate::{
     pages::Source,
     theme::{CODE, DIM},
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui::Color32;
 use oxc_allocator::Allocator;
 use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
-use std::sync::OnceLock;
+use std::{io::Read, sync::OnceLock};
 
 fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
     arena.reset();
@@ -88,22 +88,41 @@ pub fn source(
     src: &mut Source,
     encoding: usize,
     path: &str,
+    render: bool,
+    point: Option<(usize, usize)>,
     cancel: impl Fn() -> bool,
-) -> Result<()> {
+) -> Result<Option<(usize, usize)>> {
     let enc = src.encoding(encoding);
-    let bytes = src.all()?;
-    let (text, errors) = enc.decode_with_bom_removal(&bytes);
+    // Keep the original file and bytes when leaving a preview. Returning
+    // to source must also work if the file became invalid in the meantime.
+    src.input.read_to_end(&mut src.prefix)?;
+    let (text, errors) = enc.decode_with_bom_removal(&src.prefix);
+    if errors && !render {
+        return Ok(None);
+    }
     ensure!(!errors, "Cannot decode JSON as {}", enc.name());
-    let bytes = if text.trim().is_empty() {
-        Vec::new()
+    let formatted = if text.trim().is_empty() {
+        String::new()
     } else {
-        pretty(&text, input::lines_path(path), cancel)
-            .context("Cannot format JSON")?
-            .into_bytes()
+        match pretty(&text, input::lines_path(path), &cancel) {
+            Ok(value) => value,
+            Err(error) if render => return Err(error.context("Cannot format JSON")),
+            Err(_) => return Ok(None),
+        }
     };
-    *src = Source::bytes(bytes);
-    src.original_encoding = Some(enc.name());
-    Ok(())
+    ensure!(!cancel(), "Cancelled");
+    let mapped = point.and_then(|p| {
+        if render {
+            input::translate(&text, &formatted, p)
+        } else {
+            input::translate(&formatted, &text, p)
+        }
+    });
+    if render {
+        *src = Source::bytes(formatted.into_bytes());
+        src.original_encoding = Some(enc.name());
+    }
+    Ok(mapped)
 }
 
 const KEY: Color32 = Color32::from_rgb(156, 198, 255);
@@ -340,8 +359,16 @@ mod tests {
             .collect::<Vec<_>>();
         let mut sides = [String::new(), String::new()];
         for (i, bytes) in [old, new].into_iter().enumerate() {
-            let mut input = Source::bytes(bytes);
-            source(&mut input, 0, "data.json", || false)?;
+            let mut input = Source::bytes(bytes.clone());
+            let start = Some((0, 16));
+            let point = source(&mut input, 0, "data.json", true, start, || false)?;
+            assert_eq!(point, Some((2, 8)));
+            let mut raw = Source::bytes(bytes.clone());
+            assert_eq!(
+                source(&mut raw, 0, "data.json", false, point, || false)?,
+                start
+            );
+            assert_eq!(raw.all()?, bytes);
             assert_eq!(input.original_encoding, Some(["UTF-8", "UTF-16LE"][i]));
             assert_eq!(input.encoding(2), encoding_rs::UTF_8);
             sides[i] = String::from_utf8(input.all()?)?;

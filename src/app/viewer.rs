@@ -2,6 +2,17 @@ use super::*;
 use crate::{language::Language, pages::FileInfo};
 
 impl Review {
+    pub(super) fn formatted_return(&self) -> bool {
+        matches!(self.doc, Some(Document::Json(_)))
+            && self.history.back().is_some_and(|visit| {
+                visit.options.format == Format::JsonFormatted
+                    && self
+                        .current
+                        .as_ref()
+                        .is_some_and(|file| file.path == visit.hit.path)
+            })
+    }
+
     pub(super) fn file_info(&self, path: &str) -> (FileInfo, Format, &'static str) {
         let options = self.view.options;
         match &self.doc {
@@ -67,6 +78,7 @@ pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
 }
 
 pub(super) fn alternative(
+    review: &Review,
     file: FileInfo,
     actual: Format,
     options: Options,
@@ -84,13 +96,15 @@ pub(super) fn alternative(
         }
         (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => Some((
             Icon::Braces,
-            if actual == Format::Text {
-                "Inspect JSON field in explorer   F12"
-            } else {
-                "Open JSON explorer"
-            },
+            "Inspect JSON field in explorer   F12",
             Format::JsonExplorer,
             None,
+        )),
+        (Format::JsonExplorer, _) if review.formatted_return() => Some((
+            Icon::CodeXml,
+            "Show field in formatted JSON   F12",
+            Format::JsonFormatted,
+            Some(Language::JSON),
         )),
         (Format::JsonExplorer, _) => Some((
             Icon::CodeXml,
@@ -180,6 +194,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                 Format::Hex => &["binary", "bytes"],
                 Format::Text if lang == Language::PLAIN => &["text", "source"],
                 Format::Text if lang == Language::XML => &["svg source"],
+                Format::Text if lang == Language::JSON => &["json source"],
                 Format::JsonFormatted => &[
                     "pretty",
                     "pretty print",
@@ -372,7 +387,11 @@ impl App {
             self.review.doc,
             Some(Document::Json(_) | Document::Error(_))
         ) {
-            options.format = Format::Text;
+            options.format = if self.review.formatted_return() {
+                Format::JsonFormatted
+            } else {
+                Format::Text
+            };
             options.language = Some(Language::JSON);
         } else {
             options.format = Format::JsonExplorer;
@@ -382,12 +401,21 @@ impl App {
     }
 
     // Follow the same field whether the user chose F12, the viewer picker
-    // or a header action. A formatted preview has different coordinates.
-    fn json_navigation(&self, options: Options) -> Option<(Visit, Visit)> {
+    // or a header action. The loader maps formatted positions.
+    fn navigate_json(&mut self, options: Options) -> Option<()> {
         let r = &self.review;
         let view = &r.view;
-        let position = match (r.doc.as_ref()?, options.format) {
-            (Document::Text(t), Format::JsonExplorer) if view.json_source(t) => {
+        let translate = (view.options.format == Format::JsonFormatted)
+            != (options.format == Format::JsonFormatted);
+        let doc = r.doc.as_ref()?;
+        let text = options
+            .resolve(r.file_info(&r.current.as_ref()?.path).0)
+            .is_text();
+        let position = match doc {
+            Document::Text(t)
+                if view.json_text(t)
+                    && (options.format == Format::JsonExplorer || text && translate) =>
+            {
                 if view.find.open && view.focus.is_some() && view.selection.is_none() {
                     view.source_position(t)
                 } else if view.selection.is_some()
@@ -400,34 +428,31 @@ impl App {
                     None
                 }
             }
-            (Document::Json(e), Format::Text) if options.language == Some(Language::JSON) => {
-                Some(e.source(usize::from(!r.current.as_ref()?.base)))
-            }
+            Document::Json(e) if text => Some(e.source(usize::from(!r.current.as_ref()?.base))),
             _ => return None,
         };
-        let previous = self.review.visit()?;
-        let mut visit = previous.clone();
+        let mut visit = r.visit()?;
+        self.review.remember(visit.clone());
         visit.options = options;
         visit.viewport = None;
         visit.block = 0;
         visit.hit.line = None;
-        if let Some((side, line, column)) = position {
+        let jump = position.map(|(side, line, column)| {
             visit.hit.base = side == 0;
-            visit.hit.line = Some(line);
-            visit.hit.column = column;
             visit.json = None;
-        }
-        Some((previous, visit))
+            if translate {
+                Jump::JsonField { side, line, column }
+            } else {
+                Jump::Line { side, line, column }
+            }
+        });
+        self.restore_at(visit, jump);
+        self.review.leave_text();
+        Some(())
     }
 
     pub(super) fn interpret(&mut self, options: Options) {
-        if self.review.current.is_none() {
-            return;
-        }
-        if let Some((origin, target)) = self.json_navigation(options) {
-            self.review.remember(origin);
-            self.restore(target);
-            self.review.leave_text();
+        if self.review.current.is_none() || self.navigate_json(options).is_some() {
             return;
         }
         let previous = std::mem::replace(&mut self.review.view.options, options);

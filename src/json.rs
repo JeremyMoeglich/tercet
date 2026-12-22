@@ -220,8 +220,7 @@ impl Explorer {
             preferred
         };
         let before = &self.data.source[side][..span[side].start];
-        let line = before.bytes().filter(|&b| b == b'\n').count();
-        let col = before.rsplit('\n').next().unwrap().encode_utf16().count();
+        let (line, col) = input::position(before);
         (side, line, col)
     }
 

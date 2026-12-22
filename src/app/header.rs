@@ -89,7 +89,7 @@ impl App {
             if !missing
                 && ui.available_width() > 254.
                 && let Some((icon, title, new_format, language)) =
-                    viewer::alternative(file, format, options)
+                    viewer::alternative(&self.review, file, format, options)
                 && self
                     .icons
                     .button(
@@ -97,6 +97,7 @@ impl App {
                         icon,
                         match new_format {
                             Format::JsonExplorer => "Explore",
+                            Format::JsonFormatted => "Formatted",
                             Format::Image => "Preview",
                             Format::Text => "Source",
                             _ => "PDF",
@@ -437,7 +438,8 @@ impl App {
                     ui.close();
                 }
             }
-        } else if let Some((_, title, kind, language)) = viewer::alternative(file, format, *options)
+        } else if let Some((_, title, kind, language)) =
+            viewer::alternative(&self.review, file, format, *options)
             && ui.button(title).clicked()
         {
             options.format = kind;

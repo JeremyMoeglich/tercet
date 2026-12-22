@@ -177,7 +177,7 @@ impl Jobs {
                 if current.load(Ordering::Relaxed) != id {
                     continue;
                 }
-                let Some(r) = r else {
+                let Some(mut r) = r else {
                     loader.clear();
                     continue;
                 };
@@ -208,8 +208,8 @@ impl Jobs {
                     }
                     book.page(page, cancel).map(Arc::new)
                 };
-                let jump = r.jump;
-                let seek = |book: &crate::pages::Book, page| match jump {
+                let opening = r.page.is_none();
+                let seek = |book: &crate::pages::Book, page, jump| match jump {
                     Some(
                         Jump::Line { side, line, column }
                         | Jump::Version {
@@ -221,22 +221,26 @@ impl Jobs {
                         book.page_for(side, (first, 0), cancel)
                     }
                     Some(Jump::Change { back }) => book.change_page(page, back, cancel),
-                    None | Some(Jump::History { .. }) if r.page.is_none() => {
+                    None | Some(Jump::History { .. }) if opening => {
                         book.available_page(page, cancel)
                     }
                     _ => Ok(page),
                 };
                 let result = if let Some(Page::Text(book, page)) = &r.page {
-                    seek(book, *page)
+                    seek(book, *page, r.jump)
                         .and_then(|page| read(book, page))
                         .map(Document::Text)
                 } else if let Some(Page::Pdf(pdf)) = &r.page {
                     loader.pdf_page(pdf, r.block)
-                } else if let Some(index) = cache.iter().position(|(k, _)| *k == key) {
-                    Ok(Document::Text(cache.remove(index).unwrap().1))
+                } else if let Some(index) = cache.iter().position(|(k, _)| *k == key)
+                    && let Some((_, text)) = cache.remove(index)
+                    && !matches!(r.jump, Some(Jump::JsonField { .. }))
+                {
+                    Ok(Document::Text(text))
                 } else {
-                    loader.load(&r, r.options, cancel)
+                    loader.load(&mut r, cancel)
                 };
+                let jump = r.jump;
                 let mut remap = None;
                 let result = if let (Some(reading), Ok(Document::Text(t))) = (r.reading, &result)
                     && !Arc::ptr_eq(&reading.text, t)
@@ -257,7 +261,7 @@ impl Jobs {
                     {
                         Ok(t.page)
                     } else {
-                        seek(book, r.block)
+                        seek(book, r.block, jump)
                     };
                     target
                         .and_then(|page| {

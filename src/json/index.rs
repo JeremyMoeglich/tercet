@@ -299,19 +299,7 @@ impl Index {
     // in the two versions, so use source offsets rather than the visible order.
     pub fn at_source(&self, side: usize, line: usize, column: usize) -> usize {
         let source = &self.source[side];
-        let mut offset = source
-            .split_inclusive('\n')
-            .take(line)
-            .map(str::len)
-            .sum::<usize>();
-        let mut left = column;
-        for c in source[offset..].chars() {
-            if c == '\n' || left < c.len_utf16() {
-                break;
-            }
-            left -= c.len_utf16();
-            offset += c.len_utf8();
-        }
+        let offset = input::offset(source, line, column);
         let mut id = 0;
         'descend: loop {
             let node = &self.nodes[id];

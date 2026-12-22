@@ -156,9 +156,8 @@ impl View {
             .map(|s| s.text(t));
         self.find.show(seed, origin);
     }
-    pub fn json_source(&self, t: &Text) -> bool {
-        self.options.format != crate::pages::Format::JsonFormatted
-            && !t.book.as_ref().is_some_and(|b| b.hex)
+    pub fn json_text(&self, t: &Text) -> bool {
+        !t.book.as_ref().is_some_and(|b| b.hex)
             && self.options.language.unwrap_or(t.file_info.language)
                 == crate::language::Language::JSON
     }
@@ -241,7 +240,8 @@ impl View {
             .ilog10()
             + 1;
         let column = 11. + 7. * digits.max(3) as f32;
-        let gutter = if hex {
+        let numbers = !hex && self.options.format != crate::pages::Format::JsonFormatted;
+        let gutter = if !numbers {
             20.
         } else if unified {
             column * 2. + 19.
@@ -362,8 +362,7 @@ impl View {
             w
         };
         let spaces = self.whitespace && !hex;
-        let file_text = !hex
-            && self.options.format != crate::pages::Format::JsonFormatted
+        let file_text = numbers
             && !hit
                 .change(snapshot)
                 .is_some_and(|c| c.modes.contains(&crate::git::SYMLINK));
@@ -481,7 +480,7 @@ impl View {
                     }
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if part != 0 || hex || (split && j != side) {
+                        if part != 0 || !numbers || (split && j != side) {
                             continue;
                         }
                         if let Some(m) = m {

@@ -322,7 +322,7 @@ impl App {
                             r.view.options.format,
                             Format::JsonExplorer | Format::JsonFormatted
                         ),
-                        Some(Document::Text(t)) => r.view.json_source(t),
+                        Some(Document::Text(t)) => r.view.json_text(t),
                         _ => false,
                     }
             }
@@ -386,6 +386,7 @@ impl App {
                 "Mark file unreviewed"
             }
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
+            ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
             ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",

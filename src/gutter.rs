@@ -65,9 +65,14 @@ impl Gutter {
                 return;
             };
             if options.format == Format::JsonFormatted
-                && crate::json::format::source(&mut source, options.encoding, &path, || {
-                    weak.strong_count() == 0
-                })
+                && crate::json::format::source(
+                    &mut source,
+                    options.encoding,
+                    &path,
+                    true,
+                    None,
+                    || weak.strong_count() == 0,
+                )
                 .is_err()
             {
                 return;

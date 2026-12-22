@@ -233,7 +233,7 @@ impl App {
     pub(super) fn restore(&mut self, visit: Visit) {
         self.restore_at(visit, None);
     }
-    fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
+    pub(super) fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
         self.edits.leave_file();
         self.close();
         self.review.pending = jump
