@@ -761,6 +761,28 @@ fn split_and_unified_keep_line_numbers() {
 }
 
 #[test]
+fn split_aligns_wrapped_statements_and_only_emphasizes_the_edit() {
+    let t = Text::new(
+        "\tlog_order();\n\tlet 总和 = 1;\n\tfinish();\nend\n    sleep(5);\n",
+        "if ready {\n\t\tlog_order();\n\t\tlet 总和 = 2;\n\t\tfinish();\n}\nend\n    let key = map.first_key_value()?;\n",
+        "rs",
+    );
+    assert_eq!(
+        t.split.iter().map(|r| r.a).collect::<Vec<_>>(),
+        [None, Some(0), Some(1), Some(2), None, Some(3), Some(4)]
+    );
+    assert!(t.split.iter().enumerate().all(|(i, r)| r.b == Some(i)));
+    for (side, (line, start)) in [(1, 13), (2, 17)].into_iter().enumerate() {
+        let marks: Vec<_> = t.lines[side]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| l.highlights.iter().map(move |span| (i, span.clone())))
+            .collect();
+        assert_eq!(marks, [(line, start..start + 1)]);
+    }
+}
+
+#[test]
 #[ignore = "uses locally installed clangd"]
 fn semantic_navigation() -> Result<()> {
     let t = init();

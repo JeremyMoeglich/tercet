@@ -1,7 +1,8 @@
 //! Compute the line edits shared by the reader, change marks and search.
 //! Only the reader needs paired lines and character-level emphasis.
-use crate::document::{Comparison, Row, Text};
+use crate::document::{Comparison, Line, Row, Text};
 use imara_diff::{Algorithm, Diff, InternedInput};
+use std::ops::Range;
 
 // Histogram gives good anchors in source code but repeatedly scans the
 // remaining text when small edits alternate with short common runs. Count
@@ -65,7 +66,7 @@ impl Comparison {
     }
 }
 
-pub(crate) type Highlights = Box<[std::ops::Range<usize>]>;
+pub(crate) type Highlights = Box<[Range<usize>]>;
 
 // Keep common runs intact within a changed pair. Trim the ends first so
 // the usual single edit needs no token table. Whole-file rewrites have a
@@ -73,31 +74,48 @@ pub(crate) type Highlights = Box<[std::ops::Range<usize>]>;
 fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     use crate::selection::columns;
     use unicode_segmentation::UnicodeSegmentation;
-    if a == b || a.len().max(b.len()) > 2000 {
+    if a.len().max(b.len()) > 2000 {
         return Default::default();
     }
-    let shared = |(a, b): &(&str, &str)| a == b;
-    let start: usize = a
-        .graphemes(true)
-        .zip(b.graphemes(true))
-        .take_while(shared)
-        .map(|(g, _)| g.len())
-        .sum();
-    let end: usize = a[start..]
-        .graphemes(true)
-        .rev()
-        .zip(b[start..].graphemes(true).rev())
-        .take_while(shared)
-        .map(|(g, _)| g.len())
-        .sum();
-    let offset = columns(&a[..start]);
+    let raw = [a, b];
+    let [a, b] = raw.map(str::trim_ascii_start);
+    if a == b {
+        return Default::default();
+    }
+    fn common<'a>(
+        a: impl Iterator<Item = &'a str>,
+        b: impl Iterator<Item = &'a str>,
+    ) -> (usize, usize) {
+        a.zip(b)
+            .take_while(|(a, b)| a == b)
+            .fold((0, 0), |(bytes, count), (s, _)| {
+                (bytes + s.len(), count + 1)
+            })
+    }
+    let (start, prefix) = common(a.graphemes(true), b.graphemes(true));
+    let (end, suffix) = common(
+        a[start..].graphemes(true).rev(),
+        b[start..].graphemes(true).rev(),
+    );
+    let offset = |side: usize| {
+        let s = raw[side];
+        let indent = s.len() - s.trim_ascii_start().len();
+        columns(&s[..indent + start])
+    };
+    // Leading indentation alone doesn't make two statements related.
+    let similar = |kept: usize, edits: usize| {
+        let shared = prefix + suffix + kept;
+        shared >= 2 && shared * 2 >= edits
+    };
     let changed = [a, b].map(|s| &s[start..s.len() - end]);
     let size = changed[0].len() + changed[1].len();
-    if size > (*budget).min(768) || changed.iter().any(|s| s.len() < 5) {
-        if start + end < 3 {
+    if size > (*budget).min(768) || changed.iter().any(|s| s.len() < 4) {
+        if !similar(0, changed.iter().map(|s| s.graphemes(true).count()).sum()) {
             return Default::default();
         }
-        return changed.map(|s| -> Highlights {
+        return [0, 1].map(|side| -> Highlights {
+            let s = changed[side];
+            let offset = offset(side);
             if s.is_empty() {
                 Box::default()
             } else {
@@ -111,10 +129,8 @@ fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     input.update_before(changed[0].graphemes(true));
     input.update_after(changed[1].graphemes(true));
     let diff = Diff::compute(Algorithm::Myers, &input);
-    let common = input.before.len() - diff.count_removals() as usize;
-    if start + end + common < 3 {
-        return Default::default();
-    }
+    // Only count text that will remain unhighlighted. A few matching
+    // letters scattered through two different statements aren't anchors.
     let mut hunks = Vec::<imara_diff::Hunk>::new();
     for h in diff.hunks() {
         if let Some(last) = hunks.last_mut()
@@ -126,11 +142,13 @@ fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
             hunks.push(h);
         }
     }
-    if hunks.len() > 24 {
+    let removed = hunks.iter().map(|h| h.before.len()).sum::<usize>();
+    let kept = input.before.len() - removed;
+    if hunks.len() > 24 || !similar(kept, removed + input.after.len() - kept) {
         return Default::default();
     }
     [0, 1].map(|side| {
-        let mut col = offset;
+        let mut col = offset(side);
         let mut offsets = vec![col];
         for g in changed[side].graphemes(true) {
             col += columns(g);
@@ -146,6 +164,110 @@ fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     })
 }
 
+// Positionally pair runs with no better match. Every source line appears
+// exactly once, including additions or removals with no opposite line.
+fn append(rows: &mut Vec<Row>, mut a: Range<usize>, mut b: Range<usize>) {
+    while !a.is_empty() || !b.is_empty() {
+        rows.push(Row {
+            a: a.next(),
+            b: b.next(),
+            changed: true,
+        });
+    }
+}
+
+// Rank by the longest common subsequence of bytes, bounded to
+// a single 128-bit word. Only the exact grapheme diff paints highlights.
+fn affinity(masks: &[u128; 256], a: &[u8], b: &[u8]) -> u32 {
+    // Bit-parallel LCS (Allison and Dix). A set bit marks a column
+    // where the length increases. Subtraction carries each previous
+    // boundary to the first possible match in its interval.
+    let mut row = 0u128;
+    for byte in b {
+        let matches = row | masks[*byte as usize];
+        row = matches & !matches.wrapping_sub((row << 1) | 1);
+    }
+    // Reward shared text and discount unmatched characters on both sides.
+    let width = (a.len() + b.len()) as u32;
+    (row.count_ones() * 2).saturating_sub(width.div_ceil(2))
+}
+
+fn pair(
+    rows: &mut Vec<Row>,
+    lines: &[Vec<Line>; 2],
+    l: Range<usize>,
+    r: Range<usize>,
+    budget: &mut usize,
+) {
+    let (m, n) = (l.len(), r.len());
+    let cells = m.saturating_mul(n);
+    if cells <= 1 {
+        return append(rows, l, r);
+    }
+    let a = &lines[0][l.clone()];
+    let b = &lines[1][r.clone()];
+    if cells > (*budget).min(4096) {
+        // An entire reindented file can be one large replacement.
+        let mut input = InternedInput::default();
+        input.update_before(a.iter().map(|l| l.raw.trim_ascii()));
+        input.update_after(b.iter().map(|l| l.raw.trim_ascii()));
+        let (mut i, mut j) = (l.start, r.start);
+        for h in compute(&input).hunks() {
+            let (x, y) = (
+                l.start + h.before.start as usize,
+                r.start + h.after.start as usize,
+            );
+            append(rows, i..x, j..y);
+            i = x + h.before.len();
+            j = y + h.after.len();
+            append(rows, x..i, y..j);
+        }
+        return append(rows, i..l.end, j..r.end);
+    }
+    *budget -= cells;
+    // Weighted sequence alignment. Prefer a compact replacement until
+    // there is enough common text to justify leaving a gap on one side.
+    fn sample(line: &Line) -> &[u8] {
+        let bytes = line.raw.trim_ascii().as_bytes();
+        &bytes[..bytes.len().min(u128::BITS as usize)]
+    }
+    let right: Vec<_> = b.iter().map(sample).collect();
+    let stride = n + 1;
+    let mut score = vec![0u32; (m + 1) * stride];
+    for (i, x) in a.iter().enumerate() {
+        let x = sample(x);
+        let mut masks = [0u128; 256];
+        for (i, &byte) in x.iter().enumerate() {
+            masks[byte as usize] |= 1 << i;
+        }
+        for (j, y) in right.iter().enumerate() {
+            let k = (i + 1) * stride + j + 1;
+            let paired = score[k - stride - 1] + 6 + affinity(&masks, x, y);
+            score[k] = paired.max(score[k - 1]).max(score[k - stride]);
+        }
+    }
+    let start = rows.len();
+    let (mut i, mut j) = (m, n);
+    while i != 0 || j != 0 {
+        let k = i * stride + j;
+        let (old, new) = if j > 0 && score[k] == score[k - 1] {
+            (false, true)
+        } else if i > 0 && score[k] == score[k - stride] {
+            (true, false)
+        } else {
+            (true, true)
+        };
+        i -= usize::from(old);
+        j -= usize::from(new);
+        rows.push(Row {
+            a: old.then_some(l.start + i),
+            b: new.then_some(r.start + j),
+            changed: true,
+        });
+    }
+    rows[start..].reverse();
+}
+
 impl Text {
     pub(crate) fn compare(&mut self, diff: Diff) {
         let Self {
@@ -155,6 +277,9 @@ impl Text {
             ..
         } = self;
         let (mut i, mut j) = (0, 0);
+        // Bound both the alignment matrix per edit and the total work
+        // per file. Large replacements still align exact trimmed lines.
+        let mut cells = 128 * 1024;
         let equal = |i: usize, j: usize, n: usize, u: &mut Vec<Row>, s: &mut Vec<Row>| {
             for k in 0..n {
                 let row = Row {
@@ -170,29 +295,11 @@ impl Text {
             let l = h.before.start as usize..h.before.end as usize;
             let r = h.after.start as usize..h.after.end as usize;
             equal(i, j, l.start - i, unified, split);
-            for k in l.clone() {
-                unified.push(Row {
-                    a: Some(k),
-                    b: None,
-                    changed: true,
-                });
-            }
-            for k in r.clone() {
-                unified.push(Row {
-                    a: None,
-                    b: Some(k),
-                    changed: true,
-                });
-            }
-            for k in 0..l.len().max(r.len()) {
-                split.push(Row {
-                    a: (k < l.len()).then_some(l.start + k),
-                    b: (k < r.len()).then_some(r.start + k),
-                    changed: true,
-                });
-            }
+            append(unified, l.clone(), 0..0);
+            append(unified, 0..0, r.clone());
             i = l.end;
             j = r.end;
+            pair(split, lines, l, r, &mut cells);
         }
         equal(i, j, lines[0].len() - i, unified, split);
         let mut budget = 128 * 1024;
