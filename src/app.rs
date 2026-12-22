@@ -241,6 +241,26 @@ fn picker_scroll(ui: &mut Ui, height: f32, row: f32, center: Option<usize>) -> S
     }
 }
 
+// Two-line destinations share the same clipping and full-name tooltip.
+fn picker_details(ui: &Ui, hit: Response, rect: Rect, ink: &RowInk, title: &str, detail: &str) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let mut clipped = false;
+    for (line, dy, color) in [(title, -10., ink.fg), (detail, 10., ink.dim)] {
+        let display = fit(ui, line, rect.width());
+        clipped |= display != line;
+        painter.text(
+            rect.left_center() + vec2(0., dy),
+            Align2::LEFT_CENTER,
+            display,
+            FontId::proportional(13.),
+            color,
+        );
+    }
+    if clipped {
+        hit.on_hover_text(format!("{title}\n{detail}"));
+    }
+}
+
 fn picker_list(
     ui: &mut Ui,
     height: f32,

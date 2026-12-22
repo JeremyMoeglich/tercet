@@ -388,10 +388,11 @@ impl List<'_> {
                     Kind::Tag => GOLD,
                     _ => ACCENT,
                 };
-                let title = short(item.title(), 22);
-                if left.x + title.chars().count() as f32 * 7. + 98. > right {
+                let room = (right - left.x - 104.).min(150.);
+                if room < 34. {
                     break;
                 }
+                let title = fit_at(ui, item.title(), room, 11.5);
                 let over = response.hover_pos();
                 let rect = badge(&p, left, &title, color, item.name == *current);
                 if over.is_some_and(|pos| rect.contains(pos)) {
@@ -404,10 +405,15 @@ impl List<'_> {
         let text_rect =
             Rect::from_min_max(pos2(left.x, r.top()), pos2(right.max(left.x), r.bottom()));
         let text = p.with_clip_rect(text_rect);
+        let title = if row.kind == Kind::Commit {
+            row.title().to_string()
+        } else {
+            fit(ui, row.title(), text_rect.width())
+        };
         let name = text.text(
             left,
             Align2::LEFT_CENTER,
-            row.title(),
+            title,
             FontId::proportional(13.),
             fg,
         );

@@ -121,39 +121,51 @@ pub fn syntax() -> syntect::highlighting::Theme {
 }
 
 pub fn measure(ui: &Ui, text: &str) -> f32 {
+    measure_at(ui, text, 13.)
+}
+
+pub fn measure_at(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(13.), FG)
+        .layout_no_wrap(text.to_owned(), FontId::proportional(size), FG)
         .size()
         .x
 }
 
-// Keep both ends of a name, clipping at grapheme boundaries.
 pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
+    fit_at(ui, text, width, 13.)
+}
+
+// Keep both ends of a name, clipping at grapheme boundaries. Balance
+// their visual widths even when the two sides use different scripts.
+pub fn fit_at(ui: &Ui, text: &str, width: f32, size: f32) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    if measure(ui, text) <= width {
+    if measure_at(ui, text, size) <= width {
         return text.to_owned();
     }
     let mut parts = text.grapheme_indices(true);
     let (mut start, mut end) = (0, text.len());
     ui.fonts_mut(|fonts| {
-        let font = FontId::proportional(13.);
-        let mut room = width - fonts.glyph_width(&font, '…');
-        while let Some((pos, grapheme)) = if start <= text.len() - end {
+        let font = FontId::proportional(size);
+        let room = width - fonts.glyph_width(&font, '…') - 2.;
+        let (mut left, mut right) = (0., 0.);
+        while let Some((pos, grapheme)) = if left <= right {
             parts.next()
         } else {
             parts.next_back()
         } {
-            room -= grapheme
+            let advance = grapheme
                 .chars()
                 .map(|c| fonts.glyph_width(&font, c))
                 .sum::<f32>();
-            if room < 0. {
+            if left + right + advance > room {
                 break;
             }
             if pos == start {
                 start += grapheme.len();
+                left += advance;
             } else {
                 end = pos;
+                right += advance;
             }
         }
     });

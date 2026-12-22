@@ -378,20 +378,22 @@ impl App {
     }
 }
 
-// Preserve the filename when space is tight. Elide whole parent directories
-// before clipping a long basename.
+// The basename gets first claim on the available width.
 fn path_label(ui: &mut Ui, path: &str) -> Response {
     let (parent, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
-    let render = |dir: &str| {
-        let font = FontId::proportional(13.5);
-        let mut job = text::LayoutJob::default();
-        job.append(dir, 0., TextFormat::simple(font.clone(), DIM));
-        job.append(name, 0., TextFormat::simple(font, FG));
-        job
-    };
-    let mut job = render(parent);
-    if !parent.is_empty() && ui.painter().layout_job(job.clone()).size().x > ui.available_width() {
-        job = render("…/");
+    let size = 13.5;
+    let width = ui.available_width() - 3.;
+    let font = FontId::proportional(size);
+    let mut job = text::LayoutJob::default();
+    let room = width - measure_at(ui, name, size);
+    if !parent.is_empty() && room >= 28. {
+        let dir = fit_at(ui, parent, room, size);
+        job.append(&dir, 0., TextFormat::simple(font.clone(), DIM));
     }
+    job.append(
+        &fit_at(ui, name, width, size),
+        0.,
+        TextFormat::simple(font, FG),
+    );
     ui.add(Label::new(job).truncate().sense(Sense::click()))
 }

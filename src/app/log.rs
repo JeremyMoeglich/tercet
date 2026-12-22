@@ -62,7 +62,7 @@ impl App {
             Request::Range | Request::Snapshot => self.review.history_title().into(),
             Request::File(path, base) => {
                 let name = if *base { self.display_path(path) } else { path };
-                format!("File history   ·   {}", short(name, 70))
+                format!("File history   ·   {name}")
             }
             Request::Line { path, base, line } => {
                 let name = if *base {
@@ -73,7 +73,7 @@ impl App {
                 } else {
                     path
                 };
-                format!("Line origin   ·   {}:{}", short(name, 50), line + 1)
+                format!("Line origin   ·   {name}:{}", line + 1)
             }
             Request::Commit(_) => "Commit details".into(),
         };
@@ -216,7 +216,8 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(Label::new(RichText::new(&log.title).size(17.).strong()).truncate())
+                        let title = fit_at(ui, &log.title, ui.available_width() - 4., 17.);
+                        ui.add(Label::new(RichText::new(title).size(17.).strong()).truncate())
                             .on_hover_text(&log.title);
                     });
                 });

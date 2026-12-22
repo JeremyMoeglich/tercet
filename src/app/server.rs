@@ -611,23 +611,8 @@ impl App {
                 } else {
                     row.title.clone()
                 };
-                let p = ui.painter().with_clip_rect(rect);
-                let show = |y, text: &str, color| {
-                    let display = fit(ui, text, rect.width());
-                    p.text(
-                        rect.left_top() + vec2(0., y),
-                        Align2::LEFT_CENTER,
-                        &display,
-                        FontId::proportional(13.),
-                        color,
-                    );
-                    display != text
-                };
-                let clipped = show(14., &title, ink.fg) | show(33., &row.detail, ink.dim);
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if clipped {
-                    hit.on_hover_text(format!("{title}\n{}", row.detail));
-                }
+                picker_details(ui, hit, rect, &ink, &title, &row.detail);
             }
         });
         let mut more = false;

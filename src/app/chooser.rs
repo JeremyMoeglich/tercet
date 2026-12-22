@@ -509,26 +509,10 @@ impl App {
                             FontId::proportional(12.),
                             ink.dim,
                         );
-                        let text = painter.with_clip_rect(rect.with_max_x(rect.right() - 76.));
-                        let name_rect = text.text(
-                            rect.left_top() + vec2(40., 14.),
-                            Align2::LEFT_CENTER,
-                            &top,
-                            FontId::proportional(14.),
-                            ink.fg,
-                        );
-                        let detail_rect = text.text(
-                            rect.left_top() + vec2(40., 34.),
-                            Align2::LEFT_CENTER,
-                            short(&detail, 84),
-                            FontId::proportional(12.),
-                            ink.dim,
-                        );
-                        if detail.chars().count() > 84
-                            || name_rect.right().max(detail_rect.right()) > text.clip_rect().right()
-                        {
-                            response.on_hover_text(format!("{top}\n{detail}"));
-                        }
+                        let text = rect
+                            .with_min_x(rect.left() + 40.)
+                            .with_max_x(rect.right() - 76.);
+                        picker_details(ui, response, text, &ink, &top, &detail);
                         continue;
                     } else {
                         let h = &self.hits[i];
@@ -566,10 +550,14 @@ impl App {
                     } else {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, ink.fg);
                     }
+                    let detail = fit_at(ui, &bottom, rect.width() - 20., 12.);
+                    if detail != bottom {
+                        response.on_hover_text(&bottom);
+                    }
                     painter.text(
                         rect.left_top() + vec2(10., 34.),
                         Align2::LEFT_CENTER,
-                        short(&bottom, 88),
+                        detail,
                         FontId::proportional(12.),
                         ink.dim,
                     );
