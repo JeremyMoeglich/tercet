@@ -17,7 +17,7 @@ pub(super) fn range(source: &str, part: &str) -> Range<usize> {
 
 // Keep strings and comments opaque. Serde validates the resulting values,
 // so this scanner doesn't need to interpret escapes, numbers or keywords.
-fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         text = text.trim_start_matches([' ', '\n', '\r', '\t']);
         let bytes = text.as_bytes();

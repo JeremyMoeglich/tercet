@@ -1,6 +1,6 @@
 //! A structural comparison. Keep original scalar spellings (including big
 //! integers) and object order. Only visible rows need text layout.
-use super::input;
+use super::{array, input};
 use crate::pages::FileInfo;
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
@@ -8,7 +8,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::{ops::Range, sync::Arc};
 
-type Pair<'a> = [Option<&'a RawValue>; 2];
+pub(super) type Pair<'a> = [Option<&'a RawValue>; 2];
 
 struct Object<'a>(IndexMap<String, &'a RawValue>);
 
@@ -36,12 +36,26 @@ impl<'de> Deserialize<'de> for Object<'de> {
     }
 }
 
+// A pair of source indices fits in the same space as a boxed field name.
+// An absent member carries the insertion point in that version.
+#[derive(Clone, PartialEq)]
+pub(super) enum Part {
+    Field(Box<str>),
+    Item([u32; 2]),
+}
+
+impl Default for Part {
+    fn default() -> Self {
+        Self::Item([0; 2])
+    }
+}
+
 // Direct children are contiguous, so painting row N of a million-item array
 // needs no walk over its predecessors. Keys of arrays cost no allocation.
 #[derive(Default)]
 pub(super) struct Node {
     pub parent: usize,
-    pub key: Option<Box<str>>,
+    pub key: Part,
     pub span: [Range<usize>; 2],
     pub children: Range<usize>,
     // Depth-first change ordinals. Two u32s replace the old padded bool.
@@ -51,6 +65,17 @@ pub(super) struct Node {
 }
 
 impl Node {
+    pub fn side(&self) -> usize {
+        usize::from(!self.span[1].is_empty())
+    }
+
+    pub fn field(&self) -> Option<&str> {
+        match &self.key {
+            Part::Field(name) => Some(name),
+            Part::Item(_) => None,
+        }
+    }
+
     pub fn changed(&self) -> bool {
         !self.changes.is_empty()
     }
@@ -60,6 +85,7 @@ pub(super) struct Index {
     pub source: [Arc<String>; 2],
     pub nodes: Vec<Node>,
     pub compare: bool,
+    pub source_changed: bool,
     records: bool,
     pub file_info: FileInfo,
     pub encoding: &'static str,
@@ -83,6 +109,7 @@ impl Index {
             source: source.clone(),
             nodes: vec![Node::default()],
             compare,
+            source_changed: compare && source[0] != source[1],
             records,
             file_info,
             encoding,
@@ -118,8 +145,7 @@ impl Index {
         let mut arrays = [Vec::new(), Vec::new()];
         for (i, v) in pair.into_iter().enumerate() {
             if self.records && id == 0 {
-                // A virtual array keeps record navigation and comparison by
-                // ordinal without inserting brackets into either revision.
+                // A virtual array preserves the original record offsets.
                 self.nodes[0].span[i] = 0..self.source[i].len();
                 for record in input::records(clean[i]) {
                     ensure!(!cancel(), "Cancelled");
@@ -144,22 +170,23 @@ impl Index {
         let direct =
             self.compare && !self.shared_container(id) && self.raw(id, 0) != self.raw(id, 1);
         let mut next = first;
-        let start = self.nodes.len();
-        let count = objects.len() + arrays[0].len().max(arrays[1].len());
-        self.nodes[id].children = start..start + count;
-        self.nodes.resize_with(start + count, Node::default);
-        let entries = objects
-            .into_iter()
-            .map(|(k, v)| (Some(k.into_boxed_str()), v));
-        let items = (0..arrays[0].len().max(arrays[1].len()))
-            .map(|i| (None, arrays.each_ref().map(|s| s.get(i).copied())));
-        let child_depth = if self.is_records(id) { 0 } else { depth + 1 };
-        for (i, (key, child)) in entries.chain(items).enumerate() {
-            self.nodes[start + i].parent = id;
-            self.nodes[start + i].key = key;
-            let end = self.build(start + i, child, clean, child_depth, next, cancel)?;
-            if !direct {
-                next = end;
+        if !objects.is_empty() || arrays.iter().any(|items| !items.is_empty()) {
+            let start = self.nodes.len();
+            let items = array::align(arrays)?;
+            let count = objects.len() + items.len();
+            self.nodes[id].children = start..start + count;
+            self.nodes.resize_with(start + count, Node::default);
+            let entries = objects
+                .into_iter()
+                .map(|(k, v)| (Part::Field(k.into_boxed_str()), v));
+            let child_depth = if self.is_records(id) { 0 } else { depth + 1 };
+            for (i, (key, child)) in entries.chain(items).enumerate() {
+                self.nodes[start + i].parent = id;
+                self.nodes[start + i].key = key;
+                let end = self.build(start + i, child, clean, child_depth, next, cancel)?;
+                if !direct {
+                    next = end;
+                }
             }
         }
         if direct {
@@ -200,8 +227,8 @@ impl Index {
         }
         let n = &self.nodes[id];
         match &n.key {
-            Some(s) => s.as_ref().into(),
-            None => (id - self.items(n.parent).start).to_string().into(),
+            Part::Field(s) => s.as_ref().into(),
+            Part::Item(at) => at[n.side()].to_string().into(),
         }
     }
 
@@ -210,10 +237,29 @@ impl Index {
     pub fn items(&self, parent: usize) -> Range<usize> {
         let mut range = self.nodes[parent].children.clone();
         let fields = &self.nodes[range.clone()];
-        if fields.first().is_some_and(|n| n.key.is_some()) {
-            range.start += fields.partition_point(|n| n.key.is_some());
+        if fields.first().is_some_and(|n| n.field().is_some()) {
+            range.start += fields.partition_point(|n| n.field().is_some());
         }
         range
+    }
+
+    pub fn child(&self, parent: usize, key: &Part, side: usize) -> Option<usize> {
+        match key {
+            Part::Field(_) => self.nodes[parent]
+                .children
+                .clone()
+                .find(|&n| self.nodes[n].key == *key),
+            Part::Item(at) => {
+                let items = self.items(parent);
+                // Absent entries precede the real member at the same offset.
+                let end = self.nodes[items.clone()]
+                    .partition_point(|n| matches!(n.key, Part::Item(p) if p[side] <= at[side]));
+                let id = items.start + end.checked_sub(1)?;
+                let n = &self.nodes[id];
+                (matches!(n.key, Part::Item(p) if p[side] == at[side]) && !n.span[side].is_empty())
+                    .then_some(id)
+            }
+        }
     }
 
     pub fn is_records(&self, id: usize) -> bool {
@@ -235,7 +281,7 @@ impl Index {
     }
 
     pub fn value(&self, id: usize) -> &str {
-        self.raw(id, usize::from(!self.nodes[id].span[1].is_empty()))
+        self.raw(id, self.nodes[id].side())
     }
 
     // Child ranges contain only the values. A key (including an escaped
@@ -291,23 +337,27 @@ impl Index {
         ids
     }
 
-    pub fn append_key(&self, path: &mut String, id: usize) {
+    pub fn append_key(&self, path: &mut String, id: usize, side: usize) {
         use std::fmt::Write;
         path.push('/');
         let node = &self.nodes[id];
         match &node.key {
-            None => write!(path, "{}", id - self.items(node.parent).start).unwrap(),
-            Some(key) if key.contains(['~', '/']) => {
+            Part::Item(at) => write!(path, "{}", at[side]).unwrap(),
+            Part::Field(key) if key.contains(['~', '/']) => {
                 path.push_str(&key.replace('~', "~0").replace('/', "~1"))
             }
-            Some(key) => path.push_str(key),
+            Part::Field(key) => path.push_str(key),
         }
     }
 
     pub fn pointer(&self, id: usize) -> String {
+        self.pointer_on(id, self.nodes[id].side())
+    }
+
+    pub fn pointer_on(&self, id: usize, side: usize) -> String {
         let mut path = String::new();
         for n in self.path(id).into_iter().skip(1) {
-            self.append_key(&mut path, n);
+            self.append_key(&mut path, n, side);
         }
         path
     }
@@ -316,24 +366,67 @@ impl Index {
     // distinct from a field whose JSON value is null.
     pub fn related(&self, mut item: usize, tail: &[usize]) -> Option<usize> {
         for &field in tail {
-            let children = self.nodes[item].children.clone();
-            let expected = &self.nodes[field];
-            item = if expected.key.is_some() {
-                children
-                    .into_iter()
-                    .find(|&n| self.nodes[n].key == expected.key)?
-            } else {
-                let offset = field - self.items(expected.parent).start;
-                self.items(item).nth(offset)?
-            };
+            // The caller starts at the innermost array.
+            item = self.child(item, &self.nodes[field].key, self.nodes[field].side())?;
         }
         Some(item)
+    }
+
+    fn record_id(&self, item: usize, side: usize) -> Option<&str> {
+        if !self.raw(item, side).starts_with('{') {
+            return None;
+        }
+        let id = self.nodes[item]
+            .children
+            .clone()
+            .find(|&n| self.nodes[n].field() == Some("id"))?;
+        let key = self.raw(id, side);
+        array::scalar_id(key).then_some(key)
+    }
+
+    pub fn address(&self, id: usize, side: usize) -> (Part, Option<Box<str>>) {
+        let n = &self.nodes[id];
+        let Part::Item(mut at) = n.key else {
+            return (n.key.clone(), None);
+        };
+        if n.span[1 - side].is_empty() {
+            // A single version only has an ordinal. An item known to be
+            // absent must never restore as its former neighbour.
+            at[1 - side] = if self.compare { u32::MAX } else { at[side] };
+        }
+        // History should never retain arbitrarily large field values.
+        let record = self
+            .record_id(id, side)
+            .filter(|s| s.len() <= 512)
+            .map(Box::from);
+        (Part::Item(at), record)
+    }
+
+    pub fn reopen(
+        &self,
+        parent: usize,
+        key: &Part,
+        side: usize,
+        record: Option<&str>,
+    ) -> Option<usize> {
+        let direct = self.child(parent, key, side);
+        let Some(record) = record else { return direct };
+        if direct.is_some_and(|id| self.record_id(id, side) == Some(record)) {
+            return direct;
+        }
+        // External edits can shift the selected record in a plain folder
+        // too. Search only when the old address no longer matches.
+        let mut matches = self
+            .items(parent)
+            .filter(|&id| self.record_id(id, side) == Some(record));
+        let id = matches.next()?;
+        matches.next().is_none().then_some(id)
     }
 
     pub fn identity(&self, id: usize) -> Option<&str> {
         let mut best = None;
         for child in self.nodes[id].children.clone().take(32) {
-            let priority = match self.nodes[child].key.as_deref() {
+            let priority = match self.nodes[child].field() {
                 Some("name" | "title" | "label") => 0,
                 Some("id" | "key" | "slug") => 1,
                 _ => continue,
@@ -351,16 +444,24 @@ impl Index {
         if raw.starts_with(['[', '{']) {
             let range = self.nodes[id].children.clone();
             if raw.starts_with('{')
-                && self.nodes[id].key.is_none()
+                && self.nodes[id].field().is_none()
                 && let Some(v) = self.identity(id)
             {
                 return snippet(v);
             }
-            let items = self.items(id).len();
+            let items = self.items(id);
             let (count, unit) = if raw.starts_with('{') {
-                (range.len() - items, "key")
+                (range.len() - items.len(), "key")
             } else {
-                (items, "item")
+                let side = self.nodes[id].side();
+                let count = items.last().map_or(0, |last| {
+                    let n = &self.nodes[last];
+                    let Part::Item(at) = n.key else {
+                        unreachable!()
+                    };
+                    at[side] as usize + usize::from(!n.span[side].is_empty())
+                });
+                (count, "item")
             };
             return format!("{count} {unit}{}", if count == 1 { "" } else { "s" });
         }
@@ -406,26 +507,29 @@ mod tests {
     }
 
     #[test]
-    fn records_compare_by_position_without_counting_blank_or_comment_lines() -> Result<()> {
+    fn records_ignore_blank_and_comment_lines_and_leave_unequal_replacements_unpaired() -> Result<()>
+    {
         let a = "{\"id\":1}\r\n\r\n// x\n{\"id\":2,}\ntrue";
         let b = "/* first */ {\"id\":1,},\n{\"id\":3}, // trailing";
         let t = parse(a, b)?;
         assert!(t.is_records(0));
-        assert_eq!(t.nodes[0].children, 1..4);
+        assert_eq!(t.nodes[0].children, 1..5);
         assert!(!t.nodes[1].changed());
-        assert!(t.nodes[2].changed() && t.nodes[3].changed());
-        assert_eq!(t.pointer(5), "/1/id");
-        assert_eq!(t.at_source(0, 3, 2), 5);
-        assert_eq!(t.at_source(1, 1, 6), 5);
-        assert_eq!(t.raw(5, 0), "2");
-        assert_eq!(t.raw(5, 1), "3");
+        assert_eq!(t.nodes[0].changes, 0..3);
+        let old = t.at_source(0, 3, 2);
+        let new = t.at_source(1, 1, 6);
+        assert_ne!(old, new);
+        assert_eq!(t.pointer(old), "/1/id");
+        assert_eq!(t.pointer(new), "/1/id");
+        assert_eq!([t.raw(old, 0), t.raw(old, 1)], ["2", ""]);
+        assert_eq!([t.raw(new, 0), t.raw(new, 1)], ["", "3"]);
         assert_eq!(t.raw(3, 0), "true");
         assert_eq!(t.raw(0, 0), a);
         Ok(())
     }
 
     #[test]
-    fn compares_keys_in_source_order_and_arrays_by_index() -> Result<()> {
+    fn compares_keys_in_source_order_and_keeps_number_spellings() -> Result<()> {
         let t = parse(
             r#"{"z":true,"x/y":[{"~":1234567890123456789012345}],"gone":0}"#,
             r#"{"x/y":[{"~":1234567890123456789012346}],"z":true,"added":0}"#,

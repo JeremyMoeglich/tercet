@@ -339,8 +339,14 @@ impl App {
         let view = &r.view;
         let position = match (r.doc.as_ref()?, options.format) {
             (Document::Text(t), Format::JsonExplorer) if view.json_source(t) => {
-                if view.selection.is_some() || view.find.open || view.focus.is_some() {
+                if view.find.open && view.focus.is_some() && view.selection.is_none() {
                     view.source_position(t)
+                } else if view.selection.is_some()
+                    || view.focus.is_some()
+                    || view.reading_page != 0
+                    || view.scroll != Vec2::ZERO
+                {
+                    view.reading_position(t)
                 } else {
                     None
                 }

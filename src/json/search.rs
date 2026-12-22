@@ -7,8 +7,8 @@ use std::{
 };
 
 fn scan(data: &Index, query: &str, changes_only: bool, cancel: impl Fn() -> bool) -> Vec<usize> {
-    // A copied pointer can designate different fields on either side if
-    // an object and array exchanged places. Exact pointers take priority.
+    // A pointer can designate different records on either side of an
+    // insertion. Prefer the current version and make both reachable.
     let mut found = Vec::new();
     for side in [1, 0] {
         if let Some(id) = resolve(data, query, side)
@@ -34,10 +34,10 @@ fn scan(data: &Index, query: &str, changes_only: bool, cancel: impl Fn() -> bool
                     && serde_json::from_str::<String>(raw).is_ok_and(|s| pattern.is_match(&s)))
     };
     // Index stores siblings together. Walk in document order instead,
-    // reusing a single pointer buffer only when the query needs it.
+    // reusing the pointer buffers only when the query needs them.
     let paths = query.contains('/');
-    let mut path = String::new();
-    let mut levels = vec![(0..1, 0)];
+    let mut path = [String::new(), String::new()];
+    let mut levels = vec![(0..1, [0; 2])];
     while let Some((siblings, start)) = levels.last_mut() {
         let Some(id) = siblings.next() else {
             levels.pop();
@@ -51,17 +51,21 @@ fn scan(data: &Index, query: &str, changes_only: bool, cancel: impl Fn() -> bool
             continue;
         }
         if paths && id != 0 {
-            path.truncate(*start);
-            data.append_key(&mut path, id);
+            for side in 0..2 {
+                path[side].truncate(start[side]);
+                if !node.span[side].is_empty() {
+                    data.append_key(&mut path[side], id, side);
+                }
+            }
         }
         if pattern.is_match(&data.key(id))
-            || (paths && pattern.is_match(&path))
+            || (paths && (0..2).any(|s| !node.span[s].is_empty() && pattern.is_match(&path[s])))
             || !data.is_records(id) && (0..2).any(|s| scalar(data.raw(id, s)))
         {
             found.push(id);
         }
         if !node.children.is_empty() {
-            levels.push((node.children.clone(), path.len()));
+            levels.push((node.children.clone(), path.each_ref().map(String::len)));
         }
     }
     found

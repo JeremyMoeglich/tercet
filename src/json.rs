@@ -1,10 +1,11 @@
 //! A local, read-only column browser over the two Git revisions.
+mod array;
 pub mod format;
 mod index;
 pub mod input;
 mod preview;
 mod search;
-use self::index::{Index, snippet};
+use self::index::{Index, Part, snippet};
 use self::search::Search;
 use crate::icons::Icon;
 use crate::{
@@ -17,42 +18,26 @@ use crate::{
 use eframe::egui::*;
 use std::sync::Arc;
 
-enum Part {
-    Field(Box<str>),
-    Item(usize),
-}
-
-impl Part {
-    fn child(&self, data: &Index, id: usize) -> Option<usize> {
-        match self {
-            Self::Field(name) => data.nodes[id]
-                .children
-                .clone()
-                .find(|&n| data.nodes[n].key.as_ref() == Some(name)),
-            Self::Item(index) => data.items(id).nth(*index),
-        }
-    }
-}
-
 fn resolve(data: &Index, pointer: &str, side: usize) -> Option<usize> {
     let mut id = 0;
     for key in pointer.strip_prefix('/')?.split('/') {
         let part = if data.is_records(id) || data.raw(id, side).starts_with('[') {
-            Part::Item(key.parse().ok()?)
+            Part::Item([key.parse().ok()?; 2])
         } else {
             Part::Field(key.replace("~1", "/").replace("~0", "~").into())
         };
-        id = part.child(data, id)?;
+        id = data.child(id, &part, side)?;
         if data.nodes[id].span[side].is_empty() {
             return None;
         }
     }
     // Reject malformed escapes and non-canonical indices such as 01.
-    (data.pointer(id) == pointer).then_some(id)
+    (data.pointer_on(id, side) == pointer).then_some(id)
 }
 
 pub struct Location {
-    path: Vec<Part>,
+    path: Vec<(Part, Option<Box<str>>)>,
+    side: usize,
     changes_only: bool,
 }
 
@@ -184,21 +169,17 @@ impl Explorer {
         if !std::mem::take(&mut self.moved) {
             return None;
         }
+        let side = self.data.nodes[self.selected].side();
         let path = self
             .data
             .path(self.selected)
             .into_iter()
             .skip(1)
-            .map(|id| {
-                let node = &self.data.nodes[id];
-                match &node.key {
-                    Some(key) => Part::Field(key.clone()),
-                    None => Part::Item(id - self.data.items(node.parent).start),
-                }
-            })
+            .map(|id| self.data.address(id, side))
             .collect();
         Some(Location {
             path,
+            side,
             changes_only: self.changes_only,
         })
     }
@@ -207,8 +188,13 @@ impl Explorer {
         self.changes_only = location.changes_only && self.changes() != 0;
         self.columns.clear();
         let mut id = 0;
-        for key in &location.path {
-            let Some(next) = key.child(&self.data, id) else {
+        let side = if self.data.compare {
+            location.side
+        } else {
+            self.data.nodes[0].side()
+        };
+        for (key, record) in &location.path {
+            let Some(next) = self.data.reopen(id, key, side, record.as_deref()) else {
                 break;
             };
             if self.changes_only && !self.data.nodes[next].changed() {
@@ -217,7 +203,9 @@ impl Explorer {
             id = next;
         }
         self.select(id);
-        self.moved = false;
+        // Keep both addresses when visiting one side. Refresh them on
+        // returning to a comparison, which may have moved the record.
+        self.moved = self.data.compare;
     }
 
     pub fn select_source(&mut self, side: usize, line: usize, column: usize) {
@@ -270,7 +258,7 @@ impl Explorer {
     pub fn copy_value(&self, ctx: &Context, transfer: &mut Transfer) {
         let data = &self.data;
         let id = self.selected;
-        let side = usize::from(!data.nodes[id].span[1].is_empty());
+        let side = data.nodes[id].side();
         if !data.is_records(id) && data.raw(id, side).starts_with('"') {
             transfer.json_string(
                 ctx,
@@ -371,7 +359,7 @@ impl Explorer {
 
     fn array(&self, path: &[usize]) -> Option<usize> {
         path.windows(2)
-            .rposition(|pair| self.data.nodes[pair[1]].key.is_none())
+            .rposition(|pair| self.data.nodes[pair[1]].field().is_none())
     }
 
     fn controls(&mut self, ui: &mut Ui, icons: &Icons) {
@@ -395,7 +383,17 @@ impl Explorer {
         }
         let count = self.changes();
         if count == 0 {
-            ui.label(label("No field changes", DIM));
+            ui.label(label(
+                if self.data.source_changed && compact {
+                    "Source differs"
+                } else if self.data.source_changed {
+                    "No field changes · Source differs"
+                } else {
+                    "No field changes"
+                },
+                DIM,
+            ))
+            .on_hover_text("Use Source to see comments, formatting and key order");
             return;
         }
         let node = &self.data.nodes[self.selected];
@@ -434,11 +432,22 @@ impl Explorer {
     fn breadcrumbs(&self, ui: &mut Ui, icons: &Icons, path: &[usize]) -> Option<usize> {
         let data = &self.data;
         let mut pick = None;
+        let name = |id: usize| {
+            let n = &data.nodes[id];
+            if let Part::Item([before, after]) = n.key
+                && before != after
+                && n.span.iter().all(|span| !span.is_empty())
+            {
+                format!("{before} → {after}")
+            } else {
+                short(&data.key(id), 64)
+            }
+        };
         let mut budget = ui.available_width() - 88.;
         let mut start = path.len();
         // Keep the selected key, collapsing older parents into one menu.
         while start > 1 {
-            let key = short(&data.key(path[start - 1]), 64);
+            let key = name(path[start - 1]);
             let room = measure(ui, &key).min(202.) + 43.;
             if budget < room + if start > 2 { 42. } else { 0. } && start < path.len() {
                 break;
@@ -455,7 +464,7 @@ impl Explorer {
         if start > 1 {
             ui.menu_button("…", |ui| {
                 for &id in &path[1..start] {
-                    if ui.button(short(&data.key(id), 36)).clicked() {
+                    if ui.button(short(&name(id), 36)).clicked() {
                         pick = Some(id);
                         ui.close();
                     }
@@ -465,7 +474,7 @@ impl Explorer {
         for &id in &path[start..] {
             let (r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
             icons.paint(ui.painter(), Icon::ChevronRight, r.center(), 13., DIM);
-            let name = short(&data.key(id), 64);
+            let name = name(id);
             let title = fit(ui, &name, (ui.available_width() - 62.).min(202.));
             if button(ui, title, id == self.selected)
                 .on_hover_text(name)
@@ -806,7 +815,7 @@ impl Explorer {
                     .text(
                         r.left_center() + vec2(8., 0.),
                         Align2::LEFT_CENTER,
-                        format!("[{i}]"),
+                        format!("[{}]", data.key(item)),
                         FontId::monospace(12.),
                         ink.dim,
                     )
@@ -914,7 +923,11 @@ mod tests {
         assert_eq!(e.source(1), (1, 2, 2));
         assert_eq!(e.data.pointer(e.selected), "/0");
         e.restore(&Location {
-            path: vec![Part::Item(0), Part::Field("name".into())],
+            path: vec![
+                (Part::Item([0; 2]), None),
+                (Part::Field("name".into()), None),
+            ],
+            side: 1,
             changes_only: false,
         });
         assert_eq!(e.source(0), (1, 2, 10));
@@ -941,6 +954,49 @@ mod tests {
         assert_eq!(e.columns[0].filtered, Some(vec![1]));
         e.restore(&path);
         assert_eq!(e.data.pointer(e.selected), "/gone");
+        Ok(())
+    }
+
+    #[test]
+    fn shifted_records_keep_both_source_addresses() -> anyhow::Result<()> {
+        let mut e = Explorer::parse(
+            [
+                Some(r#"[{"id":"a","value":0,"gone":true},{"id":"b","value":2}]"#.into()),
+                Some(r#"[{"id":"x"},{"id":"a","value":1},{"id":"b","value":3}]"#.into()),
+            ],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        assert_eq!(e.changes(), 4);
+        e.select_source(0, 0, 13);
+        assert_eq!(e.pointer(), "/1/value");
+        assert_eq!(resolve(&e.data, "/0/value", 0), Some(e.selected));
+        assert_eq!(resolve(&e.data, "/1/value", 1), Some(e.selected));
+        assert_eq!(e.source(0), (0, 0, 19));
+        assert_eq!(e.source(1), (1, 0, 30));
+        let saved = e.take_location().unwrap();
+        let mut disk = Explorer::parse(
+            [
+                None,
+                Some(r#"[{"id":"a","value":7},{"id":"b","value":8}]"#.into()),
+            ],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        disk.restore(&saved);
+        assert_eq!(disk.pointer(), "/0/value");
+        e.step_change(false);
+        assert_eq!(e.pointer(), "/0/gone");
+        let visit = e.take_location().unwrap();
+        e.step_change(false);
+        assert_eq!(e.pointer(), "/2/value");
+        e.restore(&visit);
+        assert_eq!(e.pointer(), "/0/gone");
+        assert_eq!(e.data.value(e.selected), "true");
         Ok(())
     }
 
