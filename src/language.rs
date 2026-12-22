@@ -31,6 +31,10 @@ impl Highlighter {
         }
     }
 
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
     pub fn line(&mut self, text: &str, mut emit: impl FnMut(&str, Color32)) {
         let Ok(mut ops) = self.lexer.parse_line(text, &SYNTAX) else {
             return emit(text, theme::CODE);

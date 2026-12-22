@@ -2,7 +2,7 @@
 //! Only fenced code, inline literals and emphasis need special treatment.
 use crate::{
     language::{Highlighter, Language},
-    theme::{ACCENT, CODE, DIM, FG},
+    theme::{CODE, DIM, FG, MEMBER, PARAMETER, PUNCTUATION, TYPE},
 };
 use eframe::egui::{Color32, FontId, TextFormat, text::LayoutJob};
 use serde_json::Value;
@@ -23,28 +23,43 @@ fn code_language(tag: &str, source: Language) -> Language {
         .unwrap_or_else(|| Language::detect(name, ""))
 }
 
-fn signature(job: &mut LayoutJob, lexer: &mut Highlighter, mut line: &str) {
-    // tsserver prefixes fragments with metadata. Give a bare property
-    // type the same grammar context as the right side of a type alias.
-    let mut prefix = "";
-    if let Some((label, body)) = line.split_once(") ")
-        && matches!(
-            label,
-            "(property" | "(parameter" | "(method" | "(alias" | "(local var"
-        )
+// tsserver and Pyright annotate fragments with their role. Prefix bare
+// TypeScript types and methods for the grammar only.
+fn fragment<'a>(job: &mut LayoutJob, lang: Language, line: &'a str) -> (&'static str, &'a str) {
+    let Some((label, mut body)) = line.split_once(") ") else {
+        return ("", line);
+    };
+    let field = match label {
+        "(property" => Some(MEMBER),
+        "(parameter" => Some(PARAMETER),
+        "(local var" | "(variable" => Some(CODE),
+        "(method" | "(function" | "(alias" => None,
+        _ => return ("", line),
+    };
+    job.append(&line[..line.len() - body.len()], 0., mono(DIM));
+    if matches!(label, "(property" | "(method")
+        && let Some((owner, _)) = body.split(['(', ':']).next().unwrap().rsplit_once('.')
     {
-        job.append(&line[..line.len() - body.len()], 0., mono(DIM));
-        line = body;
-        if matches!(label, "(property" | "(parameter" | "(local var")
-            && let Some((_, ty)) = body.split_once(": ")
-        {
-            job.append(&body[..body.len() - ty.len()], 0., mono(CODE));
-            line = ty;
-            prefix = "type T = ";
-        } else if label == "(method" {
-            prefix = "function ";
-        }
+        job.append(owner, 0., mono(TYPE));
+        job.append(".", 0., mono(PUNCTUATION));
+        body = &body[owner.len() + 1..];
     }
+    let js = matches!(lang.0, "TypeScript" | "TSX" | "JavaScript" | "JSX");
+    if let Some(color) = field
+        && let Some((name, ty)) = body.split_once(": ")
+    {
+        job.append(name, 0., mono(color));
+        job.append(": ", 0., mono(PUNCTUATION));
+        (if js { "type T = " } else { "" }, ty)
+    } else if js && label == "(method" {
+        ("function ", body)
+    } else {
+        ("", body)
+    }
+}
+
+fn signature(job: &mut LayoutJob, lexer: &mut Highlighter, line: &str) {
+    let (prefix, line) = fragment(job, lexer.language(), line);
     let mut skip = prefix.len();
     lexer.line(&format!("{prefix}{line}\n"), |part, color| {
         let start = skip.min(part.len());
@@ -54,6 +69,14 @@ fn signature(job: &mut LayoutJob, lexer: &mut Highlighter, mut line: &str) {
             job.append(part, 0., mono(color));
         }
     });
+    // rust-analyzer omits the opening brace between an impl header
+    // and its method. Without it the grammar reads the method as a type.
+    if lexer.language().0 == "Rust"
+        && (line.starts_with("impl<") || line.starts_with("impl "))
+        && !line.ends_with('{')
+    {
+        lexer.line("{\n", |_, _| {});
+    }
 }
 
 fn docs(job: &mut LayoutJob, mut line: &str) {
@@ -79,7 +102,7 @@ fn docs(job: &mut LayoutJob, mut line: &str) {
         };
         job.append(&line[..i], 0., body.clone());
         let style = if marker == "`" {
-            mono(ACCENT)
+            mono(CODE)
         } else {
             TextFormat::simple(FontId::proportional(13.), FG)
         };
@@ -117,18 +140,26 @@ pub(super) fn render(contents: &Value, source: Language) -> Option<LayoutJob> {
             if line.is_empty() || (code.is_none() && line.trim() == "---") {
                 continue;
             }
-            if lines == 8 || job.text.len() >= 640 {
+            if plain && lines == 0 {
+                code = Some(Highlighter::new(source));
+            }
+            // Leave room for the first sentences after long signatures.
+            if lines == 10 || job.text.len() >= 640 {
                 job.append("…", 0., mono(DIM));
                 return Some(job);
+            }
+            if code.is_some() && (lines >= 8 || job.text.len() >= 480) {
+                if !job.text.ends_with('…') {
+                    job.append("…", 0., mono(DIM));
+                }
+                continue;
             }
             if lines != 0 {
                 job.append("\n", 0., mono(CODE));
             }
-            let end = line.floor_char_boundary(640 - job.text.len().min(640));
+            let limit: usize = if code.is_some() { 480 } else { 640 };
+            let end = line.floor_char_boundary(limit.saturating_sub(job.text.len()));
             let clipped = &line[..end];
-            if plain && lines == 0 {
-                code = Some(Highlighter::new(source));
-            }
             if let Some(lexer) = &mut code {
                 signature(&mut job, lexer, clipped);
             } else {
@@ -139,7 +170,9 @@ pub(super) fn render(contents: &Value, source: Language) -> Option<LayoutJob> {
             }
             if end < line.len() {
                 job.append("…", 0., mono(DIM));
-                return Some(job);
+                if code.is_none() {
+                    return Some(job);
+                }
             }
             lines += 1;
         }
@@ -157,7 +190,7 @@ mod tests {
         let md = json!({"kind":"markdown","value":"\n```typescript\nconst count: number\n```\n\n---\n\nItems for `count`"});
         let job = render(&md, Language::PLAIN).unwrap();
         assert_eq!(job.text, "const count: number\nItems for count");
-        let token = |text| {
+        let token = |job: &LayoutJob, text: &str| {
             job.sections
                 .iter()
                 .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == text)
@@ -165,12 +198,21 @@ mod tests {
                 .format
                 .color
         };
-        assert_ne!(token("const"), token("number"));
-        assert_ne!(token("number"), CODE);
-        let property = json!({"language": "typescript", "value": "(property) count: number"});
+        assert_ne!(token(&job, "const"), token(&job, "number"));
+        assert_ne!(token(&job, "number"), CODE);
+        let property =
+            json!({"language": "typescript", "value": "(property) Invoice.count: number"});
         let field = render(&property, Language::PLAIN).unwrap();
-        assert_eq!(field.text, "(property) count: number");
-        assert_eq!(field.sections.last().unwrap().format.color, token("number"));
+        assert_eq!(field.text, "(property) Invoice.count: number");
+        assert_eq!(
+            field.sections.last().unwrap().format.color,
+            token(&job, "number")
+        );
+        assert_eq!(token(&field, "count"), MEMBER);
+        let rust = json!([{"language":"rust","value":"impl<T> Store<T>\npub fn get(&self, key: T)\nwhere\n    T: Eq,\n    T: Hash,\n    T: Clone,\n    T: Send,\n    T: Sync,\n    T: Sized,"}, "Look up a key."]);
+        let method = render(&rust, Language::PLAIN).unwrap();
+        assert_eq!(token(&method, "get"), crate::theme::FUNCTION);
+        assert!(method.text.ends_with("Look up a key."));
         let old = json!([{"language":"rust","value":"let a: i32"},"Docs"]);
         let job = render(&old, Language::PLAIN).unwrap();
         assert_eq!(job.text, "let a: i32\nDocs");

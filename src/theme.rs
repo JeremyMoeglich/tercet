@@ -85,6 +85,7 @@ pub const MODIFIER: Color32 = rgb(0xc9a4ff);
 pub const TYPE: Color32 = rgb(0xffcf80);
 pub const FUNCTION: Color32 = rgb(0x61e3eb);
 pub const MEMBER: Color32 = rgb(0x84baff);
+pub const PARAMETER: Color32 = rgb(0xf6a7ea);
 pub const CONSTANT: Color32 = rgb(0xff9f74);
 pub const STRING: Color32 = rgb(0xc6e98e);
 pub const PUNCTUATION: Color32 = rgb(0xabb5cd);
@@ -124,7 +125,7 @@ pub fn syntax() -> syntect::highlighting::Theme {
         ),
         (
             "variable.parameter, meta.annotation.parameters, constant.other.placeholder, punctuation.definition.template-expression",
-            rgb(0xf6a7ea),
+            PARAMETER,
         ),
         ("string, markup.raw.inline", STRING),
         ("meta.embedded.line, meta.interpolation", CODE),
