@@ -1,28 +1,33 @@
 use super::*;
-use crate::history::{Commit, LIMIT, Request};
+use crate::history::{Commit, Page, Request};
 
 #[derive(Default)]
 pub(super) struct Log {
     title: String,
     request: Request,
-    preview: Option<Arc<Snapshot>>,
-    rows: Vec<Commit>,
-    shallow: bool,
+    snapshot: Option<Arc<Snapshot>>,
+    page: Page,
     matches: Vec<usize>,
 }
 
 impl Log {
-    pub fn loaded(&mut self, page: crate::history::Page, query: &str) {
-        self.rows = page.rows;
-        self.shallow =
-            page.shallow && self.rows.len() < LIMIT && !matches!(self.request, Request::Commit(_));
+    pub fn loaded(&mut self, page: Page, query: &str, chosen: &mut usize) {
+        let old = std::mem::replace(&mut self.page, page);
+        let id = self.matches.get(*chosen).map(|&i| &old.rows[i].id);
         self.filter(query);
+        *chosen = id
+            .and_then(|id| {
+                self.matches
+                    .iter()
+                    .position(|&i| &self.page.rows[i].id == id)
+            })
+            .unwrap_or_default();
     }
 
     fn filter(&mut self, query: &str) {
         let q = query.to_lowercase();
-        self.matches = (0..self.rows.len())
-            .filter(|&i| self.rows[i].matches(&q))
+        self.matches = (0..self.page.rows.len())
+            .filter(|&i| self.page.rows[i].matches(&q))
             .collect();
     }
 }
@@ -97,12 +102,10 @@ impl App {
             Request::Commit(_) => "Commit details".into(),
         };
         self.searching = true;
-        self.jobs.log(s.clone(), &request, false);
+        self.jobs.log(s.clone(), &request, &self.log.page);
         self.log.request = request;
         // A server refresh can advance the active review while this log is open.
-        if self.review.location.root().is_none() {
-            self.log.preview = Some(s.clone());
-        }
+        self.log.snapshot = Some(s.clone());
     }
 
     fn inspect(&mut self, ctx: &Context, entry: Commit) {
@@ -200,14 +203,16 @@ impl App {
     pub(super) fn log_picker(&mut self, ctx: &Context) {
         let mut open = None;
         let mut dismiss = false;
+        let mut more = false;
         let modal = list_modal(ctx, Id::unique("log")).show(ctx, |ui| {
             let log = &mut self.log;
             let history = matches!(
                 log.request,
                 Request::Range | Request::History | Request::File(..)
             );
+            let shallow = log.page.shallow && !matches!(log.request, Request::Commit(_));
             let filter = history
-                && (self.searching || log.rows.len() > 1 || !self.query.is_empty() || log.shallow);
+                && (self.searching || log.page.rows.len() > 1 || !self.query.is_empty() || shallow);
             let width = (ctx.content_rect().width() - 92.).min(if filter { 880. } else { 620. });
             ui.set_width(width);
             ui.horizontal(|ui| {
@@ -219,22 +224,30 @@ impl App {
                         .clicked();
                     if self.searching {
                         ui.spinner();
-                    } else if log.shallow {
-                        if let Some(s) = &log.preview {
-                            if button(ui, "Load older history", true)
-                                .on_hover_text("Fetch more history into this temporary preview")
-                                .clicked()
-                            {
-                                self.search_error.clear();
-                                self.searching = true;
-                                self.focus = filter;
-                                self.jobs.log(s.clone(), &log.request, true);
-                            }
+                    } else if log.page.more || (shallow && self.review.location.root().is_none()) {
+                        let (title, tip) = if log.page.more {
+                            (
+                                "Show older commits",
+                                "Show more commits from this repository",
+                            )
                         } else {
-                            ui.label(label("Shallow history", DIM)).on_hover_text(
-                                "Fetch older history in the local repository to see more commits",
-                            );
+                            (
+                                "Load older history",
+                                "Fetch more history into this temporary preview",
+                            )
+                        };
+                        if button(ui, title, true).on_hover_text(tip).clicked()
+                            && let Some(s) = &log.snapshot
+                        {
+                            self.search_error.clear();
+                            self.searching = true;
+                            more = true;
+                            self.jobs.log(s.clone(), &log.request, &log.page);
                         }
+                    } else if shallow {
+                        ui.label(label("Shallow history", DIM)).on_hover_text(
+                            "Fetch older history in the local repository to see more commits",
+                        );
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let title = fit_at(ui, &log.title, ui.available_width() - 4., 17.);
@@ -252,6 +265,9 @@ impl App {
                         .hint_text("Filter by message, author, date or commit ID"),
                     reset,
                 );
+                if more {
+                    field.request_focus();
+                }
                 if field.changed() {
                     self.picker_keys = ListKeys::default();
                     log.filter(&self.query);
@@ -277,20 +293,22 @@ impl App {
                     .read(self.searching && count == 0, step, ctx.input(keys::enter));
             if count == 0 {
                 if !self.searching && self.search_error.is_empty() {
-                    let message = if log.shallow && !history {
+                    let message = if log.page.more {
+                        &format!("No matches in the latest {} commits", log.page.rows.len())
+                    } else if shallow && !history {
                         "This line may be older than the available history"
-                    } else if log.shallow && log.rows.is_empty() {
+                    } else if shallow && log.page.rows.is_empty() {
                         "No changes in the available history"
-                    } else if log.shallow {
+                    } else if shallow {
                         "No matches in the available history"
-                    } else if log.rows.is_empty() && matches!(log.request, Request::History) {
-                        "No commits yet"
-                    } else if log.rows.is_empty() && matches!(log.request, Request::Range) {
-                        "No commits in this comparison"
-                    } else if log.rows.is_empty() {
-                        "No commits found"
-                    } else {
+                    } else if !log.page.rows.is_empty() {
                         "No matching commits"
+                    } else {
+                        match log.request {
+                            Request::History => "No commits yet",
+                            Request::Range => "No commits in this comparison",
+                            _ => "No commits found",
+                        }
                     };
                     ui.label(label(message, DIM));
                 }
@@ -333,17 +351,17 @@ impl App {
                 self.chosen = 0;
                 details(ui, log, 0, available);
             }
-            let entry = &log.rows[log.matches[self.chosen]];
+            let entry = &log.page.rows[log.matches[self.chosen]];
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
                 if filter {
-                    let limit = if log.rows.len() == LIMIT {
-                        "  ·  latest 500"
-                    } else if log.shallow && log.preview.is_some() {
-                        "  ·  partial history"
+                    let limit = if log.page.more && !self.query.is_empty() {
+                        format!("  ·  latest {}", log.page.rows.len())
+                    } else if shallow {
+                        "  ·  partial history".into()
                     } else {
-                        ""
+                        String::new()
                     };
                     let status = if count == 1 {
                         "1 match".to_string()
@@ -395,7 +413,7 @@ fn commits(
     let list = area.id_salt("commits").auto_shrink([false, false]);
     list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
         for i in range {
-            let row = &log.rows[log.matches[i]];
+            let row = &log.page.rows[log.matches[i]];
             let (rect, hit) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
             if hit.clicked() {
@@ -430,7 +448,7 @@ fn commits(
 }
 
 fn details(ui: &mut Ui, log: &Log, index: usize, height: f32) {
-    let entry = &log.rows[log.matches[index]];
+    let entry = &log.page.rows[log.matches[index]];
 
     ScrollArea::vertical()
         .id_salt(("detail", &entry.id))
@@ -452,13 +470,15 @@ fn details(ui: &mut Ui, log: &Log, index: usize, height: f32) {
                 ui.label(label(format!("·    {kind}"), DIM))
                     .on_hover_text(&entry.base);
             });
-            let requested = match &log.request {
-                Request::File(path, _) => Some((path, None)),
-                Request::Line { path, line, .. } => Some((path, Some(*line))),
+            let requested = log.snapshot.as_ref().and_then(|s| match &log.request {
+                Request::File(path, base) => Some((s.path_on_side(path, *base), None)),
+                Request::Line { path, base, line } => {
+                    Some((s.path_on_side(path, *base), Some(*line)))
+                }
                 _ => None,
-            };
+            });
             if let Some(path) = &entry.path
-                && Some((path, entry.line)) != requested
+                && Some((path.as_str(), entry.line)) != requested
             {
                 let at = entry
                     .line

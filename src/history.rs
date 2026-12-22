@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
-pub const LIMIT: usize = 500;
+pub const INITIAL: usize = 500;
 
 #[derive(Default, Clone)]
 pub enum Request {
@@ -35,6 +35,7 @@ impl Request {
 pub struct Page {
     pub rows: Vec<Commit>,
     pub shallow: bool,
+    pub more: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -145,7 +146,12 @@ impl Snapshot {
     }
 }
 
-pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result<Page> {
+pub fn load(
+    s: &Snapshot,
+    request: Request,
+    limit: usize,
+    cancel: impl Fn() -> bool,
+) -> Result<Page> {
     let mut command = git::git(&s.root);
     command.args([
         "log",
@@ -158,6 +164,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         "-z",
         "--format=%H%x00%P%x00%an%x00%as%x00%s%x00%b",
     ]);
+    // One extra entry distinguishes a full page from the end of history.
+    // Re-read from the tip on expansion so --follow carries renames across
+    // the boundary. The log still has a single 16 MiB response limit.
+    let count = format!("-{}", limit + 1);
     let mut origin = None;
     let mut file = None;
     match request {
@@ -174,7 +184,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
             if target == "HEAD" && git::resolve(&s.root, "HEAD").is_err() {
                 return Ok(Page::default());
             }
-            command.arg(format!("-{LIMIT}")).arg(target);
+            command.arg(count).arg(target);
             if matches!(request, Request::Range) && s.left != git::empty_tree(&s.root)? {
                 command.arg(format!("^{}", s.left));
             }
@@ -189,7 +199,7 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
                 return Ok(Page::default());
             };
             command
-                .arg(format!("-{LIMIT}"))
+                .arg(count)
                 .args(["--follow", "--name-status", rev, "--"])
                 .arg(native(&name));
             file = Some(name);
@@ -255,6 +265,10 @@ pub fn load(s: &Snapshot, request: Request, cancel: impl Fn() -> bool) -> Result
         }
         // Every file at the shallow boundary looks newly added to --follow.
         if !shallow || file.is_none() {
+            if result.rows.len() == limit {
+                result.more = true;
+                break;
+            }
             result.rows.push(entry);
         }
     }

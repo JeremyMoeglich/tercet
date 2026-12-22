@@ -201,6 +201,7 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
                     base,
                     line,
                 },
+                1,
                 || false,
             )
         };
@@ -416,12 +417,12 @@ fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
     let s = git::index(root, &Compare::commit(id.clone()))?;
     assert!(!s.changes.contains_key("old"));
     assert_eq!(
-        load(&s, Request::Commit(id), || false)?.rows[0].parent_count,
+        load(&s, Request::Commit(id), 10, || false)?.rows[0].parent_count,
         1
     );
-    let file = load(&s, Request::File("old".into(), false), || false)?;
+    let file = load(&s, Request::File("old".into(), false), 10, || false)?;
     assert!(file.shallow && file.rows.is_empty());
-    let log = load(&s, Request::History, || false)?;
+    let log = load(&s, Request::History, 10, || false)?;
     assert!(log.shallow && log.rows.len() == 1);
     assert!(Request::History.deepen(&s, || false).is_err());
     let incomplete = load(
@@ -431,6 +432,7 @@ fn a_shallow_tip_is_not_an_initial_commit() -> Result<()> {
             base: false,
             line: 0,
         },
+        10,
         || false,
     )?;
     assert!(incomplete.shallow && incomplete.rows.is_empty());
@@ -457,14 +459,14 @@ fn unstaged_history_crosses_a_staged_rename() -> Result<()> {
     let s = git::index(root, &Local::Unstaged.comparison())?;
     for base in [true, false] {
         let path = RENAMED.to_string();
-        let file = history::load(&s, Request::File(path.clone(), base), || false)?;
+        let file = history::load(&s, Request::File(path.clone(), base), 10, || false)?;
         assert_eq!(file.rows[0].path.as_deref(), Some(old));
         let req = Request::Line {
             path,
             base,
             line: usize::from(!base),
         };
-        let line = history::load(&s, req, || false)?;
+        let line = history::load(&s, req, 10, || false)?;
         assert_eq!(line.rows[0].path.as_deref(), Some(old));
         assert_eq!(line.rows[0].line, Some(0));
     }
@@ -483,7 +485,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
         line: 0,
         base: false,
     };
-    let original = load(&s, line(), || false)?.rows;
+    let original = load(&s, line(), 10, || false)?.rows;
     assert_eq!(original[0].path.as_deref(), Some("former.txt"));
     assert_eq!(original[0].line, Some(0));
     assert_eq!(original[0].parent_count, 0);
@@ -491,12 +493,17 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     assert_eq!(root_diff.changes["former.txt"].kind, 'A');
     commit(root);
     let s = git::index(root, &cmp)?;
-    let history = load(&s, Request::File(RENAMED.into(), false), || false)?.rows;
+    let request = Request::File(RENAMED.into(), false);
+    let first = load(&s, request.clone(), 1, || false)?;
+    assert!(first.more && first.rows.len() == 1);
+    let complete = load(&s, request, 2, || false)?;
+    assert!(!complete.more);
+    let history = complete.rows;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].path.as_deref(), Some(RENAMED));
     assert_eq!(history[1].id, original[0].id);
-    assert_eq!(load(&s, line(), || false)?.rows[0].id, original[0].id);
-    let range = load(&s, Request::Range, || false)?.rows;
+    assert_eq!(load(&s, line(), 10, || false)?.rows[0].id, original[0].id);
+    let range = load(&s, Request::Range, 10, || false)?.rows;
     assert_eq!(range.len(), 2);
     assert_eq!(range[0].base, range[1].id);
     assert_eq!(range[1].base, s.left);

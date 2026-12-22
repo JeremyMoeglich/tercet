@@ -6,6 +6,7 @@ use crate::{
     files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
+    history,
     language::Language as Syntax,
     lsp::{self, Position, Target},
     remote,
@@ -35,7 +36,7 @@ pub enum Event {
     DefaultBranch(u64, Option<&'static str>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
-    Log(u64, Result<crate::history::Page, String>),
+    Log(u64, Result<history::Page, String>),
     Revisions(u64, Result<History, String>),
     Range(u64, Result<Choice, String>),
     Folder(u64, Result<Option<crate::scope::Location>, String>),
@@ -719,14 +720,16 @@ impl Jobs {
             )
         });
     }
-    pub fn log(&self, snapshot: Arc<Snapshot>, request: &crate::history::Request, older: bool) {
+    pub fn log(&self, snapshot: Arc<Snapshot>, request: &history::Request, page: &history::Page) {
         let request = request.clone();
+        let limit = (2 * page.rows.len()).max(history::INITIAL);
+        let deepen = page.shallow && !page.more;
         self.lookup(move |id, stale| {
             let load = || {
-                if older {
+                if deepen {
                     request.deepen(&snapshot, stale)?;
                 }
-                crate::history::load(&snapshot, request, stale)
+                history::load(&snapshot, request, limit, stale)
             };
             Event::Log(id, load().map_err(|e| e.to_string()))
         });

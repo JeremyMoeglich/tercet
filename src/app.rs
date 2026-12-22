@@ -516,7 +516,7 @@ impl App {
                 Event::Log(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
                     match result {
-                        Ok(commits) => self.log.loaded(commits, &self.query),
+                        Ok(commits) => self.log.loaded(commits, &self.query, &mut self.chosen),
                         Err(error) => self.search_error = error,
                     }
                 }

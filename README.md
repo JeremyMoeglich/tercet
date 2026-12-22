@@ -102,7 +102,7 @@ For example, **After HEAD~3** and **Through HEAD** shows the net change made by 
 
 ## Investigating a commit
 
-Right-click a commit in the range picker for its details. Ctrl+Shift+G lists the commits in a range or pull request. On a snapshot or single commit it shows history through that revision. In the uncommitted, staged and unstaged views it shows history through HEAD. Ctrl+Shift+H follows the file across renames, including staged moves. In a diff, file history, Go to Line and symbol lookup use the side with the caret, selection or active Find match. Both lists show up to 500 commits and can be filtered by author, date, hash or message. Right-click a source line or press Alt+H for the commit that last changed it.
+Right-click a commit in the range picker for its details. Ctrl+Shift+G lists the commits in a range or pull request. On a snapshot or single commit it shows history through that revision. In the uncommitted, staged and unstaged views it shows history through HEAD. Ctrl+Shift+H follows the file across renames, including staged moves. In a diff, file history, Go to Line and symbol lookup use the side with the caret, selection or active Find match. Filter either list by author, date, hash or message. Lists start with the latest 500 commits. **Show older commits** expands the list and keeps your filter and selection. Right-click a source line or press Alt+H for the commit that last changed it.
 
 **Inspect commit** compares that commit to its first parent, or to the empty tree for an initial commit. Return to the original range with **Return to comparison** or Back after retracing any file navigation. Only **Keep as scope** saves this inspection in the switcher.
 
