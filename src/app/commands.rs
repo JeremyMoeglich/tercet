@@ -701,7 +701,9 @@ impl App {
                             // The revision picker switches its own endpoints. In
                             // text fields Ctrl+W deletes the previous word.
                             Open(Revisions(_)) if matches!(picker, Revisions(_)) => return false,
-                            Open(Trees) => return false,
+                            Open(Trees) if picker != Scopes || !self.query.is_empty() => {
+                                return false;
+                            }
                             Open(_) | FileHistory | Commits | PreviousScope => {}
                             _ => return false,
                         }

@@ -48,7 +48,7 @@ Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and
 
 ## Worktrees and branches
 
-Open the project menu and choose **Worktrees & branches…**, or press Ctrl+W. The list shows commits since the default branch and uncommitted changes separately.
+Click the branch next to the project name or press Ctrl+W to switch worktrees. When no branch is shown, use **Worktrees & branches…** in the project menu. The list shows commits since the default branch and uncommitted changes separately.
 
 - **Open** returns to the last working comparison in that directory, or its saved review if the detached commit still matches. On a first visit, **Branch changes** includes both commits and local edits.
 - **Switch…** checks out a local branch in the directory you confirm and opens its branch changes. Just viewing a comparison or inspecting a commit leaves files on disk alone.
@@ -61,7 +61,7 @@ Tercet checks again just before switching. It blocks staged and modified files, 
 
 ## Hosted reviews and branches
 
-In a checkout, open **Pull requests…** or **Merge requests…** in the project menu, or press Ctrl+Shift+R. Choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. Ctrl+R requests it again and keeps the filter. Enter follows the highlighted result. An exact number or branch name comes first.
+In a checkout, open **Pull requests & branches…** or **Merge requests & branches…** in the project menu, or press Ctrl+Shift+R. Choose a remote and a pull request, merge request or branch. Filter loaded results, enter a review number (including closed reviews), or paste a full commit ID. Ctrl+O also accepts HTTPS links. Tercet can reuse the most recent first page for 30 seconds in memory. Ctrl+R requests it again and keeps the filter. Enter follows the highlighted result. An exact number or branch name comes first.
 
 - **Check out for review** fetches missing Git objects into the matching clone over HTTPS, then checks out the selected commit with detached HEAD in the directory you confirm. Local branches and remote-tracking refs stay put. **Checked out** beside the project name means the worktree is at this commit.
 - To edit a checked-out file, open the comparison menu and choose **Uncommitted changes**. Tercet keeps the current file open when available. Use **Back to** in the same menu or Ctrl+Tab to return to the committed review.

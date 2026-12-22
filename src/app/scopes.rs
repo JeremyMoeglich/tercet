@@ -579,19 +579,19 @@ impl App {
         };
         let home = self.review.location.empty();
         ui.horizontal(|ui| {
-            if self.review.location.folder() {
+            let worktrees = self.review.location.comparison().is_some()
+                && self.review.worktree_label().is_none();
+            if !worktrees {
                 ui.label(
                     RichText::new(if home { "Open project" } else { "Projects" })
                         .size(17.)
                         .strong(),
                 );
-            }
-            if self.review.location.comparison().is_some()
-                && self
-                    .icons
-                    .button(ui, Icon::GitBranch, "Worktrees & branches…", false)
-                    .on_hover_text(hint(ui, "Worktrees and local branches", keys::WORKTREES))
-                    .clicked()
+            } else if self
+                .icons
+                .button(ui, Icon::GitBranch, "Worktrees & branches…", false)
+                .on_hover_text(hint(ui, "Worktrees and local branches", keys::WORKTREES))
+                .clicked()
             {
                 pick = Some(Choice::Browse(Dialog::Trees));
             }
@@ -603,7 +603,7 @@ impl App {
             if !self.review.location.folder()
                 && self
                     .icons
-                    .button(ui, Icon::Cloud, &format!("{reviews}…"), false)
+                    .button(ui, Icon::Cloud, &format!("{reviews} & branches…"), false)
                     .on_hover_text(hint(ui, "Browse server branches and reviews", keys::SERVER))
                     .clicked()
             {
@@ -634,7 +634,7 @@ impl App {
         let placeholder = if self.scopes.0.is_empty() {
             "Paste a folder path or a review URL"
         } else {
-            "Find a saved view or paste a path or review URL"
+            "Find a project or paste a path or review URL"
         };
         let reset =
             std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::SCOPES));

@@ -195,7 +195,6 @@ impl App {
                 ui,
                 Icon::GitCommitHorizontal,
                 &name,
-                None,
                 matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
             .on_hover_ui(|ui| {

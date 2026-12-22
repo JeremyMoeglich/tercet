@@ -1,6 +1,6 @@
 use crate::{
     document::{Texture, svg::Vectors},
-    theme::{ACCENT, DIM, FG, label},
+    theme::{ACCENT, FG, label},
 };
 use eframe::egui::*;
 use std::collections::HashMap;
@@ -215,26 +215,9 @@ impl Icons {
         Self::control(ui, btn, active)
     }
 
-    pub fn dropdown(
-        &self,
-        ui: &mut Ui,
-        icon: Icon,
-        title: &str,
-        branch: Option<&str>,
-        active: bool,
-    ) -> Response {
+    pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
         let color = if active { ACCENT } else { FG };
-        let title = (self.image(icon, color), label(title, color));
-        let btn = if let Some(branch) = branch {
-            Button::new((
-                title,
-                self.image(Icon::GitBranch, DIM),
-                label(branch, color),
-            ))
-        } else {
-            Button::new(title)
-        };
-        let btn = btn
+        let btn = Button::new((self.image(icon, color), label(title, color)))
             .truncate()
             .right_text(self.image(Icon::ChevronDown, color));
         Self::control(ui, btn, active)

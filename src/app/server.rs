@@ -353,7 +353,7 @@ impl App {
         };
         let browse = self
             .icons
-            .dropdown(ui, icon, &name, None, self.dialog == Some(Dialog::Server))
+            .dropdown(ui, icon, &name, self.dialog == Some(Dialog::Server))
             .on_hover_ui(|ui| {
                 if let Some(pr) = pr {
                     ui.strong(&pr.title);
