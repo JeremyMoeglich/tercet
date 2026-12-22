@@ -220,6 +220,33 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
 }
 
 #[test]
+fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(
+        root.join("calls.py"),
+        "    return f(item)\n".repeat(search::LIMIT + 1),
+    )?;
+    fs::write(
+        root.join("math.py"),
+        "\u{feff}# def f(item):\r\ndef f(item):\r\n",
+    )?;
+    commit(root);
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+    let options = &search::Options::DEFINITION;
+    for mut hits in [
+        search::disk_grep(root, "f", options, || false)?,
+        search::grep(&s, "f", false, options, || false)?,
+    ] {
+        assert_eq!(hits.len(), 1);
+        let h = &mut hits[0];
+        assert_eq!((h.path.as_str(), h.line, h.column), ("math.py", Some(1), 4));
+        assert_eq!(h.take_match().as_deref(), Some("f"));
+    }
+    Ok(())
+}
+
+#[test]
 fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let t = sample();
     let root = t.path();

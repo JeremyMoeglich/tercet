@@ -108,11 +108,61 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
     move |text| pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
 }
 
+// The captures identify the name itself, even when looking up "f" in
+// "def f()" or "n" in "fn n()". Both readers verify the same syntax.
 fn declaration(word: &str) -> String {
     let w = regex::escape(word);
-    format!(
-        r"(^|[^[:alnum:]_])(fn|def|func|function|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define)[[:space:]]+(mut[[:space:]]+)?{w}([^[:alnum:]_]|$)|^[[:space:]]*([[:alnum:]_<>:,*&]+[[:space:]]+)+{w}[[:space:]]*\([^;]*\)[^;]*($|\{{)|^[[:space:]]*{w}[[:space:]]*(:?=|:|\(.*\)[[:space:]]*\{{)"
-    )
+    let keyword = "fn|def|func|function|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define";
+    let named = format!(
+        r"(?:^|[\]\s;){{}}/])(?:{keyword}|func\s*\([^)]*\))\s+(?:mut\s+)?({w})(?:[^\w$]|$)"
+    );
+    let typed = format!(r"^\s*(?:[[:alnum:]_<>:,*&]+\s+)+({w})\s*\([^;]*\)[^;]*(?:$|\{{)");
+    let binding = format!(r"^\s*({w})\s*(?::(?:[^:]|$)|=(?:[^=>]|$)|\(.*\)\s*\{{)");
+    format!("{named}|{typed}|{binding}")
+}
+
+fn line_match(
+    kind: Kind,
+    re: &regex::bytes::Regex,
+    path: &str,
+    line: &[u8],
+) -> Option<std::ops::Range<usize>> {
+    if kind != Kind::Declaration {
+        return re.find(line).map(|m| m.range());
+    }
+    // Most lines in a folder scan need no capture storage.
+    if !re.is_match(line) {
+        return None;
+    }
+    let captures = re.captures(line)?;
+    let name = captures.iter().skip(1).flatten().next()?;
+    let prefix = std::str::from_utf8(&line[..name.start()]).ok()?.trim();
+    // A return or conditional call can look like a C function signature.
+    if path.ends_with(".py") || path.ends_with(".pyi") || path.ends_with(".pyw") {
+        let kind = prefix
+            .strip_prefix("async")
+            .and_then(|s| s.strip_prefix(char::is_whitespace))
+            .unwrap_or(prefix)
+            .trim_start();
+        if !matches!(kind, "def" | "class" | "type" | "") {
+            return None;
+        }
+    } else {
+        let prefix = prefix.rsplit("*/").next()?.trim_start();
+        let lead = prefix.split_whitespace().next().unwrap_or_default();
+        let statements = [
+            "return", "throw", "yield", "await", "assert", "raise", "new", "if", "else", "while",
+            "for", "case", "match", "switch",
+        ];
+        if statements.contains(&lead)
+            || ["//", "/*", "* ", "--", "# ", ">>>"]
+                .iter()
+                .any(|token| prefix.starts_with(token))
+        {
+            return None;
+        }
+    }
+    Some(name.range())
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +318,42 @@ fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
     hit.mark = Some(start..end);
 }
 
+// Share the same source bytes between folder searches and Git's declaration
+// candidates. A single generated line can be larger than the whole project.
+fn source_line<'a>(
+    reader: &mut impl BufRead,
+    buf: &'a mut Vec<u8>,
+    n: usize,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Option<&'a [u8]>> {
+    const MAX: u64 = 16 << 20;
+    buf.clear();
+    let count = reader.take(MAX).read_until(b'\n', buf)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    } else if count == MAX as usize {
+        while !cancel() {
+            buf.clear();
+            let n = reader.take(MAX).read_until(b'\n', buf)?;
+            if n < MAX as usize || buf.ends_with(b"\n") {
+                break;
+            }
+        }
+        return Ok(None);
+    }
+    Ok(Some(if n == 0 {
+        buf.strip_prefix(BOM).unwrap_or(buf)
+    } else {
+        buf
+    }))
+}
+
 // Git treats letters outside ASCII as separators for -w. Verify literal
 // words on the original line, including later occurrences if the first
 // one was inside an identifier. Retain enough overlap for any literal,
@@ -352,7 +438,7 @@ fn read_hits(
     out: impl Read,
     historical: bool,
     base: bool,
-    word: Option<&regex::bytes::Regex>,
+    verify: Option<&regex::bytes::Regex>,
     mut accept: impl FnMut(&str, usize) -> Result<bool>,
     kind: Kind,
 ) -> Result<Matches> {
@@ -378,9 +464,8 @@ fn read_hits(
             r.skip_until(b'\n')?;
             continue;
         }
-        // Only a whole-word literal still needs the contents to verify a
-        // match. Other grouped lines need neither an excerpt nor a column.
-        if word.is_none()
+        // Already verified grouped lines need neither an excerpt nor a column.
+        if verify.is_none()
             && let Some(n) = hits.counting(path)
         {
             *n += 1;
@@ -392,9 +477,18 @@ fn read_hits(
             line: Some(line),
             ..Hit::file(path)
         };
-        if git_excerpt(&mut r, byte, word, &mut bytes, &mut hit)? {
-            hits.push(hit);
+        if let (Kind::Declaration, Some(re)) = (kind, verify) {
+            let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)? else {
+                continue;
+            };
+            let Some(span) = line_match(kind, re, path, text) else {
+                continue;
+            };
+            excerpt(text, span, &mut hit);
+        } else if !git_excerpt(&mut r, byte, verify, &mut bytes, &mut hit)? {
+            continue;
         }
+        hits.push(hit);
     }
     Ok(hits)
 }
@@ -487,24 +581,27 @@ pub fn grep(
     if !options.case {
         c.arg("-i");
     }
-    if options.word {
+    // Git's fixed-string search makes a much cheaper first pass than
+    // running a declaration regex against every line of every file.
+    let declaration = options.kind == Kind::Declaration;
+    if options.word || declaration {
         c.arg("-w");
     }
     // Bound Git's per-file output, including its internal buffers for a
     // huge log. A later filter must be allowed to reject an entire prefix.
-    if options.kind != Kind::Declaration
-        && options.area != Area::ChangedLines
-        && !(options.word && options.kind == Kind::Literal)
-    {
+    let verify = (declaration || (options.word && options.kind == Kind::Literal))
+        .then(|| options.matcher(&expr))
+        .transpose()?;
+    if verify.is_none() && options.area != Area::ChangedLines {
         c.arg(format!("--max-count={}", LIMIT + 1));
     }
-    c.arg(if options.kind == Kind::Literal {
+    c.arg(if options.kind == Kind::Literal || declaration {
         "-F"
     } else {
         "-E"
     })
     .arg("-e")
-    .arg(&expr)
+    .arg(if declaration { query } else { &expr })
     .args(commit)
     .arg("--");
 
@@ -534,9 +631,6 @@ pub fn grep(
         c.arg(files::native(&options.folder));
     }
 
-    let word = (options.word && options.kind == Kind::Literal)
-        .then(|| options.matcher(&expr))
-        .transpose()?;
     let results = git::stream(&mut c, &cancel, true, |out| {
         let mut blobs = None;
         let mut current: Option<(&str, ChangedLines)> = None;
@@ -577,14 +671,14 @@ pub fn grep(
             out,
             commit.is_some(),
             base,
-            word.as_ref(),
+            verify.as_ref(),
             accept,
             options.kind,
         )?;
         let stop = hits.full();
         Ok((hits.rows, stop))
     })?;
-    let highlight = word.is_none().then_some(expr);
+    let highlight = verify.is_none().then_some(expr);
     Ok(finish(results, query, options, highlight))
 }
 
@@ -637,10 +731,10 @@ fn finish(
     // Git determines membership and the exact start. Its extended regular
     // expressions can differ from Rust's, so the highlight is best effort.
     let pattern = match (options.kind, git_pattern) {
-        (Kind::Declaration, _) | (Kind::Literal, Some(_)) => regex::escape(query),
+        (Kind::Literal, Some(_)) => regex::escape(query),
         (Kind::Fuzzy, Some(expr)) => expr.replace(".*", ".*?"),
         (Kind::Regex, Some(expr)) => expr,
-        (_, None) => return results,
+        (_, None) | (Kind::Declaration, _) => return results,
     };
     let pattern = regex::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
@@ -652,11 +746,8 @@ fn finish(
         if let Some(m) = pattern
             .as_ref()
             .and_then(|re| re.find_at(&hit.preview, start))
-            && (m.start() == start || options.kind == Kind::Declaration)
+            && m.start() == start
         {
-            if options.kind == Kind::Declaration {
-                hit.column += hit.preview[start..m.start()].encode_utf16().count();
-            }
             *mark = m.range();
         } else {
             mark.end = hit
@@ -688,37 +779,13 @@ impl DiskSearch<'_> {
         }
         let mut full_path = None;
         for n in 0.. {
-            if (self.cancel)() {
+            if (self.cancel)() || reader.fill_buf()?.is_empty() {
                 return Ok(());
             }
-            line.clear();
-            const MAX: u64 = 16 << 20;
-            let count = reader.by_ref().take(MAX).read_until(b'\n', line)?;
-            if count == 0 {
-                break;
-            }
-            if line.last() == Some(&b'\n') {
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-            } else if count == MAX as usize {
-                // A minified or generated file can contain gigabytes without a newline.
-                while !(self.cancel)() {
-                    line.clear();
-                    let n = reader.by_ref().take(MAX).read_until(b'\n', line)?;
-                    if n < MAX as usize || line.ends_with(b"\n") {
-                        break;
-                    }
-                }
+            let Some(text) = source_line(&mut reader, line, n, self.cancel)? else {
                 continue;
-            }
-            let line = if n == 0 {
-                line.strip_prefix(BOM).unwrap_or(line)
-            } else {
-                line.as_slice()
             };
-            if let Some(m) = self.re.find(line) {
+            if let Some(span) = line_match(self.kind, &self.re, path, text) {
                 let path = full_path.get_or_insert_with(|| format!("{}{path}", self.folder));
                 if let Some(n) = hits.counting(path) {
                     *n += 1;
@@ -732,7 +799,7 @@ impl DiskSearch<'_> {
                     line: Some(n),
                     ..Hit::file(path.as_str())
                 };
-                excerpt(line, m.range(), &mut hit);
+                excerpt(text, span, &mut hit);
                 hits.push(hit);
                 if hits.full() || hits.file_full(path) {
                     return Ok(());
