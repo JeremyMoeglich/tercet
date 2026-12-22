@@ -66,6 +66,16 @@ impl Location {
             _ => None,
         }
     }
+    pub fn comparison_root(&self) -> Option<&Path> {
+        match self {
+            Self::Local {
+                root,
+                comparison: Some(_),
+            } => Some(root),
+            _ => None,
+        }
+    }
+
     pub fn preview(&self) -> bool {
         matches!(self, Self::Remote { .. })
     }

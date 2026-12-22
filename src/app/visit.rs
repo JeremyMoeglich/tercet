@@ -58,6 +58,13 @@ impl History {
 }
 
 impl Review {
+    pub(super) fn leave_comparison(&mut self) -> History {
+        let mut history = std::mem::take(&mut self.history);
+        history.cross(self, self.visit());
+        self.forward = History::default();
+        history
+    }
+
     pub(super) fn visit(&self) -> Option<Visit> {
         use crate::track::Caret;
         let mut hit = self.current.clone()?;
@@ -453,9 +460,7 @@ impl App {
             self.close();
             return;
         }
-        let mut history = std::mem::take(&mut self.review.history);
-        history.cross(&self.review, self.review.visit());
-        self.review.forward = History::default();
+        let history = self.review.leave_comparison();
         self.switch(ctx, location, how);
         self.review.history = history;
         self.review.forward = History::default();

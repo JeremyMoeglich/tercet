@@ -122,7 +122,7 @@ impl Scopes {
     fn comparisons<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Compare> {
         self.0
             .iter()
-            .filter(move |s| s.location.root() == Some(root) && s.location.remote().is_none())
+            .filter(move |s| s.location.comparison_root() == Some(root))
             .filter_map(|s| s.location.comparison())
     }
 
@@ -146,22 +146,12 @@ impl Scopes {
         // Only consolidate the worktree just opened. Other projects may
         // still have distinct saved comparisons from an earlier version.
         let mut seen = false;
-        let local = |l: &Location| {
-            matches!(
-                l,
-                Location::Local {
-                    comparison: Some(_),
-                    ..
-                }
-            )
-        };
         list.retain(|s| {
             if s.pinned {
                 return true;
             }
-            if local(active)
-                && local(&s.location)
-                && s.location.root() == active.root()
+            if let Some(root) = active.comparison_root()
+                && s.location.comparison_root() == Some(root)
                 && std::mem::replace(&mut seen, true)
             {
                 return false;
@@ -171,8 +161,17 @@ impl Scopes {
         });
     }
 
-    fn previous(&self, review: &Review) -> Option<&Scope> {
-        self.0.iter().find(|s| !s.matches(review))
+    // A worktree opened from its branch can replace the one unpinned
+    // comparison on disk. Keep that comparison a Back step away.
+    fn displaced(&self, location: &Location) -> Option<&Location> {
+        let root = location.comparison_root()?;
+        if self.0.iter().any(|s| &s.location == location) {
+            return None;
+        }
+        self.0
+            .iter()
+            .find(|s| !s.pinned && s.location.comparison_root() == Some(root))
+            .map(|s| &s.location)
     }
 
     pub fn projects(&self) -> impl Iterator<Item = &crate::remote::Project> {
@@ -334,6 +333,17 @@ impl App {
         {
             return;
         }
+        let displaced = if matches!(how, Switch::Open | Switch::Recent)
+            && let Some(previous) = self.scopes.displaced(&location)
+        {
+            Some(if self.review.origin() == previous {
+                self.review.leave_comparison()
+            } else {
+                self.recent.leave_comparison(previous)
+            })
+        } else {
+            None
+        };
         self.scope_pending = (!matches!(how, Switch::Inspect)).then(|| location.clone());
         self.edits.leave_file();
         let reset = project || location.folder();
@@ -343,6 +353,10 @@ impl App {
         }
         ctx.send_viewport_cmd(ViewportCommand::Title(location.name().into_owned()));
         self.recent.switch(&mut self.review, location, &how);
+        if let Some(history) = displaced {
+            self.review.history = history;
+            self.review.forward = Default::default();
+        }
         self.focus_after_scan = None;
         self.focus_filter = false;
         self.tree_nav = Default::default();
@@ -370,8 +384,19 @@ impl App {
         ctx.request_repaint();
     }
 
+    // The project list is shared between windows. Prefer this window's
+    // own last visit, as long as it is still in the list.
+    fn previous_projects(&self) -> impl Iterator<Item = &Scope> {
+        let projects = &self.scopes.0;
+        self.recent
+            .origins()
+            .filter_map(|location| projects.iter().find(|s| s.location.same_scope(location)))
+            .chain(projects)
+            .filter(|s| !s.matches(&self.review))
+    }
+
     pub(super) fn previous_checkout(&self) -> Option<&crate::remote::Remote> {
-        let previous = &self.scopes.previous(&self.review)?.location;
+        let previous = &self.previous_projects().next()?.location;
         if let Location::Checkout { root, remote, .. } = previous
             && self.review.location.root() == Some(root)
         {
@@ -381,12 +406,19 @@ impl App {
     }
 
     pub(super) fn has_previous(&self) -> bool {
-        self.scopes.previous(&self.review).is_some()
+        self.previous_projects().next().is_some()
     }
 
     pub(super) fn previous_scope(&mut self, ctx: &Context) {
-        if let Some(prev) = self.scopes.previous(&self.review).cloned() {
+        let prev = self
+            .previous_projects()
+            .find(|s| s.location.remote().is_some() || s.location.root().is_some_and(Path::is_dir))
+            .cloned();
+        if let Some(prev) = prev {
             self.select_scope(ctx, prev);
+        } else {
+            self.dialog(Dialog::Scopes);
+            self.search_error = "Previous project folders are unavailable".into();
         }
     }
 
@@ -662,9 +694,15 @@ impl App {
             .iter()
             .filter(|s| s.contains(&query))
             .collect();
-        // Preserve recency within each group. Ctrl+Tab still follows the
-        // ungrouped activation order, including pinned entries.
+        // Preserve recency within each group. Start on the previous
+        // project, even when there are pins above it.
         items.sort_by_key(|s| !s.pinned);
+        if !home && query.is_empty() && (reset || field.changed()) {
+            let previous = self.previous_projects().next();
+            self.chosen = previous
+                .and_then(|prev| items.iter().position(|&s| s == prev))
+                .unwrap_or(0);
+        }
         let exact =
             !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.searching && ui.input(keys::enter);

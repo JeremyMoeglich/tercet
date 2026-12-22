@@ -37,7 +37,7 @@ With no path, Tercet opens the current repository or shows **Open project** with
 
 Click the project name or press Ctrl+O. Type a project, path or revision, or paste a directory or review link. Paths may start with `~/`, `./` or `../`. For a path, Enter opens its Git worktree when available. Shift+Enter opens the exact directory without a comparison. Right-click a folder and choose **Open this folder separately** for its own file tree and search.
 
-- Ctrl+Tab returns to the previous project or comparison. Back and Forward retrace files, definitions and comparisons inside a worktree. Right-click either arrow to skip directly to the adjacent comparison.
+- Ctrl+Tab returns to the previous project or comparison in this window, skipping missing folders. Back and Forward retrace files, definitions and comparisons inside a worktree. Right-click either arrow to skip directly to the adjacent comparison.
 - Each worktree remembers its most recent local comparison. A snapshot or range opened from a linked worktree stays with that directory. Removing the directory makes those entries unavailable. A plain folder can share its path with a comparison.
 - New entries go to **Recent**. Choose **Pin this comparison** to keep an extra comparison in the list. A pinned branch still follows new commits. Use a commit ID to fix a revision.
 - Click × or middle-click a row to remove it from the list. Ctrl+Shift+T reopens the last one removed. Files and Git history stay untouched.
@@ -50,7 +50,7 @@ Up to five inactive reviews stay in memory, sharing a budget of 500,000 file and
 
 Click the branch next to the project name or press Ctrl+W to switch worktrees. When no branch is shown, use **Worktrees & branches…** in the project menu. The list shows commits since the default branch and uncommitted changes separately.
 
-- **Open** returns to the last working comparison in that directory, or its saved review if the detached commit still matches. On a first visit, **Branch changes** includes both commits and local edits.
+- **Open** returns to the last working comparison in that directory, or its saved review if the detached commit still matches. On a first visit, **Branch changes** includes both commits and local edits. If opening the working comparison replaces a saved range, Back restores that range.
 - **Switch…** checks out a local branch in the directory you confirm and opens its branch changes. Just viewing a comparison or inspecting a commit leaves files on disk alone.
 
 For a hosted review, Tercet suggests a clean worktree still at a saved review commit, or a new sibling such as `project-review`. You can select your current checkout, another available worktree or a new path. New worktrees are ordinary Git directories. Use `git worktree list` to see them and `git worktree remove <path>` when finished.

@@ -335,6 +335,20 @@ impl Review {
 pub(super) struct Recent(VecDeque<Review>);
 
 impl Recent {
+    pub fn origins(&self) -> impl Iterator<Item = &Location> {
+        self.0.iter().map(Review::origin)
+    }
+
+    // Ctrl+W can reopen the working comparison of a different worktree.
+    // Carry that worktree's own history over, including its last range.
+    pub fn leave_comparison(&mut self, location: &Location) -> visit::History {
+        if let Some(r) = self.0.iter_mut().find(|r| r.origin() == location) {
+            r.leave_comparison()
+        } else {
+            Review::new(location.clone()).leave_comparison()
+        }
+    }
+
     pub fn forget(&mut self, scope: &scopes::Scope) {
         self.0.retain(|r| !scope.matches(r));
     }
@@ -383,10 +397,15 @@ impl Recent {
                 && !old.origin().same_scope(&current.location);
         if keep
             && !old.location.empty()
-            && (old.s.is_some() || old.current.is_some() || !old.rows.is_empty())
-            && old.paths() <= MAX_PATHS
+            && (old.location.folder() || old.s.is_some() || old.current.is_some())
         {
-            old.suspend();
+            // Empty folders and projects too large to keep rendered still
+            // participate in this window's Ctrl+Tab order.
+            if old.paths() > MAX_PATHS {
+                old = Review::new(old.origin().clone());
+            } else {
+                old.suspend();
+            }
             self.0.retain(|r| {
                 r.inspection.is_some() != old.inspection.is_some()
                     || !r.origin().same_scope(old.origin())
@@ -464,7 +483,10 @@ mod tests {
         assert_eq!(active.view.top(), 1);
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
         assert!(active.view.split && !active.view.wrap);
-        assert!(recent.0.is_empty());
+        assert_eq!(
+            recent.origins().collect::<Vec<_>>(),
+            [&Location::local("second".into(), None)]
+        );
     }
 
     #[test]
