@@ -138,7 +138,6 @@ impl Review {
             // Search selections can also come from a definition jump. Use
             // search options only for the result that actually landed here.
             if let Some(h) = search.active.and_then(|i| search.hits.get(i))
-                && search.options.kind != Kind::Fuzzy
                 && self
                     .current
                     .as_ref()
@@ -146,8 +145,12 @@ impl Review {
                 && v.source_position(t)
                     .is_some_and(|(_, line, col)| h.line == Some(line) && h.column == col)
             {
+                let query = match (&h.mark, search.options.kind) {
+                    (Some(span), Kind::Fuzzy) => &h.preview[span.clone()],
+                    _ => &search.query,
+                };
                 v.find
-                    .follow_result(&search.query, &search.options, v.selection.take());
+                    .follow_result(query, &search.options, v.selection.take());
             } else {
                 v.open_find(t);
             }

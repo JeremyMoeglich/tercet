@@ -441,6 +441,21 @@ impl Matches {
             }
     }
 
+    fn file_full(&self, path: &str) -> bool {
+        if self.kind == Kind::Fuzzy {
+            // The candidates are still in path order until scoring.
+            self.rows
+                .iter()
+                .rev()
+                .nth(LIMIT)
+                .is_some_and(|h| h.path == path)
+        } else {
+            self.rows
+                .last()
+                .is_some_and(|h| h.lines > LIMIT && h.path == path)
+        }
+    }
+
     fn counting(&mut self, path: &str) -> Option<&mut usize> {
         self.rows
             .last_mut()
@@ -608,15 +623,14 @@ fn read_hits(
         } else {
             &name
         };
-        let count = hits.counting(path);
-        if count.as_deref().is_some_and(|&n| n > LIMIT) || !accept(path, line)? {
+        if hits.file_full(path) || !accept(path, line)? {
             r.skip_until(b'\n')?;
             continue;
         }
         // Only a whole-word literal still needs the contents to verify a
         // match. Other grouped lines need neither an excerpt nor a column.
         if word.is_none()
-            && let Some(n) = count
+            && let Some(n) = hits.counting(path)
         {
             *n += 1;
             r.skip_until(b'\n')?;
@@ -833,7 +847,7 @@ pub fn grep(
     }
     // Bound Git's per-file output, including its internal buffers for a
     // huge log. A later filter must be allowed to reject an entire prefix.
-    if matches!(options.kind, Kind::Literal | Kind::Regex)
+    if options.kind != Kind::Declaration
         && options.area != Area::ChangedLines
         && !(options.word && options.kind == Kind::Literal)
     {
@@ -946,7 +960,34 @@ fn finish(
         };
         let mut score = fuzzy(query, case, Config::DEFAULT);
         results.sort_by_cached_key(|hit| std::cmp::Reverse(score(&hit.preview)));
-        results.truncate(LIMIT + 1);
+        if results.len() > LIMIT {
+            // Keep the highest-scoring line from each file ahead of
+            // repeats. A popular spelling in one fixture can otherwise
+            // crowd out even exact matches in the rest of the project.
+            let mut seen = std::collections::HashSet::new();
+            let rest: Vec<_> = results
+                .extract_if(.., |h| !seen.insert(h.path.clone()))
+                .collect();
+            results.extend(rest);
+            results.truncate(LIMIT + 1);
+        }
+
+        // The subsequence can start in a different word even when the
+        // exact name is on this line. Land on the name in that case.
+        let literal = Options {
+            kind: Kind::Literal,
+            ..options.clone()
+        };
+        if let Ok(re) = literal.matcher(query) {
+            for hit in &mut results {
+                if let Some(mark) = &mut hit.mark
+                    && let Some(m) = re.find_at(hit.preview.as_bytes(), mark.start)
+                {
+                    hit.column += hit.preview[mark.start..m.start()].encode_utf16().count();
+                    *mark = m.range();
+                }
+            }
+        }
     }
     // Git determines membership and the exact start. Its extended regular
     // expressions can differ from Rust's, so the highlight is best effort.
@@ -1048,7 +1089,7 @@ impl DiskSearch<'_> {
                 };
                 excerpt(line, m.range(), &mut hit);
                 hits.push(hit);
-                if hits.full() || hits.rows.last().is_some_and(|h| h.lines > LIMIT) {
+                if hits.full() || hits.file_full(path) {
                     return Ok(());
                 }
             }
