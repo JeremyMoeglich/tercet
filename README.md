@@ -154,7 +154,7 @@ In Changes the filter menu lets you choose a folder tree, a flat list sorted by 
 
 Hover over a changed file and click the checkmark to track your reading. Click the progress count to hide reviewed files. Tercet drops marks when the corresponding changes are edited. Marks last only while a review stays in memory. They have no effect on Git or any remote review.
 
-Switch directly between file lookup (Ctrl+P), text search (Ctrl+Shift+F) and commands (F1). The command list matches names, shortcuts and common terms like `pr`, `blame` and `working tree`.
+Switch directly between **Go to file** (Ctrl+P), **Search in files** (Ctrl+Shift+F) and commands (F1). The command list matches names, shortcuts and common terms like `pr`, `blame` and `working tree`.
 
 Ctrl+P lists recent files, changes, then other paths (up to 200). Type a fuzzy name or either name of a rename. Exact paths win. In Changes, matching filenames and stems favor files under review. Absolute paths inside the scope and paths starting with `./` require an exact match. Append `:line:column` or use `:line` alone for the open file. If a number after a colon is part of an existing filename, the literal name wins.
 

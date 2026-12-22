@@ -10,9 +10,58 @@ pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32)
 }
 
 impl App {
-    fn comparison_toolbar(&mut self, ui: &mut Ui, compact: bool) {
+    fn location_bar(&mut self, ui: &mut Ui, compact: bool) -> Response {
         let location = &self.review.location;
         let hosted = location.remote().is_some();
+        let branch = if hosted {
+            if self.review.tracking.matches == Some(true) {
+                "Checked out"
+            } else {
+                "Worktrees"
+            }
+        } else if location.repository() {
+            "Worktrees"
+        } else {
+            self.review
+                .s
+                .as_ref()
+                .map_or("Worktrees", |s| s.branch.as_str())
+        };
+        // A short project, branch or comparison leaves room for the others.
+        // Each dropdown also needs space for its icon, chevron and padding.
+        const DROPDOWN: f32 = 70.;
+        let room = ui.available_width();
+        let name = location
+            .comparison()
+            .map(|cmp| cmp.label())
+            .unwrap_or_default();
+        let comparison = if hosted { room } else { measure(ui, &name) };
+        let width = if location.folder() {
+            room * 0.72
+        } else if location.comparison().is_none() {
+            room * 0.36
+        } else {
+            let labels = room - 3. * DROPDOWN;
+            (labels * 0.26).max(labels - measure(ui, branch) - comparison)
+        };
+        let repo = fit(ui, &location.name(), width);
+        let project = self
+            .icons
+            .dropdown(
+                ui,
+                if self.scopes.pinned(&self.review) {
+                    Icon::Pin
+                } else {
+                    Icon::FolderOpen
+                },
+                &repo,
+                self.dialog == Some(Dialog::Scopes),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(location.address().as_ref());
+                ui.label(hint(ui, "Open folder, review or saved scope", keys::SCOPES));
+            });
+        self.scope_button = project.rect;
         let Some(cmp) = location.comparison() else {
             if hosted {
                 self.server_toolbar(ui, compact);
@@ -25,26 +74,10 @@ impl App {
                 ))
                 .on_hover_text(root.display().to_string());
             }
-            return;
+            return project;
         };
-        let branch = if hosted {
-            if self.review.tracking.matches == Some(true) {
-                "Checked out"
-            } else {
-                "Worktrees"
-            }
-        } else if cmp.shared() {
-            "Worktrees"
-        } else {
-            self.review
-                .s
-                .as_ref()
-                .map_or("Worktrees", |s| s.branch.as_str())
-        };
-        // The two dropdowns share the space between the project name and
-        // the navigation buttons. Reserve the chevrons and icons.
-        let reserve = 78.;
-        let branch_width = (ui.available_width() - reserve - 70.) * 0.40;
+        let labels = ui.available_width() - 2. * DROPDOWN;
+        let branch_width = (labels * 0.44).max(labels - comparison);
         let worktrees = self
             .icons
             .dropdown(
@@ -73,23 +106,23 @@ impl App {
                 self.dialog(Dialog::Trees);
             }
             self.server_toolbar(ui, compact);
-            return;
+            return project;
         }
-        let name = cmp.label();
-        let space = ui.available_width() - reserve;
-        let title =
-            if !cmp.snapshot_only() && cmp.base != crate::git::PARENT && measure(ui, &name) > space
-            {
-                fit_pair(
-                    ui,
-                    crate::git::ref_label(&cmp.base),
-                    " → ",
-                    crate::git::ref_label(&cmp.target),
-                    space,
-                )
-            } else {
-                fit(ui, &name, space)
-            };
+        let space = ui.available_width() - DROPDOWN;
+        let title = if comparison <= space || cmp.snapshot_only() || cmp.base == crate::git::PARENT
+        {
+            fit(ui, &name, space)
+        } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
+            fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
+        } else {
+            fit_pair(
+                ui,
+                crate::git::ref_label(&cmp.base),
+                " → ",
+                crate::git::ref_label(&cmp.target),
+                space,
+            )
+        };
         let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
         let chooser = self
             .icons
@@ -113,6 +146,7 @@ impl App {
             self.dialog(Dialog::Trees);
         }
         self.comparison_popup(ui, &chooser);
+        project
     }
 
     pub(super) fn comparison_popup(&mut self, ui: &Ui, chooser: &Response) {
@@ -138,61 +172,31 @@ impl App {
             {
                 self.sidebar_hidden ^= true;
             }
-            let repo = fit(
-                ui,
-                &self.review.location.name(),
-                (ui.available_width() * 0.10).min(260.),
-            );
-            let project = self.icons.dropdown(
-                ui,
-                if self.scopes.pinned(&self.review) {
-                    Icon::Pin
-                } else {
-                    Icon::FolderOpen
-                },
-                &repo,
-                self.dialog == Some(Dialog::Scopes),
-            );
-            self.scope_button = project.rect;
-            if project
-                .on_hover_text(hint(ui, "Open folder, review or saved scope", keys::SCOPES))
-                .clicked()
-            {
-                if self.dialog == Some(Dialog::Scopes) {
-                    self.close();
-                } else {
-                    self.dialog(Dialog::Scopes);
-                }
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (icon, title, tip, key, d) in [
+                for (icon, title, key, d) in [
                     (
                         Icon::Keyboard,
-                        "",
                         "Commands and shortcuts",
                         keys::COMMANDS,
                         Dialog::Commands,
                     ),
                     (
                         Icon::Search,
-                        "Search",
                         "Search in files",
                         keys::SEARCH,
                         Dialog::Content,
                     ),
-                    (
-                        Icon::FileSearch,
-                        "Files",
-                        "Go to file",
-                        keys::FILES,
-                        Dialog::Paths,
-                    ),
+                    (Icon::FileSearch, "Go to file", keys::FILES, Dialog::Paths),
                 ] {
-                    let text = if compact { "" } else { title };
+                    let text = if compact || d == Dialog::Commands {
+                        ""
+                    } else {
+                        title
+                    };
                     if self
                         .icons
                         .button(ui, icon, text, self.dialog == Some(d))
-                        .on_hover_text(hint(ui, tip, key))
+                        .on_hover_text(hint(ui, title, key))
                         .clicked()
                     {
                         self.dialog(d);
@@ -200,9 +204,18 @@ impl App {
                 }
                 self.history_button(ui, true);
                 self.history_button(ui, false);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    self.comparison_toolbar(ui, compact)
-                });
+                let project = ui
+                    .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.location_bar(ui, compact)
+                    })
+                    .inner;
+                if project.clicked() {
+                    if self.dialog == Some(Dialog::Scopes) {
+                        self.close();
+                    } else {
+                        self.dialog(Dialog::Scopes);
+                    }
+                }
             });
         });
     }
