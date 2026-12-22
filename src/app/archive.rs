@@ -1,0 +1,488 @@
+//! An archive is one file in the sidebar. Remember only the path and
+//! reading position at each level, never member contents, in Back/Forward.
+use super::*;
+use crate::pages::archive::{Listing, MAX_DEPTH, Row};
+
+#[derive(Default, Clone, PartialEq)]
+pub(super) struct Place {
+    pub path: Vec<Arc<str>>,
+    lists: Vec<Position>,
+}
+
+#[derive(Default, Clone, PartialEq)]
+struct Position {
+    query: String,
+    selected: Option<Arc<str>>,
+    offset: f32,
+    reveal: bool,
+    all: bool,
+}
+impl Position {
+    fn controls(&mut self, ui: &mut Ui, icons: &Icons, listing: &mut Listing, id: Id) -> bool {
+        let dir = &listing.index;
+        let n = dir.rows.len();
+        let partial = dir.changed.is_some_and(|count| count != 0 && count < n);
+        let mut reset = false;
+        ui.add_space(8.);
+        let reserve = if partial { 310. } else { 204. };
+        let width = (ui.available_width() - reserve).clamp(78., 340.);
+        let edit = query_field(&mut self.query)
+            .id(id)
+            .desired_width(width)
+            .hint_text("Filter archive paths");
+        reset |= search_field(ui, edit, std::mem::take(&mut listing.focus_search)).changed();
+        if !self.query.is_empty()
+            && icons
+                .button(ui, Icon::X, "", false)
+                .on_hover_text("Clear filter")
+                .clicked()
+        {
+            self.query.clear();
+            reset = true;
+        }
+        let count = match dir.changed {
+            Some(0) if n > 0 => "No file changes".to_owned(),
+            Some(c) if c > 0 && dir.encrypted => format!("{c} to check"),
+            Some(c) if c > 0 => format!("{c} changed"),
+            _ if n == 1 => "1 file".into(),
+            _ => format!("{n} files"),
+        };
+        let text = if ui.available_width() < 250. && partial {
+            count
+        } else {
+            format!("{}   ·   {count}", dir.kind.label())
+        };
+        let summary = ui.label(label(text, DIM));
+        if dir.changed.is_some() {
+            summary.on_hover_text("Compares sizes, CRC32, links and executable flags.\nIgnores dates and compression.");
+        }
+        if partial {
+            let title = if self.all {
+                "Changes only".to_owned()
+            } else if self.query.is_empty() || ui.available_width() < 150. {
+                format!("Show all {n}")
+            } else {
+                "Include unchanged".to_owned()
+            };
+            if button(ui, title, false).clicked() {
+                self.all = !self.all;
+                reset = true;
+            }
+        }
+        reset
+    }
+
+    fn accepts(&self, changed: Option<usize>) -> impl Fn(&Row) -> bool {
+        let matches = tree::path_filter(&self.query);
+        move |row| {
+            (self.all || changed.unwrap_or_default() == 0 || row.change() != '=')
+                && matches(&row.name, None)
+        }
+    }
+}
+
+impl Place {
+    pub fn name(&self) -> Option<&str> {
+        self.path.last().map(AsRef::as_ref)
+    }
+
+    pub fn describe(&self, mut outer: String) -> String {
+        for name in &self.path {
+            outer.push_str("  ›  ");
+            outer.push_str(&display(name));
+        }
+        outer
+    }
+    pub fn location(&self, visit: &Visit, snapshot: Option<&Snapshot>) -> String {
+        if self.path.is_empty() {
+            return visit.hit.location(snapshot);
+        }
+        let hit = &visit.hit;
+        let mut path = self.describe(hit.path_on_side(snapshot, hit.base).into());
+        if let Some(line) = hit.line {
+            path.push_str(&format!(":{}", line + 1));
+        }
+        path
+    }
+
+    pub fn trail(&self, ui: &mut Ui, outer: &str) -> Option<usize> {
+        let mut up = None;
+        let width = (ui.available_width() * 0.43 - 20.).max(20.);
+        let count = self.path.len();
+        if count == 0 {
+            return None;
+        }
+        let first = if width < 74. * count as f32 {
+            count - 1
+        } else {
+            0
+        };
+        if first > 0
+            && width > 52.
+            && ui
+                .add(Label::new(label("…", ACCENT)).sense(Sense::click()))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("Show files in {outer}"))
+                .clicked()
+        {
+            up = Some(0);
+        }
+        for depth in first..count {
+            let path = if depth == 0 {
+                outer
+            } else {
+                &self.path[depth - 1]
+            };
+            let name = display(path.rsplit('/').next().unwrap_or(path));
+            let short = fit(ui, &name, width / (count - first) as f32);
+            if ui
+                .add(Label::new(label(short, ACCENT)).sense(Sense::click()))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("Show files in {path}"))
+                .clicked()
+            {
+                up = Some(depth);
+            }
+            ui.label(label("›", DIM));
+        }
+        up
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        listing: &mut Listing,
+        icons: &Icons,
+        foil: &Foil,
+        active: bool,
+    ) -> Option<Arc<str>> {
+        const ROW: f32 = 28.;
+        if self.lists.len() == self.path.len() {
+            self.lists.push(Position::default());
+        }
+        let pos = self.lists.last_mut()?;
+        let initial = listing.visible.is_none();
+        let id = Id::unique("archive-filter");
+        let focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+        let keyboard = active
+            && (focused || !ui.ctx().egui_wants_keyboard_input())
+            && !Popup::is_any_open(ui.ctx());
+        let keys = if keyboard {
+            list_step(
+                ui,
+                ((ui.available_height() / ROW) as usize).saturating_sub(1),
+            )
+        } else {
+            0
+        };
+        let mut reset = false;
+        if active && focused && ui.input(|i| i.key_pressed(Key::Escape)) {
+            reset = !pos.query.is_empty();
+            pos.query.clear();
+        }
+
+        ui.add_space(6.);
+        reset |= ui
+            .horizontal(|ui| pos.controls(ui, icons, listing, id))
+            .inner;
+        let dir = &listing.index;
+        let n = dir.rows.len();
+        let partial = dir.changed.is_some_and(|count| count != 0 && count < n);
+        if dir.encrypted && dir.changed.is_some() {
+            ui.label(label("Encrypted entries can’t be compared", DIM));
+        }
+        if dir.duplicates {
+            ui.label(label(
+                "Duplicate paths · Showing the last entry for each path",
+                DIM,
+            ));
+        }
+        ui.add_space(6.);
+        if initial || reset {
+            let accepts = pos.accepts(dir.changed);
+            listing.visible = Some(
+                dir.rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| accepts(row).then_some(i))
+                    .collect(),
+            );
+        }
+        let visible = listing.visible.as_ref()?;
+        if visible.is_empty() {
+            pos.selected = None;
+            pos.offset = 0.;
+            ui.vertical_centered(|ui| {
+                ui.add_space(28.);
+                ui.label(label(
+                    if n == 0 {
+                        "No files in this archive"
+                    } else {
+                        if partial && !pos.all {
+                            "No matching changed files"
+                        } else {
+                            "No matching paths"
+                        }
+                    },
+                    DIM,
+                ));
+            });
+            return None;
+        }
+        let here = if reset {
+            0
+        } else {
+            pos.selected
+                .as_ref()
+                .and_then(|name| {
+                    visible
+                        .binary_search_by(|i| dir.rows[*i].name.cmp(name))
+                        .ok()
+                })
+                .unwrap_or_default()
+        };
+        let mut cursor = here.saturating_add_signed(keys).min(visible.len() - 1);
+        let mut open = keyboard && ui.input(keys::enter);
+        ui.spacing_mut().item_spacing.y = 0.;
+        let mut scroll = row_list(
+            ui,
+            "archive",
+            ROW,
+            ui.available_height(),
+            (keys != 0).then_some(cursor),
+        );
+        if initial || reset {
+            let saved = if reset {
+                0.
+            } else if std::mem::take(&mut pos.reveal) {
+                let y = cursor as f32 * ROW;
+                pos.offset
+                    .clamp((y + ROW - ui.available_height()).max(0.).min(y), y)
+            } else {
+                pos.offset
+            };
+            scroll = scroll.vertical_scroll_offset(saved);
+        }
+        let result = scroll.show_rows(ui, ROW, visible.len(), |ui, range| {
+            for i in range {
+                let entry = &dir.rows[visible[i]];
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let p = ui.painter().with_clip_rect(rect);
+                let ink = foil.row(&p, Surface::Field, rect, i == cursor, response.hovered());
+                let at = rect.left_center();
+                let mut x = 15.;
+                if dir.changed.is_some() {
+                    let (sign, color) = match entry.change() {
+                        'A' => ("+", ink.plus),
+                        'D' => ("−", ink.minus),
+                        'M' => ("M", ink.accent),
+                        '?' => ("?", ink.dim),
+                        _ => ("", ink.dim),
+                    };
+                    p.text(
+                        at + vec2(x, 0.),
+                        Align2::CENTER_CENTER,
+                        sign,
+                        FontId::proportional(13.),
+                        color,
+                    );
+                    x += 19.;
+                }
+                icons.file(&p, &entry.name, at + vec2(x, 0.), ink.dim);
+                let sizes = p.text(
+                    rect.right_center() - vec2(16., 0.),
+                    Align2::RIGHT_CENTER,
+                    detail(entry),
+                    FontId::proportional(12.),
+                    ink.dim,
+                );
+                let start = at + vec2(x + 16., 0.);
+                let name = display(&entry.name);
+                let room = (sizes.left() - start.x - 10.).max(0.);
+                let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
+                let filename = fit(ui, file, room);
+                let mut end = p
+                    .text(
+                        start,
+                        Align2::LEFT_CENTER,
+                        &filename,
+                        FontId::proportional(13.),
+                        ink.fg,
+                    )
+                    .right();
+                let mut truncated = filename != file;
+                if !folder.is_empty() {
+                    end += 10.;
+                    let width = (sizes.left() - end - 10.).max(0.);
+                    let short = if width > 28. {
+                        fit_at(ui, folder, width, 12.)
+                    } else {
+                        String::new()
+                    };
+                    p.text(
+                        pos2(end, start.y),
+                        Align2::LEFT_CENTER,
+                        &short,
+                        FontId::proportional(12.),
+                        ink.dim,
+                    );
+                    truncated |= short != folder;
+                }
+                if truncated {
+                    response.clone().on_hover_text(&*name);
+                }
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    cursor = i;
+                    open = true;
+                }
+            }
+        });
+        pos.offset = result.state.clamped_offset().y;
+        pos.selected = Some(dir.rows[visible[cursor]].name.clone());
+        open.then(|| pos.selected.clone()).flatten()
+    }
+}
+
+// Keep every path on one row, even when it contains a newline.
+pub fn display(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.chars().any(char::is_control) {
+        name.escape_debug().to_string().into()
+    } else {
+        name.into()
+    }
+}
+
+fn detail(row: &Row) -> String {
+    let note = if row.items.iter().flatten().any(|m| m.locked) {
+        "Encrypted   "
+    } else if row.items.iter().flatten().any(|m| m.link) {
+        "Link   "
+    } else {
+        ""
+    };
+    let text = match row.items {
+        [Some(a), Some(b)] if a.size != b.size => {
+            let (left, right) = (size_label(a.size), size_label(b.size));
+            if left == right {
+                format!("{right}  ({:+} B)", b.size as i128 - a.size as i128)
+            } else {
+                format!("{left} → {right}")
+            }
+        }
+        [Some(a), Some(b)] if a.executable != b.executable => if b.executable {
+            "Now executable"
+        } else {
+            "No longer executable"
+        }
+        .to_owned(),
+        [Some(a), _] | [_, Some(a)] => size_label(a.size),
+        _ => String::new(),
+    };
+    format!("{note}{text}")
+}
+
+impl Review {
+    pub(super) fn version_exists(&self, mode: Mode) -> bool {
+        if self.view.mode != Mode::Compare || self.archive.path.is_empty() || mode == Mode::Compare
+        {
+            return true;
+        }
+        let Some(hit) = &self.current else {
+            return true;
+        };
+        self.file_info(&hit.path).0.bytes[usize::from(mode == Mode::Current)].is_some()
+    }
+
+    // Alt+Down enters changed archives. Alt+Page Down walks the
+    // surrounding list without descending into an archive.
+    pub fn adjacent_member(&self, back: bool, changes: bool) -> Option<(usize, Arc<str>)> {
+        if changes {
+            if self.view.mode != Mode::Compare {
+                return None;
+            }
+            if let Some(Document::Archive(list)) = &self.doc
+                && list.index.changed.unwrap_or_default() > 0
+                && self.archive.path.len() < MAX_DEPTH
+                && let Some(entries) = &list.visible
+            {
+                let mut rows = entries
+                    .iter()
+                    .map(|&i| &list.index.rows[i])
+                    .filter(|r| r.change() != '=');
+                if let Some(row) = if back { rows.next_back() } else { rows.next() } {
+                    return Some((self.archive.path.len(), row.name.clone()));
+                }
+            }
+        }
+        for (depth, (dir, name)) in self
+            .archives
+            .iter()
+            .zip(&self.archive.path)
+            .enumerate()
+            .rev()
+        {
+            if changes && dir.changed.unwrap_or_default() == 0 {
+                continue;
+            }
+            let Ok(i) = dir.rows.binary_search_by(|row| row.name.cmp(name)) else {
+                continue;
+            };
+            let visible = self.archive.lists[depth].accepts(dir.changed);
+            let take = |r: &&Row| {
+                if changes {
+                    r.change() != '='
+                } else {
+                    visible(r)
+                }
+            };
+            let next = if back {
+                dir.rows[..i].iter().rev().find(take)
+            } else {
+                dir.rows[i + 1..].iter().find(take)
+            };
+            if let Some(row) = next {
+                return Some((depth, row.name.clone()));
+            }
+        }
+        None
+    }
+}
+
+impl App {
+    pub(super) fn visit_member(&mut self, name: Option<Arc<str>>, depth: usize, jump: Jump) {
+        if depth >= MAX_DEPTH {
+            self.message(format!(
+                "Archives can be opened up to {MAX_DEPTH} levels deep"
+            ));
+            return;
+        }
+        let Some(mut visit) = self.review.visit() else {
+            return;
+        };
+        self.review.remember(visit.clone());
+        visit.archive.path.truncate(depth);
+        visit.archive.lists.truncate(depth + 1);
+        if let Some(name) = name {
+            if let Some(pos) = visit.archive.lists.get_mut(depth)
+                && pos.selected.as_ref() != Some(&name)
+            {
+                pos.selected = Some(name.clone());
+                if matches!(jump, Jump::Change { .. }) {
+                    pos.query.clear();
+                }
+                pos.reveal = true;
+            }
+            visit.archive.path.push(name);
+        }
+        visit.options = Options::default();
+        visit.json = None;
+        visit.caret = Default::default();
+        visit.context = None;
+        visit.viewport = None;
+        visit.hit.line = None;
+        visit.hit.base = visit.mode == Mode::Previous;
+        visit.block = 0;
+        self.restore_at(visit, Some(jump), None);
+    }
+}

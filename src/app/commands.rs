@@ -292,7 +292,7 @@ impl App {
             LineOrigin if !r.in_comparison() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
-                matches!(&r.doc, Some(Document::Text(t)) if !t.file_info.compressed() && !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
+                matches!(&r.doc, Some(Document::Text(t)) if t.file_info.source_lines() && !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
             }
             Navigate(forward) => {
                 if forward {
@@ -301,15 +301,18 @@ impl App {
                     !r.history.is_empty() || self.review.inspection.is_some()
                 }
             }
-            ResumeReview => self.loading.is_none() && r.interrupted().is_some(),
+            ResumeReview => {
+                self.loading.is_none() && (r.interrupted().is_some() || !r.archive.path.is_empty())
+            }
             Mark(true) if r.filtering_changes() || r.interrupted().is_some() => false,
-            Mark(_) => r.change().is_some() && self.loading.is_none(),
+            Mark(_) => r.archive.path.is_empty() && r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
             Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
                     && !matches!(r.doc, Some(Document::Missing))
+                    && r.version_exists(mode)
                     && r.view.mode != mode
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())
@@ -333,6 +336,7 @@ impl App {
             }
             JsonChange(_) => matches!(&r.doc,Some(Document::Json(e)) if e.changes()>0),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
+            Find if matches!(r.doc, Some(Document::Archive(_))) => true,
             StepMatch(_) | Find => {
                 matches!(&r.doc, Some(Document::Text(_) | Document::Json(_)))
             }
@@ -385,6 +389,10 @@ impl App {
             Minimap if r.view.minimap => "Hide minimap",
             Split if r.view.split => "Use unified diff",
             Collapse if r.view.collapse => "Show unchanged lines",
+            ResumeReview if !r.archive.path.is_empty() => "Return to archive",
+            Mark(true) if matches!(r.doc, Some(Document::Archive(_))) => {
+                "Mark whole archive reviewed and continue"
+            }
             Mark(false)
                 if r.current
                     .as_ref()
@@ -551,11 +559,19 @@ impl App {
                 }
             }
             ResumeReview => {
-                self.resume_review(0);
+                if !self.review.archive.path.is_empty() {
+                    self.visit_member(None, 0, Jump::Start);
+                } else {
+                    self.resume_review(0);
+                }
             }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => {
-                self.step_file(back, false);
+                if let Some((depth, name)) = self.review.adjacent_member(back, false) {
+                    self.visit_member(Some(name), depth, Jump::Start);
+                } else {
+                    self.step_file(back, false);
+                }
             }
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
@@ -582,6 +598,7 @@ impl App {
                 }
             }
             Find => match &mut self.review.doc {
+                Some(Document::Archive(dir)) => dir.focus_search = true,
                 Some(Document::Json(explorer)) => explorer.focus_search = true,
                 Some(Document::Text(t)) => self.review.view.open_find(t),
                 _ => {}

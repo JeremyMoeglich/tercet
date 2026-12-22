@@ -10,7 +10,10 @@ rust-version = "1.95"
 [dependencies]
 anyhow = "1"
 dirs = "6"
+crc32fast = "1"
 flate2 = "1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "zstd"] }
 zstd = { version = "0.14", default-features = false }
 notify = "9"
 lucide-static-svg = "1.94"

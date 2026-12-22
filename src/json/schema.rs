@@ -36,6 +36,7 @@ enum Field {
 pub struct Request {
     field: Field,
     pub side: usize,
+    pub archive: Option<Weak<crate::pages::archive::Directory>>,
     load: Option<String>,
     reply: Weak<OnceLock<Help>>,
 }
@@ -61,6 +62,7 @@ impl Hint {
         Request {
             field,
             side,
+            archive: None,
             load,
             reply: Arc::downgrade(reply),
         }
@@ -269,10 +271,25 @@ impl Reader {
             let (base, fragment) = address.split_once('#').unwrap_or((address, ""));
             let location = match assumed {
                 Some(name) => Location::Bundled(name),
-                None => Location::from(files.root(), path, base)?,
+                None => Location::from(
+                    if data.file_info.member {
+                        std::path::Path::new("")
+                    } else {
+                        files.root()
+                    },
+                    path,
+                    base,
+                )?,
             };
             if let Location::Local(local) = &location {
-                help.local = Some(local.clone());
+                if data.file_info.member {
+                    anyhow::ensure!(
+                        request.archive.is_some(),
+                        "Reopen archive to read this schema"
+                    );
+                } else {
+                    help.local = Some(local.clone());
+                }
             }
             let origin = if matches!(location, Location::Bundled(_)) {
                 "Bundled schema"
@@ -298,14 +315,14 @@ impl Reader {
                     if request.load.as_ref() != Some(url) {
                         return Ok(());
                     }
-                    let schema = location.read(files, side, cancel)?;
+                    let schema = location.read(files, side, request.archive.as_ref(), cancel)?;
                     self.downloads.truncate(3);
                     self.downloads.push_front((url.clone(), schema.clone()));
                     help.load = None;
                     schema
                 }
             } else {
-                location.read(files, side, cancel)?
+                location.read(files, side, request.archive.as_ref(), cancel)?
             };
             let fragment = percent_encoding::percent_decode_str(fragment).decode_utf8()?;
             let node = root

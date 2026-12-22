@@ -48,15 +48,6 @@ impl Background {
     }
 }
 
-fn size_label(n: u64) -> String {
-    for (unit, bytes) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
-        if n >= bytes {
-            return format!("{:.1} {unit}", n as f64 / bytes as f64);
-        }
-    }
-    format!("{n} B")
-}
-
 #[derive(Default)]
 pub struct ImageZoom {
     // Physical display pixels per source pixel. None tracks the available pane.

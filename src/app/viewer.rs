@@ -6,6 +6,7 @@ impl Review {
         matches!(self.doc, Some(Document::Json(_)))
             && self.history.files.back().is_some_and(|visit| {
                 visit.options.format == Format::JsonFormatted
+                    && visit.archive.path == self.archive.path
                     && self
                         .current
                         .as_ref()
@@ -31,6 +32,7 @@ impl Review {
                     t.encoding
                 },
             ),
+            Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
             Some(Document::Images(images)) => (
                 images.file_info,
                 if images.pdf.is_some() {
@@ -45,7 +47,7 @@ impl Review {
                 (file, Format::JsonExplorer, encoding)
             }
             _ => {
-                let file = FileInfo::for_path(path);
+                let file = FileInfo::for_path(self.archive.name().unwrap_or(path));
                 (file, options.resolve(file), "")
             }
         }
@@ -75,6 +77,7 @@ pub(super) fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Image => "Image preview",
         Format::Hex => "Hex",
         Format::Compressed => "Compressed bytes",
+        Format::Archive => "Archive",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
         Format::JsonFormatted => "Formatted JSON",
@@ -170,7 +173,12 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
             list.push(c);
         }
     }
-    for format in [Format::Image, Format::Pdf, Format::JsonExplorer] {
+    for format in [
+        Format::Image,
+        Format::Pdf,
+        Format::Archive,
+        Format::JsonExplorer,
+    ] {
         let c = Options {
             format,
             language: None,
@@ -201,6 +209,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                 ],
                 Format::Hex => &["binary", "bytes"],
                 Format::Compressed => &["raw", "gzip", "zstd"],
+                Format::Archive => &["zip", "tar", "tgz", "jar"],
                 Format::Text if lang == Language::PLAIN => &["text", "source"],
                 Format::Text if lang == Language::XML => &["svg source"],
                 Format::Text if lang == Language::JSON => &["json source"],
@@ -259,6 +268,16 @@ impl App {
             if raw && button(ui, "Show compressed bytes", false).clicked() {
                 self.interpret(Options {
                     format: Format::Compressed,
+                    ..Default::default()
+                });
+            } else if (format == Format::Archive
+                || error
+                    .downcast_ref::<crate::pages::archive::Kind>()
+                    .is_some())
+                && button(ui, "Show Hex", false).clicked()
+            {
+                self.interpret(Options {
+                    format: Format::Hex,
                     ..Default::default()
                 });
             } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
@@ -514,7 +533,7 @@ impl App {
         r.doc = None;
         r.pending = Some(jump.unwrap_or(Jump::Start).into());
         r.leave_text();
-        self.load(None);
+        self.read_current(None);
     }
 
     pub(super) fn viewer_picker(&mut self, ctx: &Context) {
@@ -609,6 +628,10 @@ impl App {
                             Format::Hex | Format::Compressed => {
                                 self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
                                 "Binary"
+                            }
+                            Format::Archive => {
+                                self.icons.file(&p, "x.zip", icon, ink.dim);
+                                "ZIP, tar"
                             }
                             Format::Pdf => {
                                 self.icons.file(&p, "x.pdf", icon, ink.dim);

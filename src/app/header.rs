@@ -36,8 +36,13 @@ impl App {
         let info = self.review.file_info(path);
         let missing = matches!(self.review.doc, Some(Document::Missing));
         let (file, format, encoding) = info;
-        let links = viewer::links(self.review.moves.as_ref(), hit, format);
+        let links = viewer::links(
+            self.review.moves.as_ref().filter(|_| file.source_lines()),
+            hit,
+            format,
+        );
         let mut follow = None;
+        let mut up = None;
         let mut action = None;
         let mut layout = None;
         let mut anchor = Rect::NOTHING;
@@ -106,26 +111,42 @@ impl App {
                     .and_then(|c| c.old.as_deref())
                     .filter(|_| self.review.view.mode == Mode::Compare);
                 let title = old.map(|old| format!("{old}  →  {path}"));
-                let response = path_label(ui, title.as_deref().unwrap_or(path))
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_ui(|ui| {
-                        ui.label(title.as_deref().unwrap_or(path));
-                        if !self
-                            .review
-                            .change()
-                            .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
-                            && let Some(sizes) = file.description()
-                        {
-                            ui.weak(sizes);
-                        }
-                        viewer::file_details(ui, &self.review, format);
-                        ui.weak("Click to copy path · Right-click for file actions");
-                        if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
-                            ui.label("Edits save automatically · Ctrl+Z to undo");
-                        }
-                    });
+                up = self.review.archive.trail(ui, path);
+                let member = self.review.archive.name();
+                let inner = member.map(archive::display);
+                let response =
+                    path_label(ui, inner.as_deref().or(title.as_deref()).unwrap_or(path))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_ui(|ui| {
+                            ui.label(
+                                self.review
+                                    .archive
+                                    .describe(title.as_deref().unwrap_or(path).to_owned()),
+                            );
+                            if !self
+                                .review
+                                .change()
+                                .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                                && let Some(sizes) = file.description()
+                            {
+                                ui.weak(sizes);
+                            }
+                            viewer::file_details(ui, &self.review, format);
+                            ui.weak(if member.is_some() {
+                                "Click to copy entry path · Right-click for archive actions"
+                            } else {
+                                "Click to copy path · Right-click for file actions"
+                            });
+                            if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
+                                ui.label("Edits save automatically · Ctrl+Z to undo");
+                            }
+                        });
                 if response.clicked() {
-                    action = Some(Action::CopyPath(false));
+                    if let Some(name) = member {
+                        ui.ctx().copy_text(name.to_owned());
+                    } else {
+                        action = Some(Action::CopyPath(false));
+                    }
                 }
                 response.context_menu(|ui| {
                     if !links.is_empty() {
@@ -150,6 +171,10 @@ impl App {
             });
         });
         self.viewer_button = anchor;
+        if let Some(depth) = up {
+            self.visit_member(None, depth, Jump::Start);
+            return None;
+        }
         if let Some(link) = follow {
             let line = link.there.start;
             self.follow(link, line);
@@ -207,7 +232,7 @@ impl App {
                 .then_some(Action::ResumeReview);
         }
         let mut action = None;
-        let mark = r.change().is_some();
+        let mark = r.change().is_some() && r.archive.path.is_empty();
         let step = self.can_step_change();
         if mark {
             let checked = r.reviewed.contains_key(&hit.path);
@@ -226,7 +251,12 @@ impl App {
                     if checked {
                         ui.label(hint(ui, "Mark unreviewed", keys::REVIEWED));
                     } else {
-                        ui.label(hint(ui, "Mark reviewed", keys::ADVANCE));
+                        let name = if matches!(r.doc, Some(Document::Archive(_))) {
+                            "Mark whole archive reviewed"
+                        } else {
+                            "Mark reviewed"
+                        };
+                        ui.label(hint(ui, name, keys::ADVANCE));
                         if r.filter.all {
                             ui.weak("Continues through unreviewed files in Changes");
                         } else if let Some(next) = r.neighbor(false, true) {
@@ -301,6 +331,7 @@ impl App {
             Format::JsonFormatted => "Formatted",
             Format::JsonExplorer => "Explorer",
             Format::Hex => "Hex",
+            Format::Archive => "Archive",
             _ if compact && can_compare && !unchanged => version,
             _ => "View",
         };
@@ -324,6 +355,9 @@ impl App {
         Popup::menu(&menu).show(|ui| {
             if r.only().is_none() {
                 let mut choose = |name: &str, choice: Mode, flag: bool| {
+                    if !r.version_exists(choice) {
+                        return;
+                    }
                     let selected = mode == choice && (choice != Mode::Compare || paired == flag);
                     if ui
                         .selectable_label(selected, name)
@@ -346,7 +380,7 @@ impl App {
             }
             self.display_menu(ui, info, options, action);
         });
-        if title != version {
+        if title != version && !(mode == Mode::Compare && info.1 == Format::Archive) {
             ui.separator();
             if tabs {
                 for (title, flag) in [(second, true), (first, false)] {

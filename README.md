@@ -225,6 +225,12 @@ Choose **View → Open as** (Ctrl+Shift+L) and search by language or extension. 
 
 Gzip and Zstandard streams open read-only, including files with no extension. Tercet detects the header, decompresses one layer and uses the inner name for highlighting. Diffs compare the decoded versions. Choose **Hex** to inspect decoded bytes or **Compressed bytes** for the original stream. Large text streams open as they are indexed. Each side can expand to 1 GiB, with a 64 MiB limit for previews that need all expanded bytes in memory. An incomplete stream leaves its readable pages available with a warning.
 
+ZIP and tar archives open as a list in the viewer. Tercet detects headers, including ZIP-based formats such as JAR and DOCX and compressed tarballs such as .tgz and .tar.zst. Ctrl+F filters paths with the same terms as the sidebar. Click or press Enter to read a member, including a nested archive. Back restores the list, filter and scroll position. Click a parent name in the header to return there.
+
+A comparison pairs paths and checks sizes, CRC32, links and executable flags. It ignores compression and timestamps. Alt+Down and Alt+Up follow changed entries. Alt+Page Down and Alt+Page Up step through files in the surrounding list. Ctrl+Enter in a member returns to the outer list. Marking that list reviewed covers the whole archive.
+
+Tercet never extracts files into the project or follows member links. The active viewer uses temporary files for large streams. Lists support up to 100,000 entries and nesting up to six levels. ZIP supports stored, deflate and Zstandard entries. Encrypted entries are listed but cannot be opened. File search stays outside archives.
+
 JSON opens as highlighted source. Choose **View → Formatted JSON** for a read-only preview. Tercet formats each revision locally with Oxc, preserving comments and literal spelling and omitting trailing commas. Ctrl+G counts the displayed lines. Choose **Formatted → JSON source** for original line numbers, move links and editing.
 
 Ctrl+click a JSON field to inspect it. **Explore** and F12 use the caret, Find result or visible reading position in source or formatted JSON. Press F12 again to return to the same field in the view you came from, even in a one-line file. Back and Forward remember the field and source caret. Use the arrow keys to navigate, click a parent in the path to go back, or use Alt+Up and Alt+Down to follow a field across records.

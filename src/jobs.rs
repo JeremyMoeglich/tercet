@@ -65,7 +65,13 @@ pub enum Event {
     Done(u64, Option<(Issue, String)>),
     Current(u64),
     Error(u64, String),
-    File(u64, Document, Option<crate::track::Remap>, Option<Jump>),
+    File(
+        u64,
+        Document,
+        Option<Box<crate::track::Remap>>,
+        Option<Jump>,
+        crate::pages::archive::Stack,
+    ),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, Origin),
     Hover(u64, Arc<egui::text::LayoutJob>),
@@ -229,7 +235,8 @@ impl Jobs {
                         .map(Document::Text)
                 } else if let Some(Page::Pdf(pdf)) = &r.page {
                     loader.pdf_page(pdf, r.block)
-                } else if let Some(index) = cache.iter().position(|(k, _)| *k == key)
+                } else if r.members.is_empty()
+                    && let Some(index) = cache.iter().position(|(k, _)| *k == key)
                     && let Some((_, text)) = cache.remove(index)
                     && !matches!(r.jump, Some(Jump::JsonField { .. }))
                 {
@@ -245,7 +252,7 @@ impl Jobs {
                     && !Arc::ptr_eq(&reading.text, t)
                 {
                     reading.reload(t, cancel).map(|(text, mapping)| {
-                        remap = Some(mapping);
+                        remap = Some(Box::new(mapping));
                         Document::Text(text)
                     })
                 } else if let Ok(Document::Text(t)) = &result
@@ -279,6 +286,7 @@ impl Jobs {
                 }
                 if let Ok(Document::Text(t)) = &result
                     && r.files.comparison().is_some()
+                    && r.members.is_empty()
                     && t.cacheable()
                 {
                     cache.push_front((key, t.clone()));
@@ -324,7 +332,7 @@ impl Jobs {
                     Err(_) if r.files.missing(&r.path) => Document::Missing,
                     Err(e) => Document::Error(e),
                 };
-                emit(Event::File(id, doc, remap, jump));
+                emit(Event::File(id, doc, remap, jump, r.archives));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {
@@ -646,9 +654,17 @@ impl Jobs {
             .language
             .send(Language::Prepare(self.file, s, path, syntax));
     }
-    pub fn schema(&mut self, files: Files, hit: &Hit, request: schema::Request) {
-        let path = hit
-            .path_on_side(files.comparison().map(Arc::as_ref), request.side == 0)
+    pub fn schema(
+        &mut self,
+        files: Files,
+        hit: &Hit,
+        member: Option<&str>,
+        request: schema::Request,
+    ) {
+        let path = member
+            .unwrap_or_else(|| {
+                hit.path_on_side(files.comparison().map(Arc::as_ref), request.side == 0)
+            })
             .to_owned();
         let sources = self.source_index.get_or_insert_default().clone();
         let _ = self

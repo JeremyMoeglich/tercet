@@ -100,6 +100,7 @@ impl Review {
             caret,
             context,
             json: self.json.clone(),
+            archive: self.archive.clone(),
             viewport: matches!(pending, None | Some(Jump::Restore { .. })).then_some(position),
             mode: self.file_mode,
             split: view.split,
@@ -200,7 +201,7 @@ impl Review {
             Mode::Current => after,
             Mode::Compare => "Diff",
         };
-        let path = visit.hit.location(self.s.as_deref());
+        let path = visit.archive.location(visit, self.s.as_deref());
         let width = ui.available_width();
         let name = fit(ui, &path, width - measure(ui, version) - 34.);
         ui.add(
@@ -249,7 +250,8 @@ impl App {
         };
         let snapshot = self.review.s.as_deref();
         let same_file = |v: &Visit| {
-            v.hit.path == hit.path
+            v.archive.path.is_empty()
+                && v.hit.path == hit.path
                 && (v.hit.disk == hit.disk
                     || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
         };
@@ -311,6 +313,7 @@ impl App {
             caret: Default::default(),
             context: None,
             json: prior.and_then(|v| v.json.clone()),
+            archive: prior.map(|v| v.archive.clone()).unwrap_or_default(),
             viewport: resume.and_then(|v| v.viewport),
             mode,
             split,
@@ -376,12 +379,30 @@ impl App {
                 focus: from.is_none(),
                 from,
             });
+        let r = &mut self.review;
+        if r.current
+            .as_ref()
+            .is_some_and(|h| h.disk == visit.hit.disk && h.path == visit.hit.path)
+            && r.file_mode == visit.mode
+        {
+            let shared = r
+                .archive
+                .path
+                .iter()
+                .zip(&visit.archive.path)
+                .take_while(|(a, b)| a == b)
+                .count();
+            r.archives.truncate(shared + 1);
+        } else {
+            r.archives.clear();
+        }
         self.review.via_result = visit.via_result;
         self.review.current = Some(visit.hit);
         if self.review.via_result && self.review.interrupted().is_none() {
             self.review.via_result = false;
         }
         self.review.json = visit.json;
+        self.review.archive = visit.archive;
         self.review.reveal = true;
         if self.review.expand_disk_path() {
             self.filter();
@@ -403,7 +424,7 @@ impl App {
         r.view.reading_page = visit.block;
         r.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         r.view.find.close();
-        self.load(None);
+        self.read_current(None);
     }
     pub(super) fn resume_review(&mut self, step: isize) -> bool {
         let Some(mut target) = self.review.interrupted().cloned() else {
@@ -532,7 +553,7 @@ impl App {
         let button = button.on_hover_ui(|ui| {
             ui.label(hint(ui, title, key));
             if let Some(v) = visits.back() {
-                ui.label(label(v.hit.location(r.s.as_deref()), FG));
+                ui.label(label(v.archive.location(v, r.s.as_deref()), FG));
             } else if let Some(c) = comparison {
                 ui.label(c.location.label());
             } else if let Some(i) = &self.review.inspection {

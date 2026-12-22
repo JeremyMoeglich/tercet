@@ -74,6 +74,17 @@ impl<R: Read> Read for Limited<R> {
     }
 }
 
+pub(super) fn sample(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    let mut prefix = Vec::new();
+    while prefix.len() as u64 <= SMALL_FILE {
+        ensure!(!cancel(), "Cancelled");
+        if reader.by_ref().take(65536).read_to_end(&mut prefix)? < 65536 {
+            break;
+        }
+    }
+    Ok(prefix)
+}
+
 impl Source {
     pub fn decompress(self, cancel: impl Fn() -> bool) -> Result<Self> {
         let Some(method) = Compression::detect(&self.prefix) else {
@@ -98,12 +109,9 @@ impl Source {
     // Once over the threshold, the pager continues directly from the stream.
     fn decoded(reader: impl Read + Send + 'static, cancel: impl Fn() -> bool) -> Result<Self> {
         let mut reader = Limited::new(reader);
-        let mut prefix = Vec::new();
-        while prefix.len() as u64 <= SMALL_FILE {
-            ensure!(!cancel(), "Cancelled");
-            if reader.by_ref().take(65536).read_to_end(&mut prefix)? < 65536 {
-                return Ok(Self::bytes(prefix));
-            }
+        let prefix = sample(&mut reader, &cancel)?;
+        if prefix.len() as u64 <= SMALL_FILE {
+            return Ok(Self::bytes(prefix));
         }
         Ok(Self {
             input: Input::Stream(Box::new(reader)),

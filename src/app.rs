@@ -1,3 +1,4 @@
+mod archive;
 mod checkout;
 mod chooser;
 mod commands;
@@ -256,6 +257,7 @@ struct Visit {
     hit: Hit,
     via_result: bool,
     json: Option<Arc<crate::json::Location>>,
+    archive: archive::Place,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,
     caret: crate::track::Caret,
@@ -664,9 +666,10 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, doc, remap, jump) if id == self.jobs.file => {
+                Event::File(id, doc, remap, jump, archives) if id == self.jobs.file => {
+                    self.review.archives = archives;
                     let steps = std::mem::take(&mut self.queued_changes);
-                    self.loaded(ctx, doc, remap, jump);
+                    self.loaded(ctx, doc, remap.map(|m| *m), jump);
                     self.step_changes(steps);
                 }
                 Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
@@ -781,7 +784,14 @@ impl App {
                     t,
                     &hit,
                     self.review.s.as_deref(),
-                    viewer::links(self.review.moves.as_ref(), &hit, detected),
+                    viewer::links(
+                        self.review
+                            .moves
+                            .as_ref()
+                            .filter(|_| t.file_info.source_lines()),
+                        &hit,
+                        detected,
+                    ),
                     if self.dialog.is_some() || self.transfer.modal() {
                         TextInput::Blocked
                     } else if self.hover_rows {
@@ -842,6 +852,17 @@ impl App {
                     }
                 }
             }
+            Some(Document::Archive(dir)) => {
+                let active = self.dialog.is_none() && !self.transfer.modal();
+                if let Some(name) =
+                    self.review
+                        .archive
+                        .show(ui, dir, &self.icons, &self.foil, active)
+                {
+                    self.visit_member(Some(name), self.review.archive.path.len(), Jump::Start);
+                    return;
+                }
+            }
             Some(Document::Json(explorer)) => {
                 let active = self.dialog.is_none() && !self.transfer.modal();
                 explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
@@ -886,10 +907,12 @@ impl App {
                 });
             }
         }
-        if let Some(request) = field
+        if let Some(mut request) = field
             && let Some(files) = self.review.files(hit.disk)
         {
-            self.jobs.schema(files, &hit, request);
+            request.archive = self.review.archives.last().map(Arc::downgrade);
+            self.jobs
+                .schema(files, &hit, self.review.archive.name(), request);
         }
         if self.loading.is_none()
             && let Some(target) = self.review.view.paging.target

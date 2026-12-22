@@ -47,6 +47,7 @@ pub enum Document {
     Text(Arc<Text>),
     Images(Pictures),
     Json(Box<crate::json::Explorer>),
+    Archive(crate::pages::archive::Listing),
 }
 
 pub struct Pictures {
@@ -218,6 +219,8 @@ pub enum Page {
 pub struct Request {
     pub files: Files,
     pub path: String,
+    pub members: Vec<Arc<str>>,
+    pub archives: crate::pages::archive::Stack,
     pub jump: Option<Jump>,
     pub ignore_space: bool,
     pub block: usize,
@@ -374,27 +377,67 @@ impl Loader {
         }
         let modes = ch.map_or([0; 2], |c| c.modes);
         let source = |side: usize, rev, name| {
-            let raw = if s.is_none() {
+            if s.is_none() {
                 Source::disk(root, name)
             } else if modes[side] == crate::git::GITLINK {
                 Source::gitlink(root, rev, name)
             } else {
                 Source::from_git(root, rev, name, &cancelled)
-            }?;
-            if options.format == Format::Compressed {
-                Ok::<_, anyhow::Error>(raw)
-            } else {
-                raw.decompress(&cancelled)
             }
         };
-        let mut sources = [
-            read_old
-                .then(|| source(0, s.map(|s| s.left.as_str()), old))
-                .transpose()?,
-            read_new
-                .then(|| source(1, s.and_then(|s| s.right.as_deref()), path))
-                .transpose()?,
-        ];
+        let depth = request.members.len();
+        let archives = &mut request.archives;
+        let browse = matches!(options.format, Format::Archive | Format::Auto);
+        archives.truncate(depth + usize::from(browse));
+        if let Some(dir) = archives.get(depth) {
+            return Ok(Document::Archive(dir.listing()));
+        }
+        // On refresh, replay the path by name on each side. Ordinary
+        // navigation can start inside the deepest still-open archive.
+        let mut sources = loop {
+            let at = archives.len();
+            let mut pair = if let Some(dir) = archives.last() {
+                let key = &request.members[at - 1];
+                let read = |side| dir.member(key, side, crate::pages::EXPANDED_LIMIT, &cancelled);
+                let pair = [read(0)?, read(1)?];
+                ensure!(
+                    pair.iter().any(Option::is_some),
+                    "This version of the archive does not contain {key}"
+                );
+                pair
+            } else {
+                [
+                    read_old
+                        .then(|| source(0, s.map(|s| s.left.as_str()), old))
+                        .transpose()?,
+                    read_new
+                        .then(|| source(1, s.and_then(|s| s.right.as_deref()), path))
+                        .transpose()?,
+                ]
+            };
+            if at != depth || options.format != Format::Compressed {
+                for side in &mut pair {
+                    *side = side
+                        .take()
+                        .map(|src| src.decompress(&cancelled))
+                        .transpose()?;
+                }
+            }
+            if at == depth {
+                break pair;
+            }
+            let name = at
+                .checked_sub(1)
+                .map_or(path, |i| request.members[i].as_ref());
+            let mut info = FileInfo::detect(name, &pair, 0);
+            info.member = at != 0;
+            archives.push(crate::pages::archive::Directory::open(
+                pair, info, &cancelled,
+            )?);
+        };
+        let member = request.members.last().map(AsRef::as_ref);
+        let old = member.unwrap_or(old);
+        let path = member.unwrap_or(path);
         let name = if mode == Mode::Previous { old } else { path };
         let name = sources
             .iter()
@@ -403,6 +446,7 @@ impl Loader {
             .next()
             .map_or(name, |src| src.inner(name));
         let mut file_info = FileInfo::detect(name, &sources, options.encoding);
+        file_info.member = member.is_some();
         if modes
             .iter()
             .any(|&m| matches!(m, crate::git::SYMLINK | crate::git::GITLINK))
@@ -411,6 +455,22 @@ impl Loader {
             file_info.language = Language::PLAIN;
         }
         let mut format = options.resolve(file_info);
+        if format == Format::Archive {
+            let dir = crate::pages::archive::Directory::open(sources, file_info, &cancelled)?;
+            archives.push(dir.clone());
+            return Ok(Document::Archive(dir.listing()));
+        }
+        if file_info.member
+            && matches!(
+                format,
+                Format::JsonFormatted | Format::JsonExplorer | Format::Pdf
+            )
+        {
+            ensure!(
+                sources.iter().flatten().all(|s| s.size <= 64 << 20),
+                "Entry exceeds the 64 MiB preview limit. Choose source or Hex."
+            );
+        }
         let render = format == Format::JsonFormatted;
         if render || matches!(request.jump, Some(Jump::JsonField { .. })) {
             for (i, (src, path)) in sources.iter_mut().zip([old, path]).enumerate() {
@@ -532,7 +592,7 @@ impl Loader {
             .page(0, cancelled)?
         } else {
             let editable = format == Format::Text
-                && !file_info.compressed()
+                && file_info.source_lines()
                 && encoding == "UTF-8"
                 && sources[1]
                     .as_ref()

@@ -92,7 +92,7 @@ impl View {
         n: usize,
         col: usize,
     ) -> Option<Position> {
-        if t.file_info.compressed() {
+        if !t.file_info.source_lines() {
             return None;
         }
         let language = self.options.language.unwrap_or(t.file_info.language);

@@ -81,6 +81,8 @@ pub(super) struct Review {
     pub pending: Option<Arrival>,
     pub history: visit::History,
     pub json: Option<Arc<crate::json::Location>>,
+    pub archive: archive::Place,
+    pub archives: crate::pages::archive::Stack,
     pub forward: visit::History,
 }
 
@@ -125,6 +127,8 @@ impl Review {
             },
             history: Default::default(),
             json: None,
+            archive: Default::default(),
+            archives: Vec::new(),
             forward: Default::default(),
             pending: None,
         }
@@ -280,6 +284,7 @@ impl Review {
     }
 
     fn suspend(&mut self) {
+        self.archives.clear();
         self.view.find.close();
         self.view.hover = None;
         self.view.paging = Default::default();
@@ -309,7 +314,7 @@ impl Review {
         }
         // Never pin streaming books, temporary files, GPU resources or
         // unbounded JSON trees in the background.
-        if !matches!(&self.doc, Some(Document::Text(t)) if t.cacheable()) {
+        if !matches!(&self.doc, Some(Document::Text(t)) if !t.file_info.member && t.cacheable()) {
             self.doc = None;
             self.view.gutter = None;
             self.view.layouts = Default::default();

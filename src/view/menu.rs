@@ -56,7 +56,7 @@ impl View {
             Action::CopyLine
         };
         let source = !hex
-            && !t.file_info.compressed()
+            && t.file_info.source_lines()
             && self.options.format != crate::pages::Format::JsonFormatted;
         let git = source && hit.in_comparison(snapshot);
         let hosted =

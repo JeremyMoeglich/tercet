@@ -123,6 +123,15 @@ pub fn syntax() -> syntect::highlighting::Theme {
     theme
 }
 
+pub fn size_label(n: u64) -> String {
+    for (unit, bytes) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        if n >= bytes {
+            return format!("{:.1} {unit}", n as f64 / bytes as f64);
+        }
+    }
+    format!("{n} B")
+}
+
 pub fn measure(ui: &Ui, text: &str) -> f32 {
     measure_at(ui, text, 13.)
 }

@@ -19,6 +19,33 @@ pub struct Filter {
     pub unreviewed: bool,
 }
 
+pub fn path_filter(query: &str) -> impl Fn(&str, Option<&str>) -> bool {
+    // A rooted prefix is literal, even if a folder name contains
+    // commas or begins with an exclamation mark.
+    let prefix = query.strip_prefix("./");
+    let terms: Vec<_> = query
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    move |path, old| {
+        if let Some(prefix) = prefix {
+            return path.starts_with(prefix);
+        }
+        if terms.is_empty() {
+            return true;
+        }
+        let name = path.to_lowercase();
+        let old = old.map(str::to_lowercase);
+        terms.iter().all(|term| {
+            let needle = term.strip_prefix('!').filter(|s| !s.is_empty());
+            let s = needle.unwrap_or(term);
+            let found = name.contains(s) || old.as_ref().is_some_and(|p| p.contains(s));
+            found != needle.is_some()
+        })
+    }
+}
+
 impl Filter {
     // Text follows the reader between lists. The change filters apply
     // only in Changes, even when the file on screen is still a diff.
@@ -44,31 +71,7 @@ impl Filter {
     }
 
     pub fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
-        // A rooted prefix is literal, even if a folder name contains
-        // commas or begins with an exclamation mark.
-        let prefix = self.query.strip_prefix("./");
-        let terms: Vec<_> = self
-            .query
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase)
-            .collect();
-        move |path, old| {
-            if let Some(prefix) = prefix {
-                return path.starts_with(prefix);
-            }
-            if terms.is_empty() {
-                return true;
-            }
-            let name = path.to_lowercase();
-            let old = old.map(str::to_lowercase);
-            terms.iter().all(|term| {
-                let needle = term.strip_prefix('!').filter(|s| !s.is_empty());
-                let s = needle.unwrap_or(term);
-                let found = name.contains(s) || old.as_ref().is_some_and(|p| p.contains(s));
-                found != needle.is_some()
-            })
-        }
+        path_filter(&self.query)
     }
 
     fn matching<'a>(&'a self, s: &'a Snapshot) -> impl Iterator<Item = (&'a String, &'a Change)> {

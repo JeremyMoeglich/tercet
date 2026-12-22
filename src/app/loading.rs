@@ -8,7 +8,7 @@ use crate::{
 
 impl Review {
     fn gutter(&self, ctx: &Context, text: &Arc<Text>) -> Option<crate::gutter::Gutter> {
-        if self.view.mode != Mode::Current || self.change().is_none() {
+        if text.file_info.member || self.view.mode != Mode::Current || self.change().is_none() {
             return None;
         }
         crate::gutter::Gutter::start(
@@ -119,6 +119,13 @@ impl App {
     }
 
     pub(super) fn load(&mut self, page: Option<Page>) {
+        if page.is_none() {
+            self.review.archives.clear();
+        }
+        self.read_current(page)
+    }
+
+    pub(super) fn read_current(&mut self, page: Option<Page>) {
         let r = &mut self.review;
         let Some(hit) = &r.current else { return };
         let Some(files) = r.files(hit.disk) else {
@@ -139,6 +146,7 @@ impl App {
             r.only().unwrap_or(r.file_mode)
         };
         if r.view.mode != mode {
+            r.archives.clear();
             r.doc = None;
             r.view.mode = mode;
             r.view.preferred_column = None;
@@ -162,6 +170,8 @@ impl App {
             ignore_space: r.view.ignore_space,
             files,
             path: hit.path.clone(),
+            members: r.archive.path.clone(),
+            archives: r.archives.clone(),
             jump,
             block: if matches!(jump, Some(Jump::Start)) {
                 0
@@ -218,7 +228,7 @@ impl App {
         }
         self.jobs.highlight(t, lang);
         if t.book.is_none()
-            && !t.file_info.compressed()
+            && t.file_info.source_lines()
             && r.view.mode != Mode::Previous
             && crate::lsp::primary(lang)
             && let Some(hit) = &r.current
@@ -286,7 +296,7 @@ impl App {
                 }
                 (None, 0)
             }
-            Document::Missing | Document::Error(_) => (None, 0),
+            Document::Archive(_) | Document::Missing | Document::Error(_) => (None, 0),
         };
         let pair = old.zip(text);
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));

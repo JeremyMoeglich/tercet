@@ -1,5 +1,6 @@
 // Stream large sources once. Decode a small window of blocks into lines and
 // diff rows. Live binary files can be read directly by offset.
+pub mod archive;
 mod compressed;
 use crate::{
     document::{Comparison, Mode, Text},
@@ -7,7 +8,7 @@ use crate::{
     language::Language,
 };
 use anyhow::{Result, ensure};
-pub use compressed::Compression;
+pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::{
     fmt::Write as _,
@@ -52,6 +53,7 @@ pub enum Format {
     Text,
     Hex,
     Compressed,
+    Archive,
     Image,
     Pdf,
     JsonExplorer,
@@ -72,6 +74,7 @@ pub struct FileInfo {
     /// Original source lengths, before decoding or pretty printing.
     pub bytes: [Option<u64>; 2],
     pub packed: [Option<Compression>; 2],
+    pub member: bool,
     pub format: Format,
     pub language: Language,
 }
@@ -106,12 +109,26 @@ impl FileInfo {
             return Self {
                 bytes,
                 packed,
+                member: false,
                 format: Format::Text,
                 language: Language::detect(path, ""),
             };
         };
-        let guess = src.guess();
-        let format = if inputs.any(|other| other.guess() != guess) {
+        let detect = |source: &Source| {
+            // An empty tar has no header, only zero blocks. Don't treat
+            // ordinary zero-filled binary data as an archive.
+            if source.empty_tar()
+                && path.rsplit_once('.').is_some_and(|(_, e)| {
+                    matches!(e.to_ascii_lowercase().as_str(), "tar" | "tgz" | "tzst")
+                })
+            {
+                Format::Archive
+            } else {
+                source.guess()
+            }
+        };
+        let guess = detect(src);
+        let format = if inputs.any(|other| detect(other) != guess) {
             Format::Hex
         } else {
             guess
@@ -126,11 +143,15 @@ impl FileInfo {
         Self {
             bytes,
             packed,
+            member: false,
             format,
             language,
         }
     }
 
+    pub fn source_lines(self) -> bool {
+        !self.member && !self.compressed()
+    }
     pub fn compressed(self) -> bool {
         self.packed.iter().any(Option::is_some)
     }
@@ -315,6 +336,9 @@ impl Source {
     }
     pub fn guess(&self) -> Format {
         let b = self.sample();
+        if archive::Kind::detect(b).is_some() {
+            return Format::Archive;
+        }
         if b.starts_with(b"%PDF-") {
             return Format::Pdf;
         }

@@ -109,7 +109,13 @@ impl Location {
         }
     }
 
-    pub fn read(&self, files: &Files, side: usize, cancel: impl Fn() -> bool) -> Result<Schema> {
+    pub fn read(
+        &self,
+        files: &Files,
+        side: usize,
+        archive: Option<&std::sync::Weak<crate::pages::archive::Directory>>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Schema> {
         let bytes = match self {
             Self::Bundled(name) => {
                 static PACKAGE: LazyLock<Schema> = LazyLock::new(|| {
@@ -123,6 +129,14 @@ impl Location {
                 } else {
                     TSCONFIG.clone()
                 });
+            }
+            Self::Local(path) if archive.is_some() => {
+                let dir = archive
+                    .and_then(std::sync::Weak::upgrade)
+                    .context("Archive closed")?;
+                dir.member(path, side, LIMIT, &cancel)?
+                    .context("Schema file not found inside this archive")?
+                    .all()?
             }
             Self::Local(path) => {
                 let root = files.root();

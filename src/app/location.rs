@@ -58,7 +58,7 @@ impl App {
         };
         let language = r.view.options.language.unwrap_or(t.file_info.language);
         let live = (!self.go_base
-            && !t.file_info.compressed()
+            && t.file_info.source_lines()
             && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
             && crate::lsp::supported(language))
         .then(|| {
@@ -175,6 +175,13 @@ impl App {
         if r.change().is_some() && r.only().is_none() && matches!(&r.doc, Some(Document::Text(_))) {
             return true;
         }
+        if !r.archives.is_empty()
+            && [false, true]
+                .into_iter()
+                .any(|b| r.adjacent_member(b, true).is_some())
+        {
+            return true;
+        }
         if !self.follows_changes() {
             return false;
         }
@@ -189,6 +196,10 @@ impl App {
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
+        if let Some((depth, name)) = self.review.adjacent_member(back, true) {
+            self.visit_member(Some(name), depth, Jump::Change { back });
+            return true;
+        }
         self.follows_changes() && !self.review.filtering_changes() && self.step_file(back, true)
     }
 
