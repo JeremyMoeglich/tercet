@@ -154,7 +154,16 @@ impl App {
             let shown = self.review.view.mode;
             // Clicking the current path in the full list need not throw
             // away the diff. It already includes the current version.
-            if shown == mode
+            if matches!(
+                self.review.doc,
+                Some(Document::Error(_) | Document::Missing)
+            ) || (self.review.doc.is_none() && hit.disk && !self.review.disk())
+            {
+                // A failed or pending Git read does not count as showing
+                // the file on disk. Retry through the chosen source.
+                self.review.current = Some(hit);
+                self.change_mode(mode);
+            } else if shown == mode
                 || self.review.only().is_some()
                 || (self.review.filter.all && shown == Mode::Compare && mode == Mode::Current)
             {

@@ -389,22 +389,18 @@ impl App {
     }
     fn refresh(&mut self) {
         self.edits.error = None;
-        let r = &self.review;
-        // The sidebar and the open document can have different sources.
-        let disk_only = r.disk_list() && r.current.as_ref().is_none_or(|h| h.disk);
-        if r.disk() && disk_only {
+        if self.review.disk() {
             self.sources_changed(crate::watch::Changes::All);
         }
-        if disk_only {
-            self.reload_folder();
-        } else {
-            if matches!(self.review.location, Location::Checkout { .. }) {
-                self.review.tracking.refresh();
-            }
-            self.scan(None);
+        if matches!(self.review.location, Location::Checkout { .. }) {
+            self.review.tracking.refresh();
         }
+        self.scan(None);
     }
-    fn reload_folder(&mut self) {
+    fn scan(&mut self, preview: Option<crate::remote::Preview>) {
+        self.problem.clear();
+        // Refresh the disk immediately. Even with All files open, an
+        // explicit refresh should retry a failed comparison as well.
         if self.review.disk_list() {
             self.filter();
         }
@@ -414,10 +410,6 @@ impl App {
         if self.review.search.disk {
             self.review.search.changed();
         }
-    }
-    fn scan(&mut self, preview: Option<crate::remote::Preview>) {
-        self.problem.clear();
-        self.reload_folder();
         self.busy = !self.review.location.folder();
         if !self.busy {
             self.jobs.stop_scan();
