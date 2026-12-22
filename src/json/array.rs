@@ -4,7 +4,7 @@ use super::{
     input,
 };
 use anyhow::{Result, ensure};
-use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
+use imara_diff::{Hunk, InternedInput};
 use indexmap::IndexSet;
 use serde_json::value::RawValue;
 
@@ -92,7 +92,7 @@ fn gaps([before, after]: &[Vec<&RawValue>; 2]) -> Vec<Hunk> {
         input.update_after(after.iter().map(|v| Content(v.get())));
         false
     };
-    Diff::compute(Algorithm::Histogram, &input)
+    crate::diff::compute(&input)
         .hunks()
         // Between unchanged anchors, compare substitutions by position
         // only if the lengths match and no record ids contradict them.

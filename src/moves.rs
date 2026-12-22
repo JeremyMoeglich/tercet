@@ -5,7 +5,7 @@ use crate::{
     git::{Objects, Snapshot},
     pages::{Format, Source},
 };
-use imara_diff::{Algorithm, Diff, InternedInput};
+use imara_diff::{Diff, InternedInput};
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
@@ -173,7 +173,7 @@ fn line_diff(a: &[Line], b: &[Line]) -> Diff {
     let mut input = InternedInput::default();
     input.update_before(a.iter().map(|l| l.hash));
     input.update_after(b.iter().map(|l| l.hash));
-    Diff::compute(Algorithm::Histogram, &input)
+    crate::diff::compute(&input)
 }
 
 // Diff the linked fragments against one another. Keep a bidirectional map

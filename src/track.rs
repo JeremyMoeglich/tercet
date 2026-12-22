@@ -7,7 +7,7 @@ use crate::{
     view::View,
 };
 use anyhow::Result;
-use imara_diff::{Algorithm, Diff, Hunk, InternedInput};
+use imara_diff::{Hunk, InternedInput};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -262,9 +262,7 @@ impl Remap {
             let mut input = InternedInput::default();
             input.update_before(a.iter().map(|l| l.raw.trim()));
             input.update_after(b.iter().map(|l| l.raw.trim()));
-            Diff::compute(Algorithm::Histogram, &input)
-                .hunks()
-                .collect()
+            crate::diff::compute(&input).hunks().collect()
         });
         Self {
             original: original.clone(),

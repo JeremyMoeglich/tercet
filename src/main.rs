@@ -2,6 +2,7 @@
 
 mod app;
 mod checkout;
+mod diff;
 mod document;
 mod files;
 mod find;
