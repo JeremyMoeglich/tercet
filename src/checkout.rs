@@ -15,12 +15,6 @@ pub enum Goal {
 }
 impl Goal {
     fn validate(&self, repo: &Path) -> Result<()> {
-        for key in git::REPOSITORY_ENV {
-            ensure!(
-                std::env::var_os(key).is_none(),
-                "Unset {key} before switching worktrees"
-            );
-        }
         match self {
             Self::Branch(name) => {
                 ensure!(

@@ -117,9 +117,6 @@ impl Session {
 impl Project {
     pub(super) fn git(&self, dir: &Path) -> Command {
         let mut cmd = git::git(dir);
-        for var in git::REPOSITORY_ENV {
-            cmd.env_remove(var);
-        }
         cmd.env("GCM_INTERACTIVE", "never")
             .env("GIT_ALLOW_PROTOCOL", "https")
             .args([

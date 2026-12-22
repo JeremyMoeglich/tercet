@@ -12,18 +12,26 @@ use std::{
     time::Duration,
 };
 
-// These can redirect Git away from the worktree named in a dialog.
-pub const REPOSITORY_ENV: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-];
-
 pub fn git(root: &Path) -> Command {
     let mut c = crate::command("git");
+    // A hook, alias or parent shell may have selected a different repository.
+    // Always use the scope's checkout, index and object store. Keep the
+    // user's Git configuration, including credentials and transport settings.
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+    ] {
+        c.env_remove(name);
+    }
     c.current_dir(root)
         .args([
             "--no-optional-locks",
