@@ -306,7 +306,7 @@ pub struct App {
     focus: bool,
     query: String,
     hits: Vec<Hit>,
-    disk_names: crate::search::DiskNames,
+    disk_names: crate::search::paths::DiskNames,
     checkouts: crate::git::Checkouts,
     outline: crate::lsp::Outline,
     chosen: usize,

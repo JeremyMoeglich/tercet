@@ -580,7 +580,7 @@ impl App {
                 let counter = if d == Dialog::Content {
                     self.review.search.counter(&self.hits, self.chosen)
                 } else {
-                    let limited = (d == Dialog::Paths && count == search::PATH_LIMIT)
+                    let limited = (d == Dialog::Paths && count == search::paths::LIMIT)
                         || (symbols && self.outline.limited());
                     let more = if limited { "+" } else { "" };
                     format!("{} of {count}{more}", self.chosen + 1)

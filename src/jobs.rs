@@ -92,7 +92,7 @@ pub enum Query {
         String,
         crate::document::Mode,
         Vec<String>,
-        search::DiskPaths,
+        search::paths::DiskPaths,
     ),
     Content(String, search::Options, bool, Instant),
 }

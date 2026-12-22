@@ -239,7 +239,7 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
     assert_eq!(
-        search::files(&s, "srs:2", crate::document::Mode::Compare, || false)[0].line,
+        search::paths::files(&s, "srs:2", crate::document::Mode::Compare, || false)[0].line,
         Some(1)
     );
     Ok(())
@@ -1157,12 +1157,12 @@ fn previous_file_search_includes_deleted_and_pre_rename_paths() -> Result<()> {
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
     let s = git::index(root, &Compare::default_for(root))?;
-    let old = search::files(&s, "", Mode::Previous, || false);
+    let old = search::paths::files(&s, "", Mode::Previous, || false);
     assert!(old.iter().all(|h| h.base));
     let names = old.iter().map(|h| h.path.as_str()).collect::<Vec<_>>();
     assert!(names.contains(&"former.txt") && names.contains(&"src/same.rs"));
     assert!(!names.contains(&"src/new.rs") && !names.contains(&RENAMED));
-    let renamed = search::files(&s, "former.txt", Mode::Compare, || false);
+    let renamed = search::paths::files(&s, "former.txt", Mode::Compare, || false);
     assert_eq!(renamed[0].path, RENAMED);
     for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
         let names = Default::default();
@@ -1680,7 +1680,8 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
     assert_eq!(tree.total, 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
-    let paths = search::disk_files(root, "ignored/.sample:2", &Default::default(), || false)?;
+    let paths =
+        search::paths::disk_files(root, "ignored/.sample:2", &Default::default(), || false)?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
     let hits = search::disk_grep(root, "DISKONLY", &Default::default(), || false)?;

@@ -322,7 +322,7 @@ impl App {
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
             let mode = self.review.lookup_mode();
-            if let ("", Some(line), column) = search::location(&self.query)
+            if let ("", Some(line), column) = search::paths::location(&self.query)
                 && let Some(file) = &self.review.current
             {
                 let base = self.review.active_base();
@@ -346,7 +346,7 @@ impl App {
                         .map(|v| v.hit.path.clone()),
                 );
             }
-            let paths = search::DiskPaths {
+            let paths = search::paths::DiskPaths {
                 names: self.disk_names.clone(),
                 comparison: if disk { self.review.s.clone() } else { None },
             };
@@ -405,7 +405,7 @@ impl App {
         self.chosen = index;
         if self.dialog == Some(Dialog::Paths)
             && let Some(n) = hit.line
-            && search::location(&self.query).0.is_empty()
+            && search::paths::location(&self.query).0.is_empty()
             && matches!(self.review.doc, Some(Document::Text(_)))
         {
             self.seek(hit.base, n, hit.column);
