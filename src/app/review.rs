@@ -227,7 +227,15 @@ impl Review {
         self.view.find.close();
         self.view.hover = None;
         self.view.paging = Default::default();
-        if let Some(selection) = &mut self.view.selection {
+        // Keep a visible selection across a round trip, but never
+        // reactivate Select All or an offscreen edit in a cached file.
+        if let Some(Document::Text(t)) = &self.doc
+            && t.editable
+            && self.view.selection.is_some()
+            && self.view.visible_caret(t) == crate::track::Caret::None
+        {
+            self.view.clear_selection();
+        } else if let Some(selection) = &mut self.view.selection {
             selection.dragging = false;
         }
         // Disk results are rebuilt from the filesystem on return.

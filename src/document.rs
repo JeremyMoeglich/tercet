@@ -191,7 +191,14 @@ pub enum Jump {
         side: usize,
         line: usize,
         column: usize,
-        caret: bool,
+        caret: crate::track::Caret,
+    },
+    History {
+        page: usize,
+        line: usize,
+        base: bool,
+        column: usize,
+        caret: crate::track::Caret,
     },
     // Current knows the next changed line. A diff may need to find
     // the next hunk across page boundaries. Neither places a caret.

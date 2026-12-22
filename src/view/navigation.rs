@@ -102,7 +102,7 @@ impl View {
         })
     }
 
-    pub fn resume(&mut self, t: &Text, page: usize, caret: Option<(usize, bool, usize)>) {
+    pub fn resume(&mut self, t: &Text, page: usize) -> bool {
         let count = self.rows(t).len();
         if t.page < page || self.anchor.row >= count {
             // Show the last real line with context, without arming an edit
@@ -112,10 +112,10 @@ impl View {
             self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
         } else if self.focus.is_some_and(|row| row >= count) {
             self.focus = None;
-        } else if let Some((line, base, column)) = caret {
-            // History can restore a caret independently of the viewport.
-            self.place(t, line, base, column);
+        } else {
+            return true;
         }
+        false
     }
 
     pub fn place(&mut self, t: &Text, line: usize, base: bool, column: usize) {
@@ -233,6 +233,18 @@ impl View {
                 self.preferred_column = None;
             }
             Jump::Line { side, line, column } => self.jump(t, Some(line), side == 0, column),
+            Jump::History {
+                page,
+                line,
+                base,
+                column,
+                caret,
+            } => {
+                if self.resume(t, page) {
+                    self.place(t, line, base, column);
+                    self.check_caret(t, caret);
+                }
+            }
             Jump::Version {
                 side,
                 line,
@@ -247,10 +259,10 @@ impl View {
                 if let Some(s) = self.selection {
                     (self.anchor.row, self.anchor.column) = s.head;
                 }
-                if !caret
-                    || self
-                        .selection
-                        .is_some_and(|s| s.pane.is_none() && self.rows(t)[s.head.0].side() != side)
+                self.check_caret(t, caret);
+                if self
+                    .selection
+                    .is_some_and(|s| s.pane.is_none() && self.rows(t)[s.head.0].side() != side)
                 {
                     self.selection = None;
                 }

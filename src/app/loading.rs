@@ -222,12 +222,9 @@ impl App {
             return;
         }
         let r = &mut self.review;
-        // A location belongs to this visit. A later reload must not
-        // resurrect a caret the user cleared.
-        let caret = r
-            .current
-            .as_mut()
-            .and_then(|hit| hit.line.take().map(|line| (line, hit.base, hit.column)));
+        if let Some(hit) = &mut r.current {
+            hit.line = None;
+        }
         let old = match &r.doc {
             Some(Document::Text(t)) => Some(t),
             _ => None,
@@ -285,7 +282,7 @@ impl App {
             if let Some(jump) = jump {
                 r.view.land(t, jump);
             } else if r.doc.is_none() {
-                r.view.resume(t, previous_block, caret);
+                r.view.resume(t, previous_block);
             }
             self.text_services(t);
         }

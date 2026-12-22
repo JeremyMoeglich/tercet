@@ -4,28 +4,37 @@ use super::*;
 
 impl Review {
     pub(super) fn visit(&self) -> Option<Visit> {
+        use crate::track::Caret;
         let mut hit = self.current.clone()?;
+        let view = &self.view;
+        let mut block = self.block;
+        let mut position = (view.anchor, view.focus);
+        let mut caret = Caret::None;
         if let Some(Document::Text(t)) = &self.doc {
-            // A scroll position isn't an editing caret. Back and Forward
-            // must not turn a line we merely read into a typing target.
+            caret = view.visible_caret(t);
             hit.line = None;
-            if let Some((side, line, column)) = self.view.source_position(t) {
-                hit.line = self.view.selection.map(|_| line);
+            if let Some((side, line, column)) = view.source_position(t) {
+                hit.line = (caret != Caret::None).then_some(line);
                 hit.column = column;
                 hit.base = side == 0;
+            }
+            // The caret can be in the next block with the top of
+            // the viewport still in this one. Resume on its own page.
+            if caret != Caret::None && view.reading_page != block {
+                block = view.reading_page;
+                position = (view.reading, Some(view.reading.row));
             }
         }
         Some(Visit {
             hit,
+            caret,
             json: self.json.clone(),
-            viewport: self
-                .pending_jump
-                .is_none()
-                .then_some((self.view.anchor, self.view.focus)),
+            viewport: matches!(self.pending_jump, None | Some(Jump::History { .. }))
+                .then_some(position),
             mode: self.file_mode,
-            split: self.view.split,
-            options: self.view.options,
-            block: self.block,
+            split: view.split,
+            options: view.options,
+            block,
         })
     }
 
@@ -167,6 +176,7 @@ impl App {
         });
         let next = Visit {
             hit,
+            caret: Default::default(),
             json: prior.and_then(|v| v.json.clone()),
             viewport: resume.and_then(|v| v.viewport),
             mode,
@@ -199,17 +209,25 @@ impl App {
     fn restore_at(&mut self, visit: Visit, jump: Option<Jump>) {
         self.edits.leave_file();
         self.close();
-        self.review.pending_jump = match (jump, visit.viewport) {
-            (None, None) => Some(visit.hit.line.map_or(Jump::Start, |line| {
-                let mode = self.review.only_for(&visit.hit).unwrap_or(visit.mode);
-                Jump::Line {
-                    side: usize::from(mode != Mode::Previous && !visit.hit.base),
+        self.review.pending_jump = jump.or_else(|| {
+            let hit = &visit.hit;
+            let column = hit.column;
+            if visit.viewport.is_some() {
+                return hit.line.map(|line| Jump::History {
+                    page: visit.block,
                     line,
-                    column: visit.hit.column,
-                }
-            })),
-            _ => jump,
-        };
+                    base: hit.base,
+                    column,
+                    caret: visit.caret,
+                });
+            }
+            let mode = self.review.only_for(hit).unwrap_or(visit.mode);
+            Some(hit.line.map_or(Jump::Start, |line| Jump::Line {
+                side: usize::from(mode != Mode::Previous && !hit.base),
+                line,
+                column,
+            }))
+        });
         self.review.current = Some(visit.hit);
         self.review.json = visit.json;
         self.review.reveal = true;

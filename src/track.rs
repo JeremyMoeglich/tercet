@@ -23,7 +23,48 @@ pub struct Remap {
     moved: Option<(usize, Hunk)>,
 }
 
+// Navigation can outlive the displayed file. Keep a check on the few
+// lines around an editable caret, never the text or the document itself.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Caret {
+    #[default]
+    None,
+    ReadOnly,
+    Edit(u64),
+}
+
 impl View {
+    pub fn visible_caret(&self, t: &Text) -> Caret {
+        self.selection
+            .filter(|s| {
+                s.whole.is_none()
+                    && s.head_page == self.reading_page
+                    && s.head == (self.reading.row, self.reading.column)
+            })
+            .map_or(Caret::None, |s| Self::caret(t, s))
+    }
+
+    fn caret(t: &Text, s: crate::selection::Selection) -> Caret {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let point = crate::selection::Selection::caret(s.head_page, s.pane, s.head);
+        if t.editable
+            && let Some(lines) = point.edit_target(t)
+        {
+            let mut hash = DefaultHasher::new();
+            for line in lines {
+                line.hash(&mut hash);
+            }
+            Caret::Edit(hash.finish())
+        } else {
+            Caret::ReadOnly
+        }
+    }
+
+    pub fn check_caret(&mut self, t: &Text, expected: Caret) {
+        self.selection = self.selection.filter(|s| Self::caret(t, *s) == expected);
+    }
+
     pub fn capture_reading(&self, text: &Arc<Text>) -> Option<Reading> {
         let text = self
             .paging
@@ -50,10 +91,6 @@ impl View {
             Mode::Current => 1,
             Mode::Compare => point.side,
         };
-        let caret = side == point.side
-            && self.selection.is_some_and(|s| {
-                s.whole.is_none() && s.head_page == text.page && s.head == (point.row, point.column)
-            });
         let (line, column) = if side != point.side
             && let Some(i) = text
                 .split
@@ -75,7 +112,11 @@ impl View {
             side,
             line,
             column,
-            caret,
+            caret: if side == point.side {
+                self.visible_caret(&text)
+            } else {
+                Caret::None
+            },
         })
     }
 
@@ -483,6 +524,19 @@ mod tests {
         let old = writable("start\nword\nend");
         let new = writable("start\nother\nend");
         let caret = Selection::caret(0, None, (1, 1));
+        let mut view = View {
+            selection: Some(caret),
+            ..Default::default()
+        };
+        view.reading = crate::wrap::Anchor::near(1, 0.);
+        view.reading.column = 1;
+        view.reading.side = 1;
+        let saved = view.version_jump(&old, Mode::Current).unwrap();
+        view.land(&old, saved);
+        assert!(view.selection.is_some());
+        view.land(&new, saved);
+        assert!(view.selection.is_none());
+
         for selection in [
             caret,
             Selection {

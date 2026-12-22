@@ -193,7 +193,11 @@ In a diff, switch between **Unified** and **Split** in the file header. Open **V
 
 ## Small edits
 
-Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Press Escape or click empty space below the file to clear the caret or selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. Rapid typing or deletion on one line forms one undo step. Pasting stays separate. Undo follows the last file you edited in this window, even across scope changes. Editing another file or checking out a revision clears that history.
+Click or move the caret in a working file and type. Select text to replace it, cut or paste. Enter carries the current indentation. Ctrl+Backspace and Ctrl+Delete remove a word. Press Escape or click empty space below the file to clear the caret or selection. In a split diff edit the right pane. In a unified diff edit context or added lines. A selection that includes a deletion is read-only. You can also edit in **All files**. Tercet saves directly and updates the diff.
+
+Back, Forward and version changes restore a visible caret only if its surroundings still match. Switching scopes keeps a visible selection in a cached working file and clears Select All or an offscreen editing position.
+
+Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it. Rapid typing or deletion on one line forms one undo step. Pasting stays separate. Undo follows the last file you edited in this window, even across scope changes. Editing another file or checking out a revision clears that history.
 
 Editing works on writable, unpaged UTF-8 text up to 2 MiB. It preserves the byte-order mark and untouched line endings. On Linux, saves also preserve user attributes and file ACLs. Hard-linked files are read-only. On Unix this also applies to files with set-ID bits or a different owner. Old revisions, staged files, links, Git metadata, formatted JSON and other previews are read-only. A live refresh keeps selected text as it moves. If another program changes that text or edits near the caret, click in the file to resume editing. Tercet also checks the bytes on disk immediately before saving. If they differ, it stops the save and offers **Reload**. There are no draft files or recovery sessions.
 
