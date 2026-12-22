@@ -299,6 +299,7 @@ pub struct App {
     chosen: usize,
     picker_keys: ListKeys,
     hover_rows: bool,
+    parked: Option<Pos2>,
     searching: bool,
     search_error: String,
     scopes: scopes::Scopes,
@@ -362,6 +363,7 @@ impl App {
             chosen: 0,
             picker_keys: ListKeys::default(),
             hover_rows: false,
+            parked: None,
             searching: false,
             search_error: String::new(),
             scopes,
@@ -1020,9 +1022,11 @@ impl eframe::App for App {
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        use eframe::egui::Event::*;
         // A delayed Enter belongs to the last interaction. Continuing to
         // use the picker (even selecting its query) cancels that open.
-        if edit::order(&mut raw.events, &mut self.pending_input) {
+        let action = edit::order(&mut raw.events, &mut self.pending_input);
+        if action {
             self.picker_keys.enter = false;
             self.tree_nav.cancel_open();
             if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
@@ -1034,12 +1038,13 @@ impl eframe::App for App {
         // Feed wheel notches directly to scroll areas, bypassing egui's
         // exponential smoothing. Leave zoom and pixel-precise input intact.
         raw.events.retain(|e| {
-            use eframe::egui::Event::*;
-            if matches!(
-                e,
-                PointerMoved(_) | PointerButton { .. } | MouseWheel { .. }
-            ) {
-                self.hover_rows = true;
+            match e {
+                PointerMoved(_) | PointerButton { .. } | PointerGone => {
+                    self.parked = None;
+                    self.hover_rows = !matches!(e, PointerGone);
+                }
+                MouseWheel { .. } => self.hover_rows = true,
+                _ => {}
             }
             let MouseWheel {
                 unit,
@@ -1066,6 +1071,20 @@ impl eframe::App for App {
             };
             false
         });
+        // A popup can close under a stationary mouse. Suppress egui's
+        // tooltips too, until a real pointer event. Wheel input has no
+        // position of its own, so restore the pointer before scrolling.
+        if self.hover_rows {
+            if let Some(pos) = self.parked.take() {
+                raw.events.push(PointerMoved(pos));
+            }
+        } else if action
+            && let Some(pos) =
+                ctx.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down()))
+        {
+            self.parked = Some(pos);
+            raw.events.push(PointerGone);
+        }
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
