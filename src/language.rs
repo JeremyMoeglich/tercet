@@ -2,8 +2,15 @@
 use crate::theme;
 use eframe::egui::Color32;
 use std::sync::LazyLock;
-use two_face::re_exports::syntect::parsing::{SyntaxReference, SyntaxSet};
-use two_face::re_exports::syntect::{easy::HighlightLines, highlighting::Theme};
+use two_face::re_exports::syntect::{
+    highlighting::{HighlightState, Highlighter as Stylist, RangedHighlightIterator, Theme},
+    parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
+};
+
+static STYLES: LazyLock<Stylist<'static>> = LazyLock::new(|| {
+    static THEME: LazyLock<Theme> = LazyLock::new(theme::syntax);
+    Stylist::new(&THEME)
+});
 
 pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
@@ -11,39 +18,60 @@ pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_n
 // and code blocks returned by a language server.
 pub struct Highlighter {
     language: Language,
-    lexer: HighlightLines<'static>,
+    lexer: ParseState,
+    styles: HighlightState,
 }
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        static THEME: LazyLock<Theme> = LazyLock::new(crate::theme::syntax);
         Self {
             language,
-            lexer: HighlightLines::new(language.syntax(), &THEME),
+            lexer: ParseState::new(language.syntax()),
+            styles: HighlightState::new(&STYLES, ScopeStack::new()),
         }
     }
 
     pub fn line(&mut self, text: &str, mut emit: impl FnMut(&str, Color32)) {
-        let Ok(parts) = self.lexer.highlight_line(text, &SYNTAX) else {
+        let Ok(mut ops) = self.lexer.parse_line(text, &SYNTAX) else {
             return emit(text, theme::CODE);
         };
+        if matches!(self.language.0, "TypeScript" | "TSX") && text.contains("type") {
+            type_imports(text, &mut ops);
+        }
         let classify = matches!(
             self.language.0,
             "Rust" | "C++" | "Python" | "TypeScript" | "TSX" | "JavaScript" | "JSX"
         );
-        let mut start = 0;
-        for (style, part) in parts {
+        for (style, part, range) in
+            RangedHighlightIterator::new(&mut self.styles, &ops, text, &STYLES)
+        {
             let c = style.foreground;
             let color = Color32::from_rgb(c.r, c.g, c.b);
-            let end = start + part.len();
             if classify && color == theme::CODE {
-                names(text, start, end, &mut emit);
+                names(text, range.start, range.end, &mut emit);
             } else if color == theme::KEYWORD && primitive(self.language, part) {
                 emit(part, theme::TYPE);
             } else {
                 emit(part, color);
             }
-            start = end;
+        }
+    }
+}
+
+// The TS grammars know "import type" but tokenize both words of
+// "{ type User }" as aliases. A bare "{ type }" is a real name.
+fn type_imports(text: &str, ops: &mut [(usize, ScopeStackOp)]) {
+    static ALIAS: LazyLock<Scope> =
+        LazyLock::new(|| Scope::new("variable.other.readwrite.alias").unwrap());
+    static TYPE: LazyLock<Scope> = LazyLock::new(|| Scope::new("keyword.control.type").unwrap());
+    for (offset, op) in ops {
+        if let ScopeStackOp::Push(scope) = op
+            && ALIAS.is_prefix_of(*scope)
+            && let Some(after) = text[*offset..].strip_prefix("type")
+            && (after.starts_with(char::is_whitespace) || after.starts_with('/'))
+            && !after.trim_start().starts_with([',', '}'])
+        {
+            *scope = *TYPE;
         }
     }
 }
@@ -254,23 +282,42 @@ impl Language {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn rust_fields_and_types_keep_their_colors_in_signatures_and_reads() {
-        let mut h = Highlighter::new(Language("Rust"));
+    fn token_colors(language: &'static str, text: &str) -> impl Fn(&str) -> Vec<Color32> {
+        let mut h = Highlighter::new(Language(language));
         let mut tokens = Vec::new();
-        for line in [
-            "pub struct Search { hits: Vec<Hit>, count: usize }\n",
-            "let x = self.hits.len(); // Hit\n",
-        ] {
+        for line in text.split_inclusive('\n') {
             h.line(line, |part, color| tokens.push((part.to_owned(), color)));
         }
-        let colors = |word| {
+        move |word| {
             tokens
                 .iter()
                 .filter(|(s, _)| s == word)
                 .map(|(_, c)| *c)
-                .collect::<Vec<_>>()
-        };
+                .collect()
+        }
+    }
+
+    #[test]
+    fn typescript_type_imports_are_keywords_but_fields_and_aliases_are_not() {
+        for lang in ["TypeScript", "TSX"] {
+            let colors = token_colors(
+                lang,
+                "import { rate, type Currency } from 'prices';\nexport {\n type Currency, type as alias\n};\nconst t = item.type;\n",
+            );
+            assert_eq!(
+                colors("type"),
+                [theme::KEYWORD, theme::KEYWORD, theme::CODE, theme::MEMBER]
+            );
+            assert_eq!(colors("Currency"), [theme::TYPE; 2]);
+        }
+    }
+
+    #[test]
+    fn rust_fields_and_types_keep_their_colors_in_signatures_and_reads() {
+        let colors = token_colors(
+            "Rust",
+            "pub struct Search { hits: Vec<Hit>, count: usize }\nlet x = self.hits.len(); // Hit\n",
+        );
         assert_eq!(colors("hits"), [theme::MEMBER; 2]);
         for ty in ["Search", "Vec", "Hit", "usize"] {
             assert_eq!(colors(ty), [theme::TYPE], "{ty}");

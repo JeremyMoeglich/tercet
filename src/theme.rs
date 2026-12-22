@@ -119,7 +119,7 @@ pub fn syntax() -> syntect::highlighting::Theme {
             TYPE,
         ),
         (
-            "variable.other.member, variable.other.readwrite.member, variable.object.property, variable.other.property, entity.other.attribute-name, variable.other.env, variable.parameter.name.nix",
+            "variable.other.member, variable.other.readwrite.member, variable.object.property, variable.other.property, support.variable.property, meta.object-literal.key, entity.other.attribute-name, variable.other.env, variable.parameter.name.nix",
             MEMBER,
         ),
         (
