@@ -175,8 +175,7 @@ impl App {
                     )
                 }
             };
-            ui.add(Label::new(label(&desc, ACCENT)).truncate())
-                .on_hover_text(&desc);
+            ui.add(Label::new(label(desc, ACCENT)).truncate());
             ui.add_space(6.);
             if self.searching || picker.applying {
                 ui.horizontal(|ui| {
@@ -212,8 +211,7 @@ impl App {
                 return;
             }
             if let Some(review) = &plan.resolved.review {
-                ui.add(Label::new(&review.title).truncate())
-                    .on_hover_text(&review.title);
+                ui.add(Label::new(&review.title).truncate());
             }
             let sha = crate::git::ref_label(&plan.resolved.comparison.target);
             ui.label(label(
@@ -260,8 +258,7 @@ impl App {
                                     if c.blocked.is_some() { FG } else { DIM },
                                 ))
                                 .truncate(),
-                            )
-                            .on_hover_text(status);
+                            );
                         });
                     });
                     ui.indent(i, |ui| {

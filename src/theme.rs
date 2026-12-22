@@ -222,6 +222,7 @@ pub fn install(ctx: &Context) {
     ctx.set_fonts(defs);
     ctx.set_theme(Theme::Dark);
     ctx.global_style_mut(|s| {
+        s.animation_time = 0.;
         let v = &mut s.visuals;
         v.panel_fill = BG;
         v.window_fill = POPUP;

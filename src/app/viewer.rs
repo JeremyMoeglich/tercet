@@ -729,9 +729,8 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
                 }
                 if !message.is_empty() {
                     ui.add(
-                        Label::new(label(&message, if conflict { MINUS } else { DIM })).truncate(),
-                    )
-                    .on_hover_text(message);
+                        Label::new(label(message, if conflict { MINUS } else { DIM })).truncate(),
+                    );
                 }
             });
         });

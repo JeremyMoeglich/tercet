@@ -742,8 +742,7 @@ impl App {
             return;
         }
         if let Some(warning) = &self.review.tree.warning {
-            ui.add(Label::new(label(warning, MINUS)).truncate())
-                .on_hover_text(warning);
+            ui.add(Label::new(label(warning, MINUS)).truncate());
         }
         if self.review.rows.is_empty() && self.review.current.is_some() {
             ui.add_space(16.);

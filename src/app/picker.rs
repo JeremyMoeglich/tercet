@@ -735,8 +735,7 @@ impl App {
         ui.separator();
         ui.add_space(5.);
         let (message, color) = picker.hint(kind, hover, &self.query);
-        ui.add(Label::new(label(&message, color)).truncate())
-            .on_hover_text(message);
+        ui.add(Label::new(label(message, color)).truncate());
         if let Some(id) = inspect {
             self.open_log(crate::history::Request::Commit(id));
             return None;

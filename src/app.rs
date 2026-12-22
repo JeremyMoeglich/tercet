@@ -99,25 +99,26 @@ fn anchored<T>(
     width: f32,
     draw: impl FnOnce(&mut Ui) -> T,
 ) -> InnerResponse<T> {
-    let (pivot, corner) = if right {
-        (Align2::RIGHT_TOP, anchor.right_bottom())
+    // Register the picker as a popup so tooltips from the toolbar can't
+    // cover its contents. Keep the anchors directly clickable.
+    let align = if right {
+        RectAlign::BOTTOM_END
     } else {
-        (Align2::LEFT_TOP, anchor.left_bottom())
+        RectAlign::BOTTOM_START
     };
-    Area::new(id)
-        .order(Order::Foreground)
-        .movable(false)
-        .fade_in(false)
-        .pivot(pivot)
-        .fixed_pos(corner + vec2(0., 3.))
-        .show(ctx, |ui| {
-            picker_frame(12)
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    draw(ui)
-                })
-                .inner
+    Popup::new(id, ctx.clone(), anchor, LayerId::background())
+        .align(align)
+        .align_alternatives(&[])
+        .gap(3.)
+        .frame(picker_frame(12))
+        .show(|ui| {
+            if ui.is_sizing_pass() {
+                ui.ctx().request_discard("Place picker");
+            }
+            ui.set_width(width);
+            draw(ui)
         })
+        .expect("always open with a fixed anchor")
 }
 
 // Pickers handle Enter themselves. A failed or disabled choice should
@@ -924,8 +925,7 @@ impl App {
                             .button("Reload")
                             .on_hover_text(hint(ui, "Reload from disk", keys::REFRESH))
                             .clicked();
-                        ui.add(Label::new(label(error, MINUS)).truncate())
-                            .on_hover_text(error);
+                        ui.add(Label::new(label(error, MINUS)).truncate());
                         return;
                     }
                     if let Some(result) = indexing {
@@ -944,8 +944,7 @@ impl App {
                         ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
                     } else if let Some(note) = lookup {
                         if let Lookup::Message(message) = note {
-                            ui.add(Label::new(label(message, DIM)).truncate())
-                                .on_hover_text(message);
+                            ui.add(Label::new(label(message, DIM)).truncate());
                         } else {
                             ui.add(Spinner::new().size(12.));
                             ui.label(label(
@@ -959,14 +958,12 @@ impl App {
                             ));
                         }
                     } else if error {
-                        ui.add(Label::new(label(message, MINUS)).truncate())
-                            .on_hover_text(message);
+                        ui.add(Label::new(label(message, MINUS)).truncate());
                     }
                     if let Some((name, (_, stage))) = progress {
                         ui.add(Spinner::new().size(12.));
                         ui.label(label(name, ACCENT));
-                        ui.add(Label::new(label(stage, DIM)).truncate())
-                            .on_hover_text(stage);
+                        ui.add(Label::new(label(stage, DIM)).truncate());
                     }
                 });
             });
@@ -1108,6 +1105,17 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         self.check_server(&ctx);
+        // The modal supplies its own backdrop. Keep a tooltip that was
+        // open before a keyboard shortcut from floating over the dialog.
+        if self.transfer.modal()
+            || !matches!(
+                self.dialog,
+                None | Some(Dialog::Viewer | Dialog::Scopes | Dialog::Revisions(_))
+            )
+        {
+            ui.disable();
+            ui.set_opacity(1.);
+        }
         let welcome = self.review.location.empty();
         if welcome {
             if self.dialog.is_none() {
