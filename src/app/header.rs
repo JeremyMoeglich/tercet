@@ -232,14 +232,15 @@ impl App {
     fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
         let r = &self.review;
         if let Some(previous) = r.interrupted() {
-            let caption = if ui.available_width() > 560. {
-                "Resume review"
-            } else {
-                "Resume"
+            let path = previous.hit.path_on_side(r.s.as_deref(), previous.hit.base);
+            let name = match path.rsplit_once('/') {
+                Some((_, name)) if hit.path.rsplit('/').next() != Some(name) => name,
+                _ => path,
             };
+            let caption = fit(ui, name, (ui.available_width() * 0.19).clamp(58., 164.));
             let button = self
                 .icons
-                .button(ui, Icon::ArrowLeft, caption, false)
+                .button(ui, Icon::ArrowLeft, &caption, false)
                 .on_hover_ui(|ui| {
                     ui.label(hint(ui, "Resume review", keys::ADVANCE));
                     ui.label(previous.hit.location(r.s.as_deref()));

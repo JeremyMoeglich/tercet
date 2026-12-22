@@ -403,7 +403,7 @@ impl App {
     fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
         let r = &self.review;
         let name = match action {
-            Commits => r.commit_list().0,
+            Commits => self.commit_list().0,
             EndInspection => self
                 .review
                 .inspection
@@ -566,7 +566,7 @@ impl App {
                 }
             }
             Refresh => self.refresh(),
-            Commits => self.open_log(self.review.commit_list().1),
+            Commits => self.open_log(self.commit_list().1),
             CommitDetails => {
                 if let Some(id) = self.review.toolbar_commit() {
                     self.open_log(crate::history::Request::Commit(id.into()));

@@ -6,6 +6,7 @@ pub(super) struct Log {
     title: String,
     request: Request,
     snapshot: Option<Arc<Snapshot>>,
+    select: Option<String>,
     page: Page,
     matches: Vec<usize>,
 }
@@ -13,7 +14,12 @@ pub(super) struct Log {
 impl Log {
     pub fn loaded(&mut self, page: Page, query: &str, chosen: &mut usize) {
         let old = std::mem::replace(&mut self.page, page);
-        let id = self.matches.get(*chosen).map(|&i| &old.rows[i].id);
+        let selected = self.select.take();
+        let id = self
+            .matches
+            .get(*chosen)
+            .map(|&i| &old.rows[i].id)
+            .or(selected.as_ref());
         self.filter(query);
         *chosen = id
             .and_then(|id| {
@@ -36,6 +42,15 @@ impl Log {
 pub(super) struct Inspection {
     pub original: Location,
     subject: String,
+    series: Option<Series>,
+}
+
+// Keep just the query for stepping through a comparison. Neither a large
+// Git log nor the repository index should stay alive for a Back entry.
+#[derive(Clone)]
+struct Series {
+    query: String,
+    limit: usize,
 }
 
 impl Inspection {
@@ -71,7 +86,7 @@ impl Review {
 
     // A snapshot, one commit or a local layer has no commit range to
     // traverse. Start the list at the selected commit or worktree HEAD.
-    pub(super) fn commit_list(&self) -> (&'static str, Request) {
+    fn commit_list(&self) -> (&'static str, Request) {
         use crate::git::{INDEX, PARENT};
         if self.location.snapshot_only() {
             return ("Snapshot history", Request::History);
@@ -97,6 +112,22 @@ impl Review {
 }
 
 impl App {
+    // Look up the comparison again after Back/Forward. Its Git snapshot
+    // may have refreshed while the commit was out of view.
+    fn series(&self) -> Option<(&Review, &Series)> {
+        let i = self.review.inspection.as_ref()?;
+        let series = i.series.as_ref()?;
+        let original = self
+            .recent
+            .iter()
+            .find(|r| r.location == i.original && r.inspection.is_none() && r.s.is_some())?;
+        Some((original, series))
+    }
+
+    pub(super) fn commit_list(&self) -> (&'static str, Request) {
+        self.series().map_or(&self.review, |(r, _)| r).commit_list()
+    }
+
     pub(super) fn file_history(&mut self, path: String, base: bool) {
         self.open_log(Request::File(path, base));
     }
@@ -113,7 +144,17 @@ impl App {
 
     pub(super) fn open_log(&mut self, request: Request) {
         self.dialog(Dialog::Log);
-        let Some(s) = &self.review.s else {
+        let mut source = self.review.s.clone();
+        let mut limit = crate::history::INITIAL;
+        if matches!(request, Request::Range | Request::History)
+            && let Some((original, series)) = self.series()
+        {
+            source = original.s.clone();
+            limit = series.limit;
+            self.query = series.query.clone();
+            self.log.select = self.review.single_commit().map(str::to_owned);
+        }
+        let Some(s) = source else {
             self.close();
             return;
         };
@@ -133,10 +174,10 @@ impl App {
             Request::Commit(_) => "Commit details".into(),
         };
         self.searching = true;
-        self.jobs.log(s.clone(), &request, &self.log.page);
+        self.jobs.log(s.clone(), &request, limit, false);
         self.log.request = request;
         // A server refresh can advance the active review while this log is open.
-        self.log.snapshot = Some(s.clone());
+        self.log.snapshot = Some(s);
     }
 
     pub(super) fn inspect(
@@ -146,6 +187,13 @@ impl App {
         subject: String,
         focus: Option<Hit>,
     ) {
+        let series = (self.dialog == Some(Dialog::Log)
+            && matches!(self.log.request, Request::Range | Request::History)
+            && (self.review.inspection.is_none() || self.series().is_some()))
+        .then(|| Series {
+            query: std::mem::take(&mut self.query),
+            limit: self.log.page.rows.len(),
+        });
         self.close();
         if self.review.single_commit() == Some(&id) {
             if let Some(hit) = focus {
@@ -167,7 +215,11 @@ impl App {
         };
         let original = self.review.origin().clone();
         self.compare_to(ctx, location, Switch::Inspect);
-        self.review.inspection = Some(Inspection { original, subject });
+        self.review.inspection = Some(Inspection {
+            original,
+            subject,
+            series,
+        });
         self.focus_after_scan = focus.map(Focus::File);
         ctx.request_discard("Inspecting commit");
     }
@@ -176,11 +228,27 @@ impl App {
         let Some(i) = &self.review.inspection else {
             return;
         };
-        let title = if compact { "Return" } else { i.return_to() };
+        let destination = if let Some(remote) = i.original.remote() {
+            remote.label()
+        } else if compact
+            && i.original
+                .comparison()
+                .is_some_and(|c| c.live() && crate::git::branch_ref(&c.base))
+        {
+            "Branch changes".into()
+        } else {
+            i.original.label()
+        };
+        let title = fit(
+            ui,
+            &destination,
+            (ui.available_width() - 255.).clamp(74., 210.),
+        );
         let back = self
             .icons
-            .button(ui, Icon::ArrowLeft, title, true)
+            .button(ui, Icon::ArrowLeft, &title, false)
             .on_hover_ui(|ui| {
+                ui.label(i.return_to());
                 ui.label(i.original.label());
                 ui.weak(i.original.address().as_ref());
             })
@@ -265,7 +333,12 @@ impl App {
                             self.search_error.clear();
                             self.searching = true;
                             more = true;
-                            self.jobs.log(s.clone(), &log.request, &log.page);
+                            self.jobs.log(
+                                s.clone(),
+                                &log.request,
+                                2 * log.page.rows.len(),
+                                log.page.shallow && !log.page.more,
+                            );
                         }
                     } else if shallow {
                         ui.label(label("Shallow history", DIM)).on_hover_text(

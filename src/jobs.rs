@@ -780,10 +780,15 @@ impl Jobs {
             )
         });
     }
-    pub fn log(&self, snapshot: Arc<Snapshot>, request: &history::Request, page: &history::Page) {
+    pub fn log(
+        &self,
+        snapshot: Arc<Snapshot>,
+        request: &history::Request,
+        limit: usize,
+        deepen: bool,
+    ) {
         let request = request.clone();
-        let limit = (2 * page.rows.len()).max(history::INITIAL);
-        let deepen = page.shallow && !page.more;
+        let limit = limit.max(history::INITIAL);
         self.lookup(move |id, stale| {
             let load = || {
                 if deepen {
