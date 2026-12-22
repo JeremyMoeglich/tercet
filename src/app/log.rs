@@ -37,7 +37,29 @@ pub(super) struct Inspection {
     subject: String,
 }
 
+impl Inspection {
+    pub fn return_to(&self) -> &'static str {
+        if self.original.snapshot_only() {
+            "Return to snapshot"
+        } else if self.original.remote().is_some() {
+            "Return to review"
+        } else {
+            "Return to comparison"
+        }
+    }
+}
+
 impl Review {
+    pub(super) fn single_commit(&self) -> Option<&str> {
+        use crate::remote::Target;
+        let id = self.s.as_ref()?.right.as_deref()?;
+        let single = match self.location.remote() {
+            Some(remote) => matches!(remote.target, Target::Commit(_)),
+            None => self.location.comparison()?.base == crate::git::PARENT,
+        };
+        single.then_some(id)
+    }
+
     // A snapshot, one commit or a local layer has no commit range to
     // traverse. Start the list at the selected commit or worktree HEAD.
     pub(super) fn commit_list(&self) -> (&'static str, Request) {
@@ -115,6 +137,12 @@ impl App {
             ..Hit::file(p)
         });
         self.close();
+        if self.review.single_commit() == Some(&entry.id) {
+            if let Some(hit) = focus {
+                self.open(hit, Mode::Compare);
+            }
+            return;
+        }
         let location = match &self.review.location {
             Location::Local { root, .. } | Location::Checkout { root, .. } => {
                 Location::local(root.clone(), Some(cmp))
@@ -126,12 +154,6 @@ impl App {
                 },
             },
         };
-        if self.review.location == location {
-            if let Some(hit) = focus {
-                self.open(hit, Mode::Compare);
-            }
-            return;
-        }
         let original = self
             .inspection
             .as_ref()
@@ -153,50 +175,52 @@ impl App {
         }
     }
 
-    pub(super) fn inspection_bar(&mut self, ui: &mut Ui) {
-        let mut back = false;
-        let mut keep = false;
-        let mut details = false;
+    pub(super) fn inspection_controls(&mut self, ui: &mut Ui, compact: bool) {
         let Some(i) = &self.inspection else { return };
-        Panel::top("inspection")
-            .exact_size(36.)
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12, 0)),
+        let title = if compact { "Return" } else { i.return_to() };
+        let back = self
+            .icons
+            .button(ui, Icon::ArrowLeft, title, true)
+            .on_hover_ui(|ui| {
+                ui.label(i.original.label());
+                ui.weak(i.original.address().as_ref());
+            })
+            .clicked();
+        let location = &self.review.location;
+        let name = location
+            .comparison()
+            .map_or_else(|| location.label(), Compare::label);
+        let button = self
+            .icons
+            .dropdown(
+                ui,
+                Icon::GitCommitHorizontal,
+                &name,
+                matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    back = self
-                        .icons
-                        .button(ui, Icon::ArrowLeft, "Return to comparison", true)
-                        .on_hover_text("Leave this commit and return to your original review")
-                        .clicked();
-                    ui.separator();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.review.s.is_some() {
-                            keep = self
-                                .icons
-                                .button(ui, Icon::Pin, "Keep as scope", false)
-                                .clicked();
-                        }
-                        details = self
-                            .icons
-                            .button(ui, Icon::GitCommitHorizontal, "Details", false)
-                            .clicked();
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(Label::new(label(&i.subject, FG)).truncate())
-                                .on_hover_text(&i.subject);
-                        });
-                    });
-                })
+            .on_hover_ui(|ui| {
+                self.review.endpoints(ui, Mode::Compare);
+                ui.label("Commit details and comparison options");
             });
+        let details = ui
+            .add(
+                Label::new(label(&i.subject, DIM))
+                    .truncate()
+                    .show_tooltip_when_elided(false)
+                    .sense(Sense::click()),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_ui(|ui| {
+                ui.label(&i.subject);
+                ui.weak("Show commit details");
+            })
+            .clicked();
         if back {
             self.end_inspection(ui.ctx());
-        } else if keep {
-            self.toggle_pin();
-        } else if details && let Some(id) = self.review.s.as_ref().and_then(|s| s.right.clone()) {
-            self.open_log(Request::Commit(id));
+        } else if details {
+            self.run(ui.ctx(), commands::Action::CommitDetails);
+        } else {
+            self.comparison_popup(ui, &button);
         }
     }
 
@@ -371,7 +395,11 @@ impl App {
                     ui.label(label(format!("{status}{limit}"), DIM));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    inspect |= button(ui, "Inspect commit   Enter", true).clicked();
+                    if self.review.single_commit() != Some(entry.id.as_str()) {
+                        inspect |= button(ui, "Inspect commit   Enter", true).clicked();
+                    } else if entry.path.is_some() {
+                        inspect |= button(ui, "Open file   Enter", true).clicked();
+                    }
                     if self
                         .icons
                         .button(ui, Icon::Copy, crate::git::ref_label(&entry.id), false)

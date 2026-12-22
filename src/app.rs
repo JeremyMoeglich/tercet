@@ -1118,9 +1118,7 @@ impl eframe::App for App {
                         .inner_margin(Margin::symmetric(13, 0)),
                 )
                 .show(ui, |ui| self.toolbar(ui));
-            if self.inspection.is_some() {
-                self.inspection_bar(ui);
-            } else if matches!(self.review.location, Location::Checkout { .. }) {
+            if matches!(self.review.location, Location::Checkout { .. }) {
                 self.checkout_bar(ui);
             }
             if !self.sidebar_hidden {

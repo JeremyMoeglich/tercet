@@ -36,7 +36,9 @@ impl App {
             .map(|cmp| cmp.label())
             .unwrap_or_default();
         let comparison = if hosted { room } else { measure(ui, &name) };
-        let width = if location.folder() {
+        let width = if self.inspection.is_some() {
+            room * 0.25
+        } else if location.folder() {
             room * 0.72
         } else if location.comparison().is_none() {
             room * 0.36
@@ -62,6 +64,10 @@ impl App {
                 ui.label(hint(ui, "Open folder, review or saved scope", keys::SCOPES));
             });
         self.scope_button = project.rect;
+        if self.inspection.is_some() {
+            self.inspection_controls(ui, compact);
+            return project;
+        }
         let Some(cmp) = location.comparison() else {
             if hosted {
                 self.server_toolbar(ui, compact);
@@ -227,6 +233,33 @@ impl App {
         ui.set_min_width(347.);
         let mut picked = None;
         let location = &self.review.location;
+        if let Some(id) = self.review.single_commit() {
+            if ui
+                .add(
+                    Button::new("Commit details…")
+                        .right_text(label(crate::git::ref_label(id), DIM)),
+                )
+                .clicked()
+            {
+                picked = Some(CommitDetails);
+            }
+            if self.inspection.is_some() {
+                if ui.button("Keep commit as pinned scope").clicked() {
+                    picked = Some(PinScope);
+                }
+                if location.root().is_some()
+                    && ui
+                        .add(
+                            Button::new("Worktrees and local branches…")
+                                .shortcut_text(ui.ctx().format_shortcut(&keys::WORKTREES)),
+                        )
+                        .clicked()
+                {
+                    picked = Some(Open(Dialog::Trees));
+                }
+            }
+            ui.separator();
+        }
         if let Some(remote) = location.remote() {
             let title = format!("{} & branches…", remote.project.provider.review_name());
             if ui
@@ -241,7 +274,9 @@ impl App {
             if location.comparison().is_some() {
                 ui.separator();
             }
-        } else if let Some(remote) = self.previous_checkout() {
+        } else if self.inspection.is_none()
+            && let Some(remote) = self.previous_checkout()
+        {
             let title = format!("Back to {} · {}", remote.project.name(), remote.label());
             if ui
                 .add(

@@ -295,8 +295,8 @@ impl App {
             if let Some(v) = visits.back() {
                 ui.label(label(v.hit.location(r.s.as_deref()), FG));
                 ui.label(label("Right-click for history", DIM));
-            } else {
-                ui.label("Return to comparison");
+            } else if let Some(i) = &self.inspection {
+                ui.label(i.return_to());
             }
         });
         let mut steps = button.clicked().then_some(1);

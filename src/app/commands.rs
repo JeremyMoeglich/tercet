@@ -9,6 +9,7 @@ pub(super) enum Action {
     BranchChanges,
     Refresh,
     Commits,
+    CommitDetails,
     FileHistory,
     LineOrigin,
     Symbol(Target),
@@ -107,6 +108,7 @@ const COMMANDS: &[Command] = &[
         Open(Server),
     ),
     ("Commits in comparison", Some(keys::COMMITS), Commits),
+    ("Show commit details", None, CommitDetails),
     ("Show one commit", None, Open(Revisions(Pick::Commit))),
     (
         "Browse snapshot at branch, tag or commit",
@@ -347,8 +349,10 @@ impl App {
                 .comparison()
                 .is_some_and(|c| *c != layer.comparison()),
             Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
+            PinScope if self.inspection.is_some() => r.s.is_some(),
             Refresh | PinScope => !r.location.empty(),
             Commits => r.s.is_some(),
+            CommitDetails => r.single_commit().is_some(),
             Open(Log | Definition | Checkout) => false,
         }
     }
@@ -357,6 +361,10 @@ impl App {
         let r = &self.review;
         let name = match action {
             Commits => r.commit_list().0,
+            EndInspection => self
+                .inspection
+                .as_ref()
+                .map_or(name, log::Inspection::return_to),
             PinScope if self.inspection.is_some() => "Keep commit as pinned scope",
             PinScope if self.scopes.pinned(r) => "Unpin current scope",
             Sidebar if self.sidebar_hidden => "Show sidebar",
@@ -458,6 +466,11 @@ impl App {
             }
             Refresh => self.refresh(),
             Commits => self.open_log(self.review.commit_list().1),
+            CommitDetails => {
+                if let Some(id) = self.review.single_commit() {
+                    self.open_log(crate::history::Request::Commit(id.into()));
+                }
+            }
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
                 if let Some(hit) = &self.review.current {
