@@ -175,14 +175,6 @@ impl Worker {
                     } else {
                         location.comparison()
                     };
-                    if let Some(cmp) = watched
-                        && let Err(e) = Watch::sync(&mut watch, &s, cmp)
-                    {
-                        emit(Event::Error(
-                            id,
-                            format!("Live updates limited ({e}). Refresh with Ctrl+R."),
-                        ));
-                    }
                     {
                         let mut analysis = self.analysis.lock().unwrap();
                         if stale() {
@@ -192,10 +184,22 @@ impl Worker {
                         *analysis = Some(tx);
                         let _ = self.analyze.send((s.snapshot.clone(), rx));
                     }
-                    match git::scan_stats(&s, &stale) {
-                        Ok(stats) => emit(Event::Stats(id, stats)),
-                        Err(e) => emit(Event::Error(id, format!("Counts: {e:#}"))),
-                    }
+                    // Line counts and watcher setup are independent. In
+                    // particular, slow ignore rules must not stall the diff.
+                    thread::scope(|scope| {
+                        scope.spawn(|| match git::scan_stats(&s, &stale) {
+                            Ok(stats) => emit(Event::Stats(id, stats)),
+                            Err(e) => emit(Event::Error(id, format!("Counts: {e:#}"))),
+                        });
+                        if let Some(cmp) = watched
+                            && let Err(e) = Watch::sync(&mut watch, &s, cmp, &stale)
+                        {
+                            emit(Event::Error(
+                                id,
+                                format!("Live updates limited ({e}). Refresh with Ctrl+R."),
+                            ));
+                        }
+                    });
                 }
                 Err(e) => {
                     // Include edits from the failed batch on the next successful scan.

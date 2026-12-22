@@ -772,13 +772,12 @@ fn nul<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
     paths.flat_map(|x| x.bytes().chain([0])).collect()
 }
 
-// A single optional decoration pass. Prefix names with ./ because
-// check-ignore rejects --literal-pathspecs. Keep native filename bytes.
+// check-ignore rejects --literal-pathspecs. Prefix native names with ./.
 pub fn ignored<'a>(
     root: &Path,
     paths: impl IntoIterator<Item = std::borrow::Cow<'a, Path>>,
     cancel: impl Fn() -> bool,
-) -> HashSet<Vec<u8>> {
+) -> Result<HashSet<Vec<u8>>> {
     let mut names = Vec::new();
     for path in paths {
         names.extend_from_slice(b"./");
@@ -786,20 +785,24 @@ pub fn ignored<'a>(
         names.push(0);
     }
     if names.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let limit = names.len() as u64;
-    capture(
+    let out = capture(
         git(root).args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]),
         Some(names),
         limit,
         cancel,
-    )
-    .map(|out| out.stdout)
-    .unwrap_or_default()
-    .split(|&b| b == 0)
-    .filter_map(|s| s.strip_prefix(b"./").map(<[u8]>::to_vec))
-    .collect()
+    )?;
+    ensure!(
+        out.status.success() || out.status.code() == Some(1),
+        "Could not check Git ignore rules"
+    );
+    Ok(out
+        .stdout
+        .split(|&b| b == 0)
+        .filter_map(|s| s.strip_prefix(b"./").map(<[u8]>::to_vec))
+        .collect())
 }
 
 fn generated(

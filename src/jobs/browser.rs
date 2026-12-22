@@ -1,8 +1,6 @@
 use super::*;
-use crate::watch::Observer;
+use crate::watch::{MAX_DIRS, Observer};
 use std::collections::HashSet;
-
-const MAX_DIRS: usize = 2048;
 
 pub(super) enum Task {
     List(Filter),
@@ -167,7 +165,7 @@ impl Repository {
             .paths
             .iter()
             .map(|(_, p)| crate::files::relative(&p[self.prefix..], true));
-        let ignored = git::ignored(&self.dir, names, cancel);
+        let ignored = git::ignored(&self.dir, names, cancel).unwrap_or_default();
         if ignored.is_empty() {
             return vec![];
         }

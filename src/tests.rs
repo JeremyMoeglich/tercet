@@ -848,11 +848,12 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     let root = t.path();
     let cmp = Compare::default_for(root);
     let s = git::index(root, &cmp)?;
+    fs::create_dir_all(root.join("empty/nested"))?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp)?;
+    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
     let mut watch = watch.unwrap();
     for _ in 0..15 {
-        fs::write(root.join("src/Cargo.lock"), "x")?;
+        fs::write(root.join("empty/nested/Cargo.lock"), "x")?;
     }
     assert!(watch.due(&s).is_none());
     // Native notification delivery is asynchronous, especially on macOS.
@@ -876,7 +877,7 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
     };
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp)?;
+    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
     let mut watch = watch.unwrap();
     let mut changed = |path: &str| {
         watch
@@ -893,7 +894,7 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
         target: s.right.clone().unwrap(),
     };
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &fixed)?;
+    Watch::sync(&mut watch, &s, &fixed, &|| false)?;
     assert!(watch.is_none());
     Ok(())
 }
@@ -916,7 +917,7 @@ fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
     let cmp = Compare::default_for(root);
     let s = git::index(root, &cmp)?;
     let mut watch = None;
-    Watch::sync(&mut watch, &s, &cmp)?;
+    Watch::sync(&mut watch, &s, &cmp, &|| false)?;
     let mut watch = watch.unwrap();
     let common = root.join(git::line(root, &["rev-parse", "--git-common-dir"])?);
     let private = root.join(git::line(root, &["rev-parse", "--git-dir"])?);

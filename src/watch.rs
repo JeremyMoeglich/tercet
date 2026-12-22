@@ -1,5 +1,5 @@
 use crate::git::{self, Compare, Snapshot};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use notify::{EventKind, PathOp, RecommendedWatcher, Watcher, event::ModifyKind};
 use std::{
     collections::{HashMap, HashSet},
@@ -7,6 +7,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+// Bound optional watches, in addition to the current file and Git's known folders.
+pub const MAX_DIRS: usize = 2048;
 
 #[derive(Clone)]
 pub enum Changes {
@@ -159,16 +162,69 @@ impl Observer {
     }
 }
 
-pub struct Watch {
+// A directory can receive its first file long after mkdir. Start with
+// the folders Git identified and check the remaining children in batches,
+// pruning ignored output and nested worktrees before descending.
+fn include_empty(
+    s: &Snapshot,
+    dirs: &mut HashSet<PathBuf>,
+    mut visit: Vec<PathBuf>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<()> {
+    let known = dirs.len();
+    while !visit.is_empty() {
+        let mut children = Vec::new();
+        for dir in visit.drain(..) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                ensure!(!cancel(), "Cancelled");
+                if !entry.file_type().is_ok_and(|t| t.is_dir()) || entry.file_name() == ".git" {
+                    continue;
+                }
+                let path = entry.path();
+                if !dirs.contains(&path) && !path.join(".git").exists() {
+                    children.push(path.strip_prefix(&s.root)?.to_owned());
+                }
+            }
+        }
+        let ignored = git::ignored(&s.root, children.iter().map(|p| p.as_path().into()), cancel)?;
+        for child in children {
+            if !ignored.contains(child.as_os_str().as_encoded_bytes()) {
+                ensure!(
+                    dirs.len() - known < MAX_DIRS,
+                    "Too many empty folders to watch"
+                );
+                let path = s.root.join(child);
+                dirs.insert(path.clone());
+                visit.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct Watch<'a> {
+    cancel: &'a dyn Fn() -> bool,
     observer: Observer,
     git_dir: PathBuf,
     common: PathBuf,
     metadata: HashSet<PathBuf>,
     ignored: HashSet<PathBuf>,
+    resubscribe: bool,
 }
 
-impl Watch {
-    pub fn sync(watch: &mut Option<Self>, s: &Snapshot, cmp: &Compare) -> Result<()> {
+impl<'a> Watch<'a> {
+    pub fn sync(
+        watch: &mut Option<Self>,
+        s: &Snapshot,
+        cmp: &Compare,
+        cancel: &'a dyn Fn() -> bool,
+    ) -> Result<()> {
+        if watch.as_ref().is_some_and(|w| !w.resubscribe) {
+            return Ok(());
+        }
         // Fixed commit pairs never need a watcher. Revision expressions
         // such as HEAD~2 still follow their underlying reference.
         let refs = [&cmp.base, &cmp.target].map(|rev| {
@@ -185,20 +241,24 @@ impl Watch {
         }
         let watch = match watch {
             Some(watch) => watch,
-            None => watch.insert(Self::new(&s.root)?),
+            None => watch.insert(Self::new(&s.root, cancel)?),
         };
-        watch.update(s, refs)
+        watch.update(s, refs)?;
+        watch.resubscribe = false;
+        Ok(())
     }
 
-    fn new(root: &Path) -> Result<Self> {
+    fn new(root: &Path, cancel: &'a dyn Fn() -> bool) -> Result<Self> {
         let dirs = git::line(root, &["rev-parse", "--git-dir", "--git-common-dir"])?;
         let (git_dir, common) = dirs.split_once('\n').context("Missing Git directory")?;
         Ok(Self {
+            cancel,
             observer: Observer::new()?,
             git_dir: root.join(git_dir),
             common: root.join(common),
             metadata: HashSet::new(),
             ignored: HashSet::new(),
+            resubscribe: true,
         })
     }
 
@@ -235,8 +295,6 @@ impl Watch {
         }
         if s.right.is_none() {
             dirs.insert(s.root.clone());
-            // Subscribe only to directories containing project files. A recursive
-            // root watch also receives every build artifact and Git object write.
             for p in &s.files {
                 for parent in Path::new(p).ancestors().skip(1) {
                     if !dirs.insert(s.root.join(parent)) {
@@ -245,10 +303,20 @@ impl Watch {
                 }
             }
         }
+        let worktree = dirs.iter().cloned().collect::<Vec<_>>();
         for file in &self.metadata {
             // Packed branches can lack a loose refs directory.
             if let Some(parent) = file.ancestors().skip(1).find(|p| p.is_dir()) {
                 dirs.insert(parent.to_owned());
+            }
+        }
+        // Observe the known files before the optional ignore checks. Edits
+        // made while discovering empty folders must reach the next batch.
+        if !worktree.is_empty() {
+            self.observer.subscribe(dirs.clone())?;
+            include_empty(s, &mut dirs, worktree, self.cancel)?;
+            if self.observer.dirs.len() == dirs.len() {
+                return Ok(());
             }
         }
         self.observer.subscribe(dirs)
@@ -261,6 +329,7 @@ impl Watch {
 
     pub(crate) fn relevant(&mut self, s: &Snapshot, changes: Changes) -> Option<Changes> {
         let Changes::Paths(mut paths) = changes else {
+            self.resubscribe = true;
             return Some(Changes::All);
         };
         let mut git_changed = false;
@@ -285,12 +354,18 @@ impl Watch {
             {
                 return false;
             }
+            if path.ends_with(".gitignore") {
+                self.resubscribe = true;
+                return true;
+            }
             let Some(name) = relative.to_str() else {
                 return true;
             };
             #[cfg(windows)]
             let name = &name.replace('\\', "/");
-            if s.files.binary_search_by(|p| p.as_str().cmp(name)).is_ok() {
+            if s.path_key(name, false).is_some() {
+                // A tracked file can become a directory in a single batch.
+                self.resubscribe |= *created && path.is_dir();
                 return true;
             }
             let Ok(info) = path.symlink_metadata() else {
@@ -305,6 +380,7 @@ impl Watch {
             if !*created && info.is_dir() {
                 return false;
             }
+            self.resubscribe |= info.is_dir();
             unknown.push(name.to_owned());
             true
         });
@@ -312,8 +388,9 @@ impl Watch {
             let ignored = git::ignored(
                 &s.root,
                 unknown.iter().map(|path| Path::new(path).into()),
-                || false,
-            );
+                self.cancel,
+            )
+            .unwrap_or_default();
             for name in unknown {
                 if !ignored.contains(name.as_bytes()) {
                     continue;
@@ -326,6 +403,8 @@ impl Watch {
                 }
             }
         }
+        // Content edits and ordinary file creates leave subscriptions intact.
+        self.resubscribe |= git_changed;
         // Index replacement can change an unchanged file too. Git doesn't
         // supply a list of the paths whose stage-zero blobs just changed.
         if git_changed && s.indexed() {
