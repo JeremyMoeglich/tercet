@@ -454,6 +454,10 @@ impl Compare {
 // header still records its actual parents, even if they aren't on disk.
 pub fn parents(root: &Path, commit: &str) -> Result<String> {
     let bytes = run(git(root).args(["cat-file", "commit", commit]), None)?;
+    parent_ids(&bytes)
+}
+
+fn parent_ids(bytes: &[u8]) -> Result<String> {
     let mut ids = String::new();
     for line in bytes.split(|&b| b == b'\n').skip(1) {
         let Some(id) = line.strip_prefix(b"parent ") else {
@@ -1114,11 +1118,11 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
 
 // One child per comparison. Ask for metadata first so a very large blob
 // can be skipped without reading its contents or desynchronizing the pipe.
-pub struct Blobs {
+pub struct Objects {
     process: Child,
     output: BufReader<ChildStdout>,
 }
-impl Blobs {
+impl Objects {
     pub fn new(root: &Path) -> Result<Self> {
         let mut process = git(root)
             .args(["cat-file", "-Z", "--batch-command"])
@@ -1136,11 +1140,25 @@ impl Blobs {
         Ok(header)
     }
     pub fn read(&mut self, rev: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
-        let object = format!("{rev}:{path}");
-        let header = self.header("info", &object)?;
+        self.object(&format!("{rev}:{path}"), "blob", max)
+    }
+    pub fn has_parents(&mut self, commit: &str) -> Result<bool> {
+        let Some(bytes) = self.object(commit, "commit", 1 << 20)? else {
+            return Ok(false);
+        };
+        for parent in parent_ids(&bytes)?.split_ascii_whitespace() {
+            let info = self.header("info", parent)?;
+            if info.split(|&c| c == b' ').nth(1) != Some(b"commit") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn object(&mut self, object: &str, kind: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let header = self.header("info", object)?;
         let mut info = std::str::from_utf8(&header)?.split(' ');
         let oid = info.next().context("Missing object id")?;
-        if info.next() != Some("blob") {
+        if info.next() != Some(kind) {
             return Ok(None);
         }
         let size: u64 = info.next().context("Missing size")?.parse()?;
@@ -1153,11 +1171,11 @@ impl Blobs {
         );
         let mut bytes = vec![0; size as usize + 1];
         self.output.read_exact(&mut bytes)?;
-        ensure!(bytes.pop() == Some(0), "Missing Git blob terminator");
+        ensure!(bytes.pop() == Some(0), "Missing Git object terminator");
         Ok(Some(bytes))
     }
 }
-impl Drop for Blobs {
+impl Drop for Objects {
     fn drop(&mut self) {
         drop(self.process.stdin.take());
         let _ = self.process.kill();

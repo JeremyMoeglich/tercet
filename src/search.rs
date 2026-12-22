@@ -605,7 +605,7 @@ pub fn grep(
             }
             let reader = match &mut blobs {
                 Some(reader) => reader,
-                None => blobs.insert(git::Blobs::new(&s.root)?),
+                None => blobs.insert(git::Objects::new(&s.root)?),
             };
             let mut source = |rev: Option<&str>, file: &str| {
                 if let Some(rev) = rev

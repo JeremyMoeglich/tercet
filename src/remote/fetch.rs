@@ -3,6 +3,8 @@
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
 use std::{
+    fs,
+    io::Write,
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, Weak},
@@ -323,6 +325,35 @@ impl Project {
     }
 }
 
+impl Repository {
+    // Every --depth fetch can mark a previously loaded commit as shallow
+    // again. Join overlapping history in this private, disposable store
+    // only where *all* parents are already available, including merges.
+    fn join_history(&self) -> Result<()> {
+        let root = self.dir.path();
+        let boundary = root.join("shallow");
+        let Ok(before) = fs::read_to_string(&boundary) else {
+            return Ok(());
+        };
+        let mut objects = git::Objects::new(root)?;
+        let mut keep = String::new();
+        for commit in before.lines() {
+            if !objects.has_parents(commit)? {
+                keep.push_str(commit);
+                keep.push('\n');
+            }
+        }
+        if keep.is_empty() {
+            fs::remove_file(boundary)?;
+        } else if before != keep {
+            let mut file = tempfile::NamedTempFile::new_in(root)?;
+            file.write_all(keep.as_bytes())?;
+            file.persist(boundary)?;
+        }
+        Ok(())
+    }
+}
+
 impl Fetched {
     // Deeper history is an explicit operation on the disposable preview.
     // Never pass a checkout directory to a shallow fetch.
@@ -338,7 +369,7 @@ impl Fetched {
             .map_err(|_| anyhow::anyhow!("Another fetch is in progress"))?;
         let root = repo.dir.path();
         let boundary = root.join("shallow");
-        let before = match std::fs::read(&boundary) {
+        let before = match fs::read(&boundary) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
@@ -347,8 +378,9 @@ impl Fetched {
         cmd.arg("--deepen=64");
         repo.project.download(cmd, [tip.to_owned()], cancel)?;
         *count += 1;
+        repo.join_history()?;
         ensure!(
-            Some(before) != std::fs::read(&boundary).ok(),
+            Some(before) != fs::read(&boundary).ok(),
             "The server supplied no older history"
         );
         Ok(())
@@ -455,6 +487,7 @@ impl Session {
             .fetch(repo.dir.path(), &cmp, Store::Preview(source), &cancel)?
         {
             *fetches += 1;
+            repo.join_history()?;
         }
         drop(fetches);
         ensure!(!cancel(), "Cancelled");

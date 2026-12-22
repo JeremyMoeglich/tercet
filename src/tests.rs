@@ -1255,7 +1255,7 @@ fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
         Some(entry.into_bytes()),
     )?;
     let rev = std::str::from_utf8(&tree)?.trim();
-    let mut blobs = git::Blobs::new(root)?;
+    let mut blobs = git::Objects::new(root)?;
     assert!(blobs.read(rev, path, 2)?.is_none());
     assert!(blobs.read(rev, "missing", 10)?.is_none());
     assert_eq!(blobs.read(rev, path, 3)?.unwrap(), b"x\0y");

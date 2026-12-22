@@ -2,7 +2,7 @@
 // identities. Index both whole sides, including the parts that stayed put:
 // a retained copy makes an anchor ambiguous and must not imply a move.
 use crate::{
-    git::{Blobs, Snapshot},
+    git::{Objects, Snapshot},
     pages::{Format, Source},
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
@@ -302,7 +302,7 @@ pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
     {
         return Links::new();
     }
-    let Ok(mut blobs) = Blobs::new(&s.root) else {
+    let Ok(mut blobs) = Objects::new(&s.root) else {
         return Links::new();
     };
     let hash = RandomState::new();
