@@ -164,15 +164,8 @@ fn preview(hits: &mut [Hit], line: &str, language: Language) {
             column += ch.len_utf16();
         }
         let at = chars.peek().map_or(line.len(), |&(i, _)| i);
-        let start = line[..at]
-            .char_indices()
-            .rev()
-            .nth(24)
-            .map_or(0, |(i, _)| i);
-        let prefix = line[start..at].trim_start();
         let tail = &line[at..line.ceil_char_boundary((at + 320).min(line.len()))];
         let word = tail.find(|c| !language.name_char(c)).unwrap_or(tail.len());
-        hit.preview = format!("{prefix}{tail}").replace('\t', " ");
-        hit.mark = Some(prefix.len()..prefix.len() + word);
+        crate::search::preview(hit, line.as_bytes(), at..at + word);
     }
 }

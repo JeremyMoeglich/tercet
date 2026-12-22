@@ -530,10 +530,18 @@ impl App {
                         && !mark.is_empty()
                     {
                         let mut job = text::LayoutJob::default();
+                        // Fit the context to the actual picker, reserving room
+                        // for the match and the start of its arguments.
+                        let width = rect.width() - 20.;
+                        job.wrap = text::TextWrapping::truncate_at_width(width);
+                        let marked = &top[mark.clone()];
+                        let used = measure_font(ui, marked, font.clone());
+                        let room = (width - used - 60.).max(0.);
+                        let prefix = fit_font(ui, &top[..mark.start], room, font.clone());
                         let normal = TextFormat::simple(font, ink.fg);
-                        job.append(&top[..mark.start], 0., normal.clone());
+                        job.append(&prefix, 0., normal.clone());
                         job.append(
-                            &top[mark.clone()],
+                            marked,
                             0.,
                             TextFormat {
                                 background: MATCH_EDGE,

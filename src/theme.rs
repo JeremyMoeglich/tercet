@@ -159,8 +159,12 @@ pub fn measure(ui: &Ui, text: &str) -> f32 {
 }
 
 pub fn measure_at(ui: &Ui, text: &str, size: f32) -> f32 {
+    measure_font(ui, text, FontId::proportional(size))
+}
+
+pub fn measure_font(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(size), FG)
+        .layout_no_wrap(text.to_owned(), font, FG)
         .size()
         .x
 }
@@ -172,14 +176,17 @@ pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
 // Keep both ends of a name, clipping at grapheme boundaries. Balance
 // their visual widths even when the two sides use different scripts.
 pub fn fit_at(ui: &Ui, text: &str, width: f32, size: f32) -> String {
+    fit_font(ui, text, width, FontId::proportional(size))
+}
+
+pub fn fit_font(ui: &Ui, text: &str, width: f32, font: FontId) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    if measure_at(ui, text, size) <= width {
+    if measure_font(ui, text, font.clone()) <= width {
         return text.to_owned();
     }
     let mut parts = text.grapheme_indices(true);
     let (mut start, mut end) = (0, text.len());
     ui.fonts_mut(|fonts| {
-        let font = FontId::proportional(size);
         let room = width - fonts.glyph_width(&font, '…') - 2.;
         let (mut left, mut right) = (0., 0.);
         while let Some((pos, grapheme)) = if left <= right {

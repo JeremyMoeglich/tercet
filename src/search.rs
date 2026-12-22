@@ -309,17 +309,21 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 // Keep the preview bounded even for a match in a minified file. Both
 // engines report byte offsets. The viewer navigates by UTF-16 columns.
 fn excerpt(bytes: &[u8], span: std::ops::Range<usize>, hit: &mut Hit) {
+    hit.column += crate::pages::utf16_units(&bytes[..span.start]);
+    preview(hit, bytes, span);
+}
+
+// Folder search, Git and language servers all end up with the same bounded
+// context. Keep the UTF-16 destination independent of the visible excerpt.
+pub fn preview(hit: &mut Hit, bytes: &[u8], span: std::ops::Range<usize>) {
     let skip = span.start.saturating_sub(128);
-    hit.column += crate::pages::utf16_units(&bytes[..skip]);
     let before = &bytes[skip..span.start];
     let before = &before[before.iter().take_while(|&&b| b & 0xc0 == 0x80).count()..];
-    let before = String::from_utf8_lossy(before);
-    let start = before.char_indices().rev().nth(24).map_or(0, |(i, _)| i);
-    if start > 0 || hit.column > 0 {
+    if hit.column > crate::pages::utf16_units(before) {
         hit.preview.push('…');
     }
-    hit.column += before.encode_utf16().count();
-    hit.preview.push_str(before[start..].trim_start());
+    hit.preview
+        .push_str(String::from_utf8_lossy(before).trim_start());
     let start = hit.preview.len();
     let after = &bytes[span.start..(skip + 1024).min(bytes.len())];
     hit.preview
