@@ -12,7 +12,11 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 pub use symbols::Outline;
@@ -175,12 +179,38 @@ impl Drop for Progress {
     }
 }
 
-fn send(stdin: &Mutex<ChildStdin>, data: Value) -> Result<()> {
-    let text = data.to_string();
-    let mut pipe = stdin.lock().unwrap();
-    write!(pipe, "Content-Length: {}\r\n\r\n{}", text.len(), text)?;
-    pipe.flush()?;
-    Ok(())
+// A server can stop reading before a didOpen fits in the pipe. Keep the
+// session free to cancel queries and kill the child on shutdown. If we lose
+// even one notification, discard that server before asking about its files.
+struct Writer {
+    tx: mpsc::SyncSender<Value>,
+    failed: AtomicBool,
+}
+
+impl Writer {
+    fn new(mut pipe: ChildStdin) -> Arc<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Value>(16);
+        std::thread::spawn(move || {
+            for message in rx {
+                let text = message.to_string();
+                if write!(pipe, "Content-Length: {}\r\n\r\n{}", text.len(), text).is_err() {
+                    break;
+                }
+            }
+        });
+        Arc::new(Self {
+            tx,
+            failed: AtomicBool::new(false),
+        })
+    }
+
+    fn send(&self, value: Value) -> Result<()> {
+        if self.tx.try_send(value).is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+            bail!("Language server is not reading requests");
+        }
+        Ok(())
+    }
 }
 
 fn read_message(r: &mut impl BufRead) -> Result<Value> {
@@ -209,14 +239,13 @@ enum Incoming {
 
 fn listen(
     mut r: impl BufRead,
-    stdin: std::sync::Weak<Mutex<ChildStdin>>,
+    stdin: Arc<Writer>,
     tx: mpsc::Sender<Incoming>,
     mut progress: Progress,
     rust: bool,
 ) -> Result<()> {
     loop {
         let v = read_message(&mut r)?;
-        let Some(stdin) = stdin.upgrade() else { break };
         match v["method"].as_str() {
             Some("$/progress") => {
                 let idle = progress.tasks.is_empty();
@@ -247,10 +276,7 @@ fn listen(
                 } else {
                     Value::Null
                 };
-                send(
-                    &stdin,
-                    json!({"jsonrpc":"2.0","id":v["id"],"result":result}),
-                )?;
+                stdin.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
             }
             Some(_) => (),
             None => {
@@ -262,7 +288,6 @@ fn listen(
             }
         }
     }
-    Ok(())
 }
 
 struct OpenFile {
@@ -276,7 +301,7 @@ struct OpenFile {
 struct Server {
     name: &'static str,
     child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Writer>,
     rx: mpsc::Receiver<Incoming>,
     id: u32,
     indexing: bool,
@@ -325,8 +350,8 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
-        let writer = Arc::downgrade(&stdin);
+        let stdin = Writer::new(child.stdin.take().unwrap());
+        let writer = stdin.clone();
         let r = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
         let mut progress = Progress {
@@ -387,10 +412,8 @@ impl Server {
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<()> {
-        send(
-            &self.stdin,
-            json!({"jsonrpc":"2.0","method":method,"params":params}),
-        )
+        self.stdin
+            .send(json!({"jsonrpc":"2.0","method":method,"params":params}))
     }
 
     fn receive(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<Value> {
@@ -417,10 +440,8 @@ impl Server {
         for attempt in 0..3 {
             ensure!(!cancel(), "Cancelled");
             self.id += 1;
-            send(
-                &self.stdin,
-                json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}),
-            )?;
+            self.stdin
+                .send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}))?;
             loop {
                 let v = self.receive(end, cancel)?;
                 if v["id"] != self.id {
@@ -474,8 +495,8 @@ impl Server {
             .as_mut()
             .filter(|f| f.uri == uri && f.language == language)
         {
-            f.stamp = stamp;
             if f.text == text {
+                f.stamp = stamp;
                 return Ok(());
             }
             let mut change = json!({"text": text});
@@ -557,6 +578,7 @@ fn end_position(text: &str) -> Value {
 pub struct Session {
     root: PathBuf,
     servers: Vec<Server>,
+    failed_start: Option<(&'static str, Instant)>,
     report: Report,
 }
 
@@ -565,12 +587,14 @@ impl Session {
         Self {
             root: PathBuf::new(),
             servers: vec![],
+            failed_start: None,
             report,
         }
     }
 
     pub fn clear(&mut self) {
         self.servers.clear();
+        self.failed_start = None;
     }
 
     pub fn changed(&mut self, root: &Path, changes: crate::watch::Changes) -> Result<()> {
@@ -646,11 +670,24 @@ impl Session {
             "Use snapshot search for large sources"
         );
         self.servers.retain_mut(|s| {
-            (matches!(s.name, RA | TS) || s.name == name) && matches!(s.child.try_wait(), Ok(None))
+            (matches!(s.name, RA | TS) || s.name == name)
+                && !s.stdin.failed.load(Ordering::Relaxed)
+                && matches!(s.child.try_wait(), Ok(None))
         });
         if !self.servers.iter().any(|s| s.name == name) {
-            self.servers
-                .push(Server::start(root, name, self.report.clone(), cancel)?);
+            // Prepare, hover and F12 often arrive together. Do not spend
+            // another startup timeout on the same failed executable.
+            if let Some((failed, when)) = self.failed_start
+                && name == failed
+                && when.elapsed() < Duration::from_secs(10)
+            {
+                bail!("Language server failed to start");
+            }
+            let started = Server::start(root, name, self.report.clone(), cancel);
+            if started.is_err() && !cancel() {
+                self.failed_start = Some((name, Instant::now()));
+            }
+            self.servers.push(started?);
         }
         let server = self.servers.iter_mut().find(|s| s.name == name).unwrap();
         server.open(&path, language, force)?;
