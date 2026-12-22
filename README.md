@@ -167,13 +167,13 @@ Ctrl+Shift+F searches across files. Select text first to seed the query. Right-c
 
 Ctrl+F starts at the selection or caret. It supports literal text and Rust regular expressions, with case and whole-word options. Enter and Shift+Enter step between occurrences. Click in the working file to edit while Find stays open.
 
-Click the file path to copy it. Right-click for history, location and copy actions.
+Click the file path to copy it. Right-click for history, location and copy actions. Hover for source sizes, file modes and line endings. Sizes refer to the original files, including in formatted JSON.
 
 Drag to select text or double-click a word. Triple-click or click a line number to select a line, then drag or Shift+click another number to extend it. A colored move marker makes the number a link to the other file. Ctrl+C copies the selection. With just a caret, it copies the line without its final line break. Right-click for **Find selection**, **Go to definition** or **Find references** where available.
 
 Other exact matches highlight as you scroll, including in the other pane and in JSON fragments. Tercet checks visible text for selections of up to 16 KiB. Larger selections and Select all skip highlighting.
 
-Open **View** and choose **Show whitespace** to see spaces, tabs and line endings. Trailing spaces stand out in red. Use **Ignore whitespace in diff** in the same menu to ignore whitespace changes. This affects the text diff, minimap, change navigation and the right-hand gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
+Open **View** and choose **Show whitespace** to see spaces, tabs and line endings. Trailing spaces stand out in red. If the final newline changes, the affected line shows **No newline** or a circled minus when space is tight. Use **Ignore whitespace in diff** in the same menu to ignore whitespace changes. This affects the text diff, minimap, change navigation and the right-hand gutter. It ignores spaces, tabs and carriage returns even within strings. Split panes and copies retain the original text. Click **Ignoring whitespace ×** to return to an exact diff. Git file counts and search stay exact.
 
 In unified or split text diffs, press Alt+C to keep three lines of context around edits. Click a hidden section to reveal it. Find, line jumps and keyboard navigation reveal their destinations automatically. Collapsing a section clears a caret or selection endpoint inside it. A selection that spans a hidden section still copies the underlying lines. Paged files keep their full context.
 
@@ -206,8 +206,6 @@ In Compare, **Changes only** filters the columns to changed fields and their par
 In **JSON Lines** files (`.jsonl` or `.ndjson`), the explorer lists records by position, skipping blank and comment-only lines. The first record is `/0`. Formatted JSON expands each record independently, so use the original source when you need one record per line. Both views also recognize multiple newline-separated records in other files.
 
 Formatting and the explorer support nesting up to 128 levels per document or record. The explorer requires unique object keys. Both run in memory on a worker. Use source for deeper nesting or files too large to fit comfortably in memory.
-
-Hover the file path for exact source sizes and the change in bytes. This includes the original sizes when viewing formatted JSON.
 
 Choose **XML** for SVG source or **SVG preview** for the drawing. Use the dark, white and checkerboard swatches beside **Fit** to inspect transparency. For PDFs, use Page Up, Page Down or the page number to move between pages. Compare pairs pages by number. PDF pages and PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews share zoom and pan. Scroll over the image to zoom around the pointer and drag to pan. **1:1** maps each source pixel to a physical display pixel. Double-click or choose **Fit** to recenter. Drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 

@@ -196,6 +196,7 @@ impl App {
                         {
                             ui.weak(sizes);
                         }
+                        viewer::file_details(ui, &self.review, format);
                         ui.weak("Click to copy path · Right-click for file actions");
                         if matches!(&self.review.doc,Some(Ok(Document::Text(t))) if t.editable) {
                             ui.label("Edits save automatically · Ctrl+Z to undo");

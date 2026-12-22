@@ -114,9 +114,20 @@ impl Strip {
         self.origin.x + dx
     }
 
-    pub fn paint(self, code: &Painter, line: &Line, y: f32, spaces: bool) {
+    pub fn paint(self, code: &Painter, line: &Line, y: f32, spaces: bool, missing: bool) {
         if spaces {
             self.whitespace(code, line, y);
+        }
+        if missing && self.bytes.end == line.raw.len() {
+            let at = pos2(self.x(usize::MAX), y);
+            let text = code.layout_no_wrap("No newline".into(), FontId::proportional(11.), DIM);
+            if at.x + text.size().x + 6. <= code.clip_rect().right() {
+                code.galley(at + vec2(4., -text.size().y * 0.5), text, DIM);
+            } else if at.x <= code.clip_rect().right() - 5. {
+                let center = pos2((at.x + 3.).min(code.clip_rect().right() - 5.), y);
+                code.circle_stroke(center, 4., Stroke::new(1.25, DIM));
+                code.hline((center.x - 2.)..=(center.x + 2.), y, Stroke::new(1.25, DIM));
+            }
         }
         code.galley(self.origin, self.galley, CODE);
     }

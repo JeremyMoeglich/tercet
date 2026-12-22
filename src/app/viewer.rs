@@ -664,19 +664,59 @@ impl App {
     }
 }
 
+// Keep durable properties in the path tooltip. The extra row is for
+// conflicts, mode changes, and differences that the text alone conceals.
+pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
+    if let Some(summary) = r.change().and_then(git_info) {
+        ui.weak(summary);
+    }
+    if format != Format::Text
+        || r.change()
+            .is_some_and(|c| c.modes.contains(&crate::git::SYMLINK))
+    {
+        return;
+    }
+    let Some(Ok(Document::Text(t))) = &r.doc else {
+        return;
+    };
+    let names = r.side_labels();
+    let block = if t.book.is_some() {
+        " in this block"
+    } else {
+        ""
+    };
+    for (side, ending) in t.endings.into_iter().enumerate() {
+        let detail = match (ending, t.missing_newline(side)) {
+            ("", false) => continue,
+            ("", true) => "No final newline".to_owned(),
+            (e, false) => e.to_owned(),
+            (e, true) => format!("{e}   ·   No final newline"),
+        };
+        let name = if r.disk() { "On disk" } else { names[side] };
+        ui.weak(format!("{name}{block}   {detail}"));
+    }
+}
+
 pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
+    use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
     let conflict = change.is_some_and(|c| c.unmerged);
     let mut notes = Vec::new();
     if conflict {
         notes.push("Unresolved merge conflict".into());
     }
-    if let Some(summary) = change.and_then(git_info) {
-        notes.push(summary);
+    if let Some(c) = change {
+        let [a, b] = c.modes;
+        if (a != b || matches!(b, SYMLINK | GITLINK))
+            && let Some(summary) = git_info(c)
+        {
+            notes.push(summary);
+        }
     }
     if format == Format::Text
-        && !change.is_some_and(|c| c.modes.contains(&crate::git::SYMLINK))
         && let Some(Ok(Document::Text(t))) = &r.doc
+        && t.endings[0] != t.endings[1]
+        && !t.endings.contains(&"")
     {
         let [a, b] = t.endings;
         let block = if t.book.is_some() {
@@ -684,21 +724,7 @@ pub(super) fn file_info(ui: &mut Ui, r: &Review, format: Format) -> bool {
         } else {
             ""
         };
-        if !a.is_empty() && !b.is_empty() && a != b {
-            notes.push(format!("Line endings{block}   {a} → {b}"));
-        } else if a.starts_with("Mixed") || b.starts_with("Mixed") {
-            notes.push(format!("Mixed LF and CRLF{block}"));
-        }
-        let missing = [t.missing_newline(0), t.missing_newline(1)];
-        let compare = r.view.mode == Mode::Compare;
-        if missing != [false, false] {
-            let side = match missing {
-                [true, false] if compare => " in Previous",
-                [false, true] if compare => " in Current",
-                _ => "",
-            };
-            notes.push(format!("No final newline{side}"));
-        }
+        notes.push(format!("Line endings{block}   {a} → {b}"));
     }
     let ignoring = matches!(&r.doc, Some(Ok(Document::Text(t))) if t.comparison == crate::document::Comparison::IgnoreSpace);
     if notes.is_empty() && !ignoring {

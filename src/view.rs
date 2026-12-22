@@ -356,10 +356,25 @@ impl View {
         } else {
             w
         };
+        let spaces = self.whitespace && !hex;
+        let file_text = !hex
+            && self.options.format != crate::pages::Format::JsonFormatted
+            && !hit
+                .change(snapshot)
+                .is_some_and(|c| c.modes.contains(&crate::git::SYMLINK));
         let width = if wrap {
             w
         } else {
-            let margin = if self.whitespace && !hex { 40. } else { 8. };
+            let margin = if spaces {
+                40.
+            } else if file_text
+                && self.mode == Mode::Compare
+                && (0..2).any(|s| t.missing_newline(s))
+            {
+                20.
+            } else {
+                8.
+            };
             w + (gutter + margin + max_width as f32 * advance - pane_width).max(0.)
         };
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -786,7 +801,23 @@ impl View {
                             ui.ctx().request_repaint();
                         }
                     }
-                    strip.paint(&code, line, r.center().y, self.whitespace && !hex);
+                    let missing = file_text
+                        && n + 1 == t.lines[side].len()
+                        && t.missing_newline(side)
+                        && (self.whitespace
+                            || (self.mode == Mode::Compare
+                                && row.changed
+                                && !t.missing_newline(1 - side)));
+                    if hover
+                        && missing
+                        && strip.bytes.end == line.raw.len()
+                        && response
+                            .hover_pos()
+                            .is_some_and(|p| (-4.0..69.).contains(&(p.x - x(usize::MAX))))
+                    {
+                        response.on_hover_text("No newline at end of file");
+                    }
+                    strip.paint(&code, line, r.center().y, spaces, missing);
                 }
             }
         });
