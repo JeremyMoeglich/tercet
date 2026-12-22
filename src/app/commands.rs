@@ -228,6 +228,17 @@ const COMMANDS: &[Command] = &[
     ("Refresh files and changes", Some(keys::REFRESH), Refresh),
 ];
 
+pub(super) fn bindings(
+    key: Key,
+    modifiers: Modifiers,
+) -> impl Iterator<Item = (KeyboardShortcut, Action)> {
+    COMMANDS.iter().filter_map(move |&(_, shortcut, action)| {
+        let shortcut = shortcut?;
+        (key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers))
+            .then_some((shortcut, action))
+    })
+}
+
 impl Review {
     fn has_matches(&self) -> bool {
         match &self.doc {
@@ -665,13 +676,8 @@ impl App {
                 else {
                     return None;
                 };
-                COMMANDS.iter().find_map(|(_, shortcut, action)| {
-                    let shortcut = (*shortcut)?;
-                    (shortcut.logical_key == *key
-                        && modifiers.matches_exact(shortcut.modifiers)
-                        && !(*repeat && matches!(action, Mark(_)))
-                        && self.available(*action))
-                    .then_some((shortcut, *action))
+                bindings(*key, *modifiers).find(|(_, action)| {
+                    !(*repeat && matches!(action, Mark(_))) && self.available(*action)
                 })
             })
         }) && (!matches!(action, Symbol(_))

@@ -17,6 +17,17 @@ use std::{
 // if e.g. Ctrl+P and the first letters of a filename arrived together.
 // Returns whether this frame carries a user action.
 pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
+    // egui-winit can emit Key(Alt+C) immediately followed by Text("c").
+    // Remove just that shortcut's text before splitting the two into
+    // separate frames. AltGr, IME input and the next typed key survive.
+    let mut shortcut = false;
+    events.retain(|e| {
+        let skip = shortcut && matches!(e, Input::Text(_));
+        shortcut = matches!(e, Input::Key { key, modifiers, pressed: true, .. }
+            if modifiers.alt && commands::bindings(*key, *modifiers).next().is_some());
+        !skip
+    });
+
     if !pending.is_empty() {
         pending.append(events);
         std::mem::swap(events, pending);
@@ -562,6 +573,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shortcut_text_never_reaches_a_later_edit_batch() {
+        let key = |modifiers| Input::Key {
+            key: Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let mut events = vec![
+            key(Modifiers::ALT),
+            Input::Text("c".into()),
+            key(Modifiers::NONE),
+            Input::Text("¢".into()),
+        ];
+        let mut pending = vec![];
+        order(&mut events, &mut pending);
+        assert!(events.iter().all(|e| input(e).is_none()));
+        assert!(matches!(pending.as_slice(), [Input::Text(s)] if s == "¢"));
+    }
+
     #[test]
     fn saving_checks_the_displayed_bytes_including_the_bom() -> Result<()> {
         let dir = tempfile::tempdir()?;
