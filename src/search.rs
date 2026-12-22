@@ -159,6 +159,16 @@ fn rank_paths(
         .collect()
 }
 
+// A changed path is keyed by its name on the right, even when the
+// picker is listing an older revision. Apply this to recent files too.
+fn change_path<'a>(path: &'a str, change: &'a git::Change, base: bool) -> Option<&'a str> {
+    if base {
+        (change.kind != 'A').then_some(change.old.as_deref().unwrap_or(path))
+    } else {
+        Some(path)
+    }
+}
+
 pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -> Vec<Hit> {
     let base = mode == Mode::Previous;
     rank_paths(query, base, false, |add| {
@@ -169,12 +179,9 @@ pub fn files(s: &Snapshot, query: &str, mode: Mode, cancel: impl Fn() -> bool) -
                 if i % 1024 == 0 && cancel() {
                     return;
                 }
-                let old = change.old.as_deref();
-                if base && change.kind == 'A' {
-                    continue;
-                }
-                let path = if base { old.unwrap_or(path) } else { path };
-                if !add(path, Some(change)) {
+                if let Some(path) = change_path(path, change, base)
+                    && !add(path, Some(change))
+                {
                     return;
                 }
             }
@@ -528,20 +535,29 @@ impl Files {
         if recent.is_empty() || cancel() {
             return Ok(hits);
         }
+        let base = mode == Mode::Previous;
         let mut first = vec![];
         for path in recent {
-            let exists = match self {
-                Self::Comparison(s) => {
-                    s.files.binary_search(&path).is_ok()
-                        || (mode != Mode::Current && s.changes.contains_key(&path))
+            let name = match self {
+                Self::Comparison(s)
+                    if mode != Mode::Current
+                        && let Some(change) = s.changes.get(&path) =>
+                {
+                    change_path(&path, change, base)
                 }
-                Self::Folder(root) => files::listed_file(root, &path),
+                Self::Comparison(s) => s
+                    .files
+                    .binary_search(&path)
+                    .is_ok()
+                    .then_some(path.as_str()),
+                Self::Folder(root) => files::listed_file(root, &path).then_some(path.as_str()),
             };
-            if exists {
+            if let Some(name) = name {
                 first.push(Hit {
+                    base,
                     disk: matches!(self, Self::Folder(_)),
                     preview: "Recent".into(),
-                    ..Hit::file(path)
+                    ..Hit::file(name)
                 });
             }
         }

@@ -285,9 +285,6 @@ pub struct App {
     busy: bool,
     problem: String,
     transfer: crate::transfer::Transfer,
-    // Toolbar choices persist. Tree shortcuts and history affect this file
-    // only, and added/deleted files can further restrict the visible mode.
-    preferred_mode: Mode,
     viewer_button: Rect,
     lookup: Option<(Instant, Lookup)>,
     progress: BTreeMap<String, (Instant, String)>,
@@ -350,7 +347,6 @@ impl App {
             sidebar_hidden: false,
             busy: false,
             problem: String::new(),
-            preferred_mode: Mode::Compare,
             transfer: Default::default(),
             viewer_button: Rect::NOTHING,
             lookup: None,

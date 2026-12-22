@@ -116,7 +116,7 @@ impl Review {
         // an unchanged file. Only an explicit previous view uses old paths.
         if self.filter.all {
             Mode::Current
-        } else if self.file_mode == Mode::Previous {
+        } else if self.file_mode == Mode::Previous || self.preferred_mode == Mode::Previous {
             Mode::Previous
         } else {
             Mode::Compare
@@ -125,7 +125,7 @@ impl Review {
 
     // The navigation stacks already have paths, view choices and positions.
     // Keep comparisons and files on disk separate, even at the same path.
-    pub(super) fn recent_files(&self) -> impl Iterator<Item = &Visit> {
+    fn recent_files(&self) -> impl Iterator<Item = &Visit> {
         self.visits().filter(|v| {
             v.hit.disk == self.disk_list()
                 && self
@@ -337,24 +337,9 @@ impl App {
             self.seek(hit.base, n, hit.column);
             return;
         }
-        if self.dialog == Some(Dialog::Paths) && !hit.preview.is_empty() {
-            let recent = self
-                .review
-                .recent_files()
-                .find(|v| v.hit.path == hit.path)
-                .cloned();
-            if let Some(mut visit) = recent {
-                visit.hit.line = None;
-                if let Some(current) = self.review.visit() {
-                    self.review.remember(current);
-                }
-                self.restore(visit);
-                return;
-            }
-        }
         let mode = if self.dialog == Some(Dialog::Content) {
             self.review.search.active = Some(index);
-            self.review.search.result_mode(self.preferred_mode)
+            self.review.search.result_mode(self.review.preferred_mode)
         } else if hit.base {
             Mode::Previous
         } else {
@@ -450,7 +435,7 @@ impl App {
             short(&saved.query, 52),
             index + 1
         );
-        let mode = saved.result_mode(self.preferred_mode);
+        let mode = saved.result_mode(self.review.preferred_mode);
         self.open(hit, mode);
         self.message(message);
     }

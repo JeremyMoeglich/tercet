@@ -558,7 +558,7 @@ impl App {
             }
             SetMode(mode) => {
                 if self.review.change().is_some() {
-                    self.preferred_mode = mode;
+                    self.review.preferred_mode = mode;
                 }
                 self.change_mode(mode);
             }

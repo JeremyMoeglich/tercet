@@ -78,7 +78,7 @@ impl App {
             if let Some((p, _)) = first
                 && self.dialog.is_none()
             {
-                self.open(Hit::file(p), self.preferred_mode);
+                self.open(Hit::file(p), self.review.preferred_mode);
             }
         } else if reload {
             self.load(None);

@@ -283,7 +283,7 @@ impl App {
         if self.review.filter.all {
             Mode::Current
         } else {
-            self.preferred_mode
+            self.review.preferred_mode
         }
     }
 
