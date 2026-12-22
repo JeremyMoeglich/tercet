@@ -134,7 +134,7 @@ impl Observer {
         Ok(())
     }
 
-    pub fn due(&self) -> Option<Changes> {
+    pub fn due(&mut self) -> Option<Changes> {
         let mut batch = self.changes.lock().unwrap();
         let pending = batch.as_ref()?;
         if pending.first.elapsed() < Duration::from_secs(2)
@@ -142,7 +142,20 @@ impl Observer {
         {
             return None;
         }
-        Some(batch.take()?.changes)
+        let changes = batch.take()?.changes;
+        drop(batch);
+        // A directory can be replaced at the same path during the debounce.
+        // Its old watch may now be on a different inode, including descendants.
+        if let Changes::Paths(paths) = &changes
+            && paths
+                .iter()
+                .any(|(path, moved)| *moved && self.dirs.contains(path))
+        {
+            let mut keep = self.dirs.clone();
+            keep.retain(|dir| !dir.ancestors().any(|dir| paths.get(dir) == Some(&true)));
+            let _ = self.subscribe(keep);
+        }
+        Some(changes)
     }
 }
 

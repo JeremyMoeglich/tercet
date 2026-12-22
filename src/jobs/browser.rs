@@ -40,7 +40,7 @@ pub(super) fn start(
         let mut dirs = HashSet::new();
         let mut parent = None;
         loop {
-            let task = if let Some(watch) = &observer {
+            let task = if let Some(watch) = &mut observer {
                 if let Some(changes) = watch.due() {
                     emit(Event::Disk(changes));
                 }
