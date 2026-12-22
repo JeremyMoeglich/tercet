@@ -20,7 +20,6 @@ pub(super) struct Picker {
     tab: Tab,
     loaded: bool,
     checking: bool,
-    submit_when_loaded: bool,
     error: String,
     matches: Vec<usize>,
     selected: Option<usize>,
@@ -575,23 +574,21 @@ impl App {
         }
         let picker = &mut self.revisions;
         if picker.tab != picker_tab {
+            self.picker_keys = ListKeys::default();
             picker.tab = picker_tab;
             picker.reset = true;
             self.focus = true;
         }
-        let field = ui.add(query_field(&mut self.query).hint_text(match picker.tab {
+        let edit = query_field(&mut self.query).hint_text(match picker.tab {
             Tab::Graph => "Search commits, authors or branches, or enter a revision",
             Tab::Branches => "Filter local branches",
             Tab::Fetched => "Filter last-fetched branches",
             Tab::Tags => "Filter tags",
-        }));
-        if std::mem::take(&mut self.focus) {
-            field.request_focus();
-        }
-        if field.changed() {
+        });
+        if search_field(ui, edit, std::mem::take(&mut self.focus)).changed() {
             picker.error.clear();
             picker.reset = true;
-            picker.submit_when_loaded = false;
+            self.picker_keys = ListKeys::default();
             if picker.checking {
                 self.jobs.cancel();
                 picker.checking = false;
@@ -601,17 +598,19 @@ impl App {
         if reset {
             picker.filter(&self.query);
         }
-        let step = list_step(ui, (height / HEIGHT) as usize);
+        let ListKeys { step, enter, .. } = self.picker_keys.read(
+            !picker.loaded,
+            list_step(ui, (height / HEIGHT) as usize),
+            ui.input(|i| i.key_pressed(Key::Enter)),
+        );
         for _ in 0..step.unsigned_abs() {
             picker.step(step > 0);
         }
-        if ui.input(|i| i.key_pressed(Key::Enter)) && !picker.checking {
-            picker.submit_when_loaded = true;
-        }
-        let mut pick = None;
-        if picker.loaded && std::mem::take(&mut picker.submit_when_loaded) {
-            pick = picker.submit(&self.query);
-        }
+        let mut pick = if enter && !picker.checking {
+            picker.submit(&self.query)
+        } else {
+            None
+        };
 
         let list = List {
             history: &picker.history,

@@ -85,7 +85,7 @@ pub struct History {
 }
 
 impl History {
-    pub fn load(root: &Path, cmp: &Compare, pick: Pick) -> Result<Self> {
+    pub fn load(root: &Path, cmp: &Compare, pick: Pick, cancel: &dyn Fn() -> bool) -> Result<Self> {
         let source = pick == Pick::After;
         let head = git::resolve(root, "HEAD").ok();
         let fixed = if source { &cmp.target } else { &cmp.base };
@@ -107,7 +107,7 @@ impl History {
             "--tags",
         ]);
         command.args(head.iter()).args(other.iter()).arg("--");
-        let log = git::run(&mut command, None)?;
+        let log = git::read(&mut command, u64::MAX, cancel)?;
         let mut rows = vec![];
         let mut parents: Vec<Vec<&str>> = vec![];
         if pick.range() {
@@ -137,11 +137,11 @@ impl History {
         }
         let graph_len = rows.len();
         let lanes = layout(&mut rows, &parents);
-        let refs = git::run(git::git(root).args([
+        let refs = git::read(git::git(root).args([
             "for-each-ref", "--sort=-committerdate",
             "--format=%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)",
             "refs/heads", "refs/remotes", "refs/tags",
-        ]), None)?;
+        ]), u64::MAX, cancel)?;
         let mut add = |kind, name: &str, oid: &str| {
             let index = rows.len();
             let mut item = Row::new(kind, name, oid);

@@ -725,10 +725,11 @@ impl Jobs {
         });
     }
     pub fn revisions(&self, root: PathBuf, cmp: Compare, pick: crate::revisions::Pick) {
-        self.lookup(move |id, _| {
+        self.lookup(move |id, cancel| {
             Event::Revisions(
                 id,
-                crate::revisions::History::load(&root, &cmp, pick).map_err(|e| e.to_string()),
+                crate::revisions::History::load(&root, &cmp, pick, cancel)
+                    .map_err(|e| e.to_string()),
             )
         });
     }
