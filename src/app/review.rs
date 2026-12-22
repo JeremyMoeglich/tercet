@@ -306,7 +306,6 @@ mod tests {
             }),
         ));
         let s = Arc::new(Snapshot {
-            remote: None,
             root: root.into(),
             left: "base".into(),
             right: None,
@@ -319,8 +318,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
-            bulk: false,
-            conflicts: 0,
+            ..Default::default()
         });
         r.filter.query = "main".into();
         r.tree = r.filter.build(&s, &Default::default());

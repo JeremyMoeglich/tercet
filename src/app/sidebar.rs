@@ -266,29 +266,44 @@ impl App {
 
     fn filter_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(204.);
-        if !self.review.filter.all {
+        if !self.review.filter.all
+            && let Some(s) = &self.review.s
+        {
             let f = &mut self.review.filter;
             let mut changed = false;
-            for (kind, title) in [
-                (None, "Any change"),
-                (Some('M'), "Modified"),
-                (Some('A'), "Added"),
-                (Some('D'), "Deleted"),
-                (Some('R'), "Renamed"),
-                (Some('T'), "Type changed"),
-                (Some('U'), "Unresolved conflicts"),
-            ] {
-                changed |= ui.selectable_value(&mut f.kind, kind, title).changed();
+            if s.statuses.len() > 1 || f.kind.is_some() {
+                let kinds = s.statuses.iter().map(|(&kind, &count)| (Some(kind), count));
+                for (kind, count) in std::iter::once((None, s.changes.len())).chain(kinds) {
+                    let name = kind.map_or("Any change", change_name);
+                    let item = Button::new(name)
+                        .shortcut_text(count.to_string())
+                        .selected(f.kind == kind);
+                    if ui.add(item).clicked() {
+                        f.kind = kind;
+                        changed = true;
+                    }
+                }
+                ui.separator();
             }
-            ui.separator();
-            changed |= ui
-                .checkbox(&mut f.unreviewed, "Unreviewed changes")
-                .changed();
-            changed |= ui
-                .checkbox(&mut f.hide_deferred, "Hide generated files")
-                .on_hover_text("Also hides file types whose counts were deferred in bulk imports")
-                .changed();
-            ui.separator();
+            let reviewed = !self.review.reviewed.is_empty() || f.unreviewed;
+            let deferred = s.deferred > 0 || f.hide_deferred;
+            if reviewed {
+                changed |= ui
+                    .checkbox(&mut f.unreviewed, "Hide reviewed files")
+                    .changed();
+            }
+            if deferred {
+                changed |= ui
+                    .checkbox(&mut f.hide_deferred, "Hide generated files")
+                    .on_hover_text(format!(
+                        "{} files, including types skipped in bulk imports",
+                        s.deferred
+                    ))
+                    .changed();
+            }
+            if reviewed || deferred {
+                ui.separator();
+            }
             for (order, label) in [
                 (Order::Folders, "Folder tree"),
                 (Order::Paths, "Flat list by path"),
@@ -307,7 +322,7 @@ impl App {
             }
             ui.separator();
         }
-        if self.review.filter.all || self.review.filter.order == Order::Folders {
+        if self.review.tree.has_folders() {
             for (open, name) in [(false, "Collapse all"), (true, "Expand all")] {
                 if ui.button(name).clicked() {
                     self.fold(None, open);
@@ -315,17 +330,18 @@ impl App {
                 }
             }
         }
-        if ui.button("Reveal current file").clicked() {
+        if self.review.current.is_some() && ui.button("Reveal current file").clicked() {
             self.reveal_current();
             ui.close();
         }
-        if ui
-            .button(if self.review.filter.all && !self.review.filter.active() {
-                "Copy visible file paths"
-            } else {
-                "Copy listed paths"
-            })
-            .clicked()
+        if self.review.tree.total > 0
+            && ui
+                .button(if self.review.disk_list() && !self.review.filter.active() {
+                    "Copy visible file paths"
+                } else {
+                    "Copy listed paths"
+                })
+                .clicked()
         {
             let mut list = String::new();
             self.review.tree.visit(&mut |p| {
@@ -386,77 +402,85 @@ impl App {
     fn filter_field(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(7.);
+            let border = if self.review.filter.active() {
+                ACCENT
+            } else {
+                BORDER
+            };
             Frame::new()
                 .fill(FIELD)
-                .stroke(Stroke::new(
-                    1.,
-                    if self.review.filter.active() {
-                        ACCENT
-                    } else {
-                        BORDER
-                    },
-                ))
+                .stroke(Stroke::new(1., border))
                 .corner_radius(5)
                 .inner_margin(Margin::symmetric(5, 2))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width() - 10.);
                     ui.spacing_mut().item_spacing.x = 2.;
-                    ui.horizontal(|ui| {
-                        let menu = self
-                            .icons
-                            .button(ui, Icon::ListFilter, "", self.review.filter.active())
-                            .on_hover_text(if self.review.filter.all {
-                                "Organize files"
-                            } else {
-                                "Filter changes and organize the tree"
-                            });
-                        Popup::menu(&menu).show(|ui| self.filter_menu(ui));
-                        let f = &mut self.review.filter;
-                        let hint_text = if f.unreviewed {
-                            "Unreviewed changes"
-                        } else if f.hide_deferred {
-                            "Generated files hidden"
-                        } else {
-                            match f.kind {
-                                Some('A') => "Added files",
-                                Some('D') => "Deleted files",
-                                Some('M') => "Modified files",
-                                Some('R') => "Renamed files",
-                                Some('T') => "Type changed",
-                                Some('U') => "Unresolved conflicts",
-                                _ if !f.all && f.order == Order::Size => "Largest changes first",
-                                _ if !f.all && f.order == Order::Paths => "Flat list by path",
-                                _ => "Filter paths",
-                            }
-                        };
-                        let id = Id::unique("filter");
-                        let step = if ui.memory(|m| m.has_focus(id)) { list_step(ui,10) } else {0};
-                        let edit = query_field(&mut f.query)
-                            .margin(0)
-                            .frame(Frame::NONE)
-                            .id(id)
-                            .hint_text(hint_text)
-                            .desired_width((ui.available_width() - 28.).max(40.));
-                        let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter)).on_hover_text(hint(
-                            ui,
-                            "Filter paths · Commas combine terms, ! excludes, ./ matches from the root",
-                            keys::TREE_FILTER,
-                        ));
-                        let clear = f.active()
-                            && ui
-                                .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
-                                .on_hover_text("Clear filters")
-                                .clicked();
-                        if clear {
-                            f.clear();
-                        }
-                        if clear || response.changed() {
-                            self.refilter();
-                        }
-                        self.tree_input(&response,step);
-                    });
+                    ui.horizontal(|ui| self.filter_input(ui));
                 });
         });
+    }
+
+    fn filter_input(&mut self, ui: &mut Ui) {
+        let r = &self.review;
+        let actions = (!r.filter.all && r.s.is_some()) || r.current.is_some() || !r.rows.is_empty();
+        let menu = ui
+            .add_enabled_ui(actions, |ui| {
+                self.icons
+                    .button(ui, Icon::ListFilter, "", r.filter.active())
+                    .on_hover_text(if r.filter.all {
+                        "Organize files"
+                    } else {
+                        "Filter changes and organize the tree"
+                    })
+            })
+            .inner;
+        if actions {
+            Popup::menu(&menu).show(|ui| self.filter_menu(ui));
+        }
+        let f = &mut self.review.filter;
+        let hint_text = if f.unreviewed {
+            "Unreviewed changes"
+        } else if f.hide_deferred {
+            "Generated files hidden"
+        } else if let Some(kind) = f.kind {
+            change_name(kind)
+        } else if !f.all && f.order == Order::Size {
+            "Largest changes first"
+        } else if !f.all && f.order == Order::Paths {
+            "Flat list by path"
+        } else {
+            "Filter paths"
+        };
+        let id = Id::unique("filter");
+        let step = if ui.memory(|m| m.has_focus(id)) {
+            list_step(ui, 10)
+        } else {
+            0
+        };
+        let edit = query_field(&mut f.query)
+            .margin(0)
+            .frame(Frame::NONE)
+            .id(id)
+            .hint_text(hint_text)
+            .desired_width((ui.available_width() - 28.).max(40.));
+        let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter))
+            .on_hover_text(hint(
+                ui,
+                "Filter paths · Commas combine terms, ! excludes, ./ matches from the root",
+                keys::TREE_FILTER,
+            ));
+        let clear = f.active()
+            && ui
+                .add(Button::image(self.icons.image(Icon::X, DIM)).frame(false))
+                .on_hover_text("Clear filters")
+                .clicked();
+        if clear {
+            f.clear();
+        }
+        if clear || response.changed() {
+            self.refilter();
+        }
+        self.tree_input(&response, step);
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
@@ -465,6 +489,9 @@ impl App {
             Layout::left_to_right(Align::Center),
             |ui| self.tree_header(ui),
         );
+        if self.review.location.has_comparison() {
+            self.filter_field(ui);
+        }
         self.file_list(ui);
     }
 
@@ -473,37 +500,37 @@ impl App {
         ui.add_space(6.);
         let snapshot = self.review.snapshot();
         let full = if snapshot { "Snapshot" } else { "All files" };
-        for (all, name) in [(false, "Changes"), (true, full)] {
-            if !all && !self.review.location.has_comparison() {
-                continue;
-            }
-            let tab = self.foil.tab(
-                ui,
-                Surface::TreeTab,
-                name,
-                self.review.filter.all == all,
-                Sense::click(),
-            );
-            if all && snapshot {
-                if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_deref()) {
-                    tab.clone().on_hover_text(format!(
-                        "Browse files in {} · read only",
-                        crate::git::ref_label(rev)
-                    ));
-                }
-            } else if all {
-                tab.clone().on_hover_text(
-                    "Browse this folder on disk, including hidden and ignored files",
+        let tabs = self.review.location.has_comparison();
+        if tabs {
+            for (all, name) in [(false, "Changes"), (true, full)] {
+                let tab = self.foil.tab(
+                    ui,
+                    Surface::TreeTab,
+                    name,
+                    self.review.filter.all == all,
+                    Sense::click(),
                 );
-            } else if !self.busy
-                && let Some(s) = &self.review.s
-            {
-                tab.clone().on_hover_ui(|ui| {
-                    ui.label(change_summary(s, &self.review.stats));
-                });
-            }
-            if tab.clicked() && all != self.review.filter.all {
-                self.show_all(all);
+                if all && snapshot {
+                    if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_deref()) {
+                        tab.clone().on_hover_text(format!(
+                            "Browse files in {} · read only",
+                            crate::git::ref_label(rev)
+                        ));
+                    }
+                } else if all {
+                    tab.clone().on_hover_text(
+                        "Browse this folder on disk, including hidden and ignored files",
+                    );
+                } else if !self.busy
+                    && let Some(s) = &self.review.s
+                {
+                    tab.clone().on_hover_ui(|ui| {
+                        ui.label(change_summary(s, &self.review.stats));
+                    });
+                }
+                if tab.clicked() && all != self.review.filter.all {
+                    self.show_all(all);
+                }
             }
         }
         if snapshot
@@ -539,6 +566,12 @@ impl App {
                 self.refresh();
             }
 
+            if !tabs {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.filter_field(ui)
+                });
+                return;
+            }
             let r = &self.review;
             let listed = r.tree.total;
             if !r.filter.all
@@ -579,8 +612,7 @@ impl App {
                 .review
                 .s
                 .as_ref()
-                .map(|s| s.conflicts)
-                .filter(|n| *n > 0)
+                .and_then(|s| s.statuses.get(&'U').copied())
         {
             ui.horizontal(|ui| {
                 ui.add_space(6.);
@@ -610,7 +642,6 @@ impl App {
                 }
             });
         }
-        self.filter_field(ui);
         ui.add_space(5.);
         ui.spacing_mut().item_spacing.y = 0.;
         if self.review.rows.is_empty()

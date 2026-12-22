@@ -208,6 +208,10 @@ impl Row {
 }
 
 impl Tree {
+    pub fn has_folders(&self) -> bool {
+        !self.folders.is_empty()
+    }
+
     // A flat listing starts in lexicographic path order. Keep that order
     // for ties, including files with no usable line counts.
     pub fn largest_first(&mut self, stats: &Stats) {

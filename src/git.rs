@@ -668,7 +668,8 @@ pub struct Snapshot {
     pub changes: BTreeMap<String, Change>,
     pub files: Vec<String>,
     pub bulk: bool,
-    pub conflicts: usize,
+    pub statuses: BTreeMap<char, usize>,
+    pub deferred: usize,
 }
 
 impl Snapshot {
@@ -1049,10 +1050,8 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                     });
             }
         }
-        let mut conflicts = changes.values().filter(|c| c.unmerged).count();
         if let Some(tracked) = tracked {
             let (tracked, unmerged) = tracked.join().unwrap()?;
-            conflicts = unmerged.len();
             for path in unmerged {
                 let ch = changes.entry(path).or_insert_with(|| Change {
                     kind: 'U',
@@ -1088,6 +1087,12 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             }
         }
         generated(cancel, root, right.as_deref(), &mut changes)?;
+        let mut statuses = BTreeMap::new();
+        let mut deferred = 0;
+        for change in changes.values() {
+            *statuses.entry(change.status()).or_default() += 1;
+            deferred += usize::from(change.deferred);
+        }
         Ok(Index {
             snapshot: Arc::new(Snapshot {
                 remote: None,
@@ -1098,7 +1103,8 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 changes,
                 files,
                 bulk,
-                conflicts,
+                statuses,
+                deferred,
             }),
             temp,
             objects,
