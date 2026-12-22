@@ -220,7 +220,7 @@ impl App {
             subject,
             series,
         });
-        self.focus_after_scan = focus.map(Focus::File);
+        self.focus_after_scan = focus.map(|hit| Focus::File(hit, None));
         ctx.request_discard("Inspecting commit");
     }
 

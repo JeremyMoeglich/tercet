@@ -70,7 +70,7 @@ impl App {
         let focus = self.focus_after_scan.take();
         if let Some(Focus::Source(source)) = focus {
             self.read_source(source, false);
-        } else if let Some(Focus::File(hit)) = focus
+        } else if let Some(Focus::File(hit, jump)) = focus
             && !self
                 .review
                 .current
@@ -87,7 +87,8 @@ impl App {
             } else {
                 Mode::Current
             };
-            self.open(hit, mode);
+            self.open_at(hit, mode, jump);
+            self.review.leave_text();
         } else if self.review.current.is_none() && !self.review.filter.all {
             let first = s
                 .changes

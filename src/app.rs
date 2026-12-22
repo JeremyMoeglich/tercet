@@ -249,7 +249,7 @@ fn picker_list(
 }
 
 enum Focus {
-    File(Hit),
+    File(Hit, Option<Jump>),
     Source(crate::remote::Source),
 }
 

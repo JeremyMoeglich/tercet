@@ -241,6 +241,13 @@ pub enum Jump {
         line: usize,
         column: usize,
     },
+    // When changing comparisons, prefer this line if it is still a change.
+    Related {
+        side: usize,
+        line: usize,
+        column: usize,
+        context: crate::track::LineContext,
+    },
     Restore {
         side: usize,
         line: usize,

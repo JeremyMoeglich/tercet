@@ -38,7 +38,7 @@ With no path, Tercet opens the current repository or shows **Open project** with
 Click the project name or press Ctrl+O. Search by project, branch, path or revision, or paste a directory or review link. Tercet reads branch names from local Git when the menu opens. An exact branch name takes priority over a matching comparison base. Recent review titles are searchable while in memory. Opening the menu never contacts a server. Paths may start with `~/`, `./` or `../`. For a path, Enter opens its Git worktree when available. Shift+Enter opens the exact directory without a comparison. Right-click a folder and choose **Open this folder separately** for its own file tree and search.
 
 - Ctrl+Tab returns to the previous project or comparison in this window, skipping missing folders. Back and Forward retrace files, definitions and comparisons inside a worktree. Right-click either arrow to skip directly to the adjacent comparison.
-- Each worktree remembers its most recent local comparison. A snapshot or range opened from a linked worktree stays with that directory. Removing the directory makes those entries unavailable. A plain folder can share its path with a comparison.
+- Each worktree remembers its most recent local comparison. On a first switch between comparisons, Tercet keeps the line you were reading if it still shows a change. A snapshot or range opened from a linked worktree stays with that directory. Removing the directory makes those entries unavailable. A plain folder can share its path with a comparison.
 - New entries go to **Recent**. Choose **Pin this comparison** to keep an extra comparison in the list. A pinned branch still follows new commits. Use a commit ID to fix a revision.
 - Click × or middle-click a row to remove it from the list. Ctrl+Shift+T reopens the last one removed. Files and Git history stay untouched.
 
@@ -150,7 +150,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 Switching lists keeps the open file and your place. Clicking its highlighted row in **All files** keeps the diff if it already shows the working copy. A different file opens from disk. When Git knows the file, you can open its history and switch to **Diff** if both versions exist and differ. Deleted files stay in **Changes**.
 
-In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. Click the folder beside **Snapshot** to open the working copy in **All files**. Tercet looks for the same passage on disk and shows **Uncommitted changes** alongside the listing. Click in the text to edit. Back returns to the snapshot.
+In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. Click the folder beside **Snapshot** to open the working copy in **All files**. Tercet looks for the same passage on disk and restores your last working comparison, falling back to **Uncommitted changes**. Click in the text to edit. Back returns to the snapshot.
 
 In a standalone folder or snapshot the path filter sits at the top of the sidebar. The browser reads directories as you expand them. A filter walks the whole folder unless you give it a rooted prefix. Tercet watches the open file’s parent folders inside the project, even when they are collapsed. It also watches up to 2,048 folders it has read. Working comparisons watch known Git paths and up to 2,048 other folders for new files. There is no directory index on disk.
 

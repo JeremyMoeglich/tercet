@@ -133,7 +133,7 @@ impl App {
                 if same {
                     self.scan(None);
                 } else {
-                    self.focus_after_scan = file.map(Focus::File);
+                    self.focus_after_scan = file.map(|hit| Focus::File(hit, None));
                 }
                 if let Some(tip) = current
                     && self.review.location.remote().is_some()

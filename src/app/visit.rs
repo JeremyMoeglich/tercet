@@ -58,6 +58,17 @@ impl History {
 }
 
 impl Review {
+    pub(super) fn last_working_comparison(&self) -> Compare {
+        self.history
+            .comparisons
+            .iter()
+            .rev()
+            .filter_map(|step| step.location.comparison())
+            .find(|cmp| cmp.live())
+            .cloned()
+            .unwrap_or_else(|| Local::All.comparison())
+    }
+
     pub(super) fn leave_comparison(&mut self) -> History {
         let mut history = std::mem::take(&mut self.history);
         history.cross(self, self.visit());

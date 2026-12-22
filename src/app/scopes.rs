@@ -250,7 +250,7 @@ impl App {
         // Open the file directly from disk. The initial comparison scan
         // only supplies optional history, change marks and the Diff button.
         let live = self.review.snapshot() && !self.unavailable();
-        let cmp = live.then(|| crate::git::Local::All.comparison());
+        let cmp = live.then(|| self.review.last_working_comparison());
         self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
         self.sidebar_hidden = false;
         let clear = file
@@ -300,16 +300,22 @@ impl App {
         if let Some(root) = self.review.location.root() {
             // Carry the file on the first visit only. Back and Forward
             // already know the exact document to restore.
+            let jump = match &self.review.doc {
+                Some(Document::Text(t)) => self.review.view.comparison_jump(t),
+                _ => None,
+            };
             let file = self
                 .review
                 .current
                 .as_ref()
-                .map(|h| Focus::File(Hit::file(&h.path)));
+                .filter(|h| !h.external)
+                .map(|h| Focus::File(Hit::file(&h.path), jump));
             self.compare_to(
                 ctx,
                 Location::local(root.to_owned(), Some(cmp)),
                 Switch::Compare,
             );
+            self.review.leave_text();
             self.focus_after_scan = file.filter(|_| self.review.current.is_none());
         }
     }

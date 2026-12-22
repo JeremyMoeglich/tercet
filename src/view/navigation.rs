@@ -372,7 +372,9 @@ impl View {
         self.paging.target = None;
         self.paging.motions.clear();
         match jump {
-            Jump::Start | Jump::JsonField { .. } => self.jump(t, None, false, 0),
+            Jump::Start | Jump::Related { .. } | Jump::JsonField { .. } => {
+                self.jump(t, None, false, 0)
+            }
             Jump::Lines { side, first, .. } => self.jump(t, Some(first), side == 0, 0),
             Jump::Selection(selection) => {
                 self.focus = Some(selection.head.0);

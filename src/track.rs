@@ -120,6 +120,23 @@ impl View {
         Some(self.capture_reading(t)?.position())
     }
 
+    pub fn comparison_jump(&self, text: &Arc<Text>) -> Option<Jump> {
+        if text.book.is_some()
+            || !text.file_info.source_lines()
+            || self.options.format == crate::pages::Format::JsonFormatted
+        {
+            return None;
+        }
+        let reading = self.capture_reading(text)?;
+        let (side, line, column) = reading.position();
+        Some(Jump::Related {
+            side,
+            line,
+            column,
+            context: reading.context()?,
+        })
+    }
+
     // Keep the visible caret, or the center of the viewport when reading.
     // The paired rows map lines across insertions in the other revision.
     pub fn version_jump(&self, text: &Arc<Text>, mode: Mode) -> Option<Jump> {
@@ -426,6 +443,35 @@ impl LineContext {
 
 impl Jump {
     pub fn follow(&mut self, t: &mut Arc<Text>, cancel: impl Fn() -> bool) {
+        if let Self::Related {
+            side,
+            line,
+            column,
+            context,
+        } = *self
+        {
+            *self = Self::Start;
+            if t.book.is_some() {
+                return;
+            }
+            let diff = t.unified.iter().any(|r| r.changed);
+            for side in [side, 1 - side] {
+                if let Some(i) = context.locate(t, side, line, column)
+                    && (!diff
+                        || t.unified
+                            .iter()
+                            .any(|r| r.changed && r.line(side) == Some(i)))
+                {
+                    *self = Self::Line {
+                        side,
+                        line: i,
+                        column,
+                    };
+                    return;
+                }
+            }
+            return;
+        }
         let Self::Restore {
             side,
             line,
