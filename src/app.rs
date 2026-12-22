@@ -196,8 +196,14 @@ fn query_field(query: &mut String) -> TextEdit<'_> {
 struct ListKeys {
     step: isize,
     enter: bool,
+    reveal: bool,
 }
 impl ListKeys {
+    fn cancel_open(&mut self, ctx: &Context) {
+        self.enter = false;
+        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    }
+
     fn read(&mut self, waiting: bool, step: isize, enter: bool) -> Self {
         self.step += step;
         self.enter |= enter;
@@ -447,6 +453,9 @@ impl App {
             search.query = std::mem::take(&mut self.query);
             search.hits = std::mem::take(&mut self.hits);
             search.chosen = self.chosen;
+            if self.searching {
+                search.invalidate();
+            }
         }
         self.picker_keys = ListKeys::default();
         if matches!(self.dialog, Some(Dialog::Revisions(_))) {
@@ -558,26 +567,17 @@ impl App {
                     }
                 }
                 Event::Disk(changes) => {
-                    let r = &mut self.review;
+                    let r = &self.review;
                     let update = r.current.as_ref().is_some_and(|h| {
                         h.disk
                             && r.location
                                 .root()
                                 .is_some_and(|root| changes.touches(&root.join(h.relative())))
                     });
-                    if r.search.disk {
-                        r.search.invalidate();
-                    }
-                    if r.disk_list() {
-                        if changes.structural() && !r.filtering {
-                            self.filter();
-                        }
-                        if changes.structural() && self.dialog == Some(Dialog::Paths) {
-                            self.disk_names = Default::default();
-                            self.search();
-                        } else if self.dialog == Some(Dialog::Content) {
-                            self.search();
-                        }
+                    let paths = r.disk_list() && changes.structural();
+                    self.refresh_results(paths, r.search.disk);
+                    if paths {
+                        self.filter();
                     }
                     if self.review.disk() {
                         self.sources_changed(changes);
@@ -602,10 +602,21 @@ impl App {
                     {
                         self.activate_scope();
                     }
+                    if let Some(old) = self.tree_cursor.and_then(|i| self.review.rows.get(i)) {
+                        self.tree_cursor = rows
+                            .iter()
+                            .position(|row| row.path == old.path && row.folder == old.folder);
+                        if self.tree_cursor.is_none() {
+                            self.tree_keys.cancel_open(ctx);
+                        }
+                    }
                     self.review.tree = tree;
                     self.review.rows = rows;
                     self.review.filtering = false;
                     self.review.reveal_file();
+                    if let Some(cursor) = self.tree_cursor {
+                        self.review.scroll_to = Some(cursor);
+                    }
                 }
                 Event::Snapshot {
                     id,
@@ -623,9 +634,11 @@ impl App {
                                 .as_ref()
                                 .is_none_or(|old| changes.affects(old, &s, &hit.path))
                     });
-                    if let Some(old) = &self.review.s {
-                        self.review.search.refresh(old, &s, tree_changed);
-                    }
+                    let text_changed = self
+                        .review
+                        .s
+                        .as_ref()
+                        .is_none_or(|old| self.review.search.affected(old, &s, tree_changed));
                     let marks_changed = self.review.update_marks(&s, &changes);
                     if s.right.is_none() {
                         self.sources_changed(changes);
@@ -638,11 +651,7 @@ impl App {
                     if tree_changed || (marks_changed && self.review.filter.unreviewed) {
                         self.filter();
                     }
-                    if !self.review.disk_list()
-                        && matches!(self.dialog, Some(Dialog::Paths | Dialog::Content))
-                    {
-                        self.search();
-                    }
+                    self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);
                     // A fresh review worktree has no changes yet. Carry the
                     // selected file across so the first edit can start there.
                     let focus = self.focus_after_scan.take();
@@ -771,8 +780,11 @@ impl App {
                                 }));
                             }
                         }
-                        Ok(h) => self.hits = h,
-                        Err(e) => self.search_error = e,
+                        Ok(h) => self.results(ctx, h),
+                        Err(e) => {
+                            self.hits.clear();
+                            self.search_error = e;
+                        }
                     }
                 }
                 Event::Prepared(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {

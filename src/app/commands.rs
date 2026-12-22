@@ -545,7 +545,7 @@ impl App {
             && pressed(keys::REFRESH)
         {
             self.disk_names = Default::default();
-            self.search_after(Duration::ZERO);
+            self.refresh_picker(Duration::ZERO);
         } else if picker {
             let target = if pressed(keys::SEARCH) {
                 Content

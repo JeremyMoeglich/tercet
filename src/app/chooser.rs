@@ -20,9 +20,9 @@ impl Search {
         self.active = None;
     }
 
-    pub fn refresh(&mut self, old: &Snapshot, next: &Snapshot, tree_changed: bool) {
+    pub fn affected(&self, old: &Snapshot, next: &Snapshot, tree_changed: bool) -> bool {
         if self.disk {
-            return;
+            return false;
         }
         let left_changed = old.left != next.left || next.left == crate::git::INDEX;
         let right_changed = matches!(next.right.as_deref(), None | Some(crate::git::INDEX))
@@ -32,12 +32,10 @@ impl Search {
         } else {
             right_changed
         };
-        if match self.options.area {
+        match self.options.area {
             Area::All => side_changed,
             Area::ChangedFiles => side_changed || tree_changed,
             Area::ChangedLines => left_changed || right_changed || tree_changed,
-        } {
-            self.invalidate();
         }
     }
 
@@ -50,6 +48,21 @@ impl Search {
             preferred
         }
     }
+}
+
+// A refreshed list can gain files or matches above the selected one.
+// Prefer the same line of text even if its line number has moved.
+fn locate(hit: &Hit, hits: &[Hit]) -> Option<usize> {
+    hits.iter()
+        .enumerate()
+        .filter(|(_, h)| h.path == hit.path && h.base == hit.base)
+        .min_by_key(|(_, h)| {
+            (
+                h.preview != hit.preview,
+                h.line.unwrap_or(0).abs_diff(hit.line.unwrap_or(0)),
+            )
+        })
+        .map(|(i, _)| i)
 }
 
 impl Review {
@@ -172,8 +185,23 @@ impl App {
     }
 
     pub(super) fn search_after(&mut self, delay: Duration) {
-        let disk = if self.dialog == Some(Dialog::Content) {
+        self.chosen = 0;
+        self.picker_keys = ListKeys::default();
+        self.hits.clear();
+        if self.dialog == Some(Dialog::Content) {
             self.review.search.origin = Origin::Search;
+            self.review.search.active = None;
+        }
+        self.refresh_picker(delay);
+    }
+
+    pub(super) fn refresh_picker(&mut self, delay: Duration) {
+        let disk = if self.dialog == Some(Dialog::Content) {
+            // A file change must never convert semantic references to a
+            // text search for every identifier with the same spelling.
+            if self.review.search.origin != Origin::Search {
+                return;
+            }
             self.review.search.disk
         } else {
             self.review.disk_list()
@@ -181,9 +209,6 @@ impl App {
         let Some(files) = self.review.files(disk) else {
             return;
         };
-        self.chosen = 0;
-        self.picker_keys = ListKeys::default();
-        self.hits.clear();
         self.search_error.clear();
         self.jobs.cancel();
         self.searching = false;
@@ -192,13 +217,13 @@ impl App {
             if let ("", Some(line), column) = search::location(&self.query)
                 && let Some(file) = &self.review.current
             {
-                self.hits.push(Hit {
+                self.hits = vec![Hit {
                     line: Some(line),
                     column,
                     base: self.review.view.mode == Mode::Previous,
                     disk: file.disk,
                     ..Hit::file(self.display_path(&file.path))
-                });
+                }];
                 return;
             }
             let mut recent = vec![];
@@ -214,8 +239,7 @@ impl App {
             }
             Query::Paths(self.query.clone(), mode, recent, self.disk_names.clone())
         } else {
-            let search = &mut self.review.search;
-            search.active = None;
+            let search = &self.review.search;
             if self.query.trim().is_empty() {
                 return;
             }
@@ -228,6 +252,39 @@ impl App {
         };
         self.searching = true;
         self.jobs.search(files, q);
+    }
+
+    pub(super) fn results(&mut self, ctx: &Context, hits: Vec<Hit>) {
+        if let Some(selected) = self.hits.get(self.chosen) {
+            if self.dialog == Some(Dialog::Content) {
+                let active = &mut self.review.search.active;
+                *active = active
+                    .and_then(|i| self.hits.get(i))
+                    .and_then(|h| locate(h, &hits));
+            }
+            if let Some(next) = locate(selected, &hits) {
+                if self.dialog == Some(Dialog::Content) && hits[next].preview != selected.preview {
+                    self.picker_keys.cancel_open(ctx);
+                }
+                self.picker_keys.reveal |= next != self.chosen;
+                self.chosen = next;
+            } else {
+                self.picker_keys.cancel_open(ctx);
+            }
+        }
+        self.hits = hits;
+    }
+
+    pub(super) fn refresh_results(&mut self, paths: bool, text: bool) {
+        if text && self.dialog != Some(Dialog::Content) {
+            self.review.search.invalidate();
+        }
+        match self.dialog {
+            Some(Dialog::Paths) if paths => self.disk_names = Default::default(),
+            Some(Dialog::Content) if text => {}
+            _ => return,
+        }
+        self.refresh_picker(Duration::from_millis(65));
     }
 
     pub(super) fn open_result(&mut self, index: usize) {
@@ -701,7 +758,7 @@ impl App {
                 height,
                 count,
                 &mut self.chosen,
-                reset || keys.enter,
+                reset || keys.enter || keys.reveal,
                 keys.step,
             )
             .auto_shrink([false, false])
