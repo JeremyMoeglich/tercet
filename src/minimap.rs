@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 #[derive(Default)]
 pub struct Overview {
-    mesh: Option<(Rect, Arc<Mesh>)>,
+    mesh: Option<((Rect, f32), Arc<Mesh>)>,
     flow: Weak<Flow>,
     colored: bool,
     split: bool,
@@ -107,7 +107,9 @@ impl Overview {
                 };
             }
         }
-        if self.mesh.as_ref().is_none_or(|(r, _)| *r != rect) {
+        let pixel = 1. / painter.pixels_per_point();
+        let key = (rect, pixel);
+        if self.mesh.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut mesh = Mesh::default();
             let rows = if split { &text.split } else { &text.unified };
             let total = if paged {
@@ -115,8 +117,16 @@ impl Overview {
             } else {
                 flow.start(rows.len())
             };
-            let n = total.min(rect.height().max(1.) as usize);
-            let step = rect.height() / n as f32;
+            // These are raw mesh quads. A subpixel stroke can miss every
+            // pixel center for hundreds of consecutive rows on resize.
+            let pixels = (rect.height() / pixel).max(1.) as usize;
+            let n = total.min(pixels);
+            let step = rect.height() / n.max(1) as f32;
+            let height = if n == pixels {
+                step
+            } else {
+                (step * 0.69).min(2.).max(pixel)
+            };
             let mut changes = vec![[false; 2]; n];
             if !paged {
                 for (i, row) in rows.iter().enumerate().filter(|(_, r)| r.changed) {
@@ -171,7 +181,6 @@ impl Overview {
                     [false, true] => PLUS,
                     _ => DIM,
                 };
-                let height = (step * 0.69).clamp(0.75, 2.);
                 let cell = ((rect.width() - 13.) / 92.).max(0.65);
                 let mut x = rect.left() + 6.;
                 let mut run = None;
@@ -201,7 +210,7 @@ impl Overview {
                     x += if ch == '\t' { 4. * cell } else { cell };
                 }
             }
-            self.mesh = Some((rect, Arc::new(mesh)));
+            self.mesh = Some((key, Arc::new(mesh)));
         }
         painter.add(Shape::Mesh(self.mesh.as_ref().unwrap().1.clone()));
     }
