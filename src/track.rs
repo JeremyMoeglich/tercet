@@ -83,6 +83,12 @@ impl View {
         })
     }
 
+    pub fn reading_position(&self, t: &Arc<Text>) -> Option<(usize, usize, usize)> {
+        let Reading { text, point, line } = self.capture_reading(t)?;
+        let (line, column) = text.source_position(point.side, line, point.column);
+        Some((point.side, line, column))
+    }
+
     // Keep the visible caret, or the center of the viewport when reading.
     // The paired rows map lines across insertions in the other revision.
     pub fn version_jump(&self, text: &Arc<Text>, mode: Mode) -> Option<Jump> {

@@ -873,9 +873,13 @@ impl View {
                     && flow.start(row) as f32 * HEIGHT < self.scroll.y + extent.visible
             });
         }
-        // A visible selection or the middle of the viewport can belong to
-        // either adjacent page while the top row still belongs to this one.
-        let caret = self.selection.and_then(|s| {
+        // Follow a visible selection or hunk before falling back to the
+        // middle of the viewport. The point can be in an adjacent page.
+        let point = self.selection.or_else(|| {
+            self.focus
+                .map(|row| Selection::reading(current, None, (row, 0)))
+        });
+        let caret = point.and_then(|s| {
             if s.whole.is_some() || (s.head_page == current && self.focus.is_none() && s.empty()) {
                 return None;
             }

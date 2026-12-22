@@ -164,6 +164,12 @@ impl Review {
         self.current.as_ref().is_some_and(|h| h.disk)
     }
 
+    pub fn in_comparison(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|h| h.in_comparison(self.s.as_deref()))
+    }
+
     pub fn change(&self) -> Option<&crate::git::Change> {
         self.current.as_ref()?.change(self.s.as_deref())
     }
@@ -174,6 +180,14 @@ impl Review {
         self.view.mode == Mode::Previous
             || self.view.mode == Mode::Compare
                 && matches!(&self.doc, Some(Document::Text(t)) if self.view.active_side(t) == Some(0))
+    }
+
+    pub fn file_labels(&self) -> [&'static str; 2] {
+        if self.in_comparison() {
+            self.side_labels()
+        } else {
+            ["On disk"; 2]
+        }
     }
 
     pub fn side_labels(&self) -> [&'static str; 2] {
@@ -211,11 +225,11 @@ impl Review {
     }
 
     pub fn only_for(&self, hit: &Hit) -> Option<Mode> {
-        if hit.disk || self.location.snapshot_only() {
+        let change = hit.change(self.s.as_deref());
+        if self.location.snapshot_only() || (hit.disk && change.is_none()) {
             Some(Mode::Current)
         } else {
-            hit.change(self.s.as_deref())
-                .and_then(|c| Mode::only(c.kind))
+            change.and_then(|c| Mode::only(c.kind))
         }
     }
 

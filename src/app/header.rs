@@ -122,7 +122,7 @@ impl App {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(9.);
                 ui.spacing_mut().item_spacing.x = 6.;
-                if !hit.disk
+                if self.review.in_comparison()
                     && ui.available_width() > 172.
                     && self
                         .icons
@@ -278,7 +278,7 @@ impl App {
     ) -> (Rect, Option<(Mode, bool)>) {
         let r = &self.review;
         let mode = r.view.mode;
-        let [before, after] = r.side_labels();
+        let [before, after] = r.file_labels();
         let (first, second, paired) = match info.1 {
             Format::Text | Format::JsonFormatted | Format::Hex => {
                 ("Unified", "Split", r.view.split)
@@ -287,7 +287,6 @@ impl App {
             _ => ("Compare", "", false),
         };
         let version = match mode {
-            _ if r.disk() => "On disk",
             Mode::Previous => before,
             Mode::Current => after,
             Mode::Compare if paired => second,
@@ -315,7 +314,7 @@ impl App {
                 } else {
                     ui.label("Versions and display options");
                 }
-                if !r.disk() {
+                if r.in_comparison() {
                     r.endpoints(ui, mode);
                 }
             });
@@ -371,7 +370,7 @@ impl App {
                 let pad = ui.spacing().button_padding.x;
                 ui.add_space(pad);
                 let status = ui.label(label(version, DIM));
-                if !r.disk() {
+                if r.in_comparison() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
                 ui.add_space(pad);

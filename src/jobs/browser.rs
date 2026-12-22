@@ -53,10 +53,7 @@ pub(super) fn start(
             };
             let mut listed = None;
             match task {
-                Task::Clear => {
-                    parent = None;
-                    dirs.clear();
-                }
+                Task::Clear => dirs.clear(),
                 Task::Parent(dir) => {
                     let extra = |dir: &PathBuf| !dirs.contains(dir);
                     if parent == dir || (!parent.iter().any(extra) && !dir.iter().any(extra)) {

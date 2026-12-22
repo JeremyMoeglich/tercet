@@ -13,14 +13,16 @@ impl Review {
         if let Some(Document::Text(t)) = &self.doc {
             caret = view.visible_caret(t);
             hit.line = None;
-            if let Some((side, line, column)) = view.source_position(t) {
-                hit.line = (caret != Caret::None).then_some(line);
+            if let Some((side, line, column)) = view.reading_position(t) {
+                hit.line = Some(line);
                 hit.column = column;
                 hit.base = side == 0;
             }
-            // The caret can be in the next block with the top of
-            // the viewport still in this one. Resume on its own page.
-            if caret != Caret::None && view.reading_page != block {
+            // Keep the vertical offset of the source position, including
+            // an explicit caret that lies just inside the next block.
+            if view.reading_page == block {
+                position.0 = view.reading;
+            } else if caret != Caret::None {
                 block = view.reading_page;
                 position = (view.reading, Some(view.reading.row));
             }
@@ -99,7 +101,7 @@ impl Review {
         let version = match self.only_for(&visit.hit).unwrap_or(visit.mode) {
             _ if visit.options.format == Format::JsonExplorer => "Explorer",
             _ if !self.location.has_comparison() => "",
-            _ if visit.hit.disk => "On disk",
+            _ if !visit.hit.in_comparison(self.s.as_deref()) => "On disk",
             Mode::Previous => before,
             Mode::Current => after,
             Mode::Compare => "Diff",
@@ -142,12 +144,20 @@ impl App {
             mode
         };
         let previous = self.review.visit();
-        if hit.line.is_none()
-            && previous
-                .as_ref()
-                .is_some_and(|v| v.hit.path == hit.path && v.hit.disk == hit.disk)
-        {
-            if self.review.view.mode == mode || self.review.only().is_some() {
+        let snapshot = self.review.s.as_deref();
+        let same_file = |v: &Visit| {
+            v.hit.path == hit.path
+                && (v.hit.disk == hit.disk
+                    || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
+        };
+        if hit.line.is_none() && previous.as_ref().is_some_and(same_file) {
+            let shown = self.review.view.mode;
+            // Clicking the current path in the full list need not throw
+            // away the diff. It already includes the current version.
+            if shown == mode
+                || self.review.only().is_some()
+                || (self.review.filter.all && shown == Mode::Compare && mode == Mode::Current)
+            {
                 self.close();
             } else if let Some(previous) = previous {
                 self.review.remember(previous);
@@ -157,10 +167,7 @@ impl App {
         }
         // Look in both stacks before navigation clears Forward. An ordinary
         // file open restores the viewport, never a typing target.
-        let prior = self
-            .review
-            .visits()
-            .find(|v| v.hit.disk == hit.disk && v.hit.path == hit.path);
+        let prior = self.review.visits().find(|v| same_file(v));
         let mut options = prior.map(|v| v.options).unwrap_or_default();
         if hit.line.is_some() {
             if options.format == Format::JsonExplorer {
@@ -169,11 +176,20 @@ impl App {
             options.format = Format::Text;
         }
         let split = self.review.view.split;
-        let resume = prior.filter(|v| {
-            hit.line.is_none()
-                && jump.is_none()
-                && v.mode == mode
-                && (mode != Mode::Compare || v.split == split)
+        let resume = prior.filter(|v| hit.line.is_none() && jump.is_none() && v.viewport.is_some());
+        // When the layout differs, use source coordinates instead of a
+        // display row from a different projection of this file.
+        let jump = jump.or_else(|| {
+            let v = resume?;
+            if v.mode == mode && (mode != Mode::Compare || v.split == split) {
+                return None;
+            }
+            Some(Jump::Version {
+                side: usize::from(mode == Mode::Current || mode == Mode::Compare && !v.hit.base),
+                line: v.hit.line?,
+                column: v.hit.column,
+                caret: Default::default(),
+            })
         });
         let next = Visit {
             hit,
@@ -216,13 +232,16 @@ impl App {
                 let hit = &visit.hit;
                 let column = hit.column;
                 if visit.viewport.is_some() {
-                    return hit.line.map(|line| Jump::History {
-                        page: visit.block,
-                        line,
-                        base: hit.base,
-                        column,
-                        caret: visit.caret,
-                    });
+                    return hit
+                        .line
+                        .filter(|_| visit.caret != crate::track::Caret::None)
+                        .map(|line| Jump::History {
+                            page: visit.block,
+                            line,
+                            base: hit.base,
+                            column,
+                            caret: visit.caret,
+                        });
                 }
                 let mode = self.review.only_for(hit).unwrap_or(visit.mode);
                 Some(hit.line.map_or(Jump::Start, |line| Jump::Line {
@@ -251,6 +270,8 @@ impl App {
         r.view.scroll = Vec2::ZERO;
         r.view.offset = None;
         r.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
+        r.view.reading = r.view.anchor;
+        r.view.reading_page = visit.block;
         r.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         r.view.find.close();
         self.load(None);

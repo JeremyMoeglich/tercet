@@ -598,6 +598,7 @@ impl Jobs {
     pub fn reset_review(&mut self) {
         self.invalidate_file();
         self.clear_filter();
+        let _ = self.filter.send(browser::Task::Parent(None));
         let _ = self.language.send(Language::Reset);
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {

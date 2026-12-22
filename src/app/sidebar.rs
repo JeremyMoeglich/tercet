@@ -171,11 +171,7 @@ impl Review {
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
     pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<&str> {
-        let current = self
-            .current
-            .as_ref()
-            .filter(|h| h.disk == self.disk_list())
-            .map(|h| h.path.as_str());
+        let current = self.current.as_ref().map(|h| h.path.as_str());
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
         self.tree.visit(&mut |path| {
@@ -840,11 +836,11 @@ impl App {
         let (body, mark) = r.split_left_right_at_x(r.right() - if ch.is_some() { 32. } else { 0. });
         let res = ui.interact(body, id, Sense::click());
         let active = !row.folder
-            && self.review.current.as_ref().is_some_and(|h| {
-                h.path == *row.path
-                    && (h.disk == self.review.disk_list()
-                        || (all && self.review.s.as_ref().is_some_and(|s| s.right.is_none())))
-            });
+            && self
+                .review
+                .current
+                .as_ref()
+                .is_some_and(|h| h.path == *row.path);
         let paint = ui.painter();
         let ink = self.foil.row(paint, Surface::File, r, active, hover);
         if ch.is_some() {

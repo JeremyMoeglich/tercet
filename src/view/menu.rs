@@ -56,7 +56,7 @@ impl View {
             Action::CopyLine
         };
         let source = !hex && self.options.format != crate::pages::Format::JsonFormatted;
-        let git = source && !hit.disk;
+        let git = source && hit.in_comparison(snapshot);
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));
         let writable =

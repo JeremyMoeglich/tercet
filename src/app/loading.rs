@@ -6,9 +6,25 @@ use crate::{
     track::Remap,
 };
 
+impl Review {
+    fn gutter(&self, ctx: &Context, text: &Arc<Text>) -> Option<crate::gutter::Gutter> {
+        if self.view.mode != Mode::Current || self.change().is_none() {
+            return None;
+        }
+        crate::gutter::Gutter::start(
+            ctx,
+            self.s.as_ref()?,
+            &self.current.as_ref()?.path,
+            text,
+            self.view.options,
+        )
+    }
+}
+
 impl App {
     pub(super) fn apply_snapshot(
         &mut self,
+        ctx: &Context,
         s: Arc<Snapshot>,
         changes: crate::watch::Changes,
         tree_changed: bool,
@@ -22,9 +38,9 @@ impl App {
         }
         let old = r.s.as_deref();
         let reload = renamed
-            || r.current.as_ref().is_some_and(|hit| {
-                !hit.disk && old.is_none_or(|old| changes.affects(old, &s, &hit.path))
-            });
+            || r.current
+                .as_ref()
+                .is_some_and(|hit| old.is_none_or(|old| changes.affects(old, &s, &hit.path)));
         let text_changed = old.is_none_or(|old| r.search.affected(old, &s, tree_changed));
         let marks_changed = r.update_marks(&s, &changes);
         if s.right.is_none() {
@@ -81,7 +97,14 @@ impl App {
                 self.open(Hit::file(p), self.review.preferred_mode);
             }
         } else if reload {
-            self.load(None);
+            let r = &mut self.review;
+            if !r.disk() {
+                self.load(None);
+            } else if let Some(Document::Text(t)) = &r.doc {
+                // Optional Git results can arrive after the file opened.
+                // Keep the text, layout and selection owned by the disk view.
+                r.view.gutter = r.gutter(ctx, t);
+            }
         }
     }
 
@@ -158,6 +181,8 @@ impl App {
         }
         .map(Into::into);
         if let Some(file) = &mut r.current {
+            // Previous and Diff explicitly request Git content.
+            file.disk &= mode == Mode::Current;
             file.base = mode == Mode::Previous;
             file.line = None;
         }
@@ -265,14 +290,7 @@ impl App {
         } else {
             // Page turns reuse the whole-file gutter. A replacement needs
             // its own comparison, even if the path hasn't changed.
-            r.view.gutter = if r.view.mode == Mode::Current
-                && !r.disk()
-                && let (Some(s), Some(hit), Some(t)) = (&r.s, &r.current, text)
-            {
-                crate::gutter::Gutter::start(ctx, s, &hit.path, t, r.view.options)
-            } else {
-                None
-            };
+            r.view.gutter = text.and_then(|t| r.gutter(ctx, t));
             r.view.paging = Default::default();
             if let (Some(map), Some(t)) = (remap, text) {
                 let active = t.editable

@@ -607,7 +607,7 @@ impl App {
                     if self.review.location.preview() {
                         self.review.tracking.next = None;
                     }
-                    self.apply_snapshot(s, changes, tree_changed);
+                    self.apply_snapshot(ctx, s, changes, tree_changed);
                 }
                 Event::Moves(snapshot, links)
                     if self
@@ -746,11 +746,7 @@ impl App {
             self.load(Some(Page::Text(book.clone(), page)));
             self.loading = Some(Loading::Match(page));
         }
-        let names = if hit.disk {
-            ["On disk"; 2]
-        } else {
-            self.review.side_labels()
-        };
+        let names = self.review.file_labels();
         match &mut self.review.doc {
             Some(Document::Text(t)) => {
                 let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);

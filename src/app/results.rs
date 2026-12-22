@@ -123,16 +123,10 @@ impl Review {
         }
     }
 
-    // The navigation stacks already have paths, view choices and positions.
-    // Keep comparisons and files on disk separate, even at the same path.
+    // Each picker validates these paths against its own source.
     fn recent_files(&self) -> impl Iterator<Item = &Visit> {
-        self.visits().filter(|v| {
-            v.hit.disk == self.disk_list()
-                && self
-                    .current
-                    .as_ref()
-                    .is_none_or(|h| h.disk != v.hit.disk || h.path != v.hit.path)
-        })
+        self.visits()
+            .filter(|v| self.current.as_ref().is_none_or(|h| h.path != v.hit.path))
     }
 }
 

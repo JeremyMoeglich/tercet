@@ -27,8 +27,23 @@ pub struct Hit {
     pub disk: bool,
 }
 impl Hit {
+    // Disk hits always read from the filesystem. Git can supply optional
+    // actions for the same path in a live comparison, never a deletion or
+    // a submodule in place of a local file.
+    pub fn in_comparison(&self, snapshot: Option<&Snapshot>) -> bool {
+        !self.disk
+            || snapshot.is_some_and(|s| {
+                s.right.is_none()
+                    && s.path_key(&self.path, false).is_some()
+                    && s.changes
+                        .get(&self.path)
+                        .is_none_or(|c| c.modes[1] != git::GITLINK)
+            })
+    }
+
     pub fn change<'a>(&self, snapshot: Option<&'a Snapshot>) -> Option<&'a git::Change> {
-        snapshot.filter(|_| !self.disk)?.changes.get(&self.path)
+        let change = snapshot?.changes.get(&self.path)?;
+        self.in_comparison(snapshot).then_some(change)
     }
 
     pub fn relative(&self) -> std::borrow::Cow<'_, std::path::Path> {

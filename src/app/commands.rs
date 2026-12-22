@@ -274,7 +274,7 @@ impl App {
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
             }
-            FileHistory => r.current.is_some() && !r.disk(),
+            FileHistory => r.in_comparison(),
             List(all) => r.location.has_comparison() && all != r.filter.all,
             Sort(order) => !r.filter.all && r.filter.order != order && r.tree.total > 0,
             Fold(_) => r.tree.has_folders(),
@@ -286,7 +286,7 @@ impl App {
             CopyHunk => {
                 r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
             }
-            LineOrigin if r.disk() => false,
+            LineOrigin if !r.in_comparison() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())

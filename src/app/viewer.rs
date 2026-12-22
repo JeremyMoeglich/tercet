@@ -43,7 +43,7 @@ pub(super) fn links<'a>(
     hit: &Hit,
     format: Format,
 ) -> &'a [crate::moves::Link] {
-    if hit.disk || format == Format::JsonFormatted {
+    if format == Format::JsonFormatted {
         &[]
     } else {
         moves
@@ -356,6 +356,7 @@ impl App {
         visit.options = options;
         visit.viewport = None;
         visit.block = 0;
+        visit.hit.line = None;
         if let Some((side, line, column)) = position {
             visit.hit.base = side == 0;
             visit.hit.line = Some(line);
@@ -639,12 +640,12 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     if let Some(Document::Images(pics)) = &r.doc
         && let Some(pdf) = &pics.pdf
     {
-        let names = r.side_labels();
+        let names = r.file_labels();
         for (i, count) in pdf.counts.into_iter().enumerate() {
             if count == 0 {
                 continue;
             }
-            let name = if r.disk() { "On disk" } else { names[i] };
+            let name = names[i];
             let unit = if count == 1 { "page" } else { "pages" };
             let size = pics.pics[i]
                 .as_ref()
@@ -662,7 +663,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     let Some(Document::Text(t)) = &r.doc else {
         return;
     };
-    let names = r.side_labels();
+    let names = r.file_labels();
     let block = if t.book.is_some() {
         " in this block"
     } else {
@@ -675,7 +676,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
             (e, false) => e.to_owned(),
             (e, true) => format!("{e}   ·   No final newline"),
         };
-        let name = if r.disk() { "On disk" } else { names[side] };
+        let name = names[side];
         ui.weak(format!("{name}{block}   {detail}"));
     }
 }
@@ -709,7 +710,8 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
         };
         notes.push(format!("Line endings{block}   {a} → {b}"));
     }
-    let ignoring = matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
+    let ignoring = r.change().is_some()
+        && matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
     if notes.is_empty() && !ignoring {
         return false;
     }

@@ -480,7 +480,7 @@ impl Loader {
                 }
             }
         }
-        let comparison = if kind == '=' {
+        let comparison = if kind == '=' && s.is_some() {
             Comparison::Same
         } else if request.ignore_space && format.is_text() && mode != Mode::Previous && kind != 'A'
         {

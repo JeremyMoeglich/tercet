@@ -144,7 +144,9 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 
 **Changes** lists the selected Git comparison, including deletions. Hover over **Changes** for line totals and limits. Click the conflict count to isolate paths still unmerged in the Git index. The file header calls out changes in permissions, symlink targets, submodule pointers, rename similarity, line endings and missing final newlines.
 
-**All files** browses the actual folder on disk in a folder or working-tree scope. It includes ignored and untracked files, hidden entries, empty directories, nested repositories and Git metadata. When Git is available, dimmed names and icons indicate ignored files and folders. Nested repositories and submodules use their own ignore rules. You can still open and search them. Selecting a file here shows the local copy, marked **On disk**. Symlinks show their target text. Deleted paths stay in Changes.
+**All files** reads the actual folder on disk, including untracked and ignored files, hidden entries, empty directories, nested repositories and Git metadata. Symlinks show their target text. Ignored files and folders are dimmed when Git can identify them. Nested repositories and submodules use their own ignore rules.
+
+Switching lists keeps the open file and your place. Clicking its highlighted row in **All files** keeps the diff if it already shows the working copy. A different file opens from disk. When Git knows the file, you can open its history and switch to **Diff** if both versions exist and differ. Deleted files stay in **Changes**.
 
 In historical and staged comparisons, **Snapshot** lists the files in the right-hand revision. The folder icon beside Snapshot opens the checkout as a separate **On disk** scope, carrying the file across if it exists. Ctrl+Tab returns to the comparison.
 
@@ -164,7 +166,7 @@ Ctrl+P suggests recent files first, followed by changed files and other paths. O
 
 On Unix, both Git and disk views show invalid filename bytes as `\xFF` and double literal backslashes. Copied paths use their native spelling when possible. For names with invalid bytes or line breaks, Tercet copies a Git-quoted path such as `"src/ab-\211.rs":4`. Paste it directly into Ctrl+P. Project roots and saved scopes still require UTF-8.
 
-Reopening the same version and layout restores your reading position unless you specify a line. With the same base revision, the open file and navigation history follow renames detected by Git. Click before editing at the new path. **All files** always follows the path on disk. The picker can reuse up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
+Reopening a file restores your reading position unless you specify a line. When the layout changes Tercet uses the source line to find your place. With the same base revision, the open file and navigation history follow renames detected by Git. Click before editing at the new path. Files opened from disk follow their literal path. The picker can reuse up to 8 MiB of filenames from a complete folder scan. A watched directory change, Ctrl+R or closing the picker discards the list.
 
 Ctrl+Shift+F searches across files. Select text first to seed the query. Right-click a folder and choose **Search in folder** to limit results to that subtree. Click the folder above the query to search the entire scope again. Choose plain text, regex or fuzzy matching. Case and whole-word options are beside the query. Ctrl+R repeats the current search. Results include up to 300 matching lines. Fuzzy mode ranks up to 3,000 candidates. F4 and Shift+F4 step through results. Ctrl+C copies the highlighted match and Ctrl+F finds it in the file. Click in the file to edit a result. A live refresh follows the selected result when it moves. Closed searches refresh on demand.
 
