@@ -728,7 +728,7 @@ impl Jobs {
         self.lookup(move |id, cancel| {
             Event::Revisions(
                 id,
-                crate::revisions::History::load(&root, &cmp, pick, cancel)
+                crate::revisions::History::load(&root, &cmp, pick.range(), cancel)
                     .map_err(|e| e.to_string()),
             )
         });

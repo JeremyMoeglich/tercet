@@ -27,15 +27,6 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub fn loaded(&mut self, result: Result<History, String>) {
-        self.loaded = true;
-        self.reset = true;
-        match result {
-            Ok(history) => self.history = history,
-            Err(error) => self.error = error,
-        }
-    }
-
     pub fn reject(&mut self, error: String) {
         self.error = error;
         self.checking = false;
@@ -46,7 +37,7 @@ impl Picker {
         self.matches.clear();
         self.selected = None;
         let rows = &self.history.rows;
-        let len = self.history.graph_len;
+        let len = self.history.graph_len();
         if self.tab != Tab::Graph || !q.is_empty() {
             self.matches.extend((len..rows.len()).filter(|&i| {
                 let r = &rows[i];
@@ -466,6 +457,38 @@ impl App {
         Some(cmp)
     }
 
+    pub(super) fn revisions_loaded(&mut self, result: Result<History, String>) {
+        let Some(Dialog::Revisions(pick)) = self.dialog else {
+            return;
+        };
+        self.revisions.loaded = true;
+        self.revisions.reset = true;
+        match result {
+            Ok(mut history) => {
+                if let Some(cmp) = self.range_input() {
+                    history.choose(&cmp, pick);
+                }
+                self.revisions.history = history;
+            }
+            Err(error) => self.revisions.error = error,
+        }
+    }
+
+    fn change_end(&mut self, cmp: &Compare, next: Pick) {
+        let picker = &mut self.revisions;
+        if picker.checking {
+            self.jobs.cancel();
+            picker.checking = false;
+        }
+        picker.history.choose(cmp, next);
+        picker.error.clear();
+        picker.reset = true;
+        self.dialog = Some(Dialog::Revisions(next));
+        self.query.clear();
+        self.picker_keys = ListKeys::default();
+        self.focus = true;
+    }
+
     pub(super) fn load_revisions(&mut self, pick: Pick) {
         if let Some(cmp) = self.range_input()
             && let Some(root) = self.review.worktree()
@@ -568,7 +591,11 @@ impl App {
             });
         });
         if kind != next {
-            self.dialog(Dialog::Revisions(next));
+            if kind.range() {
+                self.change_end(&cmp, next);
+            } else {
+                self.dialog(Dialog::Revisions(next));
+            }
             self.revisions.tab = picker_tab;
             return None;
         }

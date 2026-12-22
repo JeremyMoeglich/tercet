@@ -47,6 +47,8 @@ pub struct Row {
     pub date: String,
     pub labels: Vec<usize>,
     pub node: Node,
+    // A branch or tag row and the commit it names share one graph position.
+    commit: Option<usize>,
     pub disabled: Option<&'static str>,
     pub split: Option<usize>,
 }
@@ -62,6 +64,7 @@ impl Row {
             date: String::new(),
             labels: vec![],
             node: Node::default(),
+            commit: None,
             disabled: None,
             split: None,
         }
@@ -80,19 +83,33 @@ impl Row {
 #[derive(Default)]
 pub struct History {
     pub rows: Vec<Row>,
-    pub graph_len: usize,
     pub lanes: usize,
+    parents: Vec<Vec<Option<usize>>>,
+    base: Option<usize>,
+    target: Option<usize>,
 }
 
 impl History {
-    pub fn load(root: &Path, cmp: &Compare, pick: Pick, cancel: &dyn Fn() -> bool) -> Result<Self> {
-        let source = pick == Pick::After;
+    pub fn graph_len(&self) -> usize {
+        self.parents.len()
+    }
+
+    pub fn load(
+        root: &Path,
+        cmp: &Compare,
+        range: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self> {
         let head = git::resolve(root, "HEAD").ok();
-        let fixed = if source { &cmp.target } else { &cmp.base };
-        let other = if matches!(fixed.as_str(), "" | "HEAD" | git::INDEX | git::PARENT) {
-            head.clone()
+        let endpoint = |rev: &str| match rev {
+            "" | "HEAD" | git::INDEX | git::PARENT => head.clone(),
+            _ => git::resolve(root, rev).ok(),
+        };
+        let base = endpoint(&cmp.base);
+        let target = if cmp.target == cmp.base {
+            base.clone()
         } else {
-            git::resolve(root, fixed).ok()
+            endpoint(&cmp.target)
         };
         let mut command = git::git(root);
         command.args([
@@ -106,11 +123,15 @@ impl History {
             "--remotes",
             "--tags",
         ]);
-        command.args(head.iter()).args(other.iter()).arg("--");
+        command
+            .args(head.iter())
+            .args(base.iter())
+            .args(target.iter())
+            .arg("--");
         let log = git::read(&mut command, u64::MAX, cancel)?;
         let mut rows = vec![];
         let mut parents: Vec<Vec<&str>> = vec![];
-        if pick.range() {
+        if range {
             let oid = head.as_deref().unwrap_or_default();
             rows.push(Row::new(Kind::Worktree, "", oid));
             rows.push(Row::new(Kind::Index, git::INDEX, oid));
@@ -131,11 +152,11 @@ impl History {
             item.author = author.into();
             item.date = date.into();
             item.subject = subject.into();
+            item.commit = Some(rows.len());
             by_id.insert(oid, rows.len());
             rows.push(item);
             parents.push(links.split_ascii_whitespace().collect());
         }
-        let graph_len = rows.len();
         let lanes = layout(&mut rows, &parents);
         let refs = git::read(git::git(root).args([
             "for-each-ref", "--sort=-committerdate",
@@ -146,6 +167,7 @@ impl History {
             let index = rows.len();
             let mut item = Row::new(kind, name, oid);
             if let Some(&j) = by_id.get(oid) {
+                item.commit = Some(j);
                 rows[j].labels.push(index);
                 item.subject.clone_from(&rows[j].subject);
                 item.date.clone_from(&rows[j].date);
@@ -172,43 +194,61 @@ impl History {
             };
             add(kind, name, oid);
         }
-        if pick.range() {
-            if let Some(fixed_id) = other.as_deref() {
-                restrict(&mut rows, &parents, &by_id, fixed_id, cmp, source);
-            }
-            if source {
-                rows[0].disabled = Some("The working tree can only be the final snapshot");
-                rows[1].disabled = (!cmp.live())
-                    .then_some("Choose Working tree as the end to see unstaged changes");
-            } else if cmp.base == git::INDEX {
-                for row in &mut rows[1..] {
-                    row.disabled = Some(
-                        "Staged files can only be compared to the working tree. Change the start first.",
-                    );
-                }
-            }
+        let position = |oid: &str| by_id.get(oid).copied();
+        if range {
+            rows[0].commit = head.as_deref().and_then(position);
+            rows[1].commit = rows[0].commit;
         }
         Ok(Self {
             rows,
-            graph_len,
             lanes,
+            parents: parents
+                .into_iter()
+                .map(|links| links.into_iter().map(position).collect())
+                .collect(),
+            base: base.as_deref().and_then(position),
+            target: target.as_deref().and_then(position),
         })
+    }
+
+    // Switching endpoints only changes which choices are legal. Keep the
+    // graph for this picker and recheck the selected pair with Git on submit.
+    pub fn choose(&mut self, cmp: &Compare, pick: Pick) {
+        if !pick.range() || self.rows.is_empty() {
+            return;
+        }
+        for row in &mut self.rows {
+            row.disabled = None;
+            row.split = None;
+        }
+        let source = pick == Pick::After;
+        if let Some(pivot) = if source { self.target } else { self.base } {
+            restrict(&mut self.rows, &self.parents, pivot, cmp, source);
+        }
+        if source {
+            self.rows[0].disabled = Some("The working tree can only be the final snapshot");
+            self.rows[1].disabled =
+                (!cmp.live()).then_some("Choose Working tree as the end to see unstaged changes");
+        } else if cmp.base == git::INDEX {
+            for row in &mut self.rows[1..] {
+                row.disabled = Some(
+                    "Staged files can only be compared to the working tree. Change the start first.",
+                );
+            }
+        }
     }
 }
 
 // Git's topological order places children before parents. Compute eligibility
 // for the entire visible history in two walks. A truncated path is unknown,
-// not unrelated. A real Git ancestry check runs on every pick, including
-// typed expressions and refs outside the graph.
+// not unrelated.
 fn restrict(
     rows: &mut [Row],
-    parents: &[Vec<&str>],
-    ids: &HashMap<&str, usize>,
-    fixed: &str,
+    parents: &[Vec<Option<usize>>],
+    pivot: usize,
     cmp: &Compare,
     source: bool,
 ) {
-    let Some(&pivot) = ids.get(fixed) else { return };
     let mut ancestors = vec![false; parents.len()];
     ancestors[pivot] = true;
     let mut incomplete = vec![false; parents.len()];
@@ -216,7 +256,7 @@ fn restrict(
     let mut common = vec![None; parents.len()];
     for (i, links) in parents.iter().enumerate().skip(1) {
         if ancestors[i] {
-            for &j in links.iter().filter_map(|p| ids.get(p)) {
+            for &j in links.iter().flatten() {
                 ancestors[j] = true;
             }
         }
@@ -224,8 +264,8 @@ fn restrict(
     for i in (1..parents.len()).rev() {
         descendants[i] = i == pivot;
         common[i] = ancestors[i].then_some(i);
-        for p in &parents[i] {
-            if let Some(&j) = ids.get(p) {
+        for &parent in &parents[i] {
+            if let Some(j) = parent {
                 descendants[i] |= descendants[j];
                 // The first shared ancestor in topological order is a
                 // split point. Git resolves the final pair on selection.
@@ -239,7 +279,7 @@ fn restrict(
         }
     }
     for row in rows {
-        let Some(&i) = ids.get(row.oid.as_str()) else {
+        let Some(i) = row.commit else {
             continue;
         };
         let live = if source {

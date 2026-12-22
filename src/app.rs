@@ -559,7 +559,7 @@ impl App {
                     }
                 }
                 Event::Revisions(id, rows) if id == self.jobs.query.load(Ordering::Relaxed) => {
-                    self.revisions.loaded(rows);
+                    self.revisions_loaded(rows);
                 }
                 Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     match result {
