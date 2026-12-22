@@ -254,6 +254,7 @@ enum Focus {
 #[derive(Clone)]
 struct Visit {
     hit: Hit,
+    via_result: bool,
     json: Option<Arc<crate::json::Location>>,
     // Preserve fractional offsets and removed lines, which have no target line number.
     viewport: Option<(crate::wrap::Anchor, Option<usize>)>,

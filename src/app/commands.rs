@@ -27,6 +27,7 @@ pub(super) enum Action {
     List(bool),
     Unreviewed,
     ShowMatches,
+    ResumeReview,
     Mark(bool),
     StepFile(bool),
     StepChange(bool),
@@ -151,6 +152,7 @@ const COMMANDS: &[Command] = &[
         Some(keys::PREVIOUS_RESULT),
         StepResult(true),
     ),
+    ("Resume review", Some(keys::ADVANCE), ResumeReview),
     (
         "Mark reviewed and open next unreviewed file",
         Some(keys::ADVANCE),
@@ -299,7 +301,8 @@ impl App {
                     !r.history.is_empty() || self.inspection.is_some()
                 }
             }
-            Mark(true) if r.filtering_changes() => false,
+            ResumeReview => self.loading.is_none() && r.interrupted().is_some(),
+            Mark(true) if r.filtering_changes() || r.interrupted().is_some() => false,
             Mark(_) => r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
@@ -544,6 +547,9 @@ impl App {
                     self.refilter();
                 }
             }
+            ResumeReview => {
+                self.resume_review(0);
+            }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => {
                 self.step_file(back, false);
@@ -591,12 +597,7 @@ impl App {
                     }
                 }
             }
-            SetMode(mode) => {
-                if let Some(previous) = self.review.visit() {
-                    self.review.remember(previous);
-                }
-                self.change_mode(mode);
-            }
+            SetMode(mode) => self.choose_mode(mode),
             Reveal => {
                 if let Some(hit) = &self.review.current
                     && let Some(root) = self.review.location.root()
@@ -703,7 +704,7 @@ impl App {
                         }
                     }
                     if repeat
-                        && (matches!(action, Mark(_))
+                        && (matches!(action, Mark(_) | ResumeReview)
                             || matches!(action, StepChange(_)) && self.loading.is_some())
                     {
                         return false;

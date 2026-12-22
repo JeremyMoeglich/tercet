@@ -342,6 +342,18 @@ impl Tree {
             f(file);
         }
     }
+    pub fn contains(&self, path: &str) -> bool {
+        // A flat listing can also be ordered by change size.
+        if self.folders.is_empty() {
+            return self.leaves.iter().any(|p| p.as_ref() == path);
+        }
+        let node = match path.rsplit_once('/') {
+            Some((dir, _)) => dir.split('/').try_fold(self, Self::child),
+            None => Some(self),
+        };
+        node.is_some_and(|n| n.leaves.binary_search_by(|p| p.as_ref().cmp(path)).is_ok())
+    }
+
     fn is_open(&self, path: &str, expansion: &Expansion, all: bool) -> bool {
         expansion.is_open(
             path,

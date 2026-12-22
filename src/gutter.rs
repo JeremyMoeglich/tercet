@@ -105,6 +105,12 @@ impl Gutter {
         Some(Self(edits))
     }
 
+    // The comparison worker alone holds a weak handle while it streams
+    // edits. Don't leave this file just because the next batch isn't ready.
+    pub fn complete(&self) -> bool {
+        Arc::weak_count(&self.0) == 0
+    }
+
     pub fn next(&self, line: usize, back: bool, last: usize) -> Option<usize> {
         let edits = self.0.lock().unwrap();
         // A deletion at EOF is drawn at the foot of the final visible line.

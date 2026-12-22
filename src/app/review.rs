@@ -69,6 +69,8 @@ pub(super) struct Review {
     pub stats: Arc<Stats>,
     pub moves: Option<crate::moves::Links>,
     pub current: Option<Hit>,
+    // Following a definition or search result need not move the review.
+    pub via_result: bool,
     pub doc: Option<Document>,
     pub view: View,
     pub file_mode: Mode,
@@ -107,6 +109,7 @@ impl Review {
             stats: Default::default(),
             moves: Default::default(),
             current: None,
+            via_result: false,
             doc: None,
             file_mode: Mode::Compare,
             block: 0,

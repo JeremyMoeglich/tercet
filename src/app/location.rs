@@ -151,12 +151,11 @@ impl App {
         }
     }
 
-    // A one-sided addition or deletion still belongs to the diff. An
-    // explicitly chosen single version keeps navigation inside this file.
     pub(super) fn follows_changes(&self) -> bool {
         let r = &self.review;
-        r.current.as_ref().is_some_and(|hit| !hit.disk)
-            && (r.file_mode == Mode::Compare || matches!(r.doc, Some(Document::Missing)))
+        r.change().is_some()
+            || r.current.as_ref().is_some_and(|hit| !hit.disk)
+                && (r.file_mode == Mode::Compare || matches!(r.doc, Some(Document::Missing)))
     }
 
     pub(super) fn can_step_change(&self) -> bool {
@@ -166,10 +165,10 @@ impl App {
         if matches!(r.doc, Some(Document::Json(_))) {
             return false;
         }
-        if r.change().is_some()
-            && (r.view.mode == Mode::Compare || r.view.gutter.is_some())
-            && matches!(&r.doc, Some(Document::Text(_)))
-        {
+        if r.interrupted().is_some() {
+            return true;
+        }
+        if r.change().is_some() && r.only().is_none() && matches!(&r.doc, Some(Document::Text(_))) {
             return true;
         }
         if !self.follows_changes() {
@@ -192,6 +191,9 @@ impl App {
     // Finish each jump before counting the next one, including when
     // reaching the next hunk requires another file or a later block.
     pub(super) fn step_changes(&mut self, mut count: isize) {
+        if count != 0 && self.loading.is_none() && self.resume_review(count) {
+            return;
+        }
         while count != 0 && self.loading.is_none() {
             self.step_change(count < 0);
             count -= count.signum();
@@ -201,19 +203,22 @@ impl App {
 
     fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
-        let t = match &r.doc {
-            Some(Document::Text(t))
-                if r.change().is_some()
-                    && (r.view.mode == Mode::Compare || r.view.gutter.is_some()) =>
-            {
-                t.clone()
-            }
-            _ => {
-                self.cross_file(back);
-                return;
-            }
+        let Some(Document::Text(t)) = r
+            .doc
+            .as_ref()
+            .filter(|_| r.change().is_some() && r.only().is_none())
+        else {
+            self.cross_file(back);
+            return;
         };
-        let jump = if let Some(gutter) = &r.view.gutter {
+        let t = t.clone();
+        let jump = if r.view.mode == Mode::Previous {
+            // Previous has no gutter. Map the reading position into the
+            // diff before advancing so the current file isn't skipped.
+            self.choose_mode(Mode::Compare);
+            self.queued_changes = if back { -1 } else { 1 };
+            return;
+        } else if let Some(gutter) = &r.view.gutter {
             let Some((_, here)) = r.view.location(&t) else {
                 return;
             };
@@ -222,10 +227,20 @@ impl App {
             } else {
                 usize::MAX
             };
-            let Some(line) = gutter.next(here, back, last) else {
+            let complete = gutter.complete();
+            let next = gutter.next(here, back, last);
+            if next.is_none_or(|line| if back { line >= here } else { line <= here })
+                && (!complete || self.cross_file(back))
+            {
+                return;
+            }
+            let Some(line) = next else {
                 return;
             };
             Jump::Gutter(line)
+        } else if r.view.mode == Mode::Current {
+            self.cross_file(back);
+            return;
         } else if r.view.step(&t, back, false) {
             return;
         } else {
@@ -233,7 +248,7 @@ impl App {
         };
         if let Some(book) = &t.book {
             let target = Page::Text(book.clone(), t.page);
-            r.pending = Some(jump.into());
+            self.review.pending = Some(jump.into());
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
             self.review.view.land(&t, jump, None);

@@ -185,6 +185,27 @@ impl App {
     // available versions can change under the pointer on every step.
     fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
         let r = &self.review;
+        if let Some(previous) = r.interrupted() {
+            let caption = if ui.available_width() > 560. {
+                "Resume review"
+            } else {
+                "Resume"
+            };
+            let button = self
+                .icons
+                .button(ui, Icon::ArrowLeft, caption, false)
+                .on_hover_ui(|ui| {
+                    ui.label(hint(ui, "Resume review", keys::ADVANCE));
+                    ui.label(previous.hit.location(r.s.as_deref()));
+                    ui.weak("Returns without marking any file");
+                    if r.change().is_some() {
+                        ui.weak("Open this file from Changes to review it");
+                    }
+                });
+            ui.separator();
+            return (button.clicked() && self.available(Action::ResumeReview))
+                .then_some(Action::ResumeReview);
+        }
         let mut action = None;
         let mark = r.change().is_some();
         let step = self.can_step_change();

@@ -169,6 +169,14 @@ impl App {
         });
     }
 
+    pub(super) fn choose_mode(&mut self, mode: Mode) {
+        if let Some(previous) = self.review.visit() {
+            self.review.remember(previous);
+        }
+        self.review.via_result = false;
+        self.change_mode(mode);
+    }
+
     pub(super) fn change_mode(&mut self, mode: Mode) {
         self.close();
         let r = &mut self.review;

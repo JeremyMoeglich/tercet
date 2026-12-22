@@ -29,6 +29,7 @@ impl Review {
         }
         Some(Visit {
             hit,
+            via_result: self.via_result,
             caret,
             json: self.json.clone(),
             viewport: matches!(
@@ -82,6 +83,22 @@ impl Review {
         self.pending = None;
         self.reveal = true;
         true
+    }
+
+    // A lookup can itself land in a changed file. Only deliberate file
+    // opens advance the review. Use the same positions and lifetime as Back.
+    pub fn interrupted(&self) -> Option<&Visit> {
+        let current = self.current.as_ref()?;
+        let s = self.s.as_deref()?;
+        if s.changes.is_empty() || (!self.via_result && self.change().is_some()) {
+            return None;
+        }
+        let last = self
+            .history
+            .iter()
+            .rev()
+            .find(|v| !v.via_result && v.hit.change(Some(s)).is_some())?;
+        (last.hit.path != current.path).then_some(last)
     }
 
     pub fn visits(&self) -> impl Iterator<Item = &Visit> {
@@ -170,6 +187,7 @@ impl App {
                     || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
         };
         if hit.line.is_none() && previous.as_ref().is_some_and(same_file) {
+            self.review.via_result = false;
             let shown = self.review.view.mode;
             // Clicking the current path in the full list need not throw
             // away the diff. It already includes the current version.
@@ -220,6 +238,7 @@ impl App {
             })
         });
         let next = Visit {
+            via_result: hit.mark.is_some(),
             hit,
             caret: Default::default(),
             json: prior.and_then(|v| v.json.clone()),
@@ -279,7 +298,11 @@ impl App {
                 }))
             })
             .map(Into::into);
+        self.review.via_result = visit.via_result;
         self.review.current = Some(visit.hit);
+        if self.review.via_result && self.review.interrupted().is_none() {
+            self.review.via_result = false;
+        }
         self.review.json = visit.json;
         self.review.reveal = true;
         if self.review.expand_disk_path() {
@@ -304,6 +327,26 @@ impl App {
         r.view.find.close();
         self.load(None);
     }
+    pub(super) fn resume_review(&mut self, step: isize) -> bool {
+        let Some(mut target) = self.review.interrupted().cloned() else {
+            return false;
+        };
+        if let Some(previous) = self.review.visit() {
+            self.review.remember(previous);
+        }
+        // Stepping always uses the diff. A one-sided view has different
+        // display rows, so use its source position for that transition.
+        if step != 0 && target.mode != Mode::Compare {
+            target.hit.disk = false;
+            target.mode = Mode::Compare;
+            target.viewport = None;
+        }
+        self.restore(target);
+        self.review.leave_text();
+        self.queued_changes = step;
+        true
+    }
+
     // Transfer the skipped visits to the opposite stack without opening
     // intermediate files or starting jobs for them.
     pub(super) fn navigate(&mut self, ctx: &Context, forward: bool, steps: usize) {

@@ -122,7 +122,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Ctrl+L | Filter paths. Use Up/Down to select, Left/Right to navigate folders and Enter to open |
 | Ctrl+B / Ctrl+Shift+E | Toggle the sidebar / reveal the current file |
 | Alt+Page Down / Alt+Page Up | Next or previous file in Changes or All files. On disk, walks the files already listed |
-| Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file |
+| Ctrl+Shift+M / Ctrl+Enter | Toggle reviewed / mark reviewed and open the next unread file, or resume a review after a lookup |
 | Ctrl+Shift+L | Choose a viewer or text language for the current file |
 | Escape | Close a picker, cancel definition lookup, close Find or clear the focused path filter |
 | Ctrl+P | Fuzzy file search with an optional `:line:column` suffix |
@@ -137,7 +137,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward. Right-click either arrow to jump through history |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
-| Alt+Up / Alt+Down | Previous or next change in a diff or the right-hand version. In the JSON explorer, follow a field across records |
+| Alt+Up / Alt+Down | Previous or next change. From the previous version, step into the diff. In the JSON explorer, follow a field across records |
 | Ctrl+R | Refresh the comparison |
 
 ## Reviewing files
@@ -156,7 +156,9 @@ Filter paths with spaces or commas between terms. All terms must match. Prefix a
 
 The path filter follows you between lists. **Changes** remembers its own change type, **Hide reviewed files** and **Hide generated files**. These never hide files in **All files** or **Snapshot**. Choose a folder tree, a flat list by path or **Largest changes first**. Size is added plus removed lines. Files without counts come last. Hover over a folder for totals. Right-click a row for file actions, history and path copying.
 
-In a diff, use the arrows in the file header or Alt+Up and Alt+Down to step through changes. A bar marks the active change. If the next change fits on screen, the text stays in place. At a file boundary they follow the order and filters in **Changes**, even with **All files** or **Snapshot** open. They skip reviewed files and include files in collapsed folders. Additions, deletions and previews are single stops. If no other file qualifies, the arrows wrap within the file. Alt+Page Up and Alt+Page Down follow the visible list, including reviewed files.
+Use the arrows in the file header or Alt+Up and Alt+Down to step through changes. A bar marks the active change. If the next change fits on screen, the text stays in place. At a file boundary they follow the order and filters in **Changes**, even with **All files** or **Snapshot** open. They skip reviewed files and include files in collapsed folders. Additions, deletions and previews are single stops. If no other file qualifies, the arrows wrap within the file. Alt+Page Up and Alt+Page Down follow the visible list, including reviewed files. If the current file is missing from that list, they start from the last file you visited there.
+
+When a definition or search takes you to another file, **Resume review** replaces the review controls. Click it or press Ctrl+Enter to return without marking anything. Alt+Down and Alt+Up continue from the change you left. Back still retraces each jump. To review a result instead, open its row in **Changes**.
 
 The header checkmark or Ctrl+Enter marks the file reviewed and opens the next unreviewed file. In **Changes**, hover over the checkmark to see the next path. To mark a file without moving, use its checkmark in the sidebar or Ctrl+Shift+M. Click the progress count to hide reviewed files. When a branch or PR advances, unchanged diffs keep their marks. Changing either version, restaging different content or editing the working file clears the corresponding mark. Marks last only while the review stays in memory. They have no effect on Git or any remote review.
 

@@ -226,10 +226,21 @@ impl Review {
             &self.tree
         };
         let current = self.current.as_ref().map(|h| h.path.as_str());
+        // Page shortcuts follow the displayed list. If the file isn't in
+        // it, keep our place even after a lookup or a change of filters.
+        let prior = if !unreviewed && current.is_some_and(|p| !tree.contains(p)) {
+            self.history
+                .iter()
+                .rev()
+                .map(|v| v.hit.path.as_str())
+                .find(|p| tree.contains(p))
+        } else {
+            None
+        };
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
         tree.visit(&mut |path| {
-            if Some(path) == current {
+            if Some(path) == prior.or(current) {
                 passed = true;
             } else if !unreviewed || !self.reviewed.contains_key(path) {
                 first.get_or_insert(path);
@@ -246,6 +257,7 @@ impl Review {
         } else {
             after.or(first)
         }
+        .or(prior)
         .map(str::to_owned)
     }
 }
