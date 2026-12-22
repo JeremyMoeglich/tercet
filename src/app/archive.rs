@@ -390,14 +390,11 @@ fn detail(row: &Row) -> String {
 
 impl Review {
     pub(super) fn entry_only(&self) -> Option<Mode> {
-        if self.view.mode != Mode::Compare || self.archive.path.is_empty() {
+        if self.view.mode != Mode::Compare {
             return None;
         }
-        match self.file_info(&self.current.as_ref()?.path).0.bytes {
-            [Some(_), None] => Some(Mode::Previous),
-            [None, Some(_)] => Some(Mode::Current),
-            _ => None,
-        }
+        let (name, parents) = self.archive.path.split_last()?;
+        Mode::only(self.archives.get(parents.len())?.row(name)?.change())
     }
 
     // Alt+Down enters changed archives. Alt+Page Down walks the

@@ -367,6 +367,22 @@ impl Source {
         self.buffer()?;
         Ok(std::mem::take(&mut self.prefix))
     }
+    // Recognize a complete, ordinary Git LFS pointer. It stays readable
+    // as source. Never try to fetch the object while previewing a file.
+    pub fn lfs_size(&self) -> Option<u64> {
+        if self.size > 1024 || self.size != self.prefix.len() as u64 {
+            return None;
+        }
+        let mut lines = std::str::from_utf8(&self.prefix).ok()?.lines();
+        if lines.next()? != "version https://git-lfs.github.com/spec/v1" {
+            return None;
+        }
+        let id = lines.next()?.strip_prefix("oid sha256:")?;
+        let size = lines.next()?.strip_prefix("size ")?.parse().ok()?;
+        (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) && lines.next().is_none())
+            .then_some(size)
+    }
+
     pub fn guess(&self) -> Format {
         let b = self.sample();
         if archive::Kind::detect(b).is_some() {

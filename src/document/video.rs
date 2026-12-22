@@ -1,6 +1,6 @@
 //! Optional local video decoding. The decoder sees a seekable descriptor,
 //! never a project path, URL, archive name or playlist.
-use super::{Media, Picture, Pictures, Pixels, Texture, texture, upload};
+use super::{Media, Picture, Pictures, Pixels, Side, Texture, texture, upload};
 use crate::{
     pages::{FileInfo, Source},
     process::{self, command},
@@ -104,8 +104,12 @@ pub struct Track {
     pub detail: String,
 }
 
-fn probe(file: &mut File, cancel: &dyn Fn() -> bool) -> Result<(Info, Track)> {
-    let mut cmd = input(&program("ffprobe")?, file)?;
+fn probe(
+    file: &mut File,
+    ffprobe: &std::path::Path,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Info, Track)> {
+    let mut cmd = input(ffprobe, file)?;
     cmd.args([
         "-show_entries",
         concat!(
@@ -288,11 +292,12 @@ impl Clip {
     fn open(
         gpu: &RenderState,
         source: Source,
+        program: PathBuf,
+        ffprobe: &std::path::Path,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(Self, Arc<Picture>)> {
-        let program = program("ffmpeg")?;
         let mut file = source.into_file(cancel)?;
-        let (info, track) = probe(&mut file, cancel)?;
+        let (info, track) = probe(&mut file, ffprobe, cancel)?;
         let texture = texture(gpu, info.width, info.height, wgpu::TextureUsages::COPY_DST);
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
@@ -361,6 +366,7 @@ impl Player {
         ms: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Pictures> {
+        let (ffmpeg, ffprobe) = (program("ffmpeg")?, program("ffprobe")?);
         let mut pics = [None, None];
         let mut clips = [None, None];
         let (mut duration, mut fps) = (0f64, 0f64);
@@ -368,7 +374,8 @@ impl Player {
             let Some(src) = src.filter(|s| s.size > 0) else {
                 continue;
             };
-            let (clip, picture) = Clip::open(gpu, src, cancel)?;
+            let (clip, picture) =
+                Clip::open(gpu, src, ffmpeg.clone(), &ffprobe, cancel).context(Side(i))?;
             duration = duration.max(clip.info.duration);
             fps = fps.max(clip.info.fps);
             clips[i] = Some(clip);
@@ -470,18 +477,18 @@ impl Player {
         let mut latest = [None, None];
         let mut done = false;
         'advance: while s.next <= target {
-            for slot in &mut s.frames {
+            for (i, slot) in s.frames.iter_mut().enumerate() {
                 if let Some(f) = slot
                     && f.ready.is_none()
                 {
                     match f.stream.try_recv() {
-                        Ok(v) => f.ready = Some(v?),
+                        Ok(v) => f.ready = Some(v.context(Side(i))?),
                         Err(mpsc::TryRecvError::Disconnected) => *slot = None,
                         Err(mpsc::TryRecvError::Empty) => {
-                            ensure!(
-                                s.waiting.elapsed() < Duration::from_secs(15),
-                                "Video decoder stalled"
-                            );
+                            if s.waiting.elapsed() >= Duration::from_secs(15) {
+                                return Err(anyhow::anyhow!("Video decoder stalled"))
+                                    .context(Side(i));
+                            }
                             break 'advance;
                         }
                     }

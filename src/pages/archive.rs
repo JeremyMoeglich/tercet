@@ -5,6 +5,7 @@ use super::{
     compressed::{LIMIT, Limited},
     spool,
 };
+use crate::document::Side;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -115,6 +116,14 @@ impl Directory {
         }
     }
 
+    pub fn row(&self, name: &str) -> Option<&Row> {
+        let i = self
+            .rows
+            .binary_search_by(|row| row.name.as_ref().cmp(name))
+            .ok()?;
+        Some(&self.rows[i])
+    }
+
     pub fn member(
         &self,
         name: &str,
@@ -122,13 +131,9 @@ impl Directory {
         limit: u64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Source>> {
-        let Ok(at) = self
-            .rows
-            .binary_search_by(|row| row.name.as_ref().cmp(name))
-        else {
+        let Some(row) = self.row(name) else {
             return Ok(None);
         };
-        let row = &self.rows[at];
         let Some(info) = row.items[side] else {
             return Ok(None);
         };
@@ -181,7 +186,7 @@ impl Directory {
             if compare && source.size == 0 {
                 continue;
             }
-            kind = source.archive_kind()?;
+            kind = source.archive_kind().context(Side(side))?;
             let mut add = |name: &str, item: Item, position: u64| -> Result<()> {
                 names += name.len();
                 ensure!(
@@ -198,7 +203,10 @@ impl Directory {
                 );
                 Ok(())
             };
-            let reader = source.list(kind, compare, &mut add, cancel).context(kind)?;
+            let reader = source
+                .list(kind, compare, &mut add, cancel)
+                .context(Side(side))
+                .context(kind)?;
             duplicates |= matches!(&reader, Reader::Zip(zip) if zip.has_duplicate_names());
             readers[side] = Some(Mutex::new(reader));
         }

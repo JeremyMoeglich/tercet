@@ -1,18 +1,9 @@
 //! Prepare a strict JSON view without moving any bytes. The index borrows
 //! from this view only while parsing, then reads the same ranges in the source.
+use crate::document::Side;
 use anyhow::{Context, Result, ensure};
 use serde_json::value::RawValue;
 use std::{borrow::Cow, ops::Range};
-
-// Keep the failing side attached until the UI can name the actual revision.
-#[derive(Debug)]
-pub struct Side(pub usize);
-
-impl std::fmt::Display for Side {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(["Previous version", "Current version"][self.0])
-    }
-}
 
 // A nested object or a JSON Lines record can start partway through
 // the document. Report its physical line so Show source lands there.

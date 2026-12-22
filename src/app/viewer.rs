@@ -287,85 +287,87 @@ impl App {
         };
         ui.add_space((ui.available_height() - 112.).max(0.) * 0.4);
         let format = r.view.options.format;
-        if !matches!(format, Format::JsonExplorer | Format::JsonFormatted) {
+        let labels = r.file_labels();
+        let failed = error
+            .downcast_ref::<crate::document::Side>()
+            .map(|side| side.0)
+            .filter(|_| {
+                r.view.mode == Mode::Compare
+                    && r.change().is_some()
+                    && r.only().is_none()
+                    && r.entry_only().is_none()
+            });
+        let video = error.is::<crate::document::video::Problem>();
+        let json = matches!(format, Format::JsonExplorer | Format::JsonFormatted);
+        if error.is::<crate::document::Side>() || json {
+            let title = match format {
+                Format::JsonExplorer => "Cannot open JSON explorer",
+                Format::JsonFormatted => "Cannot format JSON",
+                _ if video => "Cannot preview video",
+                _ => "Cannot open file",
+            };
+            let title = match failed {
+                Some(i) => format!("{} · {title}", labels[i]),
+                None => title.to_owned(),
+            };
+            ui.label(RichText::new(title).size(18.));
+            ui.label(label(error.root_cause().to_string(), MINUS));
+            ui.add_space(6.);
+        } else {
             ui.label(label(format!("{error:#}"), MINUS));
-            if let Some(crate::table::Problem(kind)) = error.downcast_ref::<crate::table::Problem>()
-            {
-                let (title, alternative) = if *kind == crate::table::Input::Workbook {
-                    ("Browse archive", Format::Archive)
-                } else {
-                    ("Show source", Format::Text)
-                };
-                if button(ui, title, false).clicked() {
-                    self.interpret(Options {
-                        format: alternative,
-                        ..r.view.options
-                    });
-                    return;
-                }
-            }
-            let raw = format != Format::Compressed
-                && error.downcast_ref::<crate::pages::Compression>().is_some();
-            let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
-            if error
-                .downcast_ref::<crate::document::video::Problem>()
-                .is_some()
-                && self.available(open)
-                && button(ui, Desktop::DefaultApp.label(), false).clicked()
-            {
-                self.run(ui.ctx(), open);
-            } else if raw && button(ui, "Show compressed bytes", false).clicked() {
-                self.interpret(Options {
-                    format: Format::Compressed,
-                    ..Default::default()
-                });
-            } else if (matches!(format, Format::Archive | Format::Video)
-                || error
-                    .downcast_ref::<crate::document::video::Problem>()
-                    .is_some()
-                || error
-                    .downcast_ref::<crate::pages::archive::Kind>()
-                    .is_some())
-                && button(ui, "Show Hex", false).clicked()
-            {
-                self.interpret(Options {
-                    format: Format::Hex,
-                    ..Default::default()
-                });
-            } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
-                self.refresh();
-            }
+        }
+        if json && button(ui, hint(ui, "Show source", keys::DEFINITION), false).clicked() {
+            self.explore_json();
             return;
         }
-
-        let labels = r.file_labels();
-        let side = error
-            .downcast_ref::<crate::json::input::Side>()
-            .map(|s| s.0);
-        let comparison = r.view.mode == Mode::Compare && r.change().is_some() && r.only().is_none();
-        let title = if format == Format::JsonExplorer {
-            "Cannot open JSON explorer"
-        } else {
-            "Cannot format JSON"
-        };
-        let title = match side.filter(|_| comparison) {
-            Some(s) => format!("{} · {title}", labels[s]),
-            None => title.to_owned(),
-        };
-        ui.label(RichText::new(title).size(18.));
-        ui.label(label(error.root_cause().to_string(), MINUS));
-        ui.add_space(6.);
-        if button(ui, hint(ui, "Show source", keys::DEFINITION), false).clicked() {
-            self.explore_json();
-        } else if let Some(failed) = side.filter(|_| comparison)
-            && button(ui, format!("Open {} only", labels[1 - failed]), false).clicked()
+        if let Some(i) = failed
+            && button(ui, format!("Open {} only", labels[1 - i]), false).clicked()
         {
-            // The other side is a recovery action for this file only.
-            self.change_mode(if failed == 0 {
+            self.change_mode(if i == 0 {
                 Mode::Current
             } else {
                 Mode::Previous
             });
+            return;
+        }
+        if json {
+            return;
+        }
+        let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
+        if video && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
+        {
+            self.run(ui.ctx(), open);
+            return;
+        }
+        let alternative = if let Some(crate::table::Problem(kind)) =
+            error.downcast_ref::<crate::table::Problem>()
+        {
+            Some(if *kind == crate::table::Input::Workbook {
+                ("Browse archive", Format::Archive)
+            } else {
+                ("Show source", Format::Text)
+            })
+        } else if error.is::<crate::pages::Compression>() {
+            Some(("Show compressed bytes", Format::Compressed))
+        } else if failed.is_some()
+            || video
+            || format == Format::Archive
+            || error.is::<crate::pages::archive::Kind>()
+        {
+            Some(("Show Hex", Format::Hex))
+        } else {
+            None
+        };
+        if let Some((text, other)) = alternative
+            && other != format
+            && button(ui, text, false).clicked()
+        {
+            self.interpret(Options {
+                format: other,
+                ..r.view.options
+            });
+        } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
+            self.refresh();
         }
     }
 

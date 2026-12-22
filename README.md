@@ -267,6 +267,8 @@ Formatting and the explorer accept line comments, block comments, trailing comma
 
 ### Images, PDFs and videos
 
+If one side of a comparison cannot be decoded, open the other version directly from the error. A Git LFS pointer compared with a binary file offers the same option. Tercet does not download LFS objects for previews.
+
 Images, PDFs and videos share zoom and pan. Scroll to zoom around the pointer, drag to pan and double-click to fit. In a comparison, drag the divider to resize the panes in **Side by side** or reveal either version in **Wipe**. Double-click the divider to center it.
 
 - For PNG, JPEG, WebP, GIF, BMP, ICO and SVG previews, **1:1** maps each source pixel to a physical display pixel. The swatches change the background. Choose **XML** for SVG source or **SVG preview** for the drawing.

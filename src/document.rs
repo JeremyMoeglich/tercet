@@ -42,6 +42,16 @@ impl Mode {
     }
 }
 
+// Keep the failing side attached until the UI can name the actual revision.
+#[derive(Debug)]
+pub struct Side(pub usize);
+
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(["Previous version", "Current version"][self.0])
+    }
+}
+
 pub enum Document {
     Missing,
     Error(anyhow::Error),
@@ -333,7 +343,11 @@ impl Loader {
                     &Default::default(),
                     &hayro_svg::SvgRenderSettings { bg_color: [255; 4] },
                 );
-                pics[i] = Some(self.svgs.open(&self.textures.gpu, svg.into_bytes())?);
+                pics[i] = Some(
+                    self.svgs
+                        .open(&self.textures.gpu, svg.into_bytes())
+                        .context(Side(i))?,
+                );
             }
         }
         Ok(Document::Images(Pictures {
@@ -359,21 +373,21 @@ impl Loader {
                 file_info,
                 files: [None, None],
             };
-            for (file, src) in pair.files.iter_mut().zip(sources) {
+            for (i, (file, src)) in pair.files.iter_mut().zip(sources).enumerate() {
                 if let Some(src) = src
                     && src.size > 0
                 {
-                    *file = Some(Pdf::new(src.all()?)?);
+                    *file = Some(Pdf::new(src.all().context(Side(i))?).context(Side(i))?);
                 }
             }
             self.pdf_page(&Arc::new(pair), page)
         } else {
             let mut pics = [None, None];
-            for (pic, src) in pics.iter_mut().zip(sources) {
+            for (i, (pic, src)) in pics.iter_mut().zip(sources).enumerate() {
                 if let Some(src) = src
                     && src.size > 0
                 {
-                    *pic = Some(self.picture(src.all()?)?);
+                    *pic = Some(self.picture(src.all().context(Side(i))?).context(Side(i))?);
                 }
             }
             ensure!(pics.iter().any(Option::is_some), "Empty image");
@@ -436,7 +450,10 @@ impl Loader {
             let at = archives.len();
             let mut pair = if let Some(dir) = archives.last() {
                 let key = &request.members[at - 1];
-                let read = |side| dir.member(key, side, crate::pages::EXPANDED_LIMIT, &cancelled);
+                let read = |side| {
+                    dir.member(key, side, crate::pages::EXPANDED_LIMIT, &cancelled)
+                        .context(Side(side))
+                };
                 let pair = [read(0)?, read(1)?];
                 ensure!(
                     pair.iter().any(Option::is_some),
@@ -454,10 +471,10 @@ impl Loader {
                 ]
             };
             if at != depth || options.format != Format::Compressed {
-                for side in &mut pair {
+                for (i, side) in pair.iter_mut().enumerate() {
                     *side = side
                         .take()
-                        .map(|src| src.decompress(&cancelled))
+                        .map(|src| src.decompress(&cancelled).context(Side(i)))
                         .transpose()?;
                 }
             }
@@ -494,6 +511,19 @@ impl Loader {
             file_info.table = None;
         }
         let mut format = options.resolve(file_info);
+        if options.format == Format::Auto
+            && format == Format::Hex
+            && let [Some(a), Some(b)] = &sources
+            && let Some((i, size)) = a
+                .lfs_size()
+                .map(|n| (0, n))
+                .or_else(|| b.lfs_size().map(|n| (1, n)))
+        {
+            return Err(anyhow::anyhow!(
+                "This version contains only a Git LFS pointer to a {size}-byte file."
+            ))
+            .context(Side(i));
+        }
         if format == Format::Table {
             let kind = crate::table::Input::of(file_info);
             match crate::table::Table::load(&mut sources, file_info, options.encoding, &cancelled) {
@@ -555,7 +585,7 @@ impl Loader {
                     point,
                     &cancelled,
                 )
-                .context(crate::json::input::Side(i))?;
+                .context(Side(i))?;
                 if point.is_some() {
                     request.jump = Some(target.map_or(Jump::Start, |(line, column)| Jump::Line {
                         side: i,
@@ -575,7 +605,10 @@ impl Loader {
             if max <= 64 << 20 || options.format == Format::Pdf {
                 match self.preview(&mut sources, format, file_info, block) {
                     Ok(doc) => return Ok(doc),
-                    Err(err) if options.format != Format::Auto => {
+                    Err(err)
+                        if options.format != Format::Auto
+                            || sources.iter().all(Option::is_some) =>
+                    {
                         return Err(err.context("Cannot preview file"));
                     }
                     // The decoder consumed the inputs. Reopen for the fallback.
@@ -602,7 +635,7 @@ impl Loader {
                     let (text, errors) = enc.decode_with_bom_removal(&bytes);
                     if errors {
                         return Err(anyhow::anyhow!("Cannot decode JSON as {encoding}"))
-                            .context(crate::json::input::Side(i));
+                            .context(Side(i));
                     }
                     data[i] = Some(text.into_owned());
                 }

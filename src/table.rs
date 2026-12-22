@@ -5,10 +5,10 @@ mod read;
 mod view;
 
 use crate::{
-    document::Jump,
+    document::{Jump, Side},
     pages::{FileInfo, Format, Source},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use compare::Headers;
 use indexmap::IndexMap;
 use std::{collections::BTreeMap, sync::Arc};
@@ -248,7 +248,7 @@ impl Table {
                 if bytes.is_empty() && compare {
                     continue;
                 }
-                read::workbook(bytes, cancel, &mut parts, side)?
+                read::workbook(bytes, cancel, &mut parts, side).context(Side(side))?
             } else {
                 encoding_name = enc.name();
                 let (text, failed) = enc.decode_with_bom_removal(bytes);
@@ -256,7 +256,7 @@ impl Table {
                     !failed && !text.contains('\0'),
                     "Not delimited text in {encoding_name}"
                 );
-                read::delimited(&text, kind == Input::Tsv, side, cancel)?
+                read::delimited(&text, kind == Input::Tsv, side, cancel).context(Side(side))?
             };
             for (name, rows) in data {
                 sheets.entry(name).or_default()[side] = Some(rows);
