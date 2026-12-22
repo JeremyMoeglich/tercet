@@ -94,8 +94,10 @@ fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink
 }
 
 impl Review {
-    pub(super) fn empty_list(&self) -> &'static str {
-        if self.filter.hides_reviewed()
+    pub(super) fn empty_list(&self) -> (&'static str, Option<(&'static str, commands::Action)>) {
+        use commands::Action::*;
+        let mut action = None;
+        let title = if self.filter.hides_reviewed()
             && self
                 .s
                 .as_ref()
@@ -111,17 +113,29 @@ impl Review {
         } else if self.filter.all {
             "This snapshot is empty"
         } else {
+            let all = Some(("Uncommitted changes", Working(Local::All)));
             match self
                 .location
                 .comparison()
                 .map(|c| (c.base.as_str(), c.target.as_str()))
             {
-                Some(("HEAD", "")) => "No working changes",
-                Some(("HEAD", crate::git::INDEX)) => "No staged changes",
-                Some((crate::git::INDEX, "")) => "No unstaged changes",
+                Some(("HEAD", "")) => {
+                    if let Some(base) = self.default_branch
+                        && self
+                            .s
+                            .as_ref()
+                            .is_some_and(|s| s.branch != crate::git::ref_label(base))
+                    {
+                        action = Some(("Branch changes", BranchChanges));
+                    }
+                    "No uncommitted changes"
+                }
+                Some(("HEAD", crate::git::INDEX)) => return ("No staged changes", all),
+                Some((crate::git::INDEX, "")) => return ("No unstaged changes", all),
                 _ => "No changes in this comparison",
             }
-        }
+        };
+        (title, action)
     }
 
     fn folds(&self) -> usize {
@@ -771,8 +785,18 @@ impl App {
             ui.add_space(16.);
             ui.horizontal(|ui| {
                 ui.add_space(12.);
-                ui.label(label(self.review.empty_list(), DIM));
+                ui.vertical(|ui| {
+                    let (title, other) = self.review.empty_list();
+                    ui.label(label(title, DIM));
+                    ui.add_space(5.);
+                    if let Some((name, action)) = other
+                        && button(ui, name, true).clicked()
+                    {
+                        self.run(ui.ctx(), action);
+                    }
+                });
             });
+            return;
         }
         let salt = (
             "tree",

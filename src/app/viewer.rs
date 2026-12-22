@@ -281,13 +281,19 @@ impl App {
             ));
         } else {
             let empty = r.rows.is_empty();
-            let title = if empty {
+            let (title, other) = if empty {
                 r.empty_list()
             } else {
-                "Select a file"
+                ("Select a file", None)
             };
             ui.label(RichText::new(title).size(20.));
             ui.add_space(8.);
+            if let Some((name, action)) = other
+                && button(ui, name, true).clicked()
+            {
+                self.run(ui.ctx(), action);
+                return;
+            }
             if empty && r.filter.active() {
                 if button(ui, "Clear filters", true).clicked() {
                     self.review.filter.clear();
@@ -303,7 +309,7 @@ impl App {
                 } else {
                     "Browse files on disk"
                 };
-                if empty && button(ui, browse, true).clicked() {
+                if empty && button(ui, browse, other.is_none()).clicked() {
                     self.sidebar_hidden = false;
                     self.show_all(true);
                 }

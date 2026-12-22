@@ -289,6 +289,11 @@ impl App {
             Format::Image | Format::Pdf => ("Side by side", "Wipe", r.view.wipe),
             _ => ("Compare", "", false),
         };
+        // The last hunk can disappear while reading or editing. Keep its
+        // layout and caret but make the change in status explicit.
+        let unchanged = r.file_mode == Mode::Compare
+            && r.change().is_none()
+            && matches!(&r.doc,Some(Document::Text(t)) if t.comparison == crate::document::Comparison::Same);
         let version = match mode {
             Mode::Previous => before,
             Mode::Current => after,
@@ -297,12 +302,12 @@ impl App {
         };
         let can_compare = r.only().is_none() && (mode == Mode::Compare || r.change().is_some());
         let compact = ui.available_width() < 480.;
-        let tabs = !compact && mode == Mode::Compare && !second.is_empty();
+        let tabs = !compact && !unchanged && mode == Mode::Compare && !second.is_empty();
         let title = match info.1 {
             Format::JsonFormatted => "Formatted",
             Format::JsonExplorer => "Explorer",
             Format::Hex => "Hex",
-            _ if compact && can_compare => version,
+            _ if compact && can_compare && !unchanged => version,
             _ => "View",
         };
         let menu = ui
@@ -372,7 +377,7 @@ impl App {
             } else {
                 let pad = ui.spacing().button_padding.x;
                 ui.add_space(pad);
-                let status = ui.label(label(version, DIM));
+                let status = ui.label(label(if unchanged { "No changes" } else { version }, DIM));
                 if r.in_comparison() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }
