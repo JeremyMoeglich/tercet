@@ -74,7 +74,7 @@ enum Action {
     History,
     Patch,
     Open(Mode),
-    Reveal,
+    FileOnDisk(Desktop),
 }
 
 // Hide both counts together before they squeeze out the file name.
@@ -873,13 +873,13 @@ impl App {
                 Action::History => self.file_history(p, false),
                 Action::Patch => self.copy_patch(ui.ctx(), p, None),
                 Action::Open(mode) => self.open(self.review.tree_hit(&p), mode),
-                Action::Reveal | Action::FolderScope => {
+                Action::FileOnDisk(_) | Action::FolderScope => {
                     let Some(root) = self.review.location.root() else {
                         return;
                     };
                     let relative = crate::files::relative(&p);
-                    if matches!(action, Action::Reveal) {
-                        self.jobs.reveal(root.into(), relative.into_owned());
+                    if let Action::FileOnDisk(kind) = action {
+                        self.jobs.desktop(kind, root.into(), relative.into_owned());
                     } else {
                         self.select_scope(
                             ui.ctx(),
@@ -1126,7 +1126,18 @@ impl Review {
             action(ui, "File history", Action::History);
         }
         if local {
-            action(ui, "Show in file manager", Action::Reveal);
+            if !row.folder && self.can_open_external(&row.path, ch) {
+                action(
+                    ui,
+                    Desktop::DefaultApp.label(),
+                    Action::FileOnDisk(Desktop::DefaultApp),
+                );
+            }
+            action(
+                ui,
+                Desktop::Reveal.label(),
+                Action::FileOnDisk(Desktop::Reveal),
+            );
         }
         ui.separator();
         if ch.is_some_and(|c| c.has_patch(false)) {

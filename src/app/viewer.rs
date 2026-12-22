@@ -263,7 +263,15 @@ impl App {
             ui.label(label(format!("{error:#}"), MINUS));
             let raw = format != Format::Compressed
                 && error.downcast_ref::<crate::pages::Compression>().is_some();
-            if raw && button(ui, "Show compressed bytes", false).clicked() {
+            let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
+            if error
+                .downcast_ref::<crate::document::video::Problem>()
+                .is_some()
+                && self.available(open)
+                && button(ui, Desktop::DefaultApp.label(), false).clicked()
+            {
+                self.run(ui.ctx(), open);
+            } else if raw && button(ui, "Show compressed bytes", false).clicked() {
                 self.interpret(Options {
                     format: Format::Compressed,
                     ..Default::default()

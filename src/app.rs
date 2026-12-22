@@ -21,6 +21,7 @@ mod visit;
 use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
+    desktop::Desktop,
     document::{Document, Jump, Mode, Page, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},

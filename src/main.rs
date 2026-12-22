@@ -2,6 +2,7 @@
 
 mod app;
 mod checkout;
+mod desktop;
 mod diff;
 mod document;
 mod files;
@@ -21,7 +22,6 @@ mod pages;
 mod paint;
 mod process;
 mod remote;
-mod reveal;
 mod revisions;
 mod scope;
 mod scroll;

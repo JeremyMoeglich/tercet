@@ -809,14 +809,14 @@ impl Jobs {
             )
         });
     }
-    pub fn reveal(&self, root: PathBuf, path: PathBuf) {
+    pub fn desktop(&self, action: crate::desktop::Desktop, root: PathBuf, path: PathBuf) {
         let id = self.generation();
         let emit = self.send.clone();
         thread::spawn(move || {
-            if let Err(e) = crate::reveal::reveal(&root, &path) {
+            if let Err(e) = action.run(&root, &path) {
                 emit(Event::Error(
                     id,
-                    format!("Could not reveal {} · {e}", path.display()),
+                    format!("{} · {} · {e}", action.label(), path.display()),
                 ));
             }
         });

@@ -80,7 +80,7 @@ fn failed(stderr: &[u8]) -> anyhow::Error {
     }
     let detail = msg.lines().next().unwrap_or("No video frames decoded");
     let detail = detail.split_once("] ").map_or(detail, |(_, reason)| reason);
-    let detail = detail.strip_prefix("fd: ").unwrap_or(detail);
+    let detail = detail.strip_prefix("fd:: ").unwrap_or(detail);
     anyhow::anyhow!("{}", detail.chars().take(240).collect::<String>())
 }
 

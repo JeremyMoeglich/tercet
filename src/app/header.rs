@@ -157,7 +157,11 @@ impl App {
                     for (title, a) in [
                         ("File history", Action::FileHistory),
                         ("Reveal in tree", Action::Locate),
-                        ("Show in file manager", Action::Reveal),
+                        (
+                            Desktop::DefaultApp.label(),
+                            Action::FileOnDisk(Desktop::DefaultApp),
+                        ),
+                        (Desktop::Reveal.label(), Action::FileOnDisk(Desktop::Reveal)),
                         ("Copy relative path", Action::CopyPath(false)),
                         ("Copy absolute path", Action::CopyPath(true)),
                         ("Copy path and line", Action::CopyLocation),

@@ -49,7 +49,7 @@ pub(super) enum Action {
     CopyFilePatch,
     CopyHunk,
     CopyLocation,
-    Reveal,
+    FileOnDisk(Desktop),
 }
 
 use Action::*;
@@ -222,7 +222,12 @@ const COMMANDS: &[Command] = &[
     ("Copy file patch", None, CopyFilePatch),
     ("Copy relative path", None, CopyPath(false)),
     ("Copy absolute path", None, CopyPath(true)),
-    ("Reveal in file explorer", None, Reveal),
+    (
+        Desktop::DefaultApp.label(),
+        None,
+        FileOnDisk(Desktop::DefaultApp),
+    ),
+    (Desktop::Reveal.label(), None, FileOnDisk(Desktop::Reveal)),
     ("Previous scope", Some(keys::PREVIOUS_SCOPE), PreviousScope),
     ("Pin current scope", None, PinScope),
     ("Open worktree on disk as folder scope", None, FolderScope),
@@ -246,6 +251,13 @@ pub(super) fn bindings(
 }
 
 impl Review {
+    pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
+        !self.snapshot()
+            && ch.is_none_or(|c| {
+                c.kind != 'D' && !matches!(c.modes[1], crate::git::SYMLINK | crate::git::GITLINK)
+            })
+            && crate::desktop::document(&crate::files::relative(key))
+    }
     fn has_matches(&self) -> bool {
         match &self.doc {
             Some(Document::Json(e)) => e.has_matches(),
@@ -272,7 +284,13 @@ impl App {
             PreviousScope => self.has_previous(),
             FolderScope => r.location.comparison().is_some(),
             ReopenScope => self.forgotten.is_some(),
-            Reveal | CopyPath(true) => r.current.is_some() && !r.snapshot(),
+            FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
+                r.archive.path.is_empty()
+                    && r.view.mode != Mode::Previous
+                    && !matches!(r.doc, Some(Document::Missing))
+                    && r.can_open_external(&hit.path, r.change())
+            }),
+            FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && !r.snapshot(),
             CopyPath(false) => r.current.is_some(),
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
@@ -405,8 +423,12 @@ impl App {
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
             ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
-            SetMode(Mode::Previous) => return format!("{name} · {}", r.side_labels()[0]).into(),
-            SetMode(Mode::Current) => return format!("{name} · {}", r.side_labels()[1]).into(),
+            SetMode(Mode::Previous) => {
+                return format!("{name} · {} only", r.side_labels()[0]).into();
+            }
+            SetMode(Mode::Current) => {
+                return format!("{name} · {} only", r.side_labels()[1]).into();
+            }
             _ => name,
         };
         Cow::Borrowed(name)
@@ -451,6 +473,8 @@ impl App {
                     Working(Local::All) => "working tree",
                     Commits => "git history commits",
                     LineOrigin => "git blame",
+                    FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
+                    FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
                     Wrap => "wrapping",
                     Split => "split unified",
                     _ => "",
@@ -618,11 +642,12 @@ impl App {
                 }
             }
             SetMode(mode) => self.choose_mode(mode),
-            Reveal => {
+            FileOnDisk(action) => {
                 if let Some(hit) = &self.review.current
                     && let Some(root) = self.review.location.root()
                 {
-                    self.jobs.reveal(root.into(), hit.relative().into_owned());
+                    self.jobs
+                        .desktop(action, root.into(), hit.relative().into_owned());
                 }
             }
             CopyLocation => self.copy_location(ctx),
