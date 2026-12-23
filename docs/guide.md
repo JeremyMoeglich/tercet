@@ -1,0 +1,224 @@
+# Tercet guide
+
+[Comparisons](#choose-a-comparison) · [Navigation](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Worktrees](#projects-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Build](#build-from-source)
+
+Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt.
+
+## Choose a comparison
+
+Imagine editing a file, staging it and editing it again. The copy on disk, the one Git will commit and the last committed version can now all differ. The comparison menu at the top of the window tells you which two you're reading.
+
+| What do you want to see? | Choose | Before | After |
+| --- | --- | --- | --- |
+| Everything I've done on this branch | Branch changes | Branch point | Files on disk |
+| What differs from my last commit | Uncommitted changes | HEAD | Files on disk |
+| What my next commit will contain | Staged changes | HEAD | Git index |
+| What I've edited since staging | Unstaged changes | Git index | Files on disk |
+| What one commit introduced | One commit… | First parent | Selected commit |
+| Files at one revision | Browse a snapshot… | — | Branch, tag or commit |
+
+**Watch for edits that cancel out.** Suppose you stage a debug print, then delete it from disk. The file may disappear from **Uncommitted changes** even though the next commit would include that print. Click **Review staged changes**, the partial staging count or **Staged version differs** to see it. Use Back to return. You can inspect merge conflicts here and resolve them in your usual Git tools.
+
+### How the branch point works
+
+Tercet looks for the repository's default branch, falling back to `main` or `master`. It compares the forks with the local and last fetched copies, taking the later shared commit and preferring local on a tie. On the default branch itself, it uses the tracking branch to show unpushed work. It doesn't fetch. Without a usable base, a live comparison shows uncommitted changes and a branch viewed separately opens as a snapshot.
+
+**Compare revisions…** lets you choose both ends. Pick the last commit to leave out, then the last commit to include. The blue bar marks included commits. Click the start to revise it. Ctrl+D changes the start of an existing comparison and Ctrl+Shift+D changes the end.
+
+- Selecting a **branch** as the start follows its branch point with the end. Selecting the commit at its tip uses that exact revision. **Last fetched** lists the remote-tracking refs in this clone.
+- Selecting a **branch** as the end follows new commits. Pick a commit ID to fix the end. A merge commit opened on its own compares against its first parent. A root commit compares against an empty tree.
+
+### Command line
+
+Revision options override the remembered comparison. For example, to see the net effect of the last three commits along the first-parent chain, use `tercet . --base HEAD~3 --target HEAD`. This leaves local edits out.
+
+| Arguments after `tercet .` | Result |
+| --- | --- |
+| `--working`, `--staged` or `--unstaged` | Choose the corresponding working comparison |
+| `--base main` | Start at the split with local `main` and include edits on disk |
+| `--target topic` | Review the commits on `topic` from the automatic branch point |
+| `--base main --target topic --direct` | Compare the two branch tips directly |
+| `--base v1.0 --staged` | Compare a release tag with the current staging area |
+| `--commit HEAD~2` | Inspect only that commit |
+| `--snapshot origin/main` | Browse the last fetched files for that branch |
+| `--folder` | Browse this directory even inside a larger worktree |
+
+Use `--inspect` to print a summary without opening a window. With no directory argument Tercet opens the current repository or shows the project list.
+
+## Read a change
+
+**Changes** lists the Git comparison, including deletions. **All files** reads the directory on disk, including untracked, ignored and hidden files, empty directories, Git metadata and nested repositories. Ignored paths are dimmed when Git can identify them. Links show their target text. In a staged or historical comparison, the second list is **Snapshot** and reads the right-hand revision.
+
+Switching lists keeps the document and reading position. The folder beside **Snapshot** opens the working copy at the nearest matching passage. Hover to check which directory you'll enter. Back returns to the snapshot.
+
+- **Alt+Down / Alt+Up** move between changes, then across files in Changes order. They respect filters, include collapsed folders and skip reviewed files. **Alt+Page Down / Alt+Page Up** follow the active file list, including reviewed files.
+- **Ctrl+Enter** marks the file reviewed and advances. **Ctrl+Shift+M** toggles the mark without moving. Click the reviewed count to hide completed files. A conflict or a file that has left Changes advances without a mark.
+- A clock indicates a change since review. If the reviewed contents return, so does the mark. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.
+- **Alt+S** switches Unified and Split. The menu named for the current view also offers either version on its own, whitespace markers, a minimap and other viewers. **Alt+Z** toggles wrapping. **Alt+C** collapses unchanged sections. Click a line count to expand it.
+- Follow a **Moved from** or **Moved to** link to read the other end of a move. Tercet matches blocks across changed text files. Matches are approximate. Right-click a changed line or file to copy a patch when available.
+
+### Look up code and come back
+
+Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists references. **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the project opens read-only.
+
+**Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
+
+After a lookup, click the return arrow labelled with the filename or press **Ctrl+Enter** to return without marking the result. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
+
+**Ctrl+Shift+G** lists commits in the comparison or history leading to the selected revision. Open a commit and press it again to continue through the list. **Ctrl+Shift+H** follows the file's history across renames. **Alt+H** shows the origin of the current line. Inspecting a commit keeps your saved comparison. Click the comparison name to return.
+
+## Find files and text
+
+| Key | Action |
+| --- | --- |
+| Ctrl+P | Find a file by name or path. Append `:line:column` for a position |
+| Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or a hex offset |
+| Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
+| Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
+| Ctrl+F / F3 / Shift+F3 | Find in the file / next match / previous match |
+| Ctrl+Shift+F / F4 / Shift+F4 | Search across files / next result / previous result |
+| Ctrl+Shift+C | Copy the path and line, or a JSON pointer in the explorer |
+
+In **All files**, typing a query searches the directory, including ignored paths. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Project text search can use either version and restrict results to changed files, added lines or removed lines. Right-click a folder for **Search in folder**. Git searches use extended regular expressions. Disk search and in-file Find use Rust regex syntax.
+
+Large text searches group matching lines by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
+
+Click the filename to copy its path. On Unix, copy a name containing invalid bytes or line breaks and paste the Git-quoted spelling directly into Ctrl+P.
+
+## Edit a working file
+
+**Typing saves immediately.** Click in writable text to place a vertical caret. Ctrl+G followed by Enter also places it. In Split, edit the right pane. In Unified, edit context and added lines. A selection crossing a deletion is read-only.
+
+An underline marks a reading position. You can navigate, select and copy from there. Clicking the sidebar stops typing and keeps the selection available to copy. Double-click selects a word. Triple-click or click a line number for a line. Drag to extend the selection. Other exact matches highlight as you scroll.
+
+**Ctrl+Z** undoes an edit in the current file. **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can visit other files and come back. Undo history is bounded, lives in memory and clears on checkout.
+
+Tercet checks the file before saving. When a separate edit leaves the surrounding text unambiguous, it can retry once against the newer copy. If a save fails, check the message and the updated text before clicking and retyping. There is no draft to recover. Avoid editing the same lines in two programs at once.
+
+Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
+
+Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries.
+
+## Projects and worktrees
+
+**Ctrl+O** opens Projects. Search recent entries by project, branch, path or revision. Paste a directory and press Enter to open its worktree, or Shift+Enter to browse exactly that directory. **Ctrl+Tab** returns to the previous project or comparison in this window.
+
+New entries go to **Recent**. Each worktree remembers its last local comparison. **Pin this comparison** keeps another one available. Pins keep a place in the list and branches continue to advance. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed. Removing a worktree outside Tercet can make its saved local comparisons unavailable.
+
+Click the branch beside the project name or press **Ctrl+W**. In a snapshot, use **Worktrees & branches…** in Projects.
+
+| Action | What happens |
+| --- | --- |
+| Open | Enter an existing worktree, including its local edits. Back can recover the comparison you had open there |
+| View | Read a local branch that has no worktree. Enter opens its committed changes without touching the checkout. Back returns |
+| Switch… | Choose a worktree to check out that branch in. Shift+Enter opens the same confirmation |
+
+Tercet checks the destination again before switching. It blocks tracked edits, locks, unfinished Git operations and detached work that needs saving. Untracked and ignored files can stay if Git can switch without overwriting them. Tercet never stashes your work. New worktrees are ordinary Git worktrees. Manage them with `git worktree list` and `git worktree remove <path>`.
+
+## Hosted reviews
+
+Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste an HTTPS link in Projects or pass it to the CLI.
+
+```sh
+tercet https://github.com/BurntSushi/ripgrep/pull/3672
+```
+
+**Preview only** opens committed files in a temporary Git repository. This is the default for command-line links and when there's no matching local clone. Tercet can copy available commits from the active clone, then fetch missing objects over HTTPS. **Load older history** deepens the preview only.
+
+**Check out for review** fetches missing objects into the matching clone and checks out the selected commit with detached HEAD. Confirm an existing worktree or choose a separate directory. A worktree already at the requested detached commit can open the review without switching. The comparison still shows committed files. To make an edit, choose **Uncommitted changes** and use **Back to** in the comparison menu to return.
+
+Active previews follow changes to the review or server branch. Tercet checks once a minute, or on **Ctrl+R**. A checkout stays put until you confirm **Update**. If the checkout moves independently, the saved review stays at its saved commit. Choose **Check out again…** to restore it. Use a full commit ID or **Copy permanent link** to share a fixed revision.
+
+### Authentication and private instances
+
+Public projects on github.com, gitlab.com and codeberg.org work with Git and curl. For an unfamiliar host, select the provider. Tercet doesn't probe several services to guess it.
+
+- **GitHub** and **GitLab** can use existing `gh` and `glab` logins. For your own server, use `gh auth login --hostname HOST` or `glab auth login --hostname HOST`.
+- **Forgejo** uses your HTTPS Git credential helper. For private projects, give the helper a token that can read the repository and reviews. SSH access alone can't list reviews. No application registration is required.
+- For installations under a path or on a custom port, use the HTTPS helper and curl. Check the installation path before connecting. For example, on `https://host/gitlab/group/project` enter `/gitlab` if that's where GitLab is installed. On the CLI add `--instance-path /gitlab`. A GitLab subgroup belongs to the project path.
+
+## Language servers
+
+Syntax highlighting works offline. **Ctrl+Shift+L** opens the language and viewer picker. Automatic uses the name, first line and byte signature. This includes Nix, CSS, HTML, YAML, XML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
+
+For type hovers, definitions and references in a working file, install the appropriate server on PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
+
+| Language | Server | Starts |
+| --- | --- | --- |
+| Rust | `rust-analyzer` | Automatically |
+| JavaScript, JSX, TypeScript, TSX | `tsrs`, `typescript-language-server` or `vtsls` | Automatically |
+| C, C++ | `clangd` | On navigation |
+| Go | `gopls` | On navigation |
+| Python | `basedpyright-langserver` | On navigation |
+| Nix | `nil` or `nixd` | On navigation |
+
+Press F12, Shift+F12 or Ctrl+Shift+O to start an on-demand server. Tercet requests offline, locked Cargo metadata with build scripts, procedural macros and save checks disabled. Generated Rust types can be missing. It asks nil to skip flake downloads and input evaluation.
+
+To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
+
+Historical revisions and files without a server use labelled text matches. Verify the destination when several symbols share a name. Paged files skip automatic startup.
+
+## File viewers
+
+The menu beside the filename shows the active view. Use **Open as** for alternatives. If one side fails to decode, try the other version on its own. Tercet doesn't download Git LFS objects for previews.
+
+### JSON and schemas
+
+Use **Formatted JSON** to read minified data. **F12** or **Explore** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. Ctrl+Up and Ctrl+Down follow the same field across records. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
+
+**Changes only** keeps changed fields and their parents. Alt+Down steps through changes. Object order, whitespace and comments don't count as field edits. Arrays align on unique string or numeric `id` values when possible. Otherwise unchanged items anchor the comparison and equal-length gaps pair by position. Use the source diff to check ambiguous matches. JSON Lines uses the same rules.
+
+Hover over a field in a small file or select it in the explorer for schema help. A top-level `$schema` overrides the bundled associations for `package.json` and `tsconfig*.json`. Relative paths resolve in the same project and revision. For an HTTPS schema, inspect the address and choose **Load** in the explorer. Tercet follows internal references, skips external ones and shows descriptions, choices and deprecations. It doesn't validate the document.
+
+### Compressed files and archives
+
+Gzip and Zstandard streams open read-only as their decoded contents, even without an extension. **Hex** shows decoded bytes and **Compressed bytes** shows the stored stream. An incomplete stream can leave readable pages with a warning. Expanded streams have a 1 GiB limit per version.
+
+ZIP and tar open as a list, including JAR, DOCX, `.tar.gz` and `.tar.zst`. Ctrl+F filters entries. Click or press Enter to go inside, including nested archives. Back restores your filter and position. Tercet doesn't extract entries into the project or follow member links. Encrypted entries can't be opened.
+
+Comparison uses paths, sizes, CRC32, link targets and executable flags. Repacking or changing timestamps alone doesn't count. If only the version of a package's top folder changed, the list compares what's inside. Alt+Down follows changed entries. Ctrl+Enter inside a member returns to the outer list. Marking that list covers the whole archive.
+
+### Tables
+
+**CSV and TSV** open as a table for a single version. A comparison starts in source so quoting and separator changes stay visible. Choose **Table** to compare cells. Enter or double-click jumps to the field in source. Row numbers follow source lines, including embedded newlines.
+
+**Excel** workbooks (`.xlsx`, `.xlsm`, `.xltx` and `.xltm`) show saved values and formulas. Tercet neither calculates formulas nor runs macros. Use **Archive** to inspect styles, charts and other changed parts. A workbook can change with every cell value unchanged.
+
+Drag or hold Shift to select. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only and limited to 500,000 cells per side.
+
+### Images, PDFs and video
+
+Scroll to zoom, drag to pan and double-click to fit. Compare versions **Side by side** or drag the **Wipe** divider. Toggle between SVG and XML to inspect an illustration's source. Page Up and Page Down turn PDF pages.
+
+Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` and `ffprobe` with `fd` input support on PATH. MP4, MOV, WebM, Matroska and AVI support depends on that installation's codecs.
+
+**Video is silent.** Space plays or pauses. Left and Right step through preview frames. Hold Shift to skip five seconds. Both sides share a clock and the shorter clip holds its last frame. Tercet samples at a fixed rate up to 60 fps and scales large frames to fit 1920 × 1080 or the portrait equivalent. Use the original player to check audio, frame timing and full resolution.
+
+## Storage and network access
+
+- **On disk** · The user configuration file `tercet/scopes.json` holds recent and pinned paths, comparisons and hosted targets. An empty `scopes.lock` coordinates saves between windows. The recent list holds up to 30 unpinned entries. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
+- **In memory** · Navigation, filters, undo steps and review marks last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
+- **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
+
+## Build from source
+
+Install rustup and your platform's build tools. The repository pins Rust. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`.
+
+```sh
+cargo run --locked --release -- /path/to/project
+cargo fmt --check
+cargo clippy --locked --release --all-targets -- -D warnings
+cargo test --locked --release
+# Also exercise local clangd, rust-analyzer and TypeScript servers
+cargo test --locked --release -- --include-ignored
+```
+
+On Linux, `./tools/install-desktop` builds and registers the release binary with `desktop-file-utils`. Rebuild after source changes. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
+
+A manual [release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) run builds and tests packages without publishing. Pushing a `v` tag matching the version in `Cargo.toml` publishes the downloads and `SHA256SUMS` after verification.
+
+## Credits
+
+Tercet uses Noto Sans 2.015 (SIL Open Font License 1.1), Hack from egui and system fonts for fallback. Icons come from [Lucide](https://lucide.dev/) and [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0. Highlighting uses syntect and the definitions bundled with two-face. JSON uses a dedicated highlighter, the [Oxc](https://oxc.rs/) formatter and [SchemaStore](https://github.com/SchemaStore/schemastore/tree/9953c64ebd074d60d5dd3305a9a41d18fb74dfb7/src/schemas/json) configuration schemas.
+
+See `assets/LICENSE-*` and [Apache-2.0](../LICENSE-APACHE) in the source tree or `THIRD-PARTY.txt` in the distribution. To refresh the bundled icons or schemas, run `python3 tools/import-icons.py` or `python3 tools/import-schemas.py`. Neither importer runs at build time or launch.

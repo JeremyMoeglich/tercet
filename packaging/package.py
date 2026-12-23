@@ -104,6 +104,7 @@ def package(tag):
         sys.exit(f"Packaged Git scan failed: {summary}")
     for doc in ("LICENSE-APACHE", "LICENSE-MIT", "README.md"):
         shutil.copy(doc, destination)
+    shutil.copytree("docs", destination / "docs")
     notices(target, destination)
     if system == "Linux":
         shutil.copy(assets / "tercet.desktop", stage)

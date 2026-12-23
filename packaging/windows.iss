@@ -47,7 +47,7 @@ begin
     end;
   end;
   if (not WizardSilent) and (FileSearch('git.exe', GetEnv('PATH')) = '') then
-    MsgBox('Tercet requires Git. Install Git for Windows and make git.exe available on PATH.', mbInformation, MB_OK);
+    MsgBox('You can browse folders now. To compare revisions, install Git for Windows and make git.exe available on PATH.', mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
