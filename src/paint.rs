@@ -64,7 +64,6 @@ pub enum Surface {
     File,
     Picker,
     TreeTab,
-    ModeTab,
     Field,
 }
 const STRIDE: u64 = 6 * 4;
@@ -152,19 +151,11 @@ impl Foil {
         )
         .into()
     }
-    pub fn tab(
-        &self,
-        ui: &mut Ui,
-        surface: Surface,
-        title: &str,
-        active: bool,
-        sense: Sense,
-    ) -> Response {
+    pub fn tab(&self, ui: &mut Ui, title: &str, active: bool) -> Response {
         let backdrop = ui.painter().add(Shape::Noop);
         let button = Button::new(label(title, if active { FG } else { DIM }))
             .stroke(Stroke::NONE)
-            .min_size(vec2(0., 27.))
-            .sense(sense);
+            .min_size(vec2(0., 27.));
         let response = ui.add(if active {
             button.fill(Color32::TRANSPARENT)
         } else {
@@ -173,7 +164,8 @@ impl Foil {
         if active {
             let bounds =
                 Rect::from_x_y_ranges(response.rect.shrink(2.).x_range(), ui.max_rect().y_range());
-            ui.painter().set(backdrop, self.shape(surface, bounds, 1.));
+            ui.painter()
+                .set(backdrop, self.shape(Surface::TreeTab, bounds, 1.));
         }
         response
     }

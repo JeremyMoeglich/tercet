@@ -47,9 +47,11 @@ impl App {
         let name = location.name();
         let comparison_width = measure(ui, &comparison);
         let room = ui.available_width();
-        const DROPDOWN: f32 = 70.;
+        // Icon, chevron and their spacing share room with the two labels.
+        let spacing = ui.spacing();
+        let dropdown = 46. + 2. * spacing.button_padding.x + spacing.item_spacing.x;
         let branch = self.review.worktree_label();
-        let labels = room - 2. * DROPDOWN;
+        let labels = room - 2. * dropdown;
         let width = if self.review.inspection.is_some() {
             room * 0.25
         } else if location.folder() {
@@ -78,7 +80,7 @@ impl App {
             };
             let (repo, target) = pair(ui, &name, branch, width - 40.);
             let project = self.icons.button(ui, icon, &repo, projects);
-            ui.add_space(-6.);
+            ui.add_space(-ui.spacing().item_spacing.x);
             let worktree = self
                 .icons
                 .dropdown(
@@ -132,13 +134,15 @@ impl App {
             }
             return open;
         };
-        let space = ui.available_width() - DROPDOWN;
+        let space = ui.available_width() - dropdown;
         let title = if comparison_width <= space
             || cmp.snapshot_only()
             || cmp.automatic()
             || cmp.base == crate::git::PARENT
         {
             fit(ui, &comparison, space)
+        } else if let Some(layer) = comparison.strip_suffix(" changes") {
+            fit(ui, layer, space)
         } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
             fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
         } else {
@@ -177,10 +181,7 @@ impl App {
 
     pub(super) fn comparison_popup(&mut self, ui: &Ui, chooser: &Response) {
         self.revision_button = chooser.rect;
-        if let Some(action) = Popup::menu(chooser)
-            .show(|ui| self.comparison_menu(ui))
-            .and_then(|r| r.inner)
-        {
+        if let Some(action) = menu_at(chooser, 351., |ui| self.comparison_menu(ui)).flatten() {
             self.run(ui.ctx(), action);
         } else if chooser.clicked() && matches!(self.dialog, Some(Dialog::Revisions(_))) {
             self.close();
@@ -190,6 +191,10 @@ impl App {
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let compact = ui.available_width() < 1150.;
+            if ui.available_width() < 780. {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().button_padding.x = 4.;
+            }
             if self
                 .icons
                 .button(ui, Icon::PanelLeft, "", self.sidebar_hidden)
@@ -250,7 +255,6 @@ impl App {
         use commands::Action::*;
         ui.spacing_mut().interact_size.y = 28.;
         ui.spacing_mut().button_padding = vec2(9., 4.);
-        ui.set_min_width(347.);
         let mut picked = None;
         let location = &self.review.location;
         if let Some(id) = self.review.toolbar_commit() {

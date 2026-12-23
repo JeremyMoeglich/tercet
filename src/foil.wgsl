@@ -74,7 +74,7 @@ fn ink(in: Strip) -> vec4f {
     let size = in.rect.zw;
     let uv = p / size;
     let d = min(p, size - p);
-    if in.kind == 2u || in.kind == 3u {
+    if in.kind == 2u {
         let y = size.y - p.y;
         let edge = 1.0 - smoothstep(2.0 - 0.5 * pixel, 2.0 + 0.5 * pixel, y);
         return vec4f(mix(rgb(0x9291ff), spectrum(uv.x), edge), max(edge, 0.16 * exp(-y / 11.0)));

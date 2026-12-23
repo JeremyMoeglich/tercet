@@ -94,7 +94,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("Undo edit", Some(keys::UNDO), Undo(false)),
     ("Redo edit", Some(keys::REDO), Undo(true)),
-    ("Use split diff", None, Split),
+    ("Use split diff", Some(keys::SPLIT), Split),
     ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
     ("Wrap long lines", Some(keys::WRAP), Wrap),
     ("Show whitespace", None, Whitespace),

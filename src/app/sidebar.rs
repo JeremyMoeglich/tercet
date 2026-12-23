@@ -478,7 +478,6 @@ impl App {
     }
 
     fn filter_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(204.);
         if !self.review.filter.all
             && let Some(s) = &self.review.s
         {
@@ -655,7 +654,7 @@ impl App {
             })
             .inner;
         if actions {
-            Popup::menu(&menu).show(|ui| self.filter_menu(ui));
+            menu_at(&menu, 204., |ui| self.filter_menu(ui));
         }
         let f = &mut self.review.filter;
         let hint_text = if f.all {
@@ -739,13 +738,7 @@ impl App {
         let tabs = self.review.location.has_comparison();
         if tabs {
             for (all, name) in [(false, "Changes"), (true, full)] {
-                let tab = self.foil.tab(
-                    ui,
-                    Surface::TreeTab,
-                    name,
-                    self.review.filter.all == all,
-                    Sense::click(),
-                );
+                let tab = self.foil.tab(ui, name, self.review.filter.all == all);
                 if all && snapshot {
                     if let Some(rev) = self.review.s.as_ref().and_then(|s| s.right.as_deref()) {
                         tab.clone().on_hover_text(format!(

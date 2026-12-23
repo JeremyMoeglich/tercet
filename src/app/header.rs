@@ -114,55 +114,45 @@ impl App {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(9.);
                 ui.spacing_mut().item_spacing.x = 6.;
-                if self.review.in_comparison()
-                    && ui.available_width() > 172.
-                    && self
-                        .icons
-                        .button(ui, Icon::RotateCcwClock, "", false)
-                        .on_hover_text(hint(ui, "File history", keys::FILE_HISTORY))
-                        .clicked()
-                {
-                    action = Some(Action::FileHistory);
-                }
                 let old = self
                     .review
                     .change()
                     .and_then(|c| c.old.as_deref())
                     .filter(|_| self.review.view.mode == Mode::Compare);
-                let title = old.map(|old| format!("{old}  →  {path}"));
                 up = self.review.archive.trail(ui, path);
                 let member = self.review.archive.name();
                 let inner = member.map(archive::display);
-                let response =
-                    path_label(ui, inner.as_deref().or(title.as_deref()).unwrap_or(path))
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_ui(|ui| {
-                            ui.label(
-                                self.review
-                                    .archive
-                                    .describe(title.as_deref().unwrap_or(path).to_owned()),
-                            );
-                            if !self
-                                .review
-                                .change()
-                                .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
-                                && let Some(sizes) = file.description()
-                            {
-                                ui.weak(sizes);
-                            }
-                            viewer::file_details(ui, &self.review, format);
-                            ui.weak(if member.is_some() {
-                                "Click to copy entry path · Right-click for archive actions"
-                            } else {
-                                "Click to copy path · Right-click for file actions"
-                            });
-                            if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
-                                ui.label(format!(
-                                    "Edits save automatically · {} to undo",
-                                    ui.ctx().format_shortcut(&keys::UNDO)
-                                ));
-                            }
-                        });
+                let response = path_label(
+                    ui,
+                    inner.as_deref().unwrap_or(path),
+                    old.filter(|_| member.is_none()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_ui(|ui| {
+                    let title =
+                        old.map_or_else(|| path.to_owned(), |old| format!("{old}  →  {path}"));
+                    ui.label(self.review.archive.describe(title));
+                    if !self
+                        .review
+                        .change()
+                        .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                        && let Some(sizes) = file.description()
+                    {
+                        ui.weak(sizes);
+                    }
+                    viewer::file_details(ui, &self.review, format);
+                    ui.weak(if member.is_some() {
+                        "Click to copy entry path · Right-click for archive actions"
+                    } else {
+                        "Click to copy path · Right-click for file actions"
+                    });
+                    if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
+                        ui.label(format!(
+                            "Edits save automatically · {} to undo",
+                            ui.ctx().format_shortcut(&keys::UNDO)
+                        ));
+                    }
+                });
                 if response.clicked() {
                     action = Some(Action::CopyPath(hit.external && member.is_none()));
                 }
@@ -374,50 +364,66 @@ impl App {
         let unchanged = r.file_mode == Mode::Compare
             && r.change().is_none()
             && matches!(&r.doc,Some(Document::Text(t)) if t.comparison == crate::document::Comparison::Same);
-        let version = match mode {
-            Mode::Previous => before,
-            Mode::Current => after,
-            Mode::Compare if paired => second,
-            Mode::Compare => first,
-        };
         let entry = r.entry_only();
         let selectable = r.only().is_none() && entry.is_none();
-        let can_compare = selectable && (mode == Mode::Compare || r.change().is_some());
-        let compact = ui.available_width() < 480.;
-        let tabs =
-            can_compare && !compact && !unchanged && mode == Mode::Compare && !second.is_empty();
-        let title = match info.1 {
-            Format::JsonFormatted => "Formatted",
-            Format::JsonExplorer => "Explorer",
-            Format::Hex => "Hex",
-            Format::Archive => "Archive",
-            Format::Table => "Table",
-            _ if compact && can_compare && !unchanged => version,
-            _ => "View",
+        let version = match r.change().map(|c| c.kind) {
+            _ if entry == Some(Mode::Current) => "New entry",
+            _ if entry == Some(Mode::Previous) => "Deleted entry",
+            _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
+            _ if unchanged => "No changes",
+            Some('A') if !r.location.snapshot_only() => "New file",
+            Some('D') => "Deleted file",
+            _ if mode == Mode::Previous => before,
+            _ if mode == Mode::Current => after,
+            _ if paired => second,
+            _ => first,
         };
+        let format = match info.1 {
+            Format::JsonFormatted => Some("Formatted"),
+            Format::JsonExplorer => Some("Explorer"),
+            Format::Hex => Some("Hex"),
+            Format::Archive => Some("Archive"),
+            Format::Table => Some("Table"),
+            _ => None,
+        };
+        let title = match format {
+            None => version.to_owned(),
+            Some(name)
+                if mode == Mode::Compare && (second.is_empty() || ui.available_width() < 275.) =>
+            {
+                name.to_owned()
+            }
+            Some(name) => format!("{name} · {version}"),
+        };
+        let max_width = (ui.available_width() - 94.).max(60.);
         let menu = ui
             .add(
-                Button::new(label(title, FG))
+                Button::new(label(fit(ui, &title, max_width), FG))
                     .right_text(self.icons.image(Icon::ChevronDown, DIM))
                     .frame_when_inactive(false),
             )
             .on_hover_ui(|ui| {
+                ui.label(format!("{title} · View options"));
                 if info.1 == Format::JsonFormatted {
-                    ui.label("Formatted preview · Choose JSON source to see original line numbers");
-                } else {
-                    ui.label("Versions and display options");
+                    ui.weak("Choose JSON source for original line numbers");
                 }
-                if r.in_comparison() {
+                if r.current.as_ref().is_some_and(|hit| hit.external) {
+                    ui.weak("Definition outside this project");
+                } else if r.in_comparison() {
                     r.endpoints(ui, mode);
                 }
             });
         let mut picked = None;
-        Popup::menu(&menu).show(|ui| {
+        menu_at(&menu, 267., |ui| {
             if selectable {
                 let mut choose = |name: &str, choice: Mode, flag: bool| {
                     let selected = mode == choice && (choice != Mode::Compare || paired == flag);
+                    let mut button = Button::selectable(selected, name);
+                    if !selected && choice == Mode::Compare && self.available(Action::Split) {
+                        button = button.shortcut_text(ui.ctx().format_shortcut(&keys::SPLIT));
+                    }
                     if ui
-                        .selectable_label(selected, name)
+                        .add(button)
                         .on_hover_ui(|ui| r.endpoints(ui, choice))
                         .clicked()
                     {
@@ -425,7 +431,7 @@ impl App {
                         ui.close();
                     }
                 };
-                if !tabs && can_compare {
+                if mode == Mode::Compare || r.change().is_some() {
                     choose(first, Mode::Compare, false);
                     if !second.is_empty() {
                         choose(second, Mode::Compare, true);
@@ -437,58 +443,6 @@ impl App {
             }
             self.display_menu(ui, info, options, action);
         });
-        if title != version
-            && !(mode == Mode::Compare && matches!(info.1, Format::Archive | Format::Table))
-        {
-            ui.separator();
-            if tabs {
-                for (title, flag) in [(second, true), (first, false)] {
-                    let tab =
-                        self.foil
-                            .tab(ui, Surface::ModeTab, title, paired == flag, Sense::click());
-                    if tab.on_hover_ui(|ui| r.endpoints(ui, mode)).clicked() {
-                        picked = Some((mode, flag));
-                    }
-                }
-            } else if mode != Mode::Compare && can_compare && !compact {
-                self.foil
-                    .tab(ui, Surface::ModeTab, version, true, Sense::hover())
-                    .on_hover_ui(|ui| r.endpoints(ui, mode));
-                if self
-                    .foil
-                    .tab(ui, Surface::ModeTab, "Diff", false, Sense::click())
-                    .clicked()
-                {
-                    picked = Some((Mode::Compare, paired));
-                }
-            } else {
-                let pad = ui.spacing().button_padding.x;
-                ui.add_space(pad);
-                let state = match r.change().map(|c| c.kind) {
-                    _ if entry == Some(Mode::Current) => "New entry",
-                    _ if entry == Some(Mode::Previous) => "Deleted entry",
-                    _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
-                    _ if unchanged => "No changes",
-                    Some('A') if !r.location.snapshot_only() => "New file",
-                    Some('D') => "Deleted file",
-                    _ => version,
-                };
-                let status = ui.label(label(state, DIM));
-                if r.current.as_ref().is_some_and(|hit| hit.external) {
-                    status.on_hover_text("Definition outside this project");
-                } else if matches!(r.route, Route::Gap(_)) {
-                    status.on_hover_ui(|ui| {
-                        ui.label("The file is no longer in this comparison");
-                        if let Some(next) = r.neighbor(false, true) {
-                            ui.label(hint(ui, &format!("Continue with {next}"), keys::ADVANCE));
-                        }
-                    });
-                } else if r.in_comparison() {
-                    status.on_hover_ui(|ui| r.endpoints(ui, mode));
-                }
-                ui.add_space(pad);
-            }
-        }
         (menu.rect, picked)
     }
 
@@ -499,7 +453,6 @@ impl App {
         options: &mut Options,
         action: &mut Option<Action>,
     ) {
-        ui.set_min_width(238.);
         let language = options.language.unwrap_or(file.language);
         let title = viewer::name(
             format,
@@ -508,7 +461,7 @@ impl App {
         );
         if ui
             .add(
-                Button::new(format!("Open as    {title}…"))
+                Button::new(format!("Open as    {}…", fit(ui, title, 113.)))
                     .shortcut_text(ui.ctx().format_shortcut(&keys::VIEWER)),
             )
             .clicked()
@@ -522,11 +475,16 @@ impl App {
                 encoding
             };
             ui.menu_button(format!("Encoding    {selected}"), |ui| {
-                for (i, &enc) in ENCODINGS.iter().enumerate() {
-                    if ui.selectable_value(&mut options.encoding, i, enc).clicked() {
-                        ui.close();
-                    }
-                }
+                ui.set_width(120.);
+                ScrollArea::vertical()
+                    .max_height(ui.ctx().content_rect().height() - 24.)
+                    .show(ui, |ui| {
+                        for (i, &enc) in ENCODINGS.iter().enumerate() {
+                            if ui.selectable_value(&mut options.encoding, i, enc).clicked() {
+                                ui.close();
+                            }
+                        }
+                    });
             });
         }
         if (format.is_text() && language == Language::JSON) || format == Format::JsonExplorer {
@@ -600,7 +558,7 @@ fn move_list(ui: &mut Ui, links: &[crate::moves::Link]) -> Option<crate::moves::
 }
 
 // The basename gets first claim on the available width.
-fn path_label(ui: &mut Ui, path: &str) -> Response {
+fn path_label(ui: &mut Ui, path: &str, old: Option<&str>) -> Response {
     let (parent, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
     let size = 13.5;
     let width = ui.available_width() - 3.;
@@ -614,7 +572,14 @@ fn path_label(ui: &mut Ui, path: &str) -> Response {
     job.append(
         &fit_at(ui, name, width, size),
         0.,
-        TextFormat::simple(font, FG),
+        TextFormat::simple(font.clone(), FG),
     );
+    // Never elide the arrow between a pair of paths. The tooltip keeps both.
+    if let Some(old) = old {
+        let suffix = format!("  ←  {old}");
+        if measure_at(ui, path, size) + measure_at(ui, &suffix, size) <= width {
+            job.append(&suffix, 0., TextFormat::simple(font, DIM));
+        }
+    }
     ui.add(Label::new(job).truncate().sense(Sense::click()))
 }
