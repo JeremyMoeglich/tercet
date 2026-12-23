@@ -248,11 +248,53 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
     Ok(Checkouts { trees, branches })
 }
 
+// These are Git's XY codes. HEAD and incoming stay unambiguous when
+// rebase reverses the usual sense of “ours” and “theirs”.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conflict {
+    Unresolved,
+    BothAdded,
+    BothModified,
+    BothDeleted,
+    AddedHere,
+    AddedThere,
+    DeletedHere,
+    DeletedThere,
+}
+
+impl Conflict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unresolved => "Unresolved conflict",
+            Self::BothAdded => "Conflict · Added on both sides",
+            Self::BothModified => "Conflict · Modified on both sides",
+            Self::BothDeleted => "Conflict · Deleted on both sides",
+            Self::AddedHere => "Conflict · Added in HEAD",
+            Self::AddedThere => "Conflict · Added in incoming commit",
+            Self::DeletedHere => "Conflict · Deleted in HEAD, modified in incoming commit",
+            Self::DeletedThere => "Conflict · Modified in HEAD, deleted in incoming commit",
+        }
+    }
+
+    fn from_status(xy: &str) -> Option<Self> {
+        Some(match xy {
+            "UU" => Self::BothModified,
+            "AA" => Self::BothAdded,
+            "DD" => Self::BothDeleted,
+            "AU" => Self::AddedHere,
+            "UA" => Self::AddedThere,
+            "DU" => Self::DeletedHere,
+            "UD" => Self::DeletedThere,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Status {
     pub new: Vec<String>,
     pub missing: HashSet<String>,
-    pub unmerged: Vec<String>,
+    pub unmerged: Vec<(String, Conflict)>,
     pub partial: BTreeSet<String>,
     count: usize,
 }
@@ -275,9 +317,10 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
     for row in listing.split_terminator('\0') {
         let path = row.get(3..).context("Missing status path")?;
         state.count += 1;
-        match &row[..2] {
-            "??" => state.new.push(path.into()),
-            "UU" | "AA" | "DD" | "AU" | "UA" | "UD" | "DU" => {
+        let xy = &row[..2];
+        match (xy, Conflict::from_status(xy)) {
+            ("??", _) => state.new.push(path.into()),
+            (_, Some(why)) => {
                 if root
                     .join(crate::files::relative(path))
                     .symlink_metadata()
@@ -285,9 +328,9 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
                 {
                     state.missing.insert(path.into());
                 }
-                state.unmerged.push(path.into());
+                state.unmerged.push((path.into(), why));
             }
-            xy => {
+            (_, None) => {
                 if xy.starts_with('D') {
                     deleted.insert(path);
                 }

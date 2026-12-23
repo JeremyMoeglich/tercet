@@ -286,6 +286,18 @@ impl App {
             return;
         };
         ui.add_space((ui.available_height() - 112.).max(0.) * 0.4);
+        if r.change().is_some_and(|c| c.conflict.is_some())
+            && r.s.as_ref().is_some_and(|s| s.indexed())
+            && let Some(hit) = &r.current
+        {
+            ui.label("There is no single staged version until the conflict is resolved.");
+            ui.add_space(6.);
+            if button(ui, "Compare HEAD to disk", true).clicked() {
+                let path = hit.path.clone();
+                self.review_layer(ui.ctx(), Local::All, &path);
+            }
+            return;
+        }
         let format = r.view.options.format;
         let labels = r.file_labels();
         let failed = error
@@ -910,10 +922,10 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
 pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> Option<commands::Action> {
     use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
-    let conflict = change.is_some_and(|c| c.unmerged);
+    let conflict = change.and_then(|c| c.conflict);
     let mut notes = Vec::new();
-    if conflict {
-        notes.push("Unresolved merge conflict".into());
+    if let Some(why) = conflict {
+        notes.push(why.label().into());
     }
     let partial = r.s.as_ref().is_some_and(|s| {
         r.current
@@ -970,7 +982,8 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> Option<comm
                 }
                 if !message.is_empty() {
                     ui.add(
-                        Label::new(label(message, if conflict { MINUS } else { DIM })).truncate(),
+                        Label::new(label(message, if conflict.is_some() { MINUS } else { DIM }))
+                            .truncate(),
                     );
                 }
             });

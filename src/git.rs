@@ -427,7 +427,7 @@ pub struct Change {
     // Full IDs of the Git objects in diff order. A missing side or a
     // working file has no object. Keep both IDs in one allocation.
     pub blobs: Box<str>,
-    pub unmerged: bool,
+    pub conflict: Option<Conflict>,
     pub deferred: bool,
 }
 
@@ -435,7 +435,11 @@ impl Change {
     // Conflicts are index state. The diff against the chosen base may
     // independently be an addition, modification, deletion or even empty.
     pub fn status(&self) -> char {
-        if self.unmerged { 'U' } else { self.kind }
+        if self.conflict.is_some() {
+            'U'
+        } else {
+            self.kind
+        }
     }
 
     pub fn has_patch(&self, hunk: bool) -> bool {
@@ -614,7 +618,7 @@ fn raw(data: &[u8], has_target: bool) -> Result<BTreeMap<String, Change>> {
                 similarity: matches!(kind, 'R' | 'C')
                     .then(|| status[1..].parse().ok())
                     .flatten(),
-                unmerged: kind == 'U',
+                conflict: (kind == 'U').then_some(Conflict::Unresolved),
                 deferred: false,
             },
         );
@@ -881,12 +885,12 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         }
         if let Some(tracked) = tracked {
             let tracked = tracked.join().unwrap()?;
-            for path in state.unmerged {
+            for (path, reason) in state.unmerged {
                 let ch = changes.entry(path).or_insert_with(|| Change {
                     kind: 'U',
                     ..Default::default()
                 });
-                ch.unmerged = true;
+                ch.conflict = Some(reason);
                 if left == INDEX {
                     ch.kind = 'U';
                 }
@@ -1037,6 +1041,18 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
     let id = record
         .strip_prefix("160000 ")
         .context("Not a Git submodule")?;
+    // An unmerged index lists up to three objects. None of those
+    // stages reliably identifies the submodule checkout on disk.
+    if id.contains('\n') {
+        let dir = root.join(&path);
+        ensure!(
+            rev.is_none()
+                && crate::files::entry_type(root, Path::new(&path)).is_some_and(|ty| ty.is_dir())
+                && dir.join(".git").exists(),
+            "No checked-out submodule for this conflict"
+        );
+        return resolve(&dir, "HEAD");
+    }
     if rev.is_none() {
         let patch = output_line(
             git(root)

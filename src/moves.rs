@@ -305,9 +305,9 @@ fn pair(files: &[File], cancel: &impl Fn() -> bool) -> Links {
 
 pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
     let eligible = || {
-        s.changes
-            .iter()
-            .filter(|(_, c)| !c.deferred && !c.unmerged && !c.modes.contains(&crate::git::GITLINK))
+        s.changes.iter().filter(|(_, c)| {
+            !c.deferred && c.conflict.is_none() && !c.modes.contains(&crate::git::GITLINK)
+        })
     };
     if !(2..=5000).contains(&eligible().count())
         || !eligible().any(|(_, c)| c.kind != 'A')

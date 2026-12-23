@@ -1027,7 +1027,8 @@ impl App {
         // Reserve the same trailing slot for status and review, so
         // hovering never covers the file name or its line counts.
         let (body, mark) = r.split_left_right_at_x(r.right() - if ch.is_some() { 32. } else { 0. });
-        let res = ui.interact(body, id, Sense::click());
+        let reviewable = ch.is_some_and(|c| c.conflict.is_none());
+        let res = ui.interact(if reviewable { body } else { r }, id, Sense::click());
         let active = !row.folder
             && self
                 .review
@@ -1038,7 +1039,7 @@ impl App {
         let ink = self
             .foil
             .row(paint, Surface::File, r, active.then_some(id), hover);
-        if ch.is_some() {
+        if reviewable {
             let mark = ui.interact(mark, id.with("review"), Sense::click());
             let (icon, title) = if reviewed {
                 (Icon::CircleCheck, "Mark unreviewed")
@@ -1106,7 +1107,7 @@ impl App {
                     - 8.;
             }
         } else if let Some(ch) = ch {
-            if !hover {
+            if !hover || !reviewable {
                 let status = match ch.status() {
                     'U' => Some((Icon::GitMergeConflict, ink.minus)),
                     _ if reviewed => Some((Icon::CircleCheck, ink.plus)),
@@ -1220,16 +1221,18 @@ impl Review {
             action(ui, "Filter to folder", Action::OnlyFolder);
         } else if let Some(ch) = ch {
             let [before, after] = self.location.side_labels();
-            action(
-                ui,
-                if reviewed {
-                    "Mark unreviewed"
-                } else {
-                    "Mark reviewed"
-                },
-                Action::Review,
-            );
-            ui.separator();
+            if ch.conflict.is_none() {
+                action(
+                    ui,
+                    if reviewed {
+                        "Mark unreviewed"
+                    } else {
+                        "Mark reviewed"
+                    },
+                    Action::Review,
+                );
+                ui.separator();
+            }
             if Mode::only(ch.kind).is_none() {
                 action(ui, "Show diff", Action::Open(Mode::Compare));
             }

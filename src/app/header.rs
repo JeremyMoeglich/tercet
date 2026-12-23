@@ -254,7 +254,7 @@ impl App {
                 .then_some(Action::ResumeReview);
         }
         let mut action = None;
-        let mark = r.change().is_some() && r.archive.path.is_empty();
+        let mark = r.change().is_some_and(|c| c.conflict.is_none()) && r.archive.path.is_empty();
         let step = self.can_step_change();
         if mark && self.available(Action::ShowUpdate) {
             let count = r.view.updates.len();

@@ -352,7 +352,11 @@ impl App {
                     && r.archive.path.is_empty()
                     && r.neighbor(false, true).is_some()
             }
-            Mark(_) => r.archive.path.is_empty() && r.change().is_some() && self.loading.is_none(),
+            Mark(_) => {
+                r.archive.path.is_empty()
+                    && r.change().is_some_and(|c| c.conflict.is_none())
+                    && self.loading.is_none()
+            }
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
             Unreviewed => r.filter.unreviewed || !r.marks.active.is_empty(),

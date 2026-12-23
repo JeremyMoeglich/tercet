@@ -62,7 +62,7 @@ impl Marks {
     }
 
     pub fn set(&mut self, s: &Snapshot, path: &str, on: bool, disk: Option<u64>) -> Option<Check> {
-        let change = s.changes.get(path)?;
+        let change = s.changes.get(path).filter(|ch| ch.conflict.is_none())?;
         if !on {
             self.active.remove(path);
             self.saved.remove(path);
@@ -91,10 +91,10 @@ impl Marks {
         let mut files = vec![];
         self.saved.retain(|p, m| {
             let same = s.changes.get(p) == Some(&m.change);
-            if !same || m.change.unmerged {
+            if !same {
                 self.active.remove(p);
                 m.check = 0;
-                return !m.change.unmerged;
+                return true;
             }
             if s.right.is_some() || m.change.kind == 'D' {
                 self.active.insert(p.clone());

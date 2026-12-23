@@ -624,7 +624,7 @@ pub fn grep(
     let mut paths = HashMap::new();
     if options.area != Area::All {
         for (path, ch) in &s.changes {
-            if (ch.unmerged && s.indexed()) || ch.kind == if base { 'A' } else { 'D' } {
+            if (ch.conflict.is_some() && s.indexed()) || ch.kind == if base { 'A' } else { 'D' } {
                 continue;
             }
             let name = if base {
