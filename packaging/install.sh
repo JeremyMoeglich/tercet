@@ -9,7 +9,7 @@ for icon in icons/*.png; do
     size=$(basename "$icon" .png)
     install -Dm644 "$icon" "$data/icons/hicolor/${size}x${size}/apps/tercet.png"
 done
-install -Dm644 tercet.desktop "$data/applications/tercet.desktop"
+./register.sh tercet.desktop
 for file in LICENSE-* THIRD-PARTY.txt; do
     install -Dm644 "$file" "$data/tercet/licenses/$file"
 done

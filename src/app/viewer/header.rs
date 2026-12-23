@@ -535,6 +535,14 @@ impl App {
                 }
             }
         }
+        if self.session.location.single_file().is_some() {
+            ui.separator();
+            for a in [Desktop::DefaultApp, Desktop::MakeDefault].map(Action::FileOnDisk) {
+                if self.command_item(ui, a, None) {
+                    *action = Some(a);
+                }
+            }
+        }
     }
 }
 

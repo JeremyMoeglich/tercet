@@ -11,5 +11,7 @@ for icon in assets/icon/*.png; do
     install -Dm644 "$icon" "$theme/${size}x${size}/apps/tercet.png"
 done
 touch "$theme"
-desktop-file-install --dir="$data/applications" \
-    --set-key=Exec --set-value="\"$PWD/target/release/tercet\" %f" assets/tercet.desktop
+entry=$(mktemp)
+trap 'rm -f "$entry"' EXIT
+sed "s|^Exec=.*|Exec=\"$PWD/target/release/tercet\" %f|" assets/tercet.desktop >"$entry"
+packaging/register.sh "$entry"

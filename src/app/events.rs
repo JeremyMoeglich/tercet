@@ -141,6 +141,7 @@ impl App {
                     }
                 }
                 Event::Error(msg) => self.warn(msg),
+                Event::Message(msg) => self.message(msg),
                 Event::Current => self.preview_ready(),
                 Event::Done(issue) => {
                     if matches!(issue, Some((crate::jobs::Issue::Git, _)))

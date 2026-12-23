@@ -15,6 +15,7 @@ OutputBaseFilename=tercet-{#Version}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 ChangesEnvironment=yes
+ChangesAssociations=yes
 WizardStyle=modern
 
 [Tasks]
@@ -25,6 +26,52 @@ Source: "..\target\package-tercet\*"; DestDir: "{app}"; Flags: ignoreversion rec
 
 [Icons]
 Name: "{autoprograms}\Tercet"; Filename: "{app}\tercet.exe"; WorkingDir: "{%USERPROFILE}"
+
+[Registry]
+; Offer Tercet under "Open with". Windows keeps the current default.
+Root: HKCU; Subkey: "Software\Classes\tercet.file"; ValueType: string; ValueData: "File"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\tercet.file\shell\open\command"; ValueType: string; ValueData: """{app}\tercet.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\tercet\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Tercet"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\tercet\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Review Git changes and open files"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Tercet"; ValueData: "Software\tercet\Capabilities"; Flags: uninsdeletevalue
+#define Offer(str Ext) \
+  'Root: HKCU; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: none; ValueName: "tercet.file"; Flags: uninsdeletevalue uninsdeletekeyifempty' + NewLine + \
+  'Root: HKCU; Subkey: "Software\tercet\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "tercet.file"' + NewLine
+#emit Offer("txt")
+#emit Offer("log")
+#emit Offer("md")
+#emit Offer("csv")
+#emit Offer("tsv")
+#emit Offer("json")
+#emit Offer("jsonl")
+#emit Offer("xml")
+#emit Offer("yaml")
+#emit Offer("yml")
+#emit Offer("toml")
+#emit Offer("ini")
+#emit Offer("diff")
+#emit Offer("patch")
+#emit Offer("xlsx")
+#emit Offer("xlsm")
+#emit Offer("pdf")
+#emit Offer("png")
+#emit Offer("jpg")
+#emit Offer("jpeg")
+#emit Offer("gif")
+#emit Offer("webp")
+#emit Offer("bmp")
+#emit Offer("ico")
+#emit Offer("svg")
+#emit Offer("mp4")
+#emit Offer("webm")
+#emit Offer("mkv")
+#emit Offer("mov")
+#emit Offer("avi")
+#emit Offer("zip")
+#emit Offer("tar")
+#emit Offer("tgz")
+#emit Offer("gz")
+#emit Offer("zst")
 
 [Code]
 const

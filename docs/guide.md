@@ -99,13 +99,15 @@ Tercet checks the file before saving. When a separate edit leaves the surroundin
 
 Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
 
-Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries.
+Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries. If Tercet is the default itself, another program listed for that type opens.
 
 ## Open a file
 
 Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back.
 
 **Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
+
+Installing Tercet adds it to **Open with** and leaves your defaults alone. To change one, open such a file and choose **Make Tercet the default for .csv** from the menu beside the filename. Windows asks you to confirm in Settings, which needs the installed version. macOS can't pass files to Tercet from Finder yet. Use the terminal or drop the file on a window.
 
 ## Folders and worktrees
 
@@ -225,7 +227,7 @@ cargo test --locked --workspace --release -- --include-ignored
 
 See the [architecture guide](architecture.md) for module boundaries. Run `cargo test --locked -p tercet-repo` to test repository access independently of the desktop app.
 
-On Linux, `./tools/install-desktop` builds and registers the release binary with `desktop-file-utils`. Rebuild after source changes. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
+On Linux, `./tools/install-desktop` builds and registers the release binary. Rebuild after source changes. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
 
 A manual [release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) run builds and tests packages without publishing. Pushing a `v` tag matching the version in `Cargo.toml` publishes the downloads and `SHA256SUMS` after verification.
 

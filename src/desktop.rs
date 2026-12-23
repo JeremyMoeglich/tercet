@@ -7,6 +7,7 @@ use std::path::Path;
 pub enum Desktop {
     Reveal,
     DefaultApp,
+    MakeDefault,
 }
 
 impl Desktop {
@@ -14,21 +15,25 @@ impl Desktop {
         match self {
             Self::Reveal => "Show in file manager",
             Self::DefaultApp => "Open with default app",
+            Self::MakeDefault => "Make Tercet the default for this file type",
         }
     }
 
-    pub fn run(self, root: &Path, relative: &Path) -> Result<()> {
+    // Returns what to tell the user when the result isn't visible.
+    pub fn run(self, root: &Path, relative: &Path) -> Result<Option<String>> {
         let path = root.join(relative);
         match self {
             Self::Reveal => {
                 let (path, select) = target(root, &path)?;
-                reveal(path, select)
+                reveal(path, select)?;
             }
             Self::DefaultApp => {
                 check(root, relative)?;
-                open(&path)
+                open(&path)?;
             }
+            Self::MakeDefault => return association::take(&path).map(Some),
         }
+        Ok(None)
     }
 }
 
@@ -74,12 +79,6 @@ fn check(root: &Path, relative: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn open(path: &Path) -> Result<()> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     for part in path.components() {
         if let std::path::Component::Normal(p) = part {
             let name = p.to_string_lossy();
@@ -89,6 +88,23 @@ fn open(path: &Path) -> Result<()> {
             );
         }
     }
+    // Reopening it here would be no help. Ask for another program.
+    let verb = if association::ours(path) {
+        windows_sys::w!("openas")
+    } else {
+        windows_sys::w!("open")
+    };
+    shell(path.as_os_str(), verb)
+}
+
+#[cfg(windows)]
+fn shell(target: &std::ffi::OsStr, verb: windows_sys::core::PCWSTR) -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let wide: Vec<_> = target.encode_wide().chain([0]).collect();
     // The job owns this thread. Initialise COM for the shell handler,
     // pass a terminated path directly and supply no command line.
     let result = unsafe {
@@ -98,7 +114,7 @@ fn open(path: &Path) -> Result<()> {
         );
         let handle = ShellExecuteW(
             ptr::null_mut(),
-            windows_sys::w!("open"),
+            verb,
             wide.as_ptr(),
             ptr::null(),
             ptr::null(),
@@ -119,12 +135,170 @@ fn open(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     let program = std::path::PathBuf::from("/usr/bin/open");
     #[cfg(not(target_os = "macos"))]
+    if path.is_file() && association::ours(path) {
+        return association::open_elsewhere(path);
+    }
+    #[cfg(not(target_os = "macos"))]
     let program = crate::process::on_path("xdg-open").context("Could not find xdg-open on PATH")?;
     ensure!(
         crate::command(program).arg(path).status()?.success(),
         "Check the default application for this file type"
     );
     Ok(())
+}
+
+// Which program opens a file type. Installing Tercet only offers it. It
+// becomes a default when the user asks.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod association {
+    use super::*;
+    use std::{ffi::OsStr, path::PathBuf};
+
+    const ENTRY: &str = "tercet.desktop";
+
+    fn output(program: &str, args: &[&OsStr]) -> Result<String> {
+        let path = crate::process::on_path(program)
+            .with_context(|| format!("Could not find {program}"))?;
+        let out = crate::command(path)
+            .env("LC_ALL", "C.UTF-8")
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{program} failed · {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    fn kind(path: &Path) -> Result<String> {
+        let kind = output(
+            "xdg-mime",
+            &["query".as_ref(), "filetype".as_ref(), path.as_ref()],
+        )?;
+        ensure!(
+            kind.contains('/'),
+            "The desktop doesn’t know this file type"
+        );
+        Ok(kind)
+    }
+
+    fn default(kind: &str) -> Result<String> {
+        output(
+            "xdg-mime",
+            &["query".as_ref(), "default".as_ref(), kind.as_ref()],
+        )
+    }
+
+    fn installed(entry: &str) -> Option<PathBuf> {
+        let shared = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        dirs::data_dir()
+            .into_iter()
+            .chain(std::env::split_paths(&shared))
+            .map(|dir| dir.join("applications").join(entry))
+            .find(|path| path.is_file())
+    }
+
+    pub fn ours(path: &Path) -> bool {
+        kind(path)
+            .and_then(|kind| default(&kind))
+            .is_ok_and(|entry| entry == ENTRY)
+    }
+
+    pub fn open_elsewhere(path: &Path) -> Result<()> {
+        let list = output("gio", &["mime".as_ref(), kind(path)?.as_ref()])?;
+        let entry = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.ends_with(".desktop") && *line != ENTRY)
+            .find_map(installed)
+            .context(
+                "Tercet is the default for this file type and no other app is listed for it",
+            )?;
+        output("gio", &["launch".as_ref(), entry.as_ref(), path.as_ref()])?;
+        Ok(())
+    }
+
+    pub fn take(path: &Path) -> Result<String> {
+        ensure!(
+            installed(ENTRY).is_some(),
+            "Install Tercet’s desktop entry first"
+        );
+        let kind = kind(path)?;
+        output(
+            "xdg-mime",
+            &["default".as_ref(), ENTRY.as_ref(), kind.as_ref()],
+        )?;
+        ensure!(default(&kind)? == ENTRY, "The desktop kept its own default");
+        Ok(format!("Tercet is now the default for {kind}"))
+    }
+}
+
+// Windows only changes a default in its own settings.
+#[cfg(windows)]
+mod association {
+    use super::*;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::UI::Shell::{ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+
+    pub fn ours(path: &Path) -> bool {
+        let Some(name) = path.extension() else {
+            return false;
+        };
+        let name: Vec<_> = [u16::from(b'.')]
+            .into_iter()
+            .chain(name.encode_wide())
+            .chain([0])
+            .collect();
+        let mut program = [0; 1024];
+        let mut length = program.len() as u32;
+        let found = unsafe {
+            AssocQueryStringW(
+                0,
+                ASSOCSTR_EXECUTABLE,
+                name.as_ptr(),
+                std::ptr::null(),
+                program.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        let end = program.iter().position(|c| *c == 0).unwrap_or(0);
+        let program = std::ffi::OsString::from_wide(&program[..end]);
+        found == 0
+            && Path::new(&program)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("tercet.exe"))
+    }
+
+    pub fn take(path: &Path) -> Result<String> {
+        let registered = crate::command("reg.exe")
+            .args([
+                "query",
+                r"HKCU\Software\RegisteredApplications",
+                "/v",
+                "Tercet",
+            ])
+            .output()?;
+        ensure!(
+            registered.status.success(),
+            "The portable version isn’t registered with Windows. Use the installer."
+        );
+        shell(
+            "ms-settings:defaultapps?registeredAppUser=Tercet".as_ref(),
+            windows_sys::w!("open"),
+        )?;
+        let name = path.extension().unwrap_or_default().to_string_lossy();
+        Ok(format!("Choose Tercet for .{name} in Windows Settings"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod association {
+    pub fn take(_: &std::path::Path) -> anyhow::Result<String> {
+        anyhow::bail!("Choose the app in Finder under Get Info")
+    }
 }
 
 fn target<'a>(root: &'a Path, path: &'a Path) -> Result<(&'a Path, bool)> {

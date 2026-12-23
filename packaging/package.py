@@ -109,7 +109,8 @@ def package(tag):
     if system == "Linux":
         shutil.copy(assets / "tercet.desktop", stage)
         shutil.copytree(assets / "icon", stage / "icons", ignore=shutil.ignore_patterns("*.ico"))
-        shutil.copy("packaging/install.sh", stage)
+        for script in ("install.sh", "register.sh"):
+            shutil.copy(Path("packaging") / script, stage)
         with tarfile.open(dist / f"{name}-linux-{arch}.tar.gz", "w:gz") as archive:
             archive.add(stage, arcname=name)
     elif system == "Windows":

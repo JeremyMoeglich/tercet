@@ -73,6 +73,7 @@ pub enum Event {
     Done(Option<(Issue, String)>),
     Current,
     Error(String),
+    Message(String),
     File(Loaded),
     Neighbor(Arc<Text>),
     Results(Result<Vec<Hit>, String>, Origin),
@@ -505,12 +506,12 @@ impl Jobs {
         let id = self.scan.generation.current();
         let emit = self.send.clone();
         thread::spawn(move || {
-            if let Err(e) = action.run(&root, &path) {
-                emit(
-                    Some(&id),
-                    Event::Error(format!("{} · {} · {e}", action.label(), path.display())),
-                );
-            }
+            let event = match action.run(&root, &path) {
+                Ok(None) => return,
+                Ok(Some(message)) => Event::Message(message),
+                Err(e) => Event::Error(format!("{} · {} · {e}", action.label(), path.display())),
+            };
+            emit(Some(&id), event);
         });
     }
     pub fn folder(&self, request: Folder) {

@@ -223,6 +223,11 @@ const COMMANDS: &[Command] = &[
     ),
     (Desktop::Reveal.label(), None, FileOnDisk(Desktop::Reveal)),
     (
+        Desktop::MakeDefault.label(),
+        None,
+        FileOnDisk(Desktop::MakeDefault),
+    ),
+    (
         "Return to the last place",
         Some(keys::PREVIOUS_PLACE),
         PreviousPlace,
@@ -290,6 +295,15 @@ impl App {
                     && !matches!(r.doc, Some(Document::Missing))
                     && r.can_open_external(&hit.path, r.change())
             }),
+            FileOnDisk(Desktop::MakeDefault) => {
+                !cfg!(target_os = "macos")
+                    && !r.snapshot()
+                    && r.archive.path.is_empty()
+                    && r.current.as_ref().is_some_and(|hit| {
+                        !hit.external && Path::new(&hit.path).extension().is_some()
+                    })
+                    && !matches!(r.doc, None | Some(Document::Missing | Document::Error(_)))
+            }
             FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && !r.snapshot(),
             CopyPath(false) | Locate
                 if r.location.single_file().is_some()
@@ -424,6 +438,15 @@ impl App {
             PinPlace if self.places.pinned(r) => "Unpin from recent places",
             SaveComparison if self.is_saved() => "Remove this comparison from the menu",
             SaveComparison if r.inspection.is_some() => "Keep this commit in the menu",
+            FileOnDisk(Desktop::MakeDefault) => {
+                let hit = r.current.as_ref();
+                let kind = hit.and_then(|h| Path::new(&h.path).extension());
+                return format!(
+                    "Make Tercet the default for .{}",
+                    kind.unwrap_or_default().to_string_lossy()
+                )
+                .into();
+            }
             OpenAround if !r.in_worktree => "Open folder around this file",
             CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
@@ -535,6 +558,7 @@ impl App {
                     Commits => "git history commits",
                     LineOrigin => "git blame",
                     FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
+                    FileOnDisk(Desktop::MakeDefault) => "file type association",
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
                     Wrap => "wrap wrapping word enable disable",
                     IgnoreSpace => "ignore include comparison",
