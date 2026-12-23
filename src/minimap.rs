@@ -110,11 +110,7 @@ impl Overview {
             }
         } else {
             let key = Arc::downgrade(flow);
-            let colored = styles.is_some_and(|s| {
-                s.lines
-                    .iter()
-                    .all(|side| side.last().is_none_or(|l| l.get().is_some()))
-            });
+            let colored = styles.is_some_and(|s| s.complete(text));
             if !self.flow.ptr_eq(&key) || colored != self.colored || self.count != 0 {
                 *self = Self {
                     flow: key,
@@ -201,7 +197,7 @@ impl Overview {
                     let start = piece.bytes.start;
                     (
                         &line.raw[piece.bytes],
-                        styles.and_then(|s| s.lines[side][index].get()),
+                        styles.and_then(|s| s.get(side, index)),
                         start,
                         piece.indent,
                     )

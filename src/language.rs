@@ -32,6 +32,11 @@ impl Highlighter {
         }
     }
 
+    // Bound the cost of copying nested scope stacks for autosave.
+    pub fn can_cache(&self) -> bool {
+        self.styles.path.len() <= 32
+    }
+
     pub fn language(&self) -> Language {
         self.language
     }

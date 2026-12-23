@@ -1297,10 +1297,29 @@ fn common_rows_can_have_different_syntax() {
     let rust = t.file_info.language;
     t.colorize(rust, || false, || {});
     let styles = t.styles(rust).unwrap();
-    let [old, new] = &styles.lines;
-    assert_ne!(old[1].get(), new[0].get());
-    assert_eq!(old[3].get().unwrap(), new[2].get().unwrap());
-    assert!(old[3].get().unwrap().len() > 1);
+    assert_ne!(styles.get(0, 1), styles.get(1, 0));
+    assert_eq!(styles.get(0, 3).unwrap(), styles.get(1, 2).unwrap());
+    assert!(styles.get(0, 3).unwrap().len() > 1);
+}
+
+#[test]
+fn autosave_keeps_visible_colors_but_reparses_past_a_new_comment() {
+    use crate::document::Mode;
+    use std::sync::Arc;
+    let src = "let total = 31;\n".repeat(150);
+    let mut t = Text::new(&src, &src, "rs");
+    t.allow_input(Mode::Compare);
+    let rust = t.file_info.language;
+    t.colorize(rust, || false, || {});
+    let original = t.styles(rust).unwrap();
+    let data = src.replacen("let total", "/* 食品", 1);
+    let t = Arc::new(t).edited(&data, Mode::Compare, false, 1);
+    let early = t.styles(rust).unwrap();
+    assert_eq!(early.get(1, 120), original.get(1, 120));
+    t.colorize(rust, || false, || {});
+    let ready = t.styles(rust).unwrap();
+    assert_eq!(ready.get(0, 120), original.get(0, 120));
+    assert_ne!(ready.get(1, 120), original.get(1, 120));
 }
 
 #[test]
@@ -1313,17 +1332,12 @@ fn syntax_does_not_block_the_document() {
     t.colorize(rust, || true, || {});
     assert!(t.styles(rust).is_none());
     t.colorize(rust, || false, || {});
-    assert!(
-        !t.styles(rust).unwrap().lines[1][0]
-            .get()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!t.styles(rust).unwrap().get(1, 0).unwrap().is_empty());
     let ts = crate::language::Language("TypeScript");
     assert!(t.styles(ts).is_none());
     t.colorize(ts, || false, || {});
     assert!(t.styles(rust).is_none());
-    assert!(t.styles(ts).unwrap().lines[1][0].get().is_some());
+    assert!(t.styles(ts).unwrap().get(1, 0).is_some());
     assert!(t.styles(crate::language::Language::PLAIN).is_none());
 }
 

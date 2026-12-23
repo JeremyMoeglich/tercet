@@ -959,7 +959,7 @@ impl Text {
             file_info,
             encoding: self.encoding,
             version: Some(version),
-            styles: Default::default(),
+            styles: RwLock::new(self.edited_styles(data)),
             ..Arc::into_inner(self).unwrap_or_default()
         }
         .build(&before, data, mode);

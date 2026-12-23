@@ -11,7 +11,6 @@ use crate::{
 use anyhow::{Result, ensure};
 use oxc_allocator::Allocator;
 use oxc_formatter_json::{JsonFormatOptions, JsonVariant, TrailingCommas};
-use std::sync::OnceLock;
 
 fn print(arena: &mut Allocator, raw: &str, clean: &str) -> Result<String> {
     arena.reset();
@@ -137,15 +136,15 @@ pub struct Lexer {
 impl Lexer {
     // The pager divides long lines into visual rows, sometimes halfway
     // through an escape or a string. Lex once and clip spans to each row.
-    pub fn highlight(&mut self, rows: &[Line], out: &[OnceLock<Spans>]) {
+    pub fn highlight(&mut self, rows: &[Line], mut emit: impl FnMut(usize, Spans)) {
         if let [line] = rows {
-            let _ = out[0].set(self.spans(&line.raw));
+            emit(0, self.spans(&line.raw));
             return;
         }
         let text: String = rows.iter().map(|line| line.raw.as_str()).collect();
         let mut spans = self.spans(&text).into_iter().peekable();
         let mut offset = 0;
-        for (row, slot) in rows.iter().zip(out) {
+        for (i, row) in rows.iter().enumerate() {
             let len = row.raw.len();
             let mut clipped = Vec::new();
             while let Some(&(end, color)) = spans.peek() {
@@ -158,7 +157,7 @@ impl Lexer {
                     break;
                 }
             }
-            let _ = slot.set(clipped);
+            emit(i, clipped);
             offset += len;
         }
     }
@@ -395,9 +394,8 @@ mod tests {
         let text = book.page(0, || false)?;
         text.colorize(Language::JSON, || false, || {});
         let styles = text.styles(Language::JSON).unwrap();
-        let rows = &styles.lines[1];
-        assert_eq!(rows[0].get().unwrap().last(), Some(&(4096, ESCAPE)));
-        let rest = rows[1].get().unwrap();
+        assert_eq!(styles.get(1, 0).unwrap().last(), Some(&(4096, ESCAPE)));
+        let rest = styles.get(1, 1).unwrap();
         assert_eq!(rest[0], (5, ESCAPE));
         assert!(rest.contains(&(11, KEY)));
         assert!(rest.contains(&(16, BOOLEAN)));
