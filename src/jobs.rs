@@ -62,6 +62,7 @@ pub enum Event {
     Filtered(u64, Tree, Vec<crate::tree::Row>),
     Ignored(u64, Vec<(usize, Arc<str>)>),
     Stats(u64, Stats),
+    Marks(u64, crate::marks::Check),
     Done(u64, Option<(Issue, String)>),
     Current(u64),
     Error(u64, String),
@@ -584,6 +585,12 @@ impl Jobs {
             });
         }
     }
+    pub fn check_marks(&self, root: PathBuf, check: crate::marks::Check) {
+        self.background(&self.scan.generation, move |id, cancel| {
+            Event::Marks(id, check.run(&root, cancel))
+        })
+    }
+
     pub fn load(&mut self, r: Request) {
         if r.page.is_none() {
             let file = match &r.files {

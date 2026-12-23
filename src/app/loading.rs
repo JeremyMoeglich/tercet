@@ -52,7 +52,11 @@ impl App {
         {
             r.view.hover = None;
         }
-        let marks_changed = r.update_marks(&s, &changes);
+        let count = r.marks.active.len();
+        if let Some(check) = r.marks.refresh(&s, &changes) {
+            self.jobs.check_marks(s.root.clone(), check);
+        }
+        let marks_changed = count != r.marks.active.len();
         if s.right.is_none() {
             self.sources_changed(changes);
         }

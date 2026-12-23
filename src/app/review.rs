@@ -1,32 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
 
-// A live file can change while its watcher is suspended. Keep only the
-// metadata needed to recheck marks on return. No review data is persisted.
-#[derive(PartialEq)]
-pub(super) struct Stamp {
-    len: u64,
-    modified: std::time::SystemTime,
-    #[cfg(unix)]
-    changed: (i64, i64),
-}
-
-fn stamp(s: &Snapshot, path: &str) -> std::io::Result<Option<Stamp>> {
-    if s.right.is_some() || s.changes[path].kind == 'D' {
-        return Ok(None);
-    }
-    let meta = std::fs::symlink_metadata(s.root.join(crate::files::relative(path)))?;
-    Ok(Some(Stamp {
-        len: meta.len(),
-        modified: meta.modified()?,
-        #[cfg(unix)]
-        changed: {
-            use std::os::unix::fs::MetadataExt;
-            (meta.ctime(), meta.ctime_nsec())
-        },
-    }))
-}
-
 // A jump survives a refresh, but a sidebar press while loading must
 // prevent the destination from taking keyboard focus back.
 pub(super) struct Arrival {
@@ -61,7 +35,7 @@ pub(super) struct Review {
     pub disk_warning: Option<String>,
     pub search: results::Search,
     pub filter: tree::Filter,
-    pub reviewed: BTreeMap<String, Option<Stamp>>,
+    pub marks: crate::marks::Marks,
     pub reveal: bool,
     pub scroll_to: Option<usize>,
     pub filtering: bool,
@@ -149,7 +123,7 @@ impl Review {
                 all,
                 ..Default::default()
             },
-            reviewed: Default::default(),
+            marks: Default::default(),
             reveal: false,
             scroll_to: None,
             filtering: false,
@@ -260,40 +234,6 @@ impl Review {
         } else {
             change.and_then(|c| Mode::only(c.kind))
         }
-    }
-
-    pub fn mark(&mut self, path: &str, advance: bool) -> std::io::Result<()> {
-        let Some(s) = &self.s else { return Ok(()) };
-        if s.changes.contains_key(path) && (advance || self.reviewed.remove(path).is_none()) {
-            self.reviewed.insert(path.to_owned(), stamp(s, path)?);
-        }
-        Ok(())
-    }
-
-    pub fn update_marks(&mut self, s: &Snapshot, changes: &crate::watch::Changes) -> bool {
-        let Some(old) = &self.s else { return false };
-        let count = self.reviewed.len();
-        self.reviewed.retain(|p, mark| {
-            let Some(change) = s.changes.get(p) else {
-                return false;
-            };
-            // The raw change includes both object IDs, names and modes.
-            // A live file also depends on the worktree.
-            if old.changes.get(p) != Some(change) {
-                return false;
-            }
-            if s.right.is_some() {
-                return !change.unmerged;
-            }
-            if old.branch != s.branch || (change.unmerged && old.left != s.left) {
-                return false;
-            }
-            match changes {
-                crate::watch::Changes::All => stamp(s, p).is_ok_and(|now| now == *mark),
-                _ => !changes.touches(&s.root.join(crate::files::relative(p))),
-            }
-        });
-        self.reviewed.len() != count
     }
 
     fn suspend(&mut self) {

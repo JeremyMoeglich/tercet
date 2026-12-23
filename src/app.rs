@@ -611,6 +611,11 @@ impl App {
                 {
                     self.review.moves = Some(links);
                 }
+                Event::Marks(id, check) if id == self.jobs.generation() => {
+                    if self.review.marks.checked(check) && self.review.filter.hides_reviewed() {
+                        self.filter();
+                    }
+                }
                 Event::Stats(id, stats) if id == self.jobs.generation() => {
                     let reorder = !self.review.filter.all
                         && self.review.filter.order == tree::Order::Size

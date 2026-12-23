@@ -7,9 +7,24 @@ use std::{
     borrow::Cow,
     ffi::OsStr,
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+// Shared by the reader, autosave history and review marks. The editor
+// keeps the UTF-8 byte order mark separate from the decoded text.
+pub fn version(data: &[u8], bom: bool) -> u64 {
+    let mut hash = DefaultHasher::new();
+    bom.hash(&mut hash);
+    data.hash(&mut hash);
+    hash.finish()
+}
+
+pub fn raw_version(bytes: &[u8]) -> u64 {
+    let data = bytes.strip_prefix(b"\xef\xbb\xbf");
+    version(data.unwrap_or(bytes), data.is_some())
+}
 
 pub enum Files {
     Comparison(Arc<Snapshot>),

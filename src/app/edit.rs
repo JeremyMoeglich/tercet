@@ -7,7 +7,6 @@ use eframe::egui::Event as Input;
 use std::{
     collections::VecDeque,
     fs,
-    hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
     ops::Range,
 };
@@ -257,7 +256,7 @@ fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Res
 }
 
 struct Edit {
-    data: Option<String>,
+    data: Option<(String, u64)>,
     bom: bool,
     line: usize,
     col: usize,
@@ -302,13 +301,6 @@ pub(super) struct History {
     group: Option<Group>,
     pub saved: Option<Instant>,
     pub undone: bool,
-}
-
-fn version(s: &str, bom: bool) -> u64 {
-    let mut hash = DefaultHasher::new();
-    bom.hash(&mut hash);
-    s.hash(&mut hash);
-    hash.finish()
 }
 
 impl FileEdits {
@@ -421,7 +413,7 @@ impl History {
         let index = self.current(r);
         let previous = index
             .map(|i| &self.files[i])
-            .filter(|f| f.version == version(&old, bom));
+            .filter(|f| Some(f.version) == t.version);
         let mut value = old.clone();
         let mut cut = None;
         let mut next = previous.map_or(0, |f| f.next);
@@ -548,7 +540,8 @@ impl History {
         } else {
             file.next = next;
         }
-        file.version = version(&value, bom);
+        let version = crate::files::version(value.as_bytes(), bom);
+        file.version = version;
         self.files.push_front(file);
         if record_step {
             self.trim();
@@ -558,7 +551,7 @@ impl History {
         self.saved = Some(Instant::now());
 
         let mut edit = Edit::at(&value, caret, bom);
-        edit.data = Some(value);
+        edit.data = Some((value, version));
         Ok(Some(edit))
     }
 }
@@ -650,7 +643,7 @@ impl App {
         };
         match self.edits.apply(ctx, r, t, range, actions) {
             Ok(Some(edit)) => {
-                let Some(data) = edit.data else {
+                let Some((data, version)) = edit.data else {
                     r.view.place(t, edit.line, false, edit.col);
                     r.view.reveal_caret = true;
                     return;
@@ -661,7 +654,7 @@ impl App {
                     unreachable!()
                 };
                 let view = &mut r.view;
-                let after = Arc::new(text.edited(&data, view.mode, edit.bom));
+                let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
                 view.hover = None;
                 view.find.refresh();
                 view.occurrences = Default::default();
@@ -688,6 +681,12 @@ impl App {
                 r.doc = Some(Document::Text(after));
                 self.lookup = None;
                 self.notice = None;
+                if let Some(h) = &r.current
+                    && r.marks.edited(&h.path, version)
+                    && r.filter.hides_reviewed()
+                {
+                    self.filter();
+                }
             }
             Ok(None) => {
                 let text = self.edits.empty(r, redo);

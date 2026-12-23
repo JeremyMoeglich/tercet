@@ -16,6 +16,7 @@ mod json;
 mod keys;
 mod language;
 mod lsp;
+mod marks;
 mod minimap;
 mod moves;
 mod pages;

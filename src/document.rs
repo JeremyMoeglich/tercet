@@ -748,6 +748,14 @@ impl Loader {
             }
             let mut text = Text::from_sides(&data, mode, comparison, file_info);
             text.encoding = encoding;
+            if format == Format::Text
+                && file_info.source_lines()
+                && s.is_none_or(|s| s.right.is_none())
+            {
+                text.version = sources[1]
+                    .as_ref()
+                    .map(|src| crate::files::raw_version(&src.prefix));
+            }
             if editable {
                 text.allow_input(mode);
             }
@@ -796,6 +804,9 @@ pub enum Comparison {
 
 #[derive(Default)]
 pub struct Text {
+    // Fingerprint of the bytes actually displayed, even if an external
+    // write beats the watcher and the user immediately marks a file.
+    pub version: Option<u64>,
     pub comparison: Comparison,
     pub editable: bool,
     pub lines: [Vec<Line>; 2],
@@ -928,7 +939,7 @@ impl Text {
         data
     }
 
-    pub fn edited(self: Arc<Self>, data: &str, mode: Mode, bom: bool) -> Self {
+    pub fn edited(self: Arc<Self>, data: &str, mode: Mode, bom: bool, version: u64) -> Self {
         debug_assert!(self.editable && self.book.is_none());
         let before = self.contents(0);
         let mut file_info = self.file_info;
@@ -944,6 +955,7 @@ impl Text {
             comparison,
             file_info,
             encoding: self.encoding,
+            version: Some(version),
             styles: Default::default(),
             ..Arc::into_inner(self).unwrap_or_default()
         }
@@ -1045,7 +1057,12 @@ fn editing_back_to_the_base_clears_old_hunks_and_character_highlights() {
     let mut t = Text::new(base, "let a = 10;\r\nextra", "rs");
     t.allow_input(Mode::Compare);
     assert!(!t.lines[1][0].highlights.is_empty());
-    let t = Arc::new(t).edited(base, Mode::Compare, true);
+    let t = Arc::new(t).edited(
+        base,
+        Mode::Compare,
+        true,
+        crate::files::version(base.as_bytes(), true),
+    );
     assert_eq!(t.contents(1), base);
     assert_eq!(t.file_info.bytes[1], Some(base.len() as u64 + 3));
     assert!(t.lines.iter().flatten().all(|l| l.highlights.is_empty()));

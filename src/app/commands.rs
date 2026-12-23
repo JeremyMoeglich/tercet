@@ -335,7 +335,7 @@ impl App {
             Mark(_) => r.archive.path.is_empty() && r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
-            Unreviewed => r.filter.unreviewed || !r.reviewed.is_empty(),
+            Unreviewed => r.filter.unreviewed || !r.marks.active.is_empty(),
             SetMode(mode) => {
                 r.current.is_some()
                     && !matches!(r.doc, Some(Document::Missing))
@@ -431,7 +431,7 @@ impl App {
             Mark(false)
                 if r.current
                     .as_ref()
-                    .is_some_and(|h| r.reviewed.contains_key(&h.path)) =>
+                    .is_some_and(|h| r.marks.active.contains(&h.path)) =>
             {
                 "Mark file unreviewed"
             }

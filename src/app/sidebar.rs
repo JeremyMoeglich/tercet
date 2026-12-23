@@ -245,7 +245,7 @@ impl Review {
         tree.visit(&mut |path| {
             if Some(path) == prior.or(current) {
                 passed = true;
-            } else if !unreviewed || !self.reviewed.contains_key(path) {
+            } else if !unreviewed || !self.marks.active.contains(path) {
                 first.get_or_insert(path);
                 last = Some(path);
                 if passed {
@@ -279,7 +279,7 @@ impl App {
                 r.stats.clone(),
                 r.expansions[r.folds()].clone(),
                 if r.filter.hides_reviewed() {
-                    r.reviewed.keys().cloned().collect()
+                    r.marks.active.clone()
                 } else {
                     Default::default()
                 },
@@ -376,9 +376,17 @@ impl App {
     }
 
     pub(super) fn mark(&mut self, path: &str, advance: bool) {
-        if let Err(e) = self.review.mark(path, advance) {
-            self.warn(format!("Could not mark {path} as reviewed · {e}"));
-            return;
+        let r = &mut self.review;
+        let Some(s) = &r.s else { return };
+        let on = advance || !r.marks.active.contains(path);
+        let disk = match &r.doc {
+            Some(Document::Text(t)) if r.current.as_ref().is_some_and(|h| h.path == path) => {
+                t.version
+            }
+            _ => None,
+        };
+        if let Some(check) = r.marks.set(s, path, on, disk) {
+            self.jobs.check_marks(s.root.clone(), check);
         }
         if advance {
             self.step_file(false, true);
@@ -415,7 +423,7 @@ impl App {
                 }
                 ui.separator();
             }
-            let reviewed = !self.review.reviewed.is_empty() || f.unreviewed;
+            let reviewed = !self.review.marks.active.is_empty() || f.unreviewed;
             let deferred = s.deferred > 0 || f.hide_deferred;
             if reviewed {
                 changed |= ui
@@ -731,9 +739,9 @@ impl App {
             };
             if !r.filter.all
                 && let Some(s) = &r.s
-                && (!r.reviewed.is_empty() || r.filter.unreviewed)
+                && (!r.marks.active.is_empty() || r.filter.unreviewed)
             {
-                let reviewed = r.reviewed.len();
+                let reviewed = r.marks.active.len();
                 let total = s.changes.len();
                 let long = format!("{reviewed} of {total} reviewed");
                 let Some(text) = count(long, format!("{reviewed}/{total}")) else {
@@ -912,7 +920,8 @@ impl App {
             .as_ref()
             .filter(|_| !all && !row.folder)
             .and_then(|s| s.changes.get(row.path.as_ref()));
-        let reviewed = ch.is_some() && self.review.reviewed.contains_key(row.path.as_ref());
+        let reviewed = ch.is_some() && self.review.marks.active.contains(row.path.as_ref());
+        let revised = ch.is_some() && self.review.marks.changed(row.path.as_ref());
         // Reserve the same trailing slot for status and review, so
         // hovering never covers the file name or its line counts.
         let (body, mark) = r.split_left_right_at_x(r.right() - if ch.is_some() { 32. } else { 0. });
@@ -931,6 +940,8 @@ impl App {
             let mark = ui.interact(mark, id.with("review"), Sense::click());
             let (icon, title) = if reviewed {
                 (Icon::CircleCheck, "Mark unreviewed")
+            } else if revised {
+                (Icon::Check, "Changed since reviewed · Mark reviewed")
             } else {
                 (Icon::Check, "Mark reviewed")
             };
@@ -997,6 +1008,7 @@ impl App {
                 let status = match ch.status() {
                     'U' => Some((Icon::GitMergeConflict, ink.minus)),
                     _ if reviewed => Some((Icon::CircleCheck, ink.plus)),
+                    _ if revised => Some((Icon::RotateCcwClock, ink.accent)),
                     'D' => Some((Icon::Minus, ink.minus)),
                     'A' => Some((Icon::Plus, ink.plus)),
                     'R' | 'T' => Some((Icon::ArrowRightLeft, ink.accent)),
@@ -1179,6 +1191,9 @@ impl Review {
         if let Some(c) = ch {
             let state = change_name(c.status());
             ui.label(format!("{state}   {}", row.path));
+            if self.marks.changed(&row.path) {
+                ui.label("Changed since reviewed");
+            }
             if let Some(n) = self.stats.get(row.path.as_ref()) {
                 ui.label(format!("+{}   −{}", n.plus, n.minus));
             }

@@ -194,11 +194,11 @@ impl App {
             return false;
         }
         if !r.filter.all {
-            return r.tree.total > 1 + r.reviewed.len() || r.neighbor(false, true).is_some();
+            return r.tree.total > 1 + r.marks.active.len() || r.neighbor(false, true).is_some();
         }
         r.s.as_ref().is_some_and(|s| {
             r.filter.changes(s).any(|(path, _)| {
-                r.current.as_ref().is_none_or(|h| h.path != *path) && !r.reviewed.contains_key(path)
+                r.current.as_ref().is_none_or(|h| h.path != *path) && !r.marks.active.contains(path)
             })
         })
     }

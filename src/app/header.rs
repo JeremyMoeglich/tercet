@@ -257,7 +257,7 @@ impl App {
         let mark = r.change().is_some() && r.archive.path.is_empty();
         let step = self.can_step_change();
         if mark {
-            let checked = r.reviewed.contains_key(&hit.path);
+            let checked = r.marks.active.contains(&hit.path);
             let (icon, color) = if checked {
                 (Icon::CircleCheck, PLUS)
             } else {
@@ -273,6 +273,9 @@ impl App {
                     if checked {
                         ui.label(hint(ui, "Mark unreviewed", keys::REVIEWED));
                     } else {
+                        if r.marks.changed(&hit.path) {
+                            ui.label(label("Changed since reviewed", ACCENT));
+                        }
                         let name = if matches!(r.doc, Some(Document::Archive(_))) {
                             "Mark whole archive reviewed"
                         } else {
