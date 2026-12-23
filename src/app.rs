@@ -746,8 +746,12 @@ impl App {
         let Some(detected) = self.file_header(ui, &hit) else {
             return;
         };
-        if viewer::file_notes(ui, &self.review, detected) {
-            self.toggle_ignore_space();
+        if let Some(action) = viewer::file_notes(ui, &self.review, detected) {
+            if let commands::Action::Working(layer) = action {
+                self.review_layer(ui.ctx(), layer, &hit.path);
+                return;
+            }
+            self.run(ui.ctx(), action);
         }
         if self.review.view.find.open
             && let Some(Document::Text(t)) = &self.review.doc

@@ -138,6 +138,21 @@ impl Review {
         } else if self.filter.all {
             "This snapshot is empty"
         } else {
+            if self
+                .s
+                .as_ref()
+                .is_some_and(|s| !s.partial.is_empty() && !s.indexed())
+            {
+                let title = if self.location.comparison().is_some_and(|c| c.base == "HEAD") {
+                    "Working tree matches HEAD"
+                } else {
+                    "No net changes in this comparison"
+                };
+                return (
+                    title.into(),
+                    Some(("Review staged changes".into(), Working(Local::Staged))),
+                );
+            }
             let all = Some(("Uncommitted changes".into(), Working(Local::All)));
             match self
                 .location
@@ -812,6 +827,55 @@ impl App {
     }
 
     fn file_list(&mut self, ui: &mut Ui) {
+        if !self.review.filter.all
+            && let Some(s) = &self.review.s
+            && !s.indexed()
+            && !s.partial.is_empty()
+            && !s.changes.is_empty()
+        {
+            let count = s.partial.len();
+            let text = if count == 1 {
+                "1 partially staged file".into()
+            } else {
+                format!("{count} partially staged files")
+            };
+            let open = ui
+                .horizontal(|ui| {
+                    ui.add_space(6.);
+                    ui.add(
+                        Button::new((
+                            self.icons.image(Icon::GitCommitHorizontal, ACCENT),
+                            label(text, ACCENT),
+                        ))
+                        .frame_when_inactive(false),
+                    )
+                    .on_hover_ui(|ui| {
+                        ui.label("Review staged changes");
+                        ui.weak("A commit would include a different version from the one on disk.");
+                        for path in s.partial.iter().take(6) {
+                            ui.label(path);
+                        }
+                        if count > 6 {
+                            ui.weak(format!("and {} more", count - 6));
+                        }
+                    })
+                    .clicked()
+                })
+                .inner;
+            if open {
+                let path = self
+                    .review
+                    .current
+                    .as_ref()
+                    .and_then(|h| s.partial.get(&h.path))
+                    .or_else(|| s.partial.iter().find(|p| !s.changes.contains_key(*p)))
+                    .or_else(|| s.partial.first())
+                    .unwrap()
+                    .clone();
+                self.review_layer(ui.ctx(), Local::Staged, &path);
+                return;
+            }
+        }
         if !self.review.filter.all
             && let Some(conflicts) = self
                 .review

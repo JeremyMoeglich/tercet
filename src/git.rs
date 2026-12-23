@@ -458,6 +458,8 @@ pub struct Snapshot {
     pub left: String,
     pub right: Option<String>,
     pub branch: String,
+    // These have an index version different from both HEAD and disk.
+    pub partial: std::collections::BTreeSet<String>,
     pub changes: BTreeMap<String, Change>,
     pub files: Vec<String>,
     pub bulk: bool,
@@ -731,32 +733,6 @@ fn generated(
 // Git emits a tagged cached entry for each index stage and an R record
 // for a missing working file. In particular a staged addition can disappear
 // without producing *any* diff against the base.
-fn tracked_files(root: &Path, cancel: &dyn Fn() -> bool) -> Result<(Vec<String>, HashSet<String>)> {
-    let listing = scan_output(
-        cancel,
-        git(root).args(["ls-files", "-zt", "--cached", "--deleted"]),
-        None,
-    )?;
-    let names = git_paths(&listing)?;
-    let records = names.split_terminator('\0');
-    let missing: HashSet<_> = records
-        .clone()
-        .filter_map(|r| r.strip_prefix("R "))
-        .collect();
-    let mut files = Vec::new();
-    let mut unmerged = HashSet::new();
-    for record in records {
-        let path = record.get(2..).context("Missing ls-files tag")?;
-        if record.starts_with("M ") {
-            unmerged.insert(path.to_owned());
-        }
-        if !missing.contains(path) {
-            files.push(path.to_owned());
-        }
-    }
-    Ok((files, unmerged))
-}
-
 fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
     Ok(git_paths(&listing)?
         .split_terminator('\0')
@@ -825,22 +801,21 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
 }
 
 pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) -> Result<Index> {
-    // Walking the worktree for untracked files and checking index entries
-    // for deletions are independent. Never build a second set of every
-    // tracked path just to identify a handful of new files.
+    // Git status provides both layers, missing files and untracked paths
+    // in a single traversal. Read the tracked names straight from the index.
     std::thread::scope(|scope| {
-        let tracked = compare
-            .live()
-            .then(|| scope.spawn(|| tracked_files(root, cancel)));
-        let others = compare.live().then(|| {
+        let tracked = compare.live().then(|| {
             scope.spawn(|| {
                 paths(scan_output(
                     cancel,
-                    git(root).args(["ls-files", "-z", "--others", "--exclude-standard"]),
+                    git(root).args(["ls-files", "-z", "--cached"]),
                     None,
                 )?)
             })
         });
+        let state = compare
+            .live()
+            .then(|| scope.spawn(|| worktree::status(root, cancel)));
         let branch = if compare.shared() {
             String::new()
         } else {
@@ -849,6 +824,10 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 .unwrap_or_else(|_| "detached".into())
         };
         let (left, right) = compare.endpoints(root, false, cancel)?;
+        let mut state = state
+            .map(|s| s.join().unwrap())
+            .transpose()?
+            .unwrap_or_default();
         let mut files = if right.as_deref() == Some(INDEX) {
             // Stage zero, excluding intent-to-add placeholders and unresolved
             // paths. ls-files lists both even though neither has staged content.
@@ -874,7 +853,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 None,
             )?)?
         } else {
-            others.unwrap().join().unwrap()?
+            std::mem::take(&mut state.new)
         };
         let mut cmd = diff(root, &left, right.as_deref(), &["--raw"]);
         let (temp, bulk) = if right.is_none() {
@@ -901,8 +880,8 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             }
         }
         if let Some(tracked) = tracked {
-            let (tracked, unmerged) = tracked.join().unwrap()?;
-            for path in unmerged {
+            let tracked = tracked.join().unwrap()?;
+            for path in state.unmerged {
                 let ch = changes.entry(path).or_insert_with(|| Change {
                     kind: 'U',
                     ..Default::default()
@@ -913,10 +892,13 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 }
             }
             files.extend(tracked);
-            files.retain(|p| !matches!(changes.get(p).map(|c| c.kind), Some('D')));
+            if !state.missing.is_empty() {
+                files.retain(|p| !state.missing.contains(p));
+            }
         }
         ensure!(!cancel(), "Cancelled");
-        files.sort_unstable();
+        // The untracked paths and index entries are each already sorted.
+        files.sort();
         files.dedup();
         // A whole generated extension can account for almost the entire
         // comparison. Don't pipe those paths through check-attr at all.
@@ -950,6 +932,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 left,
                 right,
                 branch,
+                partial: state.partial,
                 changes,
                 files,
                 bulk,

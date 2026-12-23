@@ -296,6 +296,15 @@ impl App {
         }
     }
 
+    // A link in the document or sidebar names a file. Follow that
+    // link even when the comparison last had a different file open.
+    pub(super) fn review_layer(&mut self, ctx: &Context, layer: Local, path: &str) {
+        self.change_comparison(ctx, layer.comparison());
+        if !matches!(&self.focus_after_scan, Some(Focus::File(hit,_)) if hit.path==path) {
+            self.focus_after_scan = Some(Focus::File(Hit::file(path), None));
+        }
+    }
+
     pub(super) fn change_comparison(&mut self, ctx: &Context, cmp: Compare) {
         if let Some(root) = self.review.location.root() {
             // Carry the file on the first visit only. Back and Forward

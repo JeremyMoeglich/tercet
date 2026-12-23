@@ -1,6 +1,6 @@
 //! Branch comparisons and worktree listings only read local Git state.
 use super::{fields, git, ref_label, scan_output};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -248,6 +248,69 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
     Ok(Checkouts { trees, branches })
 }
 
+#[derive(Default)]
+pub(super) struct Status {
+    pub new: Vec<String>,
+    pub missing: HashSet<String>,
+    pub unmerged: Vec<String>,
+    pub partial: BTreeSet<String>,
+    count: usize,
+}
+
+pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
+    let out = scan_output(
+        cancel,
+        git(root).args([
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=all",
+            "-z",
+        ]),
+        None,
+    )?;
+    let listing = crate::files::git_paths(&out)?;
+    let mut state = Status::default();
+    let mut deleted = HashSet::new();
+    for row in listing.split_terminator('\0') {
+        let path = row.get(3..).context("Missing status path")?;
+        state.count += 1;
+        match &row[..2] {
+            "??" => state.new.push(path.into()),
+            "UU" | "AA" | "DD" | "AU" | "UA" | "UD" | "DU" => {
+                if root
+                    .join(crate::files::relative(path))
+                    .symlink_metadata()
+                    .is_err()
+                {
+                    state.missing.insert(path.into());
+                }
+                state.unmerged.push(path.into());
+            }
+            xy => {
+                if xy.starts_with('D') {
+                    deleted.insert(path);
+                }
+                if xy.ends_with('D') {
+                    state.missing.insert(path.into());
+                }
+                if !xy.contains(' ') {
+                    state.partial.insert(path.into());
+                }
+            }
+        }
+    }
+    // A staged deletion restored on disk appears twice, once as an
+    // untracked path. A commit would still remove it.
+    for path in &state.new {
+        if deleted.contains(path.as_str()) {
+            state.count -= 1;
+            state.partial.insert(path.clone());
+        }
+    }
+    Ok(state)
+}
+
 // A clean index says nothing about commits made on this branch.
 pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> Result<String> {
     let root = &w.root;
@@ -257,18 +320,7 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
             .as_deref()
             .is_some_and(|s| ref_label(s) == w.branch);
     let base = choices.for_tree(root, on_mainline, cancel);
-    let status = scan_output(
-        cancel,
-        git(root).args([
-            "status",
-            "--porcelain",
-            "--no-renames",
-            "--untracked-files=all",
-            "-z",
-        ]),
-        None,
-    )?;
-    let changes = status.iter().filter(|&&b| b == 0).count();
+    let changes = status(root, cancel)?.count;
     let mut parts = vec![];
     if let Some(base) = base
         && let Ok(count) = scan_output(

@@ -180,6 +180,9 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
     run(root, &["add", "-N", "intent"]);
     let index = || fs::read(root.join(".git/index"));
     let before = index()?;
+    let combined = git::index(root, &Local::All.comparison())?;
+    assert_eq!(combined.partial, ["both".into(), "gone".into()].into());
+    assert!(!combined.changes.contains_key("gone"));
     for (cmp, base, expected, other) in [
         (&staged, false, "old", "working"),
         (&unstaged, true, "working", "old"),

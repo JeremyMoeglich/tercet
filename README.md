@@ -86,7 +86,7 @@ Open the comparison menu beside the project. Choose a working view directly or o
 | Staged changes | HEAD | Git index | `--staged` |
 | Unstaged changes | Git index | Working tree, including untracked files | `--unstaged` |
 
-A partially staged file can appear in both layers. The staged view ignores subsequent edits on disk until you stage them. The file viewer, search results and exported patches use the selected snapshots. These actions leave the Git index untouched.
+**Uncommitted changes** shows the net change. If you stage an edit and then undo it on disk, a commit would still include it. Click **Review staged changes** or the partially staged file count to see what would be committed. **Staged version differs** takes you to the staged copy of the current file. Back returns to the working tree. Viewing, searching, editing and exporting patches leave the Git index untouched.
 
 **Snapshot** browses all files at a branch, tag or commit. Choose a branch to follow the local ref as it moves, or a commit row to stay at that exact revision. For example, `--snapshot origin/main` shows the last fetched version. Ctrl+Shift+G shows history leading to this snapshot.
 

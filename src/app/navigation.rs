@@ -323,7 +323,7 @@ impl App {
                         .selected(local),
                 )
                 .on_hover_text(format!(
-                    "Commits since the split with {branch}, plus staged and unstaged changes"
+                    "The net change from the split with {branch} to the files on disk"
                 ))
                 .clicked()
             {
@@ -335,7 +335,7 @@ impl App {
             let (title, help) = match layer {
                 Local::All => (
                     view.label(),
-                    "All staged and unstaged changes, including untracked files",
+                    "The net change from HEAD to disk, including untracked files. Staged and unstaged edits can cancel out.",
                 ),
                 Local::Staged => (
                     format!(" {}", view.label()),

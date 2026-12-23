@@ -907,7 +907,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     }
 }
 
-pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
+pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> Option<commands::Action> {
     use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
     let conflict = change.is_some_and(|c| c.unmerged);
@@ -915,6 +915,11 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
     if conflict {
         notes.push("Unresolved merge conflict".into());
     }
+    let partial = r.s.as_ref().is_some_and(|s| {
+        r.current
+            .as_ref()
+            .is_some_and(|hit| !hit.external && s.partial.contains(&hit.path))
+    });
     if let Some(c) = change {
         let [a, b] = c.modes;
         if (a != b || matches!(b, SYMLINK | GITLINK))
@@ -938,21 +943,30 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
     }
     let ignoring = r.change().is_some()
         && matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
-    if notes.is_empty() && !ignoring {
-        return false;
+    if notes.is_empty() && !ignoring && !partial {
+        return None;
     }
     let message = notes.join("    ·    ");
-    let mut reset = false;
+    let mut action = None;
     Frame::new()
         .fill(PANEL)
         .inner_margin(Margin::symmetric(14, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if ignoring {
-                    reset = button(ui, "Ignoring whitespace  ×", true)
+                if partial
+                    && button(ui, "Staged version differs", true)
+                        .on_hover_text("Review the staged version that would go in a commit")
+                        .clicked()
+                {
+                    action = Some(commands::Action::Working(Local::Staged));
+                }
+                if ignoring
+                    && button(ui, "Ignoring whitespace  ×", true)
                         .on_hover_text("Include whitespace changes")
-                        .clicked();
+                        .clicked()
+                {
+                    action = Some(commands::Action::IgnoreSpace);
                 }
                 if !message.is_empty() {
                     ui.add(
@@ -961,7 +975,7 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> bool {
                 }
             });
         });
-    reset
+    action
 }
 
 #[cfg(test)]
