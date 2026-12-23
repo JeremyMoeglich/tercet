@@ -489,7 +489,7 @@ impl Jobs {
                         } else {
                             origin = Origin::Words;
                             let options = match target {
-                                Target::Definition => search::Options::DEFINITION,
+                                Target::Definition => search::Options::definition(pos.language),
                                 Target::References => search::Options::WORD,
                             };
                             s.search(&pos.word, pos.base, &options, cancel)

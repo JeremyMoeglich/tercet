@@ -51,6 +51,14 @@ const TS: &str = "typescript-language-server";
 const RA: &str = "rust-analyzer";
 const NIX: &str = "nil";
 
+// Reuse the dialect groups for offline lookups (C/C++ and JS/TS).
+// Plain text has no reliable language information.
+pub fn compatible(from: Language, to: Language) -> bool {
+    from == to
+        || from == Language::PLAIN
+        || matches!((server(from), server(to)), (Some((a, _)), Some((b, _))) if a == b)
+}
+
 pub fn supported(language: Language) -> bool {
     server(language).is_some()
 }

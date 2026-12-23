@@ -3,6 +3,7 @@ pub mod paths;
 use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
+    language::Language,
     pages::{ChangedLines, SMALL_FILE, Source},
 };
 use anyhow::{Result, ensure};
@@ -139,18 +140,24 @@ fn line_match(
     path: &str,
     line: &[u8],
 ) -> Option<std::ops::Range<usize>> {
-    if kind != Kind::Declaration {
+    let Kind::Declaration(source) = kind else {
         return re.find(line).map(|m| m.range());
-    }
+    };
     // Most lines in a folder scan need no capture storage.
     if !re.is_match(line) {
+        return None;
+    }
+    // Discard unrelated languages before the result limit. Generated
+    // bindings can otherwise hide every declaration in the caller's code.
+    let language = Language::detect(path, "");
+    if !crate::lsp::compatible(source, language) {
         return None;
     }
     let captures = re.captures(line)?;
     let name = captures.iter().skip(1).flatten().next()?;
     let prefix = std::str::from_utf8(&line[..name.start()]).ok()?.trim();
     // A return or conditional call can look like a C function signature.
-    if path.ends_with(".py") || path.ends_with(".pyi") || path.ends_with(".pyw") {
+    if language.0 == "Python" {
         let kind = prefix
             .strip_prefix("async")
             .and_then(|s| s.strip_prefix(char::is_whitespace))
@@ -183,7 +190,7 @@ pub enum Kind {
     Literal,
     Regex,
     Fuzzy,
-    Declaration,
+    Declaration(Language),
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,13 +218,13 @@ impl Options {
         area: Area::All,
         folder: String::new(),
     };
-    pub const DEFINITION: Self = Self {
-        kind: Kind::Declaration,
-        case: true,
-        word: false,
-        area: Area::All,
-        folder: String::new(),
-    };
+    pub fn definition(language: Language) -> Self {
+        Self {
+            kind: Kind::Declaration(language),
+            case: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -249,7 +256,7 @@ impl Matches {
         self.rows.len()
             >= match self.kind {
                 Kind::Fuzzy => LIMIT * 10,
-                Kind::Declaration => LIMIT,
+                Kind::Declaration(_) => LIMIT,
                 _ => FILE_LIMIT + 1,
             }
     }
@@ -493,7 +500,7 @@ fn read_hits(
             line: Some(line),
             ..Hit::file(path)
         };
-        if let (Kind::Declaration, Some(re)) = (kind, verify) {
+        if let (Kind::Declaration(_), Some(re)) = (kind, verify) {
             let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)? else {
                 continue;
             };
@@ -523,7 +530,7 @@ impl Options {
         ensure!(query.len() <= MAX_PATTERN, "Search pattern is too long");
         Ok(Some(match self.kind {
             Kind::Literal | Kind::Regex => query.to_owned(),
-            Kind::Declaration => declaration(query),
+            Kind::Declaration(_) => declaration(query),
             Kind::Fuzzy => {
                 ensure!(query.chars().count() <= 128, "Use a shorter fuzzy pattern");
                 query
@@ -599,7 +606,7 @@ pub fn grep(
     }
     // Git's fixed-string search makes a much cheaper first pass than
     // running a declaration regex against every line of every file.
-    let declaration = options.kind == Kind::Declaration;
+    let declaration = matches!(options.kind, Kind::Declaration(_));
     if options.word || declaration {
         c.arg("-w");
     }
@@ -750,7 +757,7 @@ fn finish(
         (Kind::Literal, Some(_)) => regex::escape(query),
         (Kind::Fuzzy, Some(expr)) => expr.replace(".*", ".*?"),
         (Kind::Regex, Some(expr)) => expr,
-        (_, None) | (Kind::Declaration, _) => return results,
+        (_, None) | (Kind::Declaration(_), _) => return results,
     };
     let pattern = regex::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)

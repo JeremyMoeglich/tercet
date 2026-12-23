@@ -244,6 +244,10 @@ fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier()
     let dir = init();
     let root = dir.path();
     fs::write(
+        root.join("bindings.ts"),
+        "export function f(x: number) {}\n".repeat(search::LIMIT + 1),
+    )?;
+    fs::write(
         root.join("calls.py"),
         "    return f(item)\n".repeat(search::LIMIT + 1),
     )?;
@@ -253,7 +257,7 @@ fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier()
     )?;
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
-    let options = &search::Options::DEFINITION;
+    let options = &search::Options::definition(crate::language::Language("Python"));
     for mut hits in [
         search::disk_grep(root, "f", options, || false)?,
         search::grep(&s, "f", false, options, || false)?,
@@ -277,11 +281,12 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let s = git::index(root, &cmp)?;
     assert_eq!(s.changes.len(), 1);
     assert!(!s.files.iter().any(|p| p == "src/new.rs"));
-    let hits = search::grep(&s, "alpha", false, &search::Options::DEFINITION, || false)?;
+    let definitions = search::Options::definition(crate::language::Language("Rust"));
+    let hits = search::grep(&s, "alpha", false, &definitions, || false)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/lib.rs");
     assert_eq!(hits[0].line, Some(0));
-    let old = search::grep(&s, "beta", true, &search::Options::DEFINITION, || false)?;
+    let old = search::grep(&s, "beta", true, &definitions, || false)?;
     assert!(old[0].base);
     assert_eq!(git::line(root, &["branch", "--show-current"])?, "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
