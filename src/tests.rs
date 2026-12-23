@@ -867,13 +867,13 @@ fn initial_commit_and_empty_files() -> Result<()> {
 #[test]
 fn split_and_unified_keep_line_numbers() {
     let t = Text::new(
-        "one\nfoo_bar\nthree\n",
-        "one\nfoo_baz\nextra\nthree\n",
+        "one\nfoo_bar == x\nthree\n",
+        "one\nfoo_baz != x\nextra\nthree\n",
         "txt",
     );
     assert_eq!(t.unified.len(), 5);
     assert_eq!(t.split.len(), 4);
-    assert_eq!(&*t.lines[1][1].highlights, std::slice::from_ref(&(6..7)));
+    assert_eq!(&*t.lines[1][1].highlights, &[0..7, 8..10]);
     let pair = Text::new("\tlet a = foo(x) + 99;", "\tlet b = foo(y) + 10;", "rs");
     assert_eq!(&*pair.lines[1][0].highlights, &[8..9, 16..17, 21..23]);
     assert_eq!(t.split[2].a, None);

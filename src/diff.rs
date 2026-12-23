@@ -1,5 +1,5 @@
 //! Compute the line edits shared by the reader, change marks and search.
-//! Only the reader needs paired lines and character-level emphasis.
+//! Only the reader needs paired lines and inline emphasis.
 use crate::document::{Comparison, Line, Row, Text};
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
@@ -117,121 +117,150 @@ pub fn next_change<T: Ord + Copy>(changes: &[T], at: Option<T>, back: bool) -> O
     }
 }
 
-// Strip equal ends first, including on very long lines. Most edits need
-// no token diff. For edits far apart, use words to find matching runs.
+// Keep an identifier (or an operator like !=) together. In a long
+// unbroken string let an edit point at the actual differing characters.
+fn token_class(byte: u8) -> u8 {
+    match byte {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' => 1,
+        b'=' | b'!' | b'<' | b'>' | b'|' | b'&' | b'+' | b'-' | b'*' | b'/' | b'%' | b'^' => 2,
+        _ => 0,
+    }
+}
+
+// Compare ASCII bytes in the common case. For other scripts use a
+// grapheme as the smallest unit, including any combining characters.
+fn matching_edge<T: Eq>(
+    mut a: impl Iterator<Item = T>,
+    mut b: impl Iterator<Item = T>,
+    part: impl Fn(T) -> (usize, u8),
+) -> usize {
+    let (mut matched, mut run, mut prev) = (0, 0, 0);
+    loop {
+        let (x, y) = (a.next(), b.next());
+        let next = |c| part(c).1 == prev;
+        if x != y || x.is_none() {
+            if prev != 0 && run < 64 && (x.is_some_and(next) || y.is_some_and(next)) {
+                matched -= run;
+            }
+            return matched;
+        }
+        let (width, kind) = part(x.unwrap());
+        run = if prev == kind { run + width } else { width };
+        prev = kind;
+        matched += width;
+    }
+}
+
 fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     use crate::selection::columns;
     use unicode_segmentation::UnicodeSegmentation;
+
+    fn tokens(s: &str) -> impl Iterator<Item = &str> {
+        let (ascii, other) = if s.is_ascii() { (s, "") } else { ("", s) };
+        ascii
+            .as_bytes()
+            .chunk_by(|&a, &b| token_class(a) != 0 && token_class(a) == token_class(b))
+            .map(|w| std::str::from_utf8(w).unwrap())
+            .chain(other.split_word_bounds())
+    }
+
     let raw = [a, b];
     let [a, b] = raw.map(str::trim_ascii_start);
     if a == b {
         return Default::default();
     }
-    fn common<T: PartialEq>(
-        a: impl Iterator<Item = T>,
-        b: impl Iterator<Item = T>,
-        len: impl Fn(T) -> usize,
-    ) -> usize {
-        a.zip(b)
-            .take_while(|(a, b)| a == b)
-            .map(|(s, _)| len(s))
-            .sum()
-    }
-    // Never cut through a grapheme (including its combining marks).
     let (start, end) = if a.is_ascii() && b.is_ascii() {
-        let start = common(a.bytes(), b.bytes(), |_| 1);
+        let byte = |c| (1, token_class(c));
+        let start = matching_edge(a.bytes(), b.bytes(), byte);
         (
             start,
-            common(a[start..].bytes().rev(), b[start..].bytes().rev(), |_| 1),
+            matching_edge(a[start..].bytes().rev(), b[start..].bytes().rev(), byte),
         )
     } else {
-        let start = common(a.graphemes(true), b.graphemes(true), str::len);
+        let glyph = |g: &str| {
+            (
+                g.len(),
+                match g.as_bytes() {
+                    [c] => token_class(*c),
+                    _ => 0,
+                },
+            )
+        };
+        let start = matching_edge(a.graphemes(true), b.graphemes(true), glyph);
         (
             start,
-            common(
+            matching_edge(
                 a[start..].graphemes(true).rev(),
                 b[start..].graphemes(true).rev(),
-                str::len,
+                glyph,
             ),
         )
     };
     let prefix = columns(&a[..start]);
-    let offset = raw.map(|s| columns(&s[..s.len() - s.trim_ascii_start().len()]) + prefix);
-    let common = prefix + columns(&a[a.len() - end..]);
+    let mut at = raw.map(|s| prefix + columns(&s[..s.len() - s.trim_ascii_start().len()]));
+    let mut shared = prefix + columns(a[a.len() - end..].trim_ascii_end());
     let changed = [a, b].map(|s| &s[start..s.len() - end]);
     let size = changed[0].len() + changed[1].len();
-    let lengths = changed.map(columns);
-    // Leading indentation alone doesn't make two statements related.
-    let similar = |kept: usize| {
-        let shared = common + kept;
-        shared >= 2 && shared * 2 >= lengths[0] + lengths[1] - kept * 2
-    };
+    const LIMIT: usize = 8192;
+    // One replacement needs no interning or second diff. Bound the total
+    // tokenization work across all the paired lines in a file.
+    let single = changed.iter().all(|s| tokens(s).nth(1).is_none());
+    let pair = !changed.contains(&"");
     let mut input = InternedInput::default();
-    let words = size > 768;
-    const MAX_TOKENS: usize = 8192;
-    if size <= *budget && changed.iter().all(|s| s.len() >= 4) {
+    if pair && !single && size <= *budget {
         *budget -= size;
-        if words {
-            input.update_before(changed[0].split_word_bounds().take(MAX_TOKENS));
-            input.update_after(changed[1].split_word_bounds().take(MAX_TOKENS));
-        } else {
-            input.update_before(changed[0].graphemes(true));
-            input.update_after(changed[1].graphemes(true));
-        }
+        input.update_before(tokens(changed[0]).take(LIMIT));
+        input.update_after(tokens(changed[1]).take(LIMIT));
     }
-    // A replacement full of punctuation can have a token per byte.
-    // Never diff a truncated sequence or lose the equal-end treatment.
-    if input.before.is_empty() || input.before.len().max(input.after.len()) >= MAX_TOKENS {
-        if !similar(0) {
+    if input.before.is_empty() || input.before.len().max(input.after.len()) >= LIMIT {
+        let width = changed.map(columns);
+        let rename = pair && single && size <= 128;
+        if shared == 0 || !rename && (shared < 2 || shared * 2 < width[0] + width[1]) {
             return Default::default();
         }
-        return [0, 1].map(|side| -> Highlights {
-            let start = offset[side];
-            let end = start + lengths[side];
-            (start != end).then_some(start..end).into_iter().collect()
+        return [0, 1].map(|i| -> Highlights {
+            let end = at[i] + width[i];
+            (end > at[i]).then_some(at[i]..end).into_iter().collect()
         });
     }
+    // Count each one-for-one substitution as a single token on each
+    // side. This keeps long names from drowning out nearby changes.
     let diff = Diff::compute(Algorithm::Myers, &input);
-    // Only count text that will remain unhighlighted. A few matching
-    // letters scattered through two different statements aren't anchors.
-    let mut hunks = Vec::<imara_diff::Hunk>::new();
-    for h in diff.hunks() {
-        if let Some(last) = hunks.last_mut()
-            && !words
-            && h.before.start - last.before.end < 3
-        {
-            last.before.end = h.before.end;
-            last.after.end = h.after.end;
-        } else if hunks.len() < 24 {
-            hunks.push(h);
-        } else {
+    let mut marks = [vec![], vec![]];
+    let mut cost = 0;
+    let mut prev = 0;
+    let width = |tokens: &[imara_diff::Token]| {
+        tokens
+            .iter()
+            .map(|&t| columns(input.interner[t]))
+            .sum::<usize>()
+    };
+    for (n, h) in diff.hunks().enumerate() {
+        if n >= 24 {
             return Default::default();
         }
-    }
-    let highlights: [Highlights; 2] = [0, 1].map(|side| {
-        let tokens = if side == 0 {
-            &input.before
-        } else {
-            &input.after
-        };
-        let mut offsets = Vec::with_capacity(tokens.len() + 1);
-        let mut col = offset[side];
-        offsets.push(col);
-        for &token in tokens {
-            col += columns(input.interner[token]);
-            offsets.push(col);
+        let same = &input.before[prev..h.before.start as usize];
+        let gap = width(same);
+        if same.iter().any(|&t| !input.interner[t].trim().is_empty()) {
+            shared += gap;
         }
-        hunks
-            .iter()
-            .filter_map(|h| {
-                let r = if side == 0 { &h.before } else { &h.after };
-                (!r.is_empty()).then(|| offsets[r.start as usize]..offsets[r.end as usize])
-            })
-            .collect()
-    });
-    let kept = lengths[0] - highlights[0].iter().map(|r| r.len()).sum::<usize>();
-    if similar(kept) {
-        highlights
+        prev = h.before.end as usize;
+        let rename = h.before.len() == 1 && h.after.len() == 1;
+        for (i, (r, parts)) in [(h.before, &input.before), (h.after, &input.after)]
+            .into_iter()
+            .enumerate()
+        {
+            at[i] += gap;
+            if !r.is_empty() {
+                let len = width(&parts[r.start as usize..r.end as usize]);
+                marks[i].push(at[i]..at[i] + len);
+                at[i] += len;
+                cost += if rename { 1 } else { len };
+            }
+        }
+    }
+    if shared >= 2 && 2 * shared >= cost {
+        marks.map(Vec::into_boxed_slice)
     } else {
         Default::default()
     }
