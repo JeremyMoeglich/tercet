@@ -240,7 +240,11 @@ impl App {
         self.open_at(hit, mode, None);
     }
     pub(super) fn open_at(&mut self, hit: Hit, mode: Mode, jump: Option<Jump>) {
-        self.open_from(hit, mode, jump, self.review.visit());
+        self.open_from(hit, mode, jump, self.review.visit(), Route::File);
+    }
+
+    pub(super) fn open_lookup(&mut self, hit: Hit, mode: Mode) {
+        self.open_from(hit, mode, None, self.review.visit(), Route::Lookup);
     }
 
     pub(super) fn open_from(
@@ -249,6 +253,7 @@ impl App {
         mode: Mode,
         jump: Option<Jump>,
         previous: Option<Visit>,
+        route: Route,
     ) {
         let mode = if hit.disk {
             Mode::Current
@@ -330,11 +335,7 @@ impl App {
             })
         });
         let next = Visit {
-            route: if hit.mark.is_some() {
-                Route::Lookup
-            } else {
-                Route::File
-            },
+            route,
             hit,
             caret: Default::default(),
             context: None,
@@ -352,17 +353,13 @@ impl App {
         self.restore_at(next, jump, None);
     }
     pub(super) fn follow(&mut self, link: crate::moves::Link, line: usize) {
-        let mode = if link.side == 0 {
-            Mode::Current
-        } else {
-            Mode::Previous
-        };
-        self.open(
+        self.open_lookup(
             Hit {
                 line: Some(line),
-                ..Hit::file(link.key)
+                base: link.side == 1,
+                ..Hit::file(link.path)
             },
-            mode,
+            Mode::Compare,
         );
         self.review.leave_text();
     }

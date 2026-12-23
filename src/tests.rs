@@ -1429,12 +1429,12 @@ fn split_and_merge_across_revisions() -> Result<()> {
     assert_eq!(first.destination(4), 5);
     assert_eq!(links["one.rs"][0].destination(3), 2);
     assert_eq!(links["one.rs"][0].destination(4), 3);
-    assert_eq!(links["source.rs"][1].key, "two.rs");
+    assert_eq!(links["source.rs"][1].path, "two.rs");
     assert_eq!(links["source.rs"][1].here, 7..13);
     assert_eq!(links["one.rs"][1].here, 8..14);
     assert!(!links["one.rs"][1].edited);
     assert_eq!(
-        crate::moves::at(&links["one.rs"], 1, 9).unwrap().key,
+        crate::moves::at(&links["one.rs"], 1, 9).unwrap().path,
         "other.rs"
     );
     assert!(crate::moves::at(&links["one.rs"], 0, 9).is_none());
@@ -1472,7 +1472,7 @@ fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
         assert_eq!(links.len(), 2);
         let incoming = &links["secondary.rs"][0];
         assert_eq!(incoming.path, "colors.rs");
-        assert_eq!(incoming.key, "primary.rs");
+        assert_eq!(s.path_key(&incoming.path, true), Some("primary.rs"));
         assert_eq!(incoming.there, 18..24);
         assert_eq!(links["primary.rs"][0].here, 18..24);
     }
@@ -1584,7 +1584,18 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
             output.drop_without_applying_deltas();
             (colors, text)
         };
-        assert_eq!(draw(links), draw(&[]));
+        let (colors, mut text) = draw(links);
+        let labels: Vec<_> = text
+            .extract_if(.., |(_, t)| t.starts_with("Moved "))
+            .map(|(_, t)| t)
+            .collect();
+        assert_eq!((colors, text), draw(&[]));
+        if !split {
+            assert_eq!(
+                labels,
+                ["Moved to destination.rs:3", "Moved from source.rs:3"]
+            );
+        }
     }
     Ok(())
 }

@@ -480,9 +480,9 @@ impl View {
                         .and_then(|line| moves::at(links, side, line).map(|link| (link, line)));
                     // Preserve normal diff colors. For a file displayed on its own,
                     // distinguish lines carried over intact from edits within a move.
-                    let carried = !row.changed && link.is_some_and(|(l, line)| !l.edited_at(line));
-                    let changed =
-                        row.changed || (!carried && link.is_some() && self.gutter.is_none());
+                    let edited = link.is_some_and(|(l, line)| l.edited_at(line));
+                    let carried = !row.changed && link.is_some() && !edited;
+                    let changed = row.changed || edited && self.gutter.is_none();
                     if carried {
                         painter.rect_filled(r, 0, MOVED);
                     } else if changed {
@@ -608,11 +608,16 @@ impl View {
                     let mut over_link = false;
                     if let Some((link, number)) = link {
                         let bar = if self.gutter.is_some() { 10. } else { 6. };
-                        painter.vline(r.left() + bar, r.y_range(), Stroke::new(2., MOVE_INK));
+                        let stroke = if edited && row.changed {
+                            Stroke::new(4., DIFF[side].sign)
+                        } else {
+                            Stroke::new(2., MOVE_INK)
+                        };
+                        painter.vline(r.left() + bar, r.y_range(), stroke);
                         let first =
                             number == link.here.start && t.position(side, n).1 == 0 && part == 0;
-                        let title = if carried && first {
-                            strip.move_label(&code, link, r.center().y)
+                        let title = if first && parts == 1 {
+                            strip.move_label(&code, hit, link, r.center().y)
                         } else {
                             Rect::NOTHING
                         };
@@ -633,6 +638,12 @@ impl View {
                         if over_link {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             if response.clicked() {
+                                self.focus = (current == t.page).then_some(i);
+                                self.selection = Some(Selection::reading(
+                                    t.page,
+                                    split.then_some(side),
+                                    (i, piece.start),
+                                ));
                                 action = Some(TextAction::Follow(
                                     link.clone(),
                                     link.destination(number),

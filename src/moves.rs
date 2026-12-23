@@ -19,7 +19,6 @@ pub type Links = HashMap<String, Vec<Link>>;
 pub struct Link {
     pub side: usize,
     pub here: Range<usize>,
-    pub key: String,
     pub path: String,
     pub there: Range<usize>,
     pub edited: bool,
@@ -289,7 +288,6 @@ fn pair(files: &[File], cancel: &impl Fn() -> bool) -> Links {
                 .push(Link {
                     side,
                     here: ranges[side].clone(),
-                    key: other.key.to_owned(),
                     path: other.path[1 - side].to_owned(),
                     there: ranges[1 - side].clone(),
                     edited,

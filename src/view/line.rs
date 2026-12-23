@@ -185,7 +185,13 @@ impl Strip {
 
     // Put the link in spare space after the source. It doesn't affect
     // wrapping, selection or the width of the scrollable document.
-    pub fn move_label(&self, code: &Painter, link: &crate::moves::Link, y: f32) -> Rect {
+    pub fn move_label(
+        &self,
+        code: &Painter,
+        hit: &crate::search::Hit,
+        link: &crate::moves::Link,
+        y: f32,
+    ) -> Rect {
         let clip = code.clip_rect();
         let left = (self.x(usize::MAX) + 24.).max(clip.left() + 16.);
         if clip.right() - left < 64. {
@@ -194,7 +200,7 @@ impl Strip {
         let text = format!(
             "Moved {} {}:{}{}",
             link.direction(),
-            link.path,
+            hit.other_name(&link.path),
             link.there.start + 1,
             if link.edited { " · edited" } else { "" }
         );

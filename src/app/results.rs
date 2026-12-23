@@ -409,7 +409,7 @@ impl App {
             self.message("Already at definition · Shift+F12 for references".into());
             return;
         }
-        self.open(hit, Mode::Compare);
+        self.open_lookup(hit, Mode::Compare);
     }
 
     pub(super) fn open_result(&mut self, index: usize) {
@@ -425,20 +425,24 @@ impl App {
             self.seek(hit.base, n, hit.column);
             return;
         }
-        let mode = if self.dialog == Some(Dialog::Content) {
-            self.review.search.active = Some(index);
-            self.review.search.result_mode()
-        } else if self.dialog == Some(Dialog::Definition) {
-            return self.open_definition(hit);
-        } else if hit.base {
-            Mode::Previous
-        } else {
-            self.list_mode()
-        };
-        let grouped = hit.lines > 0;
-        self.open(hit, mode);
-        if grouped {
-            self.result_message(index);
+        match self.dialog {
+            Some(Dialog::Content) => {
+                self.review.search.active = Some(index);
+                let grouped = hit.lines > 0;
+                self.open_lookup(hit, self.review.search.result_mode());
+                if grouped {
+                    self.result_message(index);
+                }
+            }
+            Some(Dialog::Definition) => self.open_definition(hit),
+            _ => {
+                let mode = if hit.base {
+                    Mode::Previous
+                } else {
+                    self.list_mode()
+                };
+                self.open(hit, mode);
+            }
         }
     }
 
@@ -555,7 +559,7 @@ impl App {
         saved.chosen = index;
         let hit = saved.hits[index].clone();
         let mode = saved.result_mode();
-        self.open_from(hit, mode, None, previous);
+        self.open_from(hit, mode, None, previous, Route::Lookup);
         self.result_message(index);
     }
     fn result_message(&mut self, index: usize) {

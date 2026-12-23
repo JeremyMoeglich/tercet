@@ -82,6 +82,14 @@ impl Hit {
         }
     }
 
+    // A basename is enough unless the two files have the same name.
+    pub fn other_name<'a>(&self, path: &'a str) -> &'a str {
+        match path.rsplit_once('/') {
+            Some((_, name)) if self.path.rsplit('/').next() != Some(name) => name,
+            _ => path,
+        }
+    }
+
     pub fn location(&self, snapshot: Option<&Snapshot>) -> String {
         let path = self.path_on_side(snapshot, self.base);
         match self.line {

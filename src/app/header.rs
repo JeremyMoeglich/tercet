@@ -233,10 +233,7 @@ impl App {
         let r = &self.review;
         if let Some(previous) = r.interrupted() {
             let path = previous.hit.path_on_side(r.s.as_deref(), previous.hit.base);
-            let name = match path.rsplit_once('/') {
-                Some((_, name)) if hit.path.rsplit('/').next() != Some(name) => name,
-                _ => path,
-            };
+            let name = hit.other_name(path);
             let caption = fit(ui, name, (ui.available_width() * 0.19).clamp(58., 164.));
             let button = self
                 .icons
