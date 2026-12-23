@@ -334,40 +334,52 @@ impl Table {
             }
             source = ui.input(crate::keys::enter);
         }
-        let p = self.selection;
-        let s = &self.sheets[p.sheet];
-        let scroll = ScrollArea::both()
-            .id_salt("table")
-            .auto_shrink([false, false])
-            .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL);
-        if std::mem::take(&mut self.reveal) {
-            let mut off = self.offset;
-            let room = ui.available_size() - vec2(GUTTER_WIDTH + 14., self.header() + 14.);
-            let col = &s.columns[p.col];
-            if col.x < off.x || col.x + col.width > off.x + room.x {
-                off.x = (col.x - (room.x - col.width).max(0.) * 0.4).max(0.);
-            }
-            let y = p.row as f32 * LINE;
-            if p.row >= s.frozen
-                && (y < off.y + s.frozen as f32 * LINE || y + LINE > off.y + room.y)
-            {
-                off.y = (y - (room.y * 0.38).max(s.frozen as f32 * LINE)).max(0.);
-            }
-            self.offset = off;
-        }
-        let out = scroll
-            .scroll_offset(self.offset)
-            .show_viewport(ui, |ui, area| self.grid(ui, area, s));
-        let offset = out.state.clamped_offset();
-        self.updated |= self.offset != offset;
-        self.offset = offset;
-        if let Some((point, extend, open)) = out.inner {
+        if let Some((point, extend, open)) = self.scroll_grid(ui) {
             source |= open && active;
             self.select(point, extend);
             self.reveal = false;
             ui.ctx().request_repaint();
         }
         (source && !self.workbook).then_some(super::Format::Text)
+    }
+
+    fn scroll_grid(&mut self, ui: &mut Ui) -> Option<(Point, bool, bool)> {
+        let p = self.selection;
+        let s = &self.sheets[p.sheet];
+        let end = s.columns.last().unwrap();
+        let size = vec2(
+            GUTTER_WIDTH + end.x + end.width,
+            s.rows.len() as f32 * LINE + self.header(),
+        );
+        let viewport = ui.available_size();
+        let scroll = ScrollArea::both()
+            .id_salt("table")
+            .auto_shrink([false, false])
+            .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL);
+        let mut off = self.offset;
+        if std::mem::take(&mut self.reveal) {
+            let room = viewport - vec2(GUTTER_WIDTH + 14., self.header() + 14.);
+            let col = &s.columns[p.col];
+            if col.x < off.x || col.x + col.width > off.x + room.x {
+                off.x = col.x - (room.x - col.width).max(0.) * 0.4;
+            }
+            let y = p.row as f32 * LINE;
+            if p.row >= s.frozen
+                && (y < off.y + s.frozen as f32 * LINE || y + LINE > off.y + room.y)
+            {
+                off.y = y - (room.y * 0.38).max(s.frozen as f32 * LINE);
+            }
+        }
+        // ScrollArea clamps after painting. Bound the first frame too.
+        off = off.clamp(Vec2::ZERO, (size - viewport).max(Vec2::ZERO));
+        let out = scroll.scroll_offset(off).show_viewport(ui, |ui, area| {
+            ui.set_min_size(size);
+            self.grid(ui, area, s)
+        });
+        let offset = out.state.clamped_offset();
+        self.updated |= self.offset != offset;
+        self.offset = offset;
+        out.inner
     }
 
     fn header(&self) -> f32 {
@@ -377,11 +389,6 @@ impl Table {
     fn grid(&self, ui: &mut Ui, view: Rect, s: &Sheet) -> Option<(Point, bool, bool)> {
         let pos = self.selection;
         let origin = ui.max_rect().min;
-        let end = s.columns.last().unwrap();
-        ui.set_min_size(vec2(
-            GUTTER_WIDTH + end.x + end.width,
-            s.rows.len() as f32 * LINE + self.header(),
-        ));
         let clip = view.translate(origin.to_vec2());
         let left = clip.left() + GUTTER_WIDTH;
         let first = s.columns.partition_point(|c| c.x + c.width < view.left());
@@ -585,4 +592,42 @@ impl Table {
         }
         select
     }
+}
+
+#[test]
+fn last_cell_stays_put_after_the_first_frame() -> anyhow::Result<()> {
+    use crate::pages::{FileInfo, Source};
+    let mut inputs = [
+        None,
+        Some(Source::bytes("a,b,c,d,e,f,g,h\n".repeat(20).into_bytes())),
+    ];
+    let info = FileInfo::detect("data.csv", &inputs, 0);
+    let mut table = Table::load(&mut inputs, info, 0, &|| false)?;
+    let ctx = Context::default();
+    let frame = |table: &mut Table| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 156.))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            table.scroll_grid(ui);
+        });
+        let cell = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == SELECTION => Some(r.rect),
+                _ => None,
+            })
+            .unwrap();
+        output.drop_without_applying_deltas();
+        cell
+    };
+    for (row, col) in [(18, 6), (19, 6), (19, 7)] {
+        table.select(Point { sheet: 0, row, col }, false);
+        let first = frame(&mut table);
+        let settled = frame(&mut table);
+        assert_eq!(first, settled);
+    }
+    Ok(())
 }
