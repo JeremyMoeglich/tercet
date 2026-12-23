@@ -32,7 +32,8 @@ impl App {
         self.activate_scope();
         let r = &mut self.review;
         if let Some(resolved) = &s.automatic {
-            r.default_branch = (resolved.view.base != "HEAD").then(|| resolved.view.base.clone());
+            r.default_branch = (resolved.view.base != "HEAD")
+                .then(|| (resolved.view.base.clone(), s.left.clone()));
         }
         let renamed = tree_changed && r.follow_renames(&s);
         if renamed {

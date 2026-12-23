@@ -86,7 +86,7 @@ impl Review {
 
     // A snapshot, one commit or a local layer has no commit range to
     // traverse. Start the list at the selected commit or worktree HEAD.
-    fn commit_list(&self) -> (&'static str, Request) {
+    pub(super) fn commit_list(&self) -> (&'static str, Request) {
         use crate::git::{INDEX, PARENT};
         if self.location.snapshot_only() {
             return ("Snapshot history", Request::History);
@@ -94,12 +94,15 @@ impl Review {
         let range = if let Some(remote) = self.location.remote() {
             matches!(remote.target, crate::remote::Target::Review(_))
         } else if let Some(cmp) = self.comparison() {
-            let at_head = matches!(cmp.base.as_str(), "HEAD" | INDEX)
-                || self
-                    .s
-                    .as_ref()
-                    .is_some_and(|s| cmp.base.strip_prefix("refs/heads/") == Some(&s.branch));
-            cmp.base != PARENT && !(at_head && (cmp.live() || cmp.target == INDEX))
+            if cmp.live() || cmp.target == INDEX {
+                cmp.base != INDEX
+                    && self
+                        .s
+                        .as_ref()
+                        .is_some_and(|s| s.head.as_ref().is_some_and(|head| head != &s.left))
+            } else {
+                cmp.base != PARENT
+            }
         } else {
             false
         };
@@ -160,9 +163,12 @@ impl App {
         };
         self.log.title = match &request {
             Request::Range => "Commits in comparison".into(),
-            Request::History => {
-                format!("History through {}", crate::git::ref_label(s.history_tip()))
-            }
+            Request::History => match s.history_tip(false) {
+                Some(id) if s.head.as_deref() != Some(id) || s.branch == "detached" => {
+                    format!("History through {}", crate::git::ref_label(id))
+                }
+                _ => format!("Commit history · {}", s.branch),
+            },
             Request::File(path, base) => {
                 let name = s.path_on_side(path, *base);
                 format!("File history   ·   {name}")

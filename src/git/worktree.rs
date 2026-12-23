@@ -234,10 +234,10 @@ impl Mainline {
     }
 }
 
-pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<String> {
+pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<(String, String)> {
     let (a, id) =
         Mainline::read(root, cancel).resolve(root, &Operation::read(root, cancel), cancel);
-    id.map(|_| a.view.base)
+    id.map(|id| (a.view.base, id))
 }
 
 #[derive(Debug, Clone)]

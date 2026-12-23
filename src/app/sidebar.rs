@@ -128,7 +128,6 @@ impl Review {
             };
             return (title, Some((button.into(), ShowMatches)));
         }
-        let mut action = None;
         let title = if self.tree.warning.is_some() {
             "Some files could not be listed"
         } else if self.filter.active() {
@@ -137,13 +136,13 @@ impl Review {
             "This folder is empty"
         } else if self.filter.all {
             "This snapshot is empty"
-        } else {
-            if self
-                .s
-                .as_ref()
-                .is_some_and(|s| !s.partial.is_empty() && !s.indexed())
-            {
-                let title = if self.comparison().is_some_and(|c| c.base == "HEAD") {
+        } else if let Some(s) = &self.s {
+            use crate::git::INDEX;
+            let endpoints = self
+                .comparison()
+                .map(|c| (c.base.as_str(), c.target.as_str()));
+            if !s.partial.is_empty() && !s.indexed() {
+                let title = if matches!(endpoints, Some(("HEAD", ""))) {
                     "Working tree matches HEAD"
                 } else {
                     "No net changes in this comparison"
@@ -154,29 +153,45 @@ impl Review {
                 );
             }
             let all = Some(("Uncommitted changes".into(), Working(Local::All)));
-            match self
-                .comparison()
-                .map(|c| (c.base.as_str(), c.target.as_str()))
-            {
-                Some((base, "")) if base == "HEAD" || crate::git::branch_ref(base) => {
-                    if let Some(other) = self.default_branch.as_deref().filter(|d| *d != base) {
-                        action = Some((
+            match endpoints {
+                Some(("HEAD", INDEX)) => return ("No staged changes".into(), all),
+                Some((INDEX, "")) => return ("No unstaged changes".into(), all),
+                Some(("HEAD", ""))
+                    if let Some((other, id)) = &self.default_branch
+                        && *id != s.left =>
+                {
+                    return (
+                        "No uncommitted changes".into(),
+                        Some((
                             format!("Compare with {}", crate::git::ref_label(other)),
                             BranchChanges,
-                        ));
-                    }
-                    if base == "HEAD" {
+                        )),
+                    );
+                }
+                Some((base, "")) if base == "HEAD" || crate::git::branch_ref(base) => {
+                    let title = if base == "HEAD" {
                         "No uncommitted changes"
                     } else {
-                        "No changes in this comparison"
-                    }
+                        "No file changes on this branch"
+                    };
+                    let action = s
+                        .head
+                        .as_ref()
+                        .map(|_| (self.commit_list().0.into(), Commits));
+                    return (title.into(), action);
                 }
-                Some(("HEAD", crate::git::INDEX)) => return ("No staged changes".into(), all),
-                Some((crate::git::INDEX, "")) => return ("No unstaged changes".into(), all),
+                _ if self.single_commit().is_some() => {
+                    return (
+                        "No file changes in this commit".into(),
+                        Some(("Choose another commit".into(), Commits)),
+                    );
+                }
                 _ => "No changes in this comparison",
             }
+        } else {
+            "No changes in this comparison"
         };
-        (title.into(), action)
+        (title.into(), None)
     }
 
     fn folds(&self) -> usize {

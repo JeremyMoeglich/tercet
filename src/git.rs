@@ -266,14 +266,15 @@ impl Compare {
     // Validate a prospective picker change before replacing the current review.
     // CLI snapshot comparisons may intentionally be reversed or identical.
     pub fn check(&self, root: &Path) -> Result<()> {
-        self.endpoints(root, true, &Operation::read(root, &|| false), &|| false)
-            .map(|_| ())
+        let op = Operation::read(root, &|| false);
+        self.endpoints(root, true, None, &op, &|| false).map(|_| ())
     }
 
     fn endpoints(
         &self,
         root: &Path,
         check: bool,
+        head: Option<&str>,
         operation: &Operation,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(String, Option<String>)> {
@@ -307,7 +308,10 @@ impl Compare {
             };
             return Ok((base, right));
         }
-        let left = resolve(root, &self.base);
+        let left = match (self.base.as_str(), head) {
+            ("HEAD", Some(id)) => Ok(id.to_owned()),
+            _ => resolve(root, &self.base),
+        };
         if left.is_err() {
             if (self.live() || self.target == INDEX) && self.base == "HEAD" {
                 return Ok((empty_tree(root)?, right));
@@ -414,12 +418,22 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
     .with_context(|| Unresolved(rev.to_owned()))
 }
 
-// A named branch at the same commit is still a different checkout.
+// Read both from one Git process. A named branch at the same commit
+// is still a different checkout.
+fn head_ref(root: &Path) -> Option<(String, String)> {
+    let raw = run(
+        git(root).args(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]),
+        None,
+    )
+    .ok()?;
+    let info = String::from_utf8_lossy(&raw);
+    let (id, name) = info.trim_end_matches('\n').split_once('\n')?;
+    oid(id).then(|| (id.to_owned(), name.to_owned()))
+}
+
 pub fn detached_head(root: &Path) -> Option<String> {
-    let info = line(root, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).ok()?;
-    info.strip_suffix("\nHEAD")
-        .filter(|s| oid(s))
-        .map(str::to_owned)
+    let (id, name) = head_ref(root)?;
+    (name == "HEAD").then_some(id)
 }
 
 pub const SYMLINK: u16 = 0o120000;
@@ -468,6 +482,7 @@ pub struct Snapshot {
     pub root: PathBuf,
     pub left: String,
     pub right: Option<String>,
+    pub head: Option<String>,
     pub branch: String,
     pub operation: String,
     pub automatic: Option<Automatic>,
@@ -507,12 +522,15 @@ impl Snapshot {
     ) -> Result<Option<String>> {
         let rev = self.revision(base);
         let name = self.path_on_side(key, base || self.left == INDEX);
-        if rev.is_some_and(|r| r != INDEX) || size(&self.root, Some("HEAD"), name).is_ok() {
+        if rev.is_some_and(|r| r != INDEX) {
             return Ok(Some(name.into()));
         }
-        let Ok(head) = resolve(&self.root, "HEAD") else {
+        let Some(head) = self.head.as_deref() else {
             return Ok(None);
         };
+        if size(&self.root, Some(head), name).is_ok() {
+            return Ok(Some(name.into()));
+        }
         if self.left == head
             && let Some(old) = self.changes.get(key).and_then(|c| c.old.clone())
         {
@@ -521,7 +539,7 @@ impl Snapshot {
         let indexed = rev == Some(INDEX) || size(&self.root, Some(INDEX), name).is_ok();
         let mut cmd = diff(
             &self.root,
-            &head,
+            head,
             indexed.then_some(INDEX),
             &["--raw", "--diff-filter=R"],
         );
@@ -833,26 +851,34 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         } else {
             Operation::default()
         };
-        let branch = if compare.shared() {
-            String::new()
+        let (head, branch) = if compare.shared() {
+            Default::default()
         } else {
+            // A new repository has a branch name but no commit yet.
+            let (id, name) = head_ref(root).unzip();
             let name = operation
                 .rebasing
-                .as_ref()
-                .cloned()
-                .or_else(|| line(root, &["symbolic-ref", "-q", "HEAD"]).ok());
-            name.as_deref().map_or("detached", ref_label).to_owned()
+                .clone()
+                .or(name)
+                .or_else(|| line(root, &["symbolic-ref", "-q", "HEAD"]).ok())
+                .filter(|n| n != "HEAD");
+            (id, name.as_deref().map_or("detached", ref_label).to_owned())
         };
         let (automatic, left, right) = if compare.automatic() {
             let (base, id) = Mainline::read(root, cancel).resolve(root, &operation, cancel);
             // Reuse the merge base instead of resolving a moving ref twice.
-            let left = match id {
+            let left = match id.or_else(|| head.clone()) {
                 Some(id) => id,
-                None => base.view.endpoints(root, false, &operation, cancel)?.0,
+                None => {
+                    base.view
+                        .endpoints(root, false, None, &operation, cancel)?
+                        .0
+                }
             };
             (Some(base), left, None)
         } else {
-            let (left, right) = compare.endpoints(root, false, &operation, cancel)?;
+            let (left, right) =
+                compare.endpoints(root, false, head.as_deref(), &operation, cancel)?;
             (None, left, right)
         };
         let mut state = state
@@ -962,6 +988,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 root: root.into(),
                 left,
                 right,
+                head,
                 branch,
                 operation: operation.label,
                 automatic,

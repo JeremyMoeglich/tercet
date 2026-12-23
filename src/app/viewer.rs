@@ -467,15 +467,15 @@ impl App {
                 }
             } else {
                 let browse = if r.snapshot() {
-                    "Browse this snapshot"
+                    "Browse snapshot"
                 } else {
-                    "Browse files on disk"
+                    "All files"
                 };
                 if empty && button(ui, browse, other.is_none()).clicked() {
                     self.sidebar_hidden = false;
                     self.show_all(true);
                 }
-                if button(ui, hint(ui, "Open file", keys::FILES), !empty).clicked() {
+                if button(ui, hint(ui, "Go to file", keys::FILES), !empty).clicked() {
                     self.dialog(Dialog::Paths)
                 }
             }

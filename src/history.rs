@@ -134,11 +134,12 @@ fn blame(
 }
 
 impl Snapshot {
-    pub fn history_tip(&self) -> &str {
-        self.right
-            .as_deref()
+    // Use the tip that produced these rows even if a checkout or commit
+    // races the history request. Unborn branches have no history yet.
+    pub fn history_tip(&self, base: bool) -> Option<&str> {
+        self.revision(base)
             .filter(|r| *r != git::INDEX)
-            .unwrap_or("HEAD")
+            .or(self.head.as_deref())
     }
 }
 
@@ -176,10 +177,9 @@ pub fn load(
             command.args(["-1", &id, "--"]);
         }
         Request::History | Request::Range => {
-            let target = s.history_tip();
-            if target == "HEAD" && git::resolve(&s.root, "HEAD").is_err() {
+            let Some(target) = s.history_tip(false) else {
                 return Ok(Page::default());
-            }
+            };
             command.arg(count).arg(target);
             if matches!(request, Request::Range) && s.left != git::empty_tree(&s.root)? {
                 command.arg(format!("^{}", s.left));
@@ -187,10 +187,9 @@ pub fn load(
             command.arg("--");
         }
         Request::File(path, base) => {
-            let rev = s
-                .revision(base)
-                .filter(|r| *r != git::INDEX)
-                .unwrap_or("HEAD");
+            let Some(rev) = s.history_tip(base) else {
+                return Ok(Page::default());
+            };
             let Some(name) = s.history_path(&path, base, &cancel)? else {
                 return Ok(Page::default());
             };

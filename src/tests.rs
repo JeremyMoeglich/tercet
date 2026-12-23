@@ -579,6 +579,11 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     assert_eq!(range.len(), 2);
     assert_eq!(range[0].base, range[1].id);
     assert_eq!(range[1].base, s.left);
+    // A commit that races a request belongs to the next scan.
+    fs::write(root.join(RENAMED), "other contents")?;
+    commit(root);
+    let earlier = load(&s, Request::History, 1, || false)?;
+    assert_eq!(earlier.rows[0].id, range[0].id);
     Ok(())
 }
 
@@ -666,15 +671,15 @@ fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> 
     run(root, &["update-ref", remote, "HEAD"]);
     fs::write(root.join("local"), "new")?;
     commit(root);
-    assert_eq!(git::working_base(root, &|| false).unwrap(), remote);
+    assert_eq!(git::working_base(root, &|| false).unwrap().0, remote);
     run(root, &["switch", "-qc", "feature"]);
     assert_eq!(
-        git::working_base(root, &|| false).unwrap(),
+        git::working_base(root, &|| false).unwrap().0,
         "refs/heads/main"
     );
     run(root, &["update-ref", remote, "HEAD"]);
     run(root, &["branch", "-f", "main", "HEAD^"]);
-    assert_eq!(git::working_base(root, &|| false).unwrap(), remote);
+    assert_eq!(git::working_base(root, &|| false).unwrap().0, remote);
 
     // Updating from a newer upstream must not turn its additions into
     // ours until the merge is committed. A named base remains exact.

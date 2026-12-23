@@ -42,7 +42,7 @@ pub enum Event {
     CheckoutMatches(u64, bool),
     ServerTip(u64, Result<remote::Resolved, String>),
     Qualified(u64, crate::scope::Location),
-    DefaultBranch(u64, Option<String>),
+    DefaultBranch(u64, Option<(String, String)>),
     Remotes(u64, Result<Vec<(String, remote::Link)>, String>),
     Listing(u64, Result<remote::Listing, String>),
     Log(u64, Result<history::Page, String>),

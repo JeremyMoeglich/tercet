@@ -323,7 +323,7 @@ impl App {
         use commands::Action::*;
         let mut picked = None;
         let mut local = false;
-        if let Some(base) = self.review.default_branch.as_deref() {
+        if let Some((base, _)) = &self.review.default_branch {
             local = self
                 .review
                 .location

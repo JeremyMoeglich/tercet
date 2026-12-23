@@ -26,7 +26,8 @@ pub(super) struct Review {
     pub location: Location,
     pub inspection: Option<log::Inspection>,
     pub tracking: checkout::Tracking,
-    pub default_branch: Option<String>,
+    // Mainline ref and its actual common ancestor with the worktree.
+    pub default_branch: Option<(String, String)>,
     pub s: Option<Arc<Snapshot>>,
     // The last completed check belongs to this comparison, including
     // while it is suspended, being retried or shown alongside disk files.
