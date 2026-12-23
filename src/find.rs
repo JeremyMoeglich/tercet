@@ -811,11 +811,11 @@ impl Bar {
             let mut step = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
             for (icon, back, tip) in [
                 (
-                    Icon::ArrowUp,
+                    Icon::ChevronUp,
                     true,
                     "Previous match   Shift+Enter or Shift+F3",
                 ),
-                (Icon::ArrowDown, false, "Next match   Enter or F3"),
+                (Icon::ChevronDown, false, "Next match   Enter or F3"),
             ] {
                 if icons
                     .button(ui, icon, "", false)

@@ -74,10 +74,13 @@ impl Document {
     // Following an identifier across versions can scan a whole sheet
     // or JSON array. Resolve it while the file is still on the reader.
     pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Bookmark>) {
-        match (self, saved) {
-            (Self::Json(explorer), Some(Bookmark::Json(path))) => explorer.restore(path),
-            (Self::Table(table), Some(Bookmark::Table(cell))) => table.restore(jump, Some(cell)),
-            (Self::Table(table), _) => table.restore(jump, None),
+        match (self, jump, saved) {
+            (Self::Json(e), Some(Jump::Change { back }), _) => e.edge(back),
+            (Self::Json(e), _, Some(Bookmark::Json(path))) => e.restore(path),
+            (Self::Table(table), jump, Some(Bookmark::Table(cell))) => {
+                table.restore(jump, Some(cell))
+            }
+            (Self::Table(table), jump, _) => table.restore(jump, None),
             _ => (),
         }
     }

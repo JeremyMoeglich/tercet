@@ -94,6 +94,12 @@ fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink
 }
 
 impl Review {
+    // When the current file can't be marked, Advance still continues
+    // through the other files, from the same position in Changes.
+    pub(super) fn skip_mark(&self) -> bool {
+        matches!(self.route, Route::Gap(_)) || self.change().is_some_and(|c| c.conflict.is_some())
+    }
+
     pub(super) fn empty_list(&self) -> (String, Option<(String, commands::Action)>) {
         use commands::Action::*;
         let hidden = &self.tree.hidden;
@@ -462,8 +468,10 @@ impl App {
     }
 
     pub(super) fn mark_current(&mut self, advance: bool) {
-        if advance && matches!(self.review.route, Route::Gap(_)) {
-            self.step_file(false, true);
+        if advance && self.review.skip_mark() {
+            if !self.step_file(false, true) {
+                self.message("No other unreviewed files".into());
+            }
         } else if let Some(hit) = self.review.current.clone() {
             self.mark(&hit.path, advance);
         }

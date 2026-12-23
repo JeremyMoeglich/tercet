@@ -253,20 +253,32 @@ impl Explorer {
         self.data.nodes[0].changes.end
     }
 
-    pub fn step_change(&mut self, back: bool) {
-        let count = self.changes();
-        if count == 0 {
-            return;
+    pub fn edge(&mut self, back: bool) {
+        let n = self.changes();
+        if n > 0 {
+            self.select(self.data.change_at(if back { n - 1 } else { 0 }));
         }
-        let first = self.data.nodes[self.selected].changes.start;
-        let direct =
-            self.data.nodes[self.selected].changed() && !self.data.shared_container(self.selected);
-        let i = if back {
-            first.checked_sub(1).unwrap_or(count - 1)
+    }
+
+    pub fn step(&mut self, back: bool, wrap: bool) -> bool {
+        let node = &self.data.nodes[self.selected];
+        let first = node.changes.start;
+        let next = if back {
+            first.checked_sub(1)
         } else {
-            (first + u32::from(direct)) % count
+            // Enter a changed container before passing its first field.
+            let here = node.changed() && !self.data.shared_container(self.selected);
+            Some(first + u32::from(here)).filter(|&i| i < self.changes())
         };
-        self.select(self.data.change_at(i));
+        if let Some(i) = next {
+            self.select(self.data.change_at(i));
+            true
+        } else if wrap && self.changes() > 0 {
+            self.edge(back);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn has_matches(&self) -> bool {
@@ -344,10 +356,10 @@ impl Explorer {
         }
     }
 
-    fn navigate(&self, key: Key, alt: bool) -> Option<usize> {
+    fn navigate(&self, key: Key, across_records: bool) -> Option<usize> {
         let data = &self.data;
         let node = &data.nodes[self.selected];
-        if alt && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+        if across_records && matches!(key, Key::ArrowUp | Key::ArrowDown) {
             let path = data.path(self.selected);
             let at = self.array(&path)?;
             let range = data.items(path[at]);
@@ -431,23 +443,12 @@ impl Explorer {
         } else {
             format!("{count} changes")
         };
-        for (back, icon, name) in [
-            (false, Icon::ChevronDown, "Next changed field   Ctrl+Down"),
-            (true, Icon::ChevronUp, "Previous changed field   Ctrl+Up"),
-        ] {
-            if icons
-                .button(ui, icon, "", false)
-                .on_hover_text(format!("{name}\n{text}"))
-                .clicked()
-            {
-                self.step_change(back);
-            }
-        }
         let width = measure(ui, &format!("{count} changes"))
             .max(measure(ui, &format!("{count} / {count}")))
             + 4.;
         if ui.available_width() > 340. + width {
-            ui.add_sized([width, 27.], Label::new(label(text, DIM)).truncate());
+            ui.add_sized([width, 27.], Label::new(label(text, DIM)).truncate())
+                .on_hover_text("Use the change arrows to visit changed fields");
             ui.separator();
         }
         let mut only = self.changes_only;
@@ -532,16 +533,18 @@ impl Explorer {
         if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|input| {
                 for (key, modifiers, _) in crate::keys::presses(input) {
-                    if matches!(
-                        key,
-                        Key::ArrowUp
-                            | Key::ArrowDown
-                            | Key::ArrowLeft
-                            | Key::ArrowRight
-                            | Key::Home
-                            | Key::End
-                    ) {
-                        if let Some(n) = self.navigate(key, modifiers.alt) {
+                    if !modifiers.alt
+                        && matches!(
+                            key,
+                            Key::ArrowUp
+                                | Key::ArrowDown
+                                | Key::ArrowLeft
+                                | Key::ArrowRight
+                                | Key::Home
+                                | Key::End
+                        )
+                    {
+                        if let Some(n) = self.navigate(key, modifiers.command) {
                             self.select(n);
                         }
                         // A wheel scroll can hide even the first or last item.
@@ -807,7 +810,7 @@ impl Explorer {
             ),
             FG,
         ))
-        .on_hover_text("Alt + Up / Down follows this path across records");
+        .on_hover_text("Ctrl + Up / Down follows this path across records");
         ui.spacing_mut().item_spacing.y = 0.;
         const H: f32 = 29.;
         let reveal = self.reveal.then_some(path[level + 1] - siblings.start);
@@ -1018,10 +1021,10 @@ mod tests {
         )?;
         disk.restore(&saved);
         assert_eq!(disk.pointer(), "/0/value");
-        e.step_change(false);
+        assert!(e.step(false, true));
         assert_eq!(e.pointer(), "/0/gone");
         let visit = e.take_location().unwrap();
-        e.step_change(false);
+        assert!(e.step(false, true));
         assert_eq!(e.pointer(), "/2/value");
         e.restore(&visit);
         assert_eq!(e.pointer(), "/0/gone");
@@ -1043,10 +1046,11 @@ mod tests {
         )?;
         assert_eq!(e.changes(), 4);
         for at in ["/a/0", "/x", "/gone", "/add", "/a/0"] {
-            e.step_change(false);
+            assert!(e.step(false, true));
             assert_eq!(e.pointer(), at);
         }
-        e.step_change(true);
+        assert!(!e.step(true, false));
+        assert!(e.step(true, true));
         assert_eq!(e.pointer(), "/add");
         e.select(e.data.change_at(1));
         assert_eq!(e.data.summary(e.selected), "2 items");

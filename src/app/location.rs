@@ -170,13 +170,10 @@ impl App {
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.review;
-        // The explorer has its own field controls. Alt+Up/Down follows
-        // the selected field between records, even in a multi-file diff.
-        if matches!(&r.doc,Some(Document::Table(t)) if t.has_changes()) {
+        if matches!(&r.doc,Some(Document::Table(t)) if t.has_changes())
+            || matches!(&r.doc,Some(Document::Json(e)) if e.changes()>0)
+        {
             return true;
-        }
-        if matches!(r.doc, Some(Document::Json(_))) {
-            return false;
         }
         if r.interrupted().is_some() {
             return true;
@@ -227,12 +224,14 @@ impl App {
 
     fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
-        if let Some(Document::Table(t)) = &mut r.doc {
-            if !t.step(back, false)
-                && !self.cross_file(back)
-                && let Some(Document::Table(t)) = &mut self.review.doc
-            {
-                t.step(back, true);
+        if matches!(r.doc, Some(Document::Json(_) | Document::Table(_))) {
+            let step = |r: &mut Review, wrap| match &mut r.doc {
+                Some(Document::Json(e)) => e.step(back, wrap),
+                Some(Document::Table(t)) => t.step(back, wrap),
+                _ => false,
+            };
+            if !step(r, false) && !self.cross_file(back) {
+                step(&mut self.review, true);
             }
             return;
         }

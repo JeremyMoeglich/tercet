@@ -230,105 +230,123 @@ impl App {
     // Keep review actions against a fixed edge. The file type and its
     // available versions can change under the pointer on every step.
     fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
+        use Action::*;
         let r = &self.review;
-        if let Some(previous) = r.interrupted() {
-            let path = previous.hit.path_on_side(r.s.as_deref(), previous.hit.base);
-            let name = hit.other_name(path);
-            let caption = fit(ui, name, (ui.available_width() * 0.19).clamp(58., 164.));
-            let button = self
-                .icons
-                .button(ui, Icon::ArrowLeft, &caption, false)
-                .on_hover_ui(|ui| {
-                    ui.label(hint(ui, "Resume review", keys::ADVANCE));
-                    ui.label(previous.hit.location(r.s.as_deref()));
-                    ui.weak("Returns without marking any file");
-                    if r.change().is_some() {
-                        ui.weak("Open this file from Changes to review it");
-                    }
-                });
-            ui.separator();
-            return (button.clicked() && self.available(Action::ResumeReview))
-                .then_some(Action::ResumeReview);
-        }
-        let mut action = None;
-        let mark = r.change().is_some_and(|c| c.conflict.is_none()) && r.archive.path.is_empty();
+        let interrupted = r.interrupted();
+        let entry = !r.archive.path.is_empty();
         let step = self.can_step_change();
-        if mark && self.available(Action::ShowUpdate) {
-            let count = r.view.updates.len();
-            let text = if count == 1 {
-                "1 unseen edit".to_owned()
-            } else {
-                format!("{count} unseen edits")
-            };
-            let response = ui
-                .add(Button::new(label(text, ACCENT)).frame_when_inactive(false))
-                .on_hover_ui(|ui| {
-                    ui.label(hint(ui, "Show next edit on disk", keys::ADVANCE));
-                    ui.weak("This file changed outside the visible lines");
-                });
-            if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
-                action = Some(Action::ShowUpdate);
-            }
-        } else if mark {
-            let checked = r.marks.active.contains(&hit.path);
-            let (icon, color) = if checked {
-                (Icon::CircleCheck, PLUS)
-            } else {
-                (Icon::Check, FG)
-            };
+        if !step && interrupted.is_none() && r.change().is_none() && !r.skip_mark() {
+            return None;
+        }
+        let (advance, icon, color, name) = if entry {
+            (ResumeReview, Icon::Undo2, FG, "Return to archive")
+        } else if interrupted.is_some() {
+            (ResumeReview, Icon::ArrowLeft, FG, "Resume review")
+        } else if self.available(ShowUpdate) {
+            (
+                ShowUpdate,
+                Icon::RotateCcwClock,
+                ACCENT,
+                "Show next edit on disk",
+            )
+        } else if r.skip_mark() || r.change().is_none() {
+            (Mark(true), Icon::ArrowRight, FG, "Next unreviewed file")
+        } else if r.marks.active.contains(&hit.path) {
+            (Mark(false), Icon::CircleCheck, PLUS, "Mark unreviewed")
+        } else if matches!(r.doc, Some(Document::Archive(_))) {
+            (Mark(true), Icon::Check, FG, "Mark whole archive reviewed")
+        } else {
+            (Mark(true), Icon::Check, FG, "Mark reviewed")
+        };
+        // Same icon slot even while a refresh removes the current hunk,
+        // reports an outside edit, or steps into an archive member.
+        let key = if advance == Mark(false) {
+            keys::REVIEWED
+        } else {
+            keys::ADVANCE
+        };
+        let enabled = self.available(advance);
+        let control = |ui: &mut Ui, enabled, icon, color| {
             let button = Button::image(self.icons.image(icon, color))
                 .min_size(vec2(28., 27.))
                 .frame_when_inactive(false);
-            let mark = Action::Mark(!checked);
-            let response = ui
-                .add_enabled(self.available(mark), button)
-                .on_hover_ui(|ui| {
-                    if checked {
-                        ui.label(hint(ui, "Mark unreviewed", keys::REVIEWED));
-                    } else {
-                        if r.marks.changed(&hit.path) {
-                            ui.label(label("Changed since reviewed", ACCENT));
-                        }
-                        let name = if matches!(r.doc, Some(Document::Archive(_))) {
-                            "Mark whole archive reviewed"
-                        } else {
-                            "Mark reviewed"
-                        };
-                        ui.label(hint(ui, name, keys::ADVANCE));
-                        if r.filter.all {
-                            ui.weak("Continues through unreviewed files in Changes");
-                        } else if let Some(next) = r.neighbor(false, true) {
-                            ui.label(label(format!("Then open {next}"), DIM));
-                        }
-                    }
-                });
-            if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
-                action = Some(mark);
-            }
-        }
-        if step {
-            for (back, icon, name, key) in [
-                (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
-                (
-                    true,
-                    Icon::ArrowUp,
-                    "Previous change",
-                    keys::PREVIOUS_CHANGE,
-                ),
-            ] {
-                let button = self.icons.button(ui, icon, "", false);
-                let tip = button.on_hover_ui(|ui| {
-                    ui.label(hint(ui, name, key));
-                    if self.follows_changes() && r.s.as_ref().is_some_and(|s| s.changes.len() > 1) {
-                        ui.weak("Continues through unreviewed files in Changes");
-                    }
-                });
-                if tip.clicked() {
-                    action = Some(Action::StepChange(back));
+            ui.add_enabled(enabled, button)
+        };
+        let response = control(ui, enabled, icon, color).on_hover_ui(|ui| {
+            ui.label(hint(ui, name, key));
+            if let Some(v) = interrupted.filter(|_| !entry) {
+                ui.label(v.hit.location(r.s.as_deref()));
+                ui.weak("Returns without marking any file");
+            } else if advance == ShowUpdate {
+                ui.weak("This file changed outside the visible lines");
+            } else if advance == Mark(true) {
+                if r.skip_mark() {
+                    ui.weak("Continues without marking this file");
+                } else if r.marks.changed(&hit.path) {
+                    ui.label(label("Changed since reviewed", ACCENT));
+                }
+                if r.filter.all {
+                    ui.weak("Continues through unreviewed files in Changes");
+                } else if let Some(next) = r.neighbor(false, true) {
+                    ui.label(label(format!("Then open {next}"), DIM));
                 }
             }
+        });
+        let mut action =
+            (response.clicked() && !response.double_clicked() && !response.triple_clicked())
+                .then_some(advance);
+        for (back, icon, name, key) in [
+            (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
+            (
+                true,
+                Icon::ArrowUp,
+                "Previous change",
+                keys::PREVIOUS_CHANGE,
+            ),
+        ] {
+            if control(ui, step, icon, FG)
+                .on_hover_ui(|ui| {
+                    ui.label(hint(ui, name, key));
+                    if let Some(v) = interrupted {
+                        ui.weak(format!("Continues from {}", v.hit.location(r.s.as_deref())));
+                    } else if self.follows_changes()
+                        && r.s.as_ref().is_some_and(|s| s.changes.len() > 1)
+                    {
+                        ui.weak("Continues through unreviewed files in Changes");
+                    }
+                })
+                .clicked()
+            {
+                action = Some(StepChange(back));
+            }
         }
-        if mark || step {
+        ui.separator();
+        let caption = if advance == ShowUpdate {
+            Some(match r.view.updates.len() {
+                1 => "1 unseen edit".to_owned(),
+                n => format!("{n} unseen edits"),
+            })
+        } else {
+            interrupted.filter(|_| !entry).map(|v| {
+                let path = v.hit.path_on_side(r.s.as_deref(), v.hit.base);
+                fit(
+                    ui,
+                    hit.other_name(path),
+                    (ui.available_width() * 0.19).clamp(58., 164.),
+                )
+            })
+        };
+        if let Some(caption) = caption
+            && ui.available_width() > 226.
+        {
+            let button = Button::new(label(caption, ACCENT)).frame_when_inactive(false);
+            if ui
+                .add_enabled(enabled, button)
+                .on_hover_text(hint(ui, name, key))
+                .clicked()
+            {
+                action = Some(advance);
+            }
             ui.separator();
         }
         action

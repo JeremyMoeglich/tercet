@@ -139,7 +139,7 @@ On macOS use Command in place of Ctrl and Option in place of Alt.
 | Shift+F12 | Find references to a symbol |
 | Alt+Left / Alt+Right or mouse Back / Forward | Return to a previous location or go forward. Right-click either arrow to jump through history |
 | Alt+Z / Alt+C | Toggle line wrapping / collapse unchanged lines |
-| Alt+Up / Alt+Down | Previous or next change. From the previous version, step into the diff. In the JSON explorer, follow a field across records |
+| Alt+Up / Alt+Down | Previous or next change. From the previous version, step into the diff |
 | Ctrl+R | Refresh the comparison |
 
 ## Reviewing files
@@ -164,7 +164,7 @@ At a file boundary, the arrows follow the order and filters in **Changes**, even
 
 When a definition or search takes you to another file, the file header shows a left arrow with the name of the file you were reviewing. Click it or press Ctrl+Enter to return without marking anything. Alt+Down and Alt+Up continue from the change you left. Back still retraces each jump. To review a result instead, open its row in **Changes**.
 
-The header checkmark or Ctrl+Enter marks the file reviewed and opens the next unreviewed file. In a live text diff, Ctrl+Enter first visits edits made off screen by other programs. Once they are in view, the checkmark returns. In **Changes**, hover over the checkmark to see the next path. To mark a file without moving, use its checkmark in the sidebar or Ctrl+Shift+M. Click the progress count to hide reviewed files. Unchanged diffs keep their marks as a branch or PR advances. A clock marks files that changed since review. Returning to the reviewed contents on both sides restores the check, including after Undo. For working files over 8 MiB, a write or full scan clears the mark instead of rereading the file. Marks last only while the review stays in memory. They have no effect on Git or any remote review.
+The header checkmark or Ctrl+Enter marks the file reviewed and opens the next unreviewed file. On a conflict or a file that has left Changes, the right arrow or Ctrl+Enter continues without marking. In a live text diff, Ctrl+Enter first visits edits made off screen by other programs. Once they are in view, the checkmark returns. In **Changes**, hover over the checkmark to see the next path. To mark a file without moving, use its checkmark in the sidebar or Ctrl+Shift+M. Click the progress count to hide reviewed files. Unchanged diffs keep their marks as a branch or PR advances. A clock marks files that changed since review. Returning to the reviewed contents on both sides restores the check, including after Undo. For working files over 8 MiB, a write or full scan clears the mark instead of rereading the file. Marks last only while the review stays in memory. They have no effect on Git or any remote review.
 
 Switch pickers with their shortcuts. For example, Ctrl+P goes straight from history to **Go to file**, and Ctrl+O opens the project menu. Press Ctrl+P again to select the file query. In a query, Ctrl+W deletes the previous word. F1 searches commands by name, shortcut or terms like `pr`, `blame` and `working tree`.
 
@@ -253,7 +253,7 @@ Each side supports up to 500,000 cells and 32 MiB each of input and cell text. W
 
 JSON opens as highlighted source. Choose **View → Formatted JSON** for a read-only preview. Tercet formats each revision locally with Oxc, preserving comments and literal spelling and omitting trailing commas. Ctrl+G counts the displayed lines. Choose **Formatted → JSON source** for original line numbers, move links and editing.
 
-Ctrl+click a JSON field to inspect it. **Explore** and F12 use the caret, Find result or visible reading position in source or formatted JSON. Press F12 again to return to the same field in the view you came from, even in a one-line file. Back and Forward remember the field and source caret. Use the arrow keys to navigate, click a parent in the path to go back, or use Alt+Up and Alt+Down to follow a field across records.
+Ctrl+click a JSON field to inspect it. **Explore** and F12 use the caret, Find result or visible reading position in source or formatted JSON. Press F12 again to return to the same field in the view you came from, even in a one-line file. Back and Forward remember the field and source caret. Use the arrow keys to navigate, click a parent in the path to go back, or use Ctrl+Up and Ctrl+Down to follow a field across records.
 
 Hover a key or value in a small JSON file for schema help. The explorer shows the same descriptions, types, choices and deprecation notes alongside the selected value. A top-level `$schema` takes precedence over the bundled `package.json` and `tsconfig*.json` associations. Relative paths resolve inside the project, in the same revision as the field.
 
@@ -261,7 +261,7 @@ For an HTTPS schema, choose **Load** in the explorer. Tercet uses curl without f
 
 **Find** searches keys and values on both sides. Paste a JSON pointer such as `/users/1/name` to jump to it. When that position refers to different records, Find shows the current match first. Use F3 and Shift+F3 to step through matches. Ctrl+Shift+C copies the current pointer or the previous one for a deletion. Ctrl+C copies selected preview text or the field value. Strings are decoded and numbers keep their spelling. The preview also offers original and formatted JSON.
 
-In Compare, **Changes only** shows changed fields and their parents. Ctrl+Up and Ctrl+Down step through changes. Added, removed or replaced subtrees count once. The explorer compares object keys and scalar spellings, ignoring key order, comments, trailing commas and whitespace between tokens.
+In Compare, **Changes only** shows changed fields and their parents. Alt+Up and Alt+Down step through changed fields and continue to the next file. Added, removed or replaced subtrees count once. The explorer compares object keys and scalar spellings, ignoring key order, comments, trailing commas and whitespace between tokens.
 
 Arrays keep their order. The explorer aligns records with unique string or numeric `id` fields. Otherwise it uses unchanged entries as anchors and compares equal-length stretches between them by position. Unequal stretches appear as removals and additions. A path like `37 → 38` shows both indices. **JSON Lines** (`.jsonl` and `.ndjson`) uses the same rules, skipping blank and comment-only lines. Records start at `/0`. Formatted JSON expands each record independently. Both views also recognize newline-separated records in other files.
 

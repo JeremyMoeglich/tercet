@@ -32,7 +32,6 @@ pub(super) enum Action {
     Mark(bool),
     StepFile(bool),
     StepChange(bool),
-    JsonChange(bool),
     ExploreJson,
     JsonPointer,
     JsonValue,
@@ -104,16 +103,6 @@ const COMMANDS: &[Command] = &[
         "Go to line, column or byte offset",
         Some(keys::LINE),
         Open(Line),
-    ),
-    (
-        "Next changed JSON field",
-        Some(keys::JSON_NEXT),
-        JsonChange(false),
-    ),
-    (
-        "Previous changed JSON field",
-        Some(keys::JSON_PREV),
-        JsonChange(true),
     ),
     (
         "Find references",
@@ -347,11 +336,7 @@ impl App {
             {
                 false
             }
-            Mark(true) if matches!(r.route, Route::Gap(_)) => {
-                self.loading.is_none()
-                    && r.archive.path.is_empty()
-                    && r.neighbor(false, true).is_some()
-            }
+            Mark(true) if r.skip_mark() => self.loading.is_none() && r.archive.path.is_empty(),
             Mark(_) => {
                 r.archive.path.is_empty()
                     && r.change().is_some_and(|c| c.conflict.is_none())
@@ -385,7 +370,6 @@ impl App {
                         _ => false,
                     }
             }
-            JsonChange(_) => matches!(&r.doc,Some(Document::Json(e)) if e.changes()>0),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find if matches!(r.doc, Some(Document::Archive(_))) => true,
             StepMatch(_) | Find => {
@@ -448,7 +432,7 @@ impl App {
             Split if r.view.split => "Use unified diff",
             Collapse if r.view.collapse => "Show unchanged lines",
             ResumeReview if !r.archive.path.is_empty() => "Return to archive",
-            Mark(true) if matches!(r.route, Route::Gap(_)) => "Next unreviewed file",
+            Mark(true) if r.skip_mark() => "Next unreviewed file",
             Mark(true) if matches!(r.doc, Some(Document::Archive(_))) => {
                 "Mark whole archive reviewed and continue"
             }
@@ -692,11 +676,6 @@ impl App {
             }
             ExploreJson => self.explore_json(),
             StepMatch(back) => self.review.step_match(back),
-            JsonChange(back) => {
-                if let Some(Document::Json(e)) = &mut self.review.doc {
-                    e.step_change(back);
-                }
-            }
             JsonPointer => {
                 if let Some(Document::Json(e)) = &self.review.doc {
                     ctx.copy_text(e.pointer());
