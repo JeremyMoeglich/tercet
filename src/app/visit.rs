@@ -58,15 +58,19 @@ impl History {
 }
 
 impl Review {
-    pub(super) fn last_working_comparison(&self) -> Compare {
+    pub(super) fn worktree_return(&self) -> Option<&Compare> {
+        self.location.comparison_root()?;
+        let current = self.location.comparison().filter(|c| !c.live())?;
+        self.last_working_comparison(current.target != crate::git::INDEX)
+    }
+
+    pub(super) fn last_working_comparison(&self, include_staged: bool) -> Option<&Compare> {
         self.history
             .comparisons
             .iter()
             .rev()
             .filter_map(|step| step.location.comparison())
-            .find(|cmp| cmp.live())
-            .cloned()
-            .unwrap_or_else(|| Local::All.comparison())
+            .find(|cmp| cmp.live() || include_staged && cmp.target == crate::git::INDEX)
     }
 
     pub(super) fn leave_comparison(&mut self) -> History {
@@ -489,15 +493,19 @@ impl App {
         let Some(i) = &self.review.inspection else {
             return;
         };
+        self.return_to_comparison(ctx, i.original.clone());
+    }
+
+    pub(super) fn return_to_comparison(&mut self, ctx: &Context, location: Location) {
         let original = self
             .review
             .history
             .comparisons
             .iter()
             .rev()
-            .find(|c| c.inspection.is_none() && c.location == i.original)
+            .find(|c| c.inspection.is_none() && c.location == location)
             .map(|c| (c.all, c.current.clone()));
-        self.compare_to(ctx, i.original.clone(), Switch::Compare);
+        self.compare_to(ctx, location, Switch::Compare);
         if let Some((all, visit)) = original {
             self.restore_comparison(all, visit);
         }

@@ -357,17 +357,23 @@ impl App {
                 .iter()
                 .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
                 .collect();
+            let home = matching
+                .iter()
+                .position(|w| Some(w.root.as_path()) == self.review.location.root());
+            let returning = d == Dialog::Trees && self.review.worktree_return().is_some();
             if d == Dialog::Trees && (reset || self.picker_keys.reveal) {
-                self.chosen = matching
-                    .iter()
-                    .position(|w| w.branch == self.query)
-                    .or_else(|| {
-                        branches
-                            .iter()
-                            .position(|(name, _)| *name == self.query)
-                            .map(|i| i + matching.len())
-                    })
-                    .unwrap_or(0);
+                self.chosen = if query.is_empty() && self.review.snapshot() {
+                    home
+                } else {
+                    matching.iter().position(|w| w.branch == self.query)
+                }
+                .or_else(|| {
+                    branches
+                        .iter()
+                        .position(|(name, _)| *name == self.query)
+                        .map(|i| i + matching.len())
+                })
+                .unwrap_or(0);
             }
             let commands = if palette {
                 self.commands(ctx, &query)
@@ -468,10 +474,10 @@ impl App {
                             if chosen {
                                 pick = Some(Choice::Worktree(w.root.clone()));
                             }
-                            let same = Some(w.root.as_path()) == self.review.location.root();
-                            let verb = match (same, self.review.snapshot()) {
+                            let verb = match (home == Some(i), self.review.snapshot()) {
                                 (false, _) => "Open",
                                 (true, false) => "Current",
+                                (true, true) if returning => "Return",
                                 (true, true) => "On disk",
                             };
                             let name = self
@@ -500,7 +506,12 @@ impl App {
                             } else if chosen {
                                 pick = Some(Choice::Branch(name.clone()));
                             }
-                            (Icon::GitBranch, "View", name.clone(), subject.clone())
+                            let verb = if self.review.viewed_branch() == Some(name.as_str()) {
+                                "Viewing"
+                            } else {
+                                "View"
+                            };
+                            (Icon::GitBranch, verb, name.clone(), subject.clone())
                         };
                         self.icons.paint(
                             &painter,
@@ -613,6 +624,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(label(counter, DIM));
                     let help = match d {
+                        Dialog::Trees if returning && Some(self.chosen) == home => {
+                            "Enter   Return to previous comparison"
+                        }
                         Dialog::Trees if self.chosen < matching.len() => {
                             "Enter   Open existing worktree"
                         }

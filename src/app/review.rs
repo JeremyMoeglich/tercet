@@ -398,7 +398,11 @@ impl Recent {
             // Bound both the number of open documents and the combined
             // size of repository listings, even with mass imports.
             while self.0.len() > 5 || self.0.iter().map(Review::paths).sum::<usize>() > MAX_PATHS {
-                self.0.pop_back();
+                // Keep a review with progress ahead of a quick look at a
+                // different branch. The most recent stop still owns Ctrl+Tab.
+                let empty = self.0.iter().rposition(|r| r.marks.active.is_empty());
+                self.0
+                    .remove(empty.filter(|&i| i > 0).unwrap_or(self.0.len() - 1));
             }
         }
     }

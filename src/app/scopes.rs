@@ -250,7 +250,12 @@ impl App {
         // Open the file directly from disk. The initial comparison scan
         // only supplies optional history, change marks and the Diff button.
         let live = self.review.snapshot() && !self.unavailable();
-        let cmp = live.then(|| self.review.last_working_comparison());
+        let cmp = live.then(|| {
+            self.review
+                .last_working_comparison(false)
+                .cloned()
+                .unwrap_or_else(|| Local::All.comparison())
+        });
         self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
         self.sidebar_hidden = false;
         let clear = file
@@ -276,6 +281,11 @@ impl App {
     }
 
     pub(super) fn open_worktree(&mut self, ctx: &Context, root: PathBuf) {
+        let here = self.review.location.root() == Some(&root);
+        if here && let Some(cmp) = self.review.worktree_return() {
+            self.return_to_comparison(ctx, Location::local(root, Some(cmp.clone())));
+            return;
+        }
         if let Some(w) = self.checkouts.trees.iter().find(|w| w.root == root)
             && let Some(location) = self.scopes.checked_out(w)
             && location != &self.review.location
@@ -286,7 +296,7 @@ impl App {
         let last = self
             .scopes
             .comparisons(&root)
-            .find(|c| c.live() || c.target == crate::git::INDEX)
+            .find(|c| c.live() || !here && c.target == crate::git::INDEX)
             .cloned();
         if let Some(cmp) = last {
             self.switch(ctx, Location::local(root, Some(cmp)), Switch::Open);

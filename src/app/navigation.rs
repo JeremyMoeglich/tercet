@@ -14,11 +14,16 @@ pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32)
 }
 
 impl Review {
+    pub(super) fn viewed_branch(&self) -> Option<&str> {
+        let view = self.location.comparison().filter(|c| c.automatic())?;
+        view.target.strip_prefix("refs/heads/")
+    }
+
     // Don't imply that a revision or a server preview is on the
     // currently checked-out branch.
     pub(super) fn worktree_label(&self) -> Option<&str> {
-        self.location.comparison()?;
-        if self.inspection.is_some() || self.snapshot() && self.location.remote().is_none() {
+        let view = self.location.comparison()?;
+        if self.inspection.is_some() {
             return None;
         }
         if matches!(self.location, Location::Checkout { .. }) {
@@ -27,6 +32,9 @@ impl Review {
                 Some(false) => "Saved revision",
                 None => "Worktree",
             });
+        }
+        if !view.live() && self.viewed_branch().is_none() {
+            return None;
         }
         self.s
             .as_ref()
@@ -71,8 +79,10 @@ impl App {
         let mut open = None;
         let project = if let Some(branch) = branch {
             let active;
-            let branch = if let Some(s) = self.review.s.as_ref().filter(|s| !s.operation.is_empty())
-            {
+            let branch = if self.review.viewed_branch().is_some() {
+                active = format!("On disk · {branch}");
+                &active
+            } else if let Some(s) = self.review.s.as_ref().filter(|s| !s.operation.is_empty()) {
                 active = format!("{branch} · {}", s.operation);
                 &active
             } else {

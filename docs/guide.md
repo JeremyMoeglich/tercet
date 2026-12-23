@@ -105,7 +105,7 @@ Right-click a path for **Show in file manager**. **Open with default app** hands
 
 New entries go to **Recent**. Each worktree remembers its last local comparison. **Pin this comparison** keeps another one available. Pins keep a place in the list and branches continue to advance. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed. Removing a worktree outside Tercet can make its saved local comparisons unavailable.
 
-Click the branch beside the project name or press **Ctrl+W**. In a snapshot, use **Worktrees & branches…** in Projects.
+Click the branch beside the project name or press **Ctrl+W**. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
 
 | Action | What happens |
 | --- | --- |
