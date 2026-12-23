@@ -178,6 +178,7 @@ impl App {
             files,
             read_only: hit.external,
             path,
+            bookmark: r.bookmark.clone(),
             members: r.archive.path.clone(),
             archives: r.archives.clone(),
             jump,
@@ -272,7 +273,7 @@ impl App {
     pub(super) fn loaded(
         &mut self,
         ctx: &Context,
-        mut doc: Document,
+        doc: Document,
         remap: Option<Remap>,
         jump: Option<Jump>,
     ) {
@@ -304,24 +305,10 @@ impl App {
             Some(Document::Text(t)) => Some(t),
             _ => None,
         };
-        let (text, block) = match &mut doc {
-            Document::Text(t) => (Some(&*t), t.page),
+        let (text, block) = match &doc {
+            Document::Text(t) => (Some(t), t.page),
             Document::Images(pics) => (None, pics.position()),
-            Document::Table(table) => {
-                let saved = match r.bookmark.as_deref() {
-                    Some(Bookmark::Table(t)) => Some(t),
-                    _ => None,
-                };
-                table.restore(jump, saved);
-                (None, 0)
-            }
-            Document::Json(explorer) => {
-                if let Some(Bookmark::Json(path)) = r.bookmark.as_deref() {
-                    explorer.restore(path);
-                }
-                (None, 0)
-            }
-            Document::Archive(_) | Document::Missing | Document::Error(_) => (None, 0),
+            _ => (None, 0),
         };
         let pair = old.zip(text);
         let same = pair.is_some_and(|(a, b)| Arc::ptr_eq(a, b));

@@ -64,6 +64,25 @@ pub enum Document {
     Table(Box<crate::table::Table>),
 }
 
+#[derive(PartialEq)]
+pub enum Bookmark {
+    Json(crate::json::Location),
+    Table(crate::table::Location),
+}
+
+impl Document {
+    // Following an identifier across versions can scan a whole sheet
+    // or JSON array. Resolve it while the file is still on the reader.
+    pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Bookmark>) {
+        match (self, saved) {
+            (Self::Json(explorer), Some(Bookmark::Json(path))) => explorer.restore(path),
+            (Self::Table(table), Some(Bookmark::Table(cell))) => table.restore(jump, Some(cell)),
+            (Self::Table(table), _) => table.restore(jump, None),
+            _ => (),
+        }
+    }
+}
+
 pub struct Pictures {
     pub pics: [Option<Arc<Picture>>; 2],
     pub file_info: FileInfo,
@@ -273,6 +292,7 @@ pub struct Request {
     pub files: Files,
     pub read_only: bool,
     pub path: String,
+    pub bookmark: Option<Arc<Bookmark>>,
     pub members: Vec<Arc<str>>,
     pub archives: crate::pages::archive::Stack,
     pub jump: Option<Jump>,

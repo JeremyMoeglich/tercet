@@ -245,7 +245,7 @@ Tercet never extracts files into the project or follows member links. The active
 
 - Use the arrows to move, Shift or drag to select, Ctrl+A for the displayed sheet and Ctrl+C to copy. Multiple cells copy as tab-separated text.
 - Ctrl+F searches across sheets. Alt+Down and Alt+Up follow changed cells. A new or removed row or sheet counts as one stop.
-- When the row count changes, Tercet can align records by a unique, mostly shared first column. Otherwise it compares worksheet addresses or aligns CSV records by content. A column added to or removed from a rectangular CSV counts once if the remaining headings are unique and stay in order. Changed formula text counts even if the result stayed the same.
+- Tercet aligns records by a unique, mostly shared first column. Otherwise it compares worksheet addresses or matches CSV records by content. In rectangular tables, inserted or removed columns count once when the other headings are unique and stay in order. The column letters show the old and new addresses. Formula edits count even when the result stays the same.
 
 Each side supports up to 500,000 cells and 32 MiB each of input and cell text. Workbooks can contain up to 256 worksheets and 64 MiB of expanded parts. Larger delimited files open in the text reader.
 

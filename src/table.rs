@@ -87,6 +87,7 @@ struct Cell {
 }
 #[derive(Hash, Eq, PartialEq, Clone, Copy)]
 struct Change {
+    kind: bool,
     prefix: u32,
     formula: bool,
 }
@@ -123,6 +124,13 @@ impl Row {
             change: None,
         });
     }
+    // Short, literal identifiers only. Long cell contents and formulas
+    // never need to be retained in navigation history.
+    fn label(&self, col: u16) -> Option<&str> {
+        let v = &self.cell(col)?.value;
+        (v.formula.is_none() && !v.text.is_empty() && v.text.len() <= 128).then_some(&v.text)
+    }
+
     fn cell(&self, col: u16) -> Option<&Cell> {
         self.cells
             .binary_search_by_key(&col, |c| c.col)
@@ -145,6 +153,9 @@ pub struct Location {
     sheet: Arc<str>,
     row: u32,
     col: u16,
+    record: Option<Box<str>>,
+    field: Option<Box<str>>,
+    compare: bool,
     side: usize,
     offset: eframe::egui::Vec2,
 }
@@ -165,16 +176,64 @@ struct Sheet {
 }
 
 impl Sheet {
+    fn key(&self) -> u16 {
+        self.headers.as_ref().map_or(0, |h| h.slots[0])
+    }
+
+    fn heading(&self, side: usize) -> Option<&Row> {
+        self.rows[..self.frozen]
+            .iter()
+            .find(|r| !r.paired || r.side == side)
+    }
+
+    // Prefer the old address, then an unambiguous record or heading.
+    fn locate(&self, location: &Location) -> (usize, usize) {
+        let mut row = self
+            .rows
+            .iter()
+            .position(|r| r.number == location.row && (!r.changed || r.side == location.side))
+            .unwrap_or_default();
+        let mut col = self
+            .columns
+            .iter()
+            .position(|c| c.index == location.col)
+            .unwrap_or_default();
+        let key = self.key();
+        if let Some(record) = location.record.as_deref()
+            && self.rows.get(row).and_then(|r| r.label(key)) != Some(record)
+            && let Some(i) = unique(self.rows.iter().enumerate().filter_map(|(i, r)| {
+                ((!r.paired || r.side == location.side) && r.label(key) == Some(record))
+                    .then_some(i)
+            }))
+        {
+            row = i;
+        }
+        if let Some(field) = location.field.as_deref()
+            && let Some(heading) = self.heading(location.side)
+            && self.columns.get(col).and_then(|c| heading.label(c.index)) != Some(field)
+            && let Some(i) = unique(
+                self.columns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| (heading.label(c.index) == Some(field)).then_some(i)),
+            )
+        {
+            col = i;
+        }
+        (row, col)
+    }
+
     fn layout(rows: &[Row]) -> (Vec<Column>, usize) {
         let mut widths = BTreeMap::<u16, usize>::new();
         for row in rows {
             for c in &row.cells {
                 let text = c.display();
-                let width = text[..text.floor_char_boundary(text.len().min(160))]
-                    .width()
-                    .clamp(7, 38);
+                let mut width = text[..text.floor_char_boundary(text.len().min(160))].width();
+                if c.change.is_some_and(|change| change.kind) {
+                    width += 10;
+                }
                 let current = widths.entry(c.col).or_default();
-                *current = (*current).max(width);
+                *current = (*current).max(width.clamp(7, 38));
             }
         }
         let mut x = 0.;
@@ -195,6 +254,11 @@ impl Sheet {
         let frozen = rows.iter().take_while(|r| r.number == 1).count();
         (columns, frozen)
     }
+}
+
+fn unique(mut positions: impl Iterator<Item = usize>) -> Option<usize> {
+    let first = positions.next()?;
+    positions.next().is_none().then_some(first)
 }
 
 #[derive(Default)]
@@ -372,11 +436,16 @@ impl Table {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let r = s.rows.get(p.row);
+        let side = r.map_or(1, |r| r.side);
+        let col = s.columns.get(p.col).map_or(0, |c| c.index);
         Some(Location {
             sheet: s.name.clone(),
             row: r.map_or(0, |r| r.number),
-            side: r.map_or(1, |r| r.side),
-            col: s.columns.get(p.col).map_or(0, |c| c.index),
+            side,
+            col,
+            record: r.and_then(|r| r.label(s.key())).map(Into::into),
+            field: s.heading(side).and_then(|r| r.label(col)).map(Into::into),
+            compare: self.compare,
             offset: self.offset,
         })
     }
@@ -428,21 +497,15 @@ impl Table {
                     && let Some(sheet) = self.sheets.iter().position(|s| s.name == location.sheet)
                 {
                     let s = &self.sheets[sheet];
-                    let row = s
-                        .rows
-                        .iter()
-                        .position(|r| {
-                            r.number == location.row && (!r.changed || r.side == location.side)
-                        })
-                        .unwrap_or_default();
-                    let col = s
-                        .columns
-                        .iter()
-                        .position(|c| c.index == location.col)
-                        .unwrap_or_default();
+                    let (row, col) = s.locate(location);
+                    let moved = self.compare != location.compare
+                        || s.rows
+                            .get(row)
+                            .is_some_and(|r| r.number != location.row || r.side != location.side)
+                        || s.columns.get(col).is_some_and(|c| c.index != location.col);
                     self.select(Point { sheet, row, col }, false);
                     self.offset = location.offset;
-                    self.reveal = false;
+                    self.reveal = moved;
                 }
             }
         }

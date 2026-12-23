@@ -53,16 +53,45 @@ impl Cell {
         if start > 0 {
             s.insert(0, '…')
         }
+        self.describe(s)
+    }
+
+    fn describe(&self, mut s: String) -> String {
+        if self.change.is_some_and(|c| c.kind) {
+            let kind = match self.value.kind {
+                Kind::Text => "text",
+                Kind::Number => "number",
+                Kind::Date => "date",
+                Kind::Bool => "boolean",
+                Kind::Error => "error",
+            };
+            s.push_str(" · ");
+            s.push_str(kind);
+        }
         s
     }
     fn detail(&self) -> String {
-        let text = limited(self.value.display(false), 4096);
+        let text = self.describe(limited(self.value.display(false), 4096));
         if !self.value.text.is_empty()
             && let Some(formula) = &self.value.formula
         {
             return format!("{text}     {}", limited(formula, 2048));
         }
         text
+    }
+}
+
+impl Sheet {
+    fn column_label(&self, col: u16) -> String {
+        let here = letter(col);
+        let Some(h) = &self.headers else { return here };
+        match h.original(col) {
+            Some(n) if n == col => here,
+            Some(n) if h.narrow == 0 => format!("{} → {here}", letter(n)),
+            Some(n) => format!("{here} → {}", letter(n)),
+            None if h.narrow == 0 => format!("+ {here}"),
+            None => format!("− {here}"),
+        }
     }
 }
 
@@ -189,7 +218,11 @@ impl Table {
                 let address = if let Some((line, _)) = row.source[row.side].first() {
                     format!("Line {}", line + 1)
                 } else {
-                    format!("{}{}", letter(col.index), row.number)
+                    let address = match &s.headers {
+                        Some(h) if row.side == h.narrow => h.original(col.index),
+                        _ => Some(col.index),
+                    };
+                    address.map_or_else(|| "—".into(), |c| format!("{}{}", letter(c), row.number))
                 };
                 ui.label(label(address, ACCENT).monospace());
                 if let Some(c) = row.cell(col.index) {
@@ -370,7 +403,7 @@ impl Table {
                 cells.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    letter(c.index),
+                    s.column_label(c.index),
                     FontId::monospace(12.),
                     if selected { ACCENT } else { DIM },
                 );
@@ -515,7 +548,10 @@ impl Table {
                         CODE
                     };
                     let mut text = cell.preview();
-                    if row == 0 && s.headers.as_ref().is_some_and(|h| h.extra(c.index)) {
+                    if !self.workbook
+                        && row == 0
+                        && s.headers.as_ref().is_some_and(|h| h.extra(c.index))
+                    {
                         text.insert_str(0, ["− ", "+ "][r.side]);
                     }
                     let mut job =

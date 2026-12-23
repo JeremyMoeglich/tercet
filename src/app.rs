@@ -22,7 +22,7 @@ use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
     desktop::Desktop,
-    document::{Document, Jump, Mode, Page, extension},
+    document::{Bookmark, Document, Jump, Mode, Page, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
     keys::{self, ListKeys},
@@ -226,12 +226,6 @@ fn picker_list(
 enum Focus {
     File(Hit, Option<Jump>),
     Source(crate::remote::Source),
-}
-
-#[derive(PartialEq)]
-enum Bookmark {
-    Json(crate::json::Location),
-    Table(crate::table::Location),
 }
 
 #[derive(Clone, PartialEq)]
@@ -652,7 +646,13 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, doc, remap, jump, archives) if id == self.jobs.file => {
+                Event::File(id, mut doc, remap, jump, archives, bookmark)
+                    if id == self.jobs.file =>
+                {
+                    // A live refresh may have started before the last move.
+                    if bookmark != self.review.bookmark {
+                        doc.restore(jump, self.review.bookmark.as_deref());
+                    }
                     self.review.archive.follow(&archives);
                     self.review.archives = archives;
                     let steps = std::mem::take(&mut self.queued_changes);

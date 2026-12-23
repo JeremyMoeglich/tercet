@@ -1,5 +1,5 @@
 //! Keep physical coordinates and pair only comparable cells across versions.
-use super::{Change, Point, Row, Sheet, Value};
+use super::{Change, Kind, Point, Row, Sheet, Value};
 use crate::diff;
 use imara_diff::InternedInput;
 use indexmap::IndexSet;
@@ -24,13 +24,14 @@ impl Row {
                 .count();
             c.change = Some(Change {
                 formula,
+                kind: before.is_some_and(|v| v.kind != c.value.kind && v.text == c.value.text),
                 prefix: text.floor_char_boundary(prefix) as u32,
             });
         }
     }
 }
 
-// A CSV column insertion shouldn't turn every later value into a
+// A column insertion shouldn't turn every later value into a
 // replacement. Only align rectangular files with unique, nonempty
 // headings where one header is a subsequence of the other.
 pub(super) struct Headers {
@@ -51,9 +52,18 @@ impl Headers {
             let r = &rows[side];
             let h = &r[0].cells;
             let fields: IndexSet<_> = h.iter().map(|c| c.value.text.as_ref()).collect();
-            (fields.len() == h.len()
+            (r[0].number == 1
+                && h.iter()
+                    .all(|c| c.value.kind == Kind::Text && c.value.formula.is_none())
+                && fields.len() == h.len()
                 && !fields.contains("")
-                && r.iter().all(|row| row.cells.len() == h.len()))
+                && r.iter().all(|row| {
+                    row.cells.len() == h.len()
+                        && row
+                            .cells
+                            .last()
+                            .is_some_and(|c| c.col as usize + 1 == h.len())
+                }))
             .then_some(fields)
         };
         let wide = names(1 - narrow)?;
@@ -71,18 +81,21 @@ impl Headers {
         }
         Some(Self { narrow, slots })
     }
+    pub(super) fn original(&self, col: u16) -> Option<u16> {
+        self.slots.binary_search(&col).ok().map(|i| i as u16)
+    }
     pub(super) fn extra(&self, col: u16) -> bool {
-        self.slots.binary_search(&col).is_err()
+        self.original(col).is_none()
     }
 }
 
 // When a record is inserted, identical addresses can refer to entirely
-// different rows. Only use the first column as a key if it is complete,
+// different rows. Only use the first shared column if it is complete,
 // unique, and mostly shared. Keep the original worksheet coordinates.
-fn keys(rows: &[Row]) -> Option<IndexSet<&Value>> {
+fn keys(rows: &[Row], col: u16) -> Option<IndexSet<&Value>> {
     let mut keys = IndexSet::new();
     for row in rows {
-        let v = &row.cell(0)?.value;
+        let v = &row.cell(col)?.value;
         if v.text.is_empty() || v.formula.is_some() || !keys.insert(v) {
             return None;
         }
@@ -90,30 +103,48 @@ fn keys(rows: &[Row]) -> Option<IndexSet<&Value>> {
     Some(keys)
 }
 
-fn gaps([before, after]: &[Vec<Row>; 2], workbook: bool) -> Vec<imara_diff::Hunk> {
-    if before.len() != after.len()
-        && before.len().min(after.len()) >= 3
-        && let (Some(a), Some(b)) = (keys(before), keys(after))
+fn compare<T: std::hash::Hash + Eq>(
+    before: impl Iterator<Item = T>,
+    after: impl Iterator<Item = T>,
+) -> imara_diff::Diff {
+    let mut input = InternedInput::default();
+    input.update_before(before.map(Some));
+    input.update_after(after.map(Some));
+    diff::compute(&input)
+}
+
+fn gaps([before, after]: &[Vec<Row>; 2], workbook: bool, key: u16) -> Vec<imara_diff::Hunk> {
+    if before.len().min(after.len()) >= 3
+        && (before.len() != after.len()
+            || before
+                .iter()
+                .zip(after)
+                .any(|(a, b)| a.cell(key) != b.cell(key)))
+        && let (Some(a), Some(b)) = (keys(before, key), keys(after, key))
         && a.first() == b.first()
         && a.intersection(&b).count() * 2 > a.len().min(b.len())
     {
-        let mut input = InternedInput::default();
-        input.update_before(a.into_iter().map(Some));
-        input.update_after(b.into_iter().map(Some));
-        diff::compute(&input).hunks().collect()
-    } else if workbook {
-        let mut input = InternedInput::default();
-        input.update_before(before.iter().map(|r| r.number));
-        input.update_after(after.iter().map(|r| r.number));
-        diff::compute(&input).hunks().collect()
-    } else {
-        let mut input = InternedInput::default();
-        input.update_before(before.iter().map(|r| r.cells.as_slice()));
-        input.update_after(after.iter().map(|r| r.cells.as_slice()));
-        diff::compute(&input)
+        // An in-place key correction is still a cell edit. Only break
+        // the pairing where a run gained or lost rows.
+        compare(a.into_iter(), b.into_iter())
             .hunks()
             .filter(|h| h.before.len() != h.after.len())
             .collect()
+    } else if workbook {
+        compare(
+            before.iter().map(|r| r.number),
+            after.iter().map(|r| r.number),
+        )
+        .hunks()
+        .collect()
+    } else {
+        compare(
+            before.iter().map(|r| r.cells.as_slice()),
+            after.iter().map(|r| r.cells.as_slice()),
+        )
+        .hunks()
+        .filter(|h| h.before.len() != h.after.len())
+        .collect()
     }
 }
 
@@ -133,14 +164,15 @@ impl Sheet {
             r.side = 0
         }
         let mut records = pair.map(Option::unwrap_or_default);
-        let headers = if compare && !workbook {
+        let headers = if compare {
             Headers::align(&mut records)
         } else {
             None
         };
         let mut rows = Vec::new();
         if compare {
-            let gaps = gaps(&records, workbook);
+            let key = headers.as_ref().map_or(0, |h| h.slots[0]);
+            let gaps = gaps(&records, workbook, key);
             for (_, [mut old, mut new]) in diff::align(records, gaps) {
                 if let (Some(a), Some(b)) = (&mut old, &mut new)
                     && a.cells == b.cells

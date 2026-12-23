@@ -71,6 +71,7 @@ pub enum Event {
         Option<Box<crate::track::Remap>>,
         Option<Jump>,
         crate::pages::archive::Stack,
+        Option<Arc<crate::document::Bookmark>>,
     ),
     Neighbor(u64, Arc<Text>),
     Results(u64, Result<Vec<Hit>, String>, Origin),
@@ -328,12 +329,13 @@ impl Jobs {
                         jump = Some(Jump::Selection(selection));
                     }
                 }
-                let doc = match result {
+                let mut doc = match result {
                     Ok(doc) => doc,
                     Err(_) if r.files.missing(&r.path) => Document::Missing,
                     Err(e) => Document::Error(e),
                 };
-                emit(Event::File(id, doc, remap, jump, r.archives));
+                doc.restore(jump, r.bookmark.as_deref());
+                emit(Event::File(id, doc, remap, jump, r.archives, r.bookmark));
                 // Keep one block of overlap on each side. The current file
                 // generation cancels both decoding and syntax work on a seek.
                 if let Some((book, page)) = center {
