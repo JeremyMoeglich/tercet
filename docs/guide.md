@@ -87,7 +87,9 @@ Click the filename to copy its path. On Unix, copy a name containing invalid byt
 
 ## Edit a working file
 
-**Typing saves immediately.** Click in writable text to place a vertical caret. Ctrl+G followed by Enter also places it. In Split, edit the right pane. In Unified, edit context and added lines. A selection crossing a deletion is read-only.
+**Typing saves immediately.** A vertical caret means you can type. Click in writable text, use Ctrl+G and Enter, or open a specific line with Ctrl+P (`src/cart.rs:42`). Back and Forward can restore that caret when the text still matches.
+
+In Split, edit the right pane. In Unified, edit context and added lines. A selection crossing a deletion is read-only.
 
 An underline marks a reading position. You can navigate, select and copy from there. Clicking the sidebar stops typing and keeps the selection available to copy. Double-click selects a word. Triple-click or click a line number for a line. Drag to extend the selection. Other exact matches highlight as you scroll.
 
