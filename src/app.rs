@@ -678,6 +678,7 @@ impl App {
                     }
                 }
                 Event::File(id, doc, remap, jump, archives) if id == self.jobs.file => {
+                    self.review.archive.follow(&archives);
                     self.review.archives = archives;
                     let steps = std::mem::take(&mut self.queued_changes);
                     self.loaded(ctx, doc, remap.map(|m| *m), jump);

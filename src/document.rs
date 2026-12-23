@@ -461,8 +461,13 @@ impl Loader {
             let mut pair = if let Some(dir) = archives.last() {
                 let key = &request.members[at - 1];
                 let read = |side| {
-                    dir.member(key, side, crate::pages::EXPANDED_LIMIT, &cancelled)
-                        .context(Side(side))
+                    dir.member(
+                        &dir.path_on_side(key, side),
+                        side,
+                        crate::pages::EXPANDED_LIMIT,
+                        &cancelled,
+                    )
+                    .context(Side(side))
                 };
                 let pair = [read(0)?, read(1)?];
                 ensure!(

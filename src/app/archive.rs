@@ -41,6 +41,7 @@ impl Position {
             reset = true;
         }
         let count = match dir.changed {
+            Some(0) if dir.changed_root().is_some() => "Contents unchanged".to_owned(),
             Some(0) if n > 0 => "No file changes".to_owned(),
             Some(c) if c > 0 && dir.encrypted => format!("{c} to check"),
             Some(c) if c > 0 => format!("{c} changed"),
@@ -82,6 +83,21 @@ impl Position {
 }
 
 impl Place {
+    pub fn follow(&mut self, stack: &crate::pages::archive::Stack) {
+        for ((key, pos), dir) in self.path.iter_mut().zip(&mut self.lists).zip(stack) {
+            if let Some(row) = dir.row(key)
+                && *key != row.name
+            {
+                *key = row.name.clone();
+                pos.selected = Some(key.clone());
+                if !tree::path_filter(&pos.query)(key, None) {
+                    pos.query.clear();
+                }
+                pos.reveal = true;
+            }
+        }
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.path.last().map(AsRef::as_ref)
     }
@@ -188,6 +204,11 @@ impl Place {
         let dir = &listing.index;
         let n = dir.rows.len();
         let partial = dir.changed.is_some_and(|count| count != 0 && count < n);
+        if let Some((a, b)) = dir.changed_root() {
+            let text = format!("Folder renamed   {}  →  {}", display(a), display(b));
+            ui.add(Label::new(label(&text, DIM)).truncate())
+                .on_hover_text(text);
+        }
         if dir.encrypted && dir.changed.is_some() {
             ui.label(label("Encrypted entries can’t be compared", DIM));
         }

@@ -8,6 +8,7 @@ use super::{
 use crate::document::Side;
 use anyhow::{Context, Result, ensure};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::{BufReader, Cursor, Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
@@ -94,6 +95,7 @@ pub struct Directory {
     pub changed: Option<usize>,
     pub duplicates: bool,
     pub encrypted: bool,
+    roots: Option<[String; 2]>,
     readers: [Option<Mutex<Reader>>; 2],
 }
 
@@ -107,7 +109,85 @@ pub struct Listing {
     pub focus_search: bool,
 }
 
+type Members = BTreeMap<Arc<str>, ([Option<Item>; 2], [u64; 2])>;
+
+// A released source package often puts everything under library-1.2.3/.
+// Require both a package name and a dotted version, and one root per side.
+fn release(path: &str) -> Option<(&str, &str)> {
+    let (dir, rest) = path.strip_prefix("./").unwrap_or(path).split_once('/')?;
+    let (name, version) = dir.rsplit_once('-')?;
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if name.is_empty()
+        || dir.len() > 255
+        || !version.contains('.')
+        || !version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((name, &path[..path.len() - rest.len()]))
+}
+
+fn align_releases(files: &mut Members, compare: bool) -> Option<[String; 2]> {
+    let root = |side: usize| {
+        let mut names = files
+            .iter()
+            .filter(|(_, (items, _))| !compare || items[side].is_some());
+        let (name, dir) = release(names.next()?.0)?;
+        // Sorted names with the same first and last prefix all share it.
+        names
+            .next_back()
+            .is_none_or(|(last, _)| last.starts_with(dir))
+            .then_some((name, dir))
+    };
+    if !compare {
+        let (_, name) = root(0)?;
+        return Some([name.into(), name.into()]);
+    }
+    let (a, before) = root(0)?;
+    let (b, after) = root(1)?;
+    if a != b || before == after {
+        return None;
+    }
+    let roots: [String; 2] = [before.into(), after.into()];
+    let [before, after] = &roots;
+    // Keep the new path for pairs and the original path for a deletion.
+    let mut previous = files.split_off(before.max(after).as_str());
+    if before < after {
+        std::mem::swap(&mut previous, files);
+    }
+    for (name, (items, positions)) in previous {
+        let target = format!("{after}{}", &name[before.len()..]);
+        if let Some((pair, offsets)) = files.get_mut(target.as_str()) {
+            pair[0] = items[0];
+            offsets[0] = positions[0];
+        } else {
+            files.insert(name, (items, positions));
+        }
+    }
+    Some(roots)
+}
+
 impl Directory {
+    pub fn changed_root(&self) -> Option<(&str, &str)> {
+        let [a, b] = self.roots.as_ref()?;
+        (a != b).then_some((a, b))
+    }
+
+    // Only navigation may follow an entry across releases. A schema
+    // reference, for instance, must name a real file on that side.
+    pub fn path_on_side<'a>(&self, path: &'a str, side: usize) -> Cow<'a, str> {
+        if let Some(roots) = &self.roots
+            && !path.starts_with(&roots[side])
+            && let Some((stem, dir)) = release(path)
+            && release(&roots[side]).is_some_and(|(other, _)| stem == other)
+        {
+            return format!("{}{}", roots[side], &path[dir.len()..]).into();
+        }
+        path.into()
+    }
+
     pub fn listing(self: &Arc<Self>) -> Listing {
         Listing {
             index: self.clone(),
@@ -117,11 +197,18 @@ impl Directory {
     }
 
     pub fn row(&self, name: &str) -> Option<&Row> {
-        let i = self
-            .rows
-            .binary_search_by(|row| row.name.as_ref().cmp(name))
-            .ok()?;
-        Some(&self.rows[i])
+        let find = |path: &str| {
+            self.rows
+                .binary_search_by(|row| row.name.as_ref().cmp(path))
+                .ok()
+                .map(|i| &self.rows[i])
+        };
+        find(name).or_else(|| {
+            let Cow::Owned(other) = self.path_on_side(name, 1) else {
+                return None;
+            };
+            find(&other)
+        })
     }
 
     pub fn member(
@@ -131,6 +218,13 @@ impl Directory {
         limit: u64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Source>> {
+        if self
+            .roots
+            .as_ref()
+            .is_some_and(|roots| !name.starts_with(&roots[side]))
+        {
+            return Ok(None);
+        }
         let Some(row) = self.row(name) else {
             return Ok(None);
         };
@@ -176,7 +270,7 @@ impl Directory {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<Self>> {
         let compare = sources.iter().all(Option::is_some);
-        let mut files = BTreeMap::<Arc<str>, ([Option<Item>; 2], [u64; 2])>::new();
+        let mut files = Members::new();
         let mut readers = [None, None];
         let mut duplicates = false;
         let mut kind = Kind::Tar;
@@ -210,6 +304,7 @@ impl Directory {
             duplicates |= matches!(&reader, Reader::Zip(zip) if zip.has_duplicate_names());
             readers[side] = Some(Mutex::new(reader));
         }
+        let roots = align_releases(&mut files, compare);
         let rows: Vec<_> = files
             .into_iter()
             .map(|(name, (items, positions))| Row {
@@ -226,6 +321,7 @@ impl Directory {
             rows,
             changed,
             duplicates,
+            roots,
             readers,
         }))
     }

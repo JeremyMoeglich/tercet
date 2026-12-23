@@ -192,6 +192,12 @@ impl Reader {
             Field::Position(t, ..) => t.file_info,
             Field::Selected(index, _) => index.file_info,
         };
+        let member = request
+            .archive
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|dir| dir.path_on_side(path, side));
+        let path = member.as_deref().unwrap_or(path);
         let path = file.packed[side].map_or(path, |c| c.inner(path));
         let cancel = || stale() || (request.load.is_none() && request.reply.strong_count() == 0);
         if cancel() || input::lines_path(path) {
@@ -269,7 +275,7 @@ impl Reader {
                 .context("Expected an address in $schema")?;
             let address = address.as_deref().unwrap_or_default();
             let (base, fragment) = address.split_once('#').unwrap_or((address, ""));
-            let location = match assumed {
+            let mut location = match assumed {
                 Some(name) => Location::Bundled(name),
                 None => Location::from(
                     if data.file_info.member {
@@ -281,8 +287,13 @@ impl Reader {
                     base,
                 )?,
             };
-            if let Location::Local(local) = &location {
+            if let Location::Local(local) = &mut location {
                 if data.file_info.member {
+                    // Relative resolution drops a leading "./". In a tarball
+                    // it can be part of every literal member name.
+                    if path.starts_with("./") {
+                        local.insert_str(0, "./");
+                    }
                     anyhow::ensure!(
                         request.archive.is_some(),
                         "Reopen archive to read this schema"

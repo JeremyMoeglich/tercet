@@ -233,7 +233,7 @@ Gzip and Zstandard streams open read-only, including files with no extension. Te
 
 ZIP and tar archives open as a list in the viewer. Tercet detects headers, including ZIP-based formats such as JAR and DOCX and compressed tarballs such as .tgz and .tar.zst. Ctrl+F filters paths with the same terms as the sidebar. Click or press Enter to read a member, including a nested archive. Back restores the list, filter and scroll position. Click a parent name in the header to return there.
 
-A comparison pairs paths and checks sizes, CRC32, links and executable flags. It ignores compression and timestamps. Alt+Down and Alt+Up follow changed entries. Alt+Page Down and Alt+Page Up step through files in the surrounding list. Ctrl+Enter in a member returns to the outer list. Marking that list reviewed covers the whole archive.
+A comparison pairs paths and checks sizes, CRC32, links and executable flags. It ignores compression and timestamps. If only the version of a package folder changes, Tercet shows the rename and compares matching files inside it. Alt+Down and Alt+Up follow changed entries. Alt+Page Down and Alt+Page Up step through files in the surrounding list. Ctrl+Enter in a member returns to the outer list. Marking that list reviewed covers the whole archive.
 
 Tercet never extracts files into the project or follows member links. The active viewer uses temporary files for large streams. Lists support up to 100,000 entries and nesting up to six levels. ZIP supports stored, deflate and Zstandard entries. Encrypted entries are listed but cannot be opened. File search stays outside archives.
 
