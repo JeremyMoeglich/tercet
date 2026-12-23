@@ -451,12 +451,6 @@ fn rust_definition_across_modules() -> Result<()> {
     client.prepare(root, &pos.path, pos.language, || false)?;
     let jump = client.lookup(root, &pos, || false)?.unwrap();
     eprintln!("rust cold definition {:?}", start.elapsed());
-    let refs = client.references(root, &pos, || false)?;
-    assert!(refs.iter().any(|hit| hit.path == "src/math.rs"));
-    assert!(
-        refs.iter()
-            .any(|hit| hit.path == "src/lib.rs" && &hit.preview[hit.mark.clone().unwrap()] == "sum")
-    );
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
@@ -1270,5 +1264,141 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
             data.as_bytes()
         );
     }
+    Ok(())
+}
+
+// List "path:line member role" for each use of the marked name.
+fn uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<Vec<String>> {
+    let dir = init();
+    let root = dir.path();
+    for (path, text) in files {
+        fs::create_dir_all(root.join(path).parent().unwrap())?;
+        fs::write(root.join(path), text)?;
+    }
+    let text = fs::read_to_string(root.join(path))?;
+    let (line, column) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| Some((i, l.find(word)?)))
+        .unwrap();
+    let pos = lsp::Position {
+        language: crate::language::Language::detect(path, ""),
+        path: path.into(),
+        line,
+        column,
+        word: word.into(),
+        base: false,
+    };
+    let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
+    let uses = client.uses(root, &pos, || false)?;
+    Ok(uses
+        .items
+        .iter()
+        .map(|u| {
+            let member = match u.member {
+                Some(m) => uses.members[m].as_str(),
+                None => "",
+            };
+            let part = if u.part { " part" } else { "" };
+            format!(
+                "{}:{} {member} {:?}{part}",
+                u.hit.path,
+                u.hit.line.unwrap() + 1,
+                u.role.unwrap()
+            )
+        })
+        .collect())
+}
+
+#[test]
+#[ignore = "uses locally installed rust-analyzer"]
+fn rust_uses_of_a_type() -> Result<()> {
+    let found = uses(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname=\"fixture\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod go;
+pub struct Point { pub x: i32, pub tags: Vec<i32> }
+impl Point {
+    pub fn new(x: i32) -> Self { Self { x, tags: vec![] } }
+}
+",
+            ),
+            (
+                "src/go.rs",
+                "use crate::Point;
+pub fn go() -> usize {
+    let mut p = Point::new(1);
+    p.x = 3;
+    p.tags.push(1);
+    p.tags.len()
+}
+",
+            ),
+        ],
+        "src/lib.rs",
+        "Point",
+    )?;
+    assert_eq!(
+        found,
+        [
+            "src/go.rs:1  Import",
+            "src/go.rs:3  Mention",
+            "src/go.rs:4 x Write",
+            "src/go.rs:5 tags Write",
+            "src/go.rs:6 tags Read",
+            "src/lib.rs:3  Mention",
+            "src/lib.rs:4  Mention",
+            "src/lib.rs:4  Construct",
+            "src/lib.rs:4 x Construct part",
+            "src/lib.rs:4 tags Construct part",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses locally installed typescript language server"]
+fn typescript_uses_of_a_type() -> Result<()> {
+    let found = uses(
+        &[
+            ("tsconfig.json", "{}"),
+            (
+                "point.ts",
+                "export type Point = { x: number; tags: string[] };\n",
+            ),
+            (
+                "go.ts",
+                "import type { Point } from './point';
+export function make(x: number): Point {
+  return { x, tags: [] };
+}
+const p = make(1);
+p.x = 3;
+p.tags.push('a');
+",
+            ),
+            ("go.test.ts", "import { make } from './go';\nmake(1).x;\n"),
+        ],
+        "point.ts",
+        "Point",
+    )?;
+    let found: Vec<_> = found.iter().filter(|u| !u.ends_with("Import")).collect();
+    assert_eq!(
+        found,
+        [
+            "go.ts:2  Mention",
+            "go.ts:3  Construct",
+            "go.ts:3 x Construct part",
+            "go.ts:3 tags Construct part",
+            "go.ts:6 x Write",
+            "go.ts:7 tags Write",
+            "go.test.ts:2 x Read",
+        ]
+    );
     Ok(())
 }

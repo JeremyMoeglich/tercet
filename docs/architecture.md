@@ -58,6 +58,14 @@ Keep specialized actions such as copying a JSON pointer local to that format.
 Text has its own paging and selection rules. Media shares a playback or page
 position across revisions.
 
+## Answering questions about code
+
+A language server resolves names. [Usage](../src/usage.rs) parses the source
+around each reference to say what it does there, and never resolves anything
+itself. [Uses](../src/lsp/uses.rs) joins the two and asks for the fields of a
+type one by one. Supporting another language means adding its grammar and the
+node names it uses. Nothing is indexed ahead of time or saved.
+
 ## Adding background work
 
 [Jobs](../src/jobs.rs) owns scheduling and cancellation. A ticket identifies

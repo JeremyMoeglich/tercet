@@ -3,6 +3,7 @@
 mod hover;
 mod navigation;
 mod symbols;
+mod uses;
 use crate::language::Language;
 use crate::process::{launcher, on_path};
 use anyhow::{Context, Result, bail, ensure};
@@ -21,6 +22,7 @@ use std::{
 };
 pub use symbols::Outline;
 use url::Url;
+pub use uses::{Use, Uses};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
@@ -243,6 +245,7 @@ fn read_message(r: &mut impl BufRead) -> Result<Value> {
 enum Incoming {
     Response(Value),
     Indexing(bool),
+    Settled(bool),
 }
 
 fn listen(
@@ -274,6 +277,7 @@ fn listen(
                 progress.starting = v["params"]["quiescent"] == false;
                 progress.publish();
                 tx.send(Incoming::Indexing(progress.starting))?;
+                tx.send(Incoming::Settled(!progress.starting))?;
             }
             Some(method) if !v["id"].is_null() => {
                 let result = if method == "workspace/configuration" {
@@ -313,7 +317,11 @@ struct Server {
     rx: mpsc::Receiver<Incoming>,
     id: u32,
     indexing: bool,
+    // rust-analyzer answers early, before it has resolved everything.
+    settled: bool,
     incremental: bool,
+    // The bit that marks a mutable method in semantic tokens.
+    mutable: Option<usize>,
     file: Option<OpenFile>,
 }
 
@@ -384,7 +392,9 @@ impl Server {
             rx,
             id: 0,
             indexing: false,
+            settled: name != RA,
             incremental: false,
+            mutable: None,
             file: None,
         };
         let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
@@ -408,13 +418,21 @@ impl Server {
                 "textDocument":{
                     "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
                     "definition":{"linkSupport":true},
-                    "hover":{"contentFormat":["markdown","plaintext"]}
+                    "hover":{"contentFormat":["markdown","plaintext"]},
+                    "semanticTokens":{
+                        "requests":{"full":true},"formats":["relative"],
+                        "tokenTypes":["method"],"tokenModifiers":["mutable"]
+                    }
                 }
             },
             "workspaceFolders":[{"name":"review","uri":uri.as_str()}],"initializationOptions":init
         }), cancel)?;
         let sync = &result["capabilities"]["textDocumentSync"];
         s.incremental = sync == 2 || sync["change"] == 2;
+        s.mutable = result
+            .pointer("/capabilities/semanticTokensProvider/legend/tokenModifiers")
+            .and_then(Value::as_array)
+            .and_then(|names| names.iter().position(|n| n == "mutable"));
         s.notify("initialized", json!({}))?;
         Ok(s)
     }
@@ -437,6 +455,10 @@ impl Server {
                     self.indexing = active;
                     return Ok(Value::Null);
                 }
+                Ok(Incoming::Settled(settled)) => {
+                    self.settled = settled;
+                    return Ok(Value::Null);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(_) => bail!("Language server stopped"),
             }
@@ -444,7 +466,7 @@ impl Server {
     }
 
     fn call(&mut self, method: &str, params: Value, cancel: &impl Fn() -> bool) -> Result<Value> {
-        let end = Instant::now() + Duration::from_secs(8);
+        let end = Instant::now() + patience(method);
         for attempt in 0..3 {
             ensure!(!cancel(), "Cancelled");
             self.id += 1;
@@ -468,6 +490,14 @@ impl Server {
             }
         }
         bail!("Language server busy")
+    }
+
+    fn settle(&mut self, cancel: &impl Fn() -> bool) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !self.settled {
+            self.receive(end, cancel)?;
+        }
+        Ok(())
     }
 
     fn close_file(&mut self) -> Result<()> {
@@ -555,7 +585,7 @@ impl Server {
         let mut params = json!({"textDocument":{"uri":self.file.as_ref().unwrap().uri},"position":{"line":line,"character":column}});
         let references = method == "textDocument/references";
         if references {
-            params["context"] = json!({"includeDeclaration":true});
+            params["context"] = json!({"includeDeclaration":false});
         }
         let result = self.call(method, params.clone(), cancel)?;
         // During startup rust-analyzer can return nothing and vtsls
@@ -569,7 +599,7 @@ impl Server {
                 || result.is_null()
                 || result.as_array().is_some_and(Vec::is_empty))
         {
-            let end = Instant::now() + Duration::from_secs(8);
+            let end = Instant::now() + patience(method);
             while self.indexing {
                 self.receive(end, cancel)?;
             }
@@ -577,6 +607,16 @@ impl Server {
         }
         Ok(result)
     }
+}
+
+// The first search in a large Rust project can take over ten seconds. It has
+// a spinner and Esc cancels it, unlike a hover or a jump.
+fn patience(method: &str) -> Duration {
+    Duration::from_secs(if method == "textDocument/references" {
+        60
+    } else {
+        8
+    })
 }
 
 fn end_position(text: &str) -> Value {

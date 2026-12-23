@@ -108,7 +108,7 @@ const COMMANDS: &[Command] = &[
         Open(Line),
     ),
     (
-        "Find references",
+        "Find uses",
         Some(keys::REFERENCES),
         Symbol(Target::References),
     ),

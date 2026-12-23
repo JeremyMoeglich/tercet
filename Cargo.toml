@@ -68,6 +68,9 @@ unicode-width = "0.2"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 rfd = "0.18"
 encoding_rs = "0.8.44"
+tree-sitter = "0.27.3"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
 
 [target.'cfg(windows)'.dependencies]
 dunce.workspace = true

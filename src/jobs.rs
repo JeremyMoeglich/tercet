@@ -77,6 +77,7 @@ pub enum Event {
     File(Loaded),
     Neighbor(Arc<Text>),
     Results(Result<Vec<Hit>, String>, Origin),
+    Uses(lsp::Uses),
     Hover(Arc<egui::text::LayoutJob>),
     Outline(Result<lsp::Outline, String>),
     Progress(String, Option<String>),

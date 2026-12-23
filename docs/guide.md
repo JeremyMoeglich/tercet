@@ -59,13 +59,23 @@ Switching lists keeps the document and reading position. The folder beside **Sna
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists references. **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only.
+Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists [its uses](#find-what-uses-a-name). **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only.
 
 **Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
 After a lookup, press **Ctrl+Enter** or click the return arrow to go back without marking anything. The arrow shows the file you left, or the line number for a jump within that file. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
 
 **Ctrl+Shift+G** lists commits in the comparison or history leading to the selected revision. Open a commit and press it again to continue through the list. **Ctrl+Shift+H** follows the file's history across renames. **Alt+H** shows the origin of the current line. Inspecting a commit keeps your saved comparison. Click the comparison name to return.
+
+### Find what uses a name
+
+**Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Each result names the function around it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
+
+- On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code.
+- On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field to see only that one. An enum lists its variants the same way.
+- On a field or variable, the list shows where it is set, changed and read.
+
+This works in working files in Rust, TypeScript and JavaScript. Other languages with a server get a plain list. A change made through another name for the same value counts as a read. TypeScript counts `push`, `set` and similar built-in methods as changes, but it can't tell whether your own methods change a value. Rust results wait for rust-analyzer to finish loading the project.
 
 ## Find files and text
 
@@ -153,7 +163,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 Syntax highlighting works offline. **Ctrl+Shift+L** opens the language and viewer picker. Automatic uses the name, first line and byte signature. This includes Nix, CSS, HTML, YAML, XML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
 
-For type hovers, definitions and references in a working file, install the appropriate server on PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
+For type hovers, definitions and uses in a working file, install the appropriate server on PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
 | Language | Server | Starts |
 | --- | --- | --- |

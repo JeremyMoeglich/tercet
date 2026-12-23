@@ -7,12 +7,15 @@ pub(super) struct Search {
     pub origin: Origin,
     pub hits: Vec<Hit>,
     pub chosen: usize,
-    active: Option<usize>,
-    more: bool,
+    pub(super) active: Option<usize>,
+    pub(super) more: bool,
     stale: bool,
     pub base: bool,
     pub disk: bool,
     pub options: search::Options,
+    // The name whose uses are listed. The query only narrows the list.
+    pub symbol: String,
+    pub uses: Option<super::uses::UsesList>,
 }
 
 impl Search {
@@ -29,6 +32,7 @@ impl Search {
     pub fn invalidate(&mut self) {
         self.origin = Origin::Search;
         self.hits.clear();
+        self.uses = None;
         self.active = None;
         self.stale = false;
     }
@@ -185,7 +189,9 @@ impl Session {
             if let Some(i) = result {
                 let h = &search.hits[i];
                 let query = match (&h.mark, search.options.kind) {
-                    (Some(span), Kind::Fuzzy) => &h.preview[span.clone()],
+                    (Some(span), kind) if kind == Kind::Fuzzy || search.uses.is_some() => {
+                        &h.preview[span.clone()]
+                    }
                     _ => &search.query,
                 };
                 v.find
@@ -227,7 +233,7 @@ impl App {
         self.close();
         if target == crate::lsp::Target::References {
             self.dialog = Some(Dialog::Content);
-            self.query.clone_from(&pos.word);
+            self.query.clear();
             self.focus = true;
             self.chosen = 0;
             self.searching = true;
@@ -236,6 +242,7 @@ impl App {
                 disk,
                 options: crate::search::Options::WORD,
                 origin: Origin::References,
+                symbol: pos.word.clone(),
                 ..Default::default()
             };
         } else {
@@ -301,7 +308,7 @@ impl App {
         } else if self.hits.is_empty() {
             saved.base = !r.filter.all && base;
         }
-        if self.hits.is_empty() {
+        if self.hits.is_empty() && self.session.search.uses.is_none() {
             self.search_after(Duration::ZERO);
         } else if stale {
             self.refresh_picker(Duration::ZERO);
@@ -318,6 +325,7 @@ impl App {
         self.hits.clear();
         if self.dialog == Some(Dialog::Content) {
             self.session.search.origin = Origin::Search;
+            self.session.search.uses = None;
             self.session.search.active = None;
         }
         self.refresh_picker(delay);
@@ -496,7 +504,11 @@ impl App {
             }
         }
         if self.dialog == Some(Dialog::Content) {
-            self.session.search.origin = origin;
+            let search = &mut self.session.search;
+            if search.origin == Origin::References {
+                self.query.clone_from(&search.symbol);
+            }
+            search.origin = origin;
         }
         if self.dialog.is_some() {
             match hits {
@@ -591,7 +603,14 @@ impl App {
         };
         self.message(format!(
             "{}   ·   {}   ·   {keys}",
-            short(&saved.query, 52),
+            short(
+                if saved.uses.is_some() {
+                    &saved.symbol
+                } else {
+                    &saved.query
+                },
+                52
+            ),
             saved.counter(&saved.hits, index)
         ));
     }

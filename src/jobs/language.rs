@@ -92,19 +92,24 @@ fn navigate(
         Target::References => Origin::References,
     };
     if !pos.base && files.comparison().is_none_or(|s| s.right.is_none()) {
-        let answer = match target {
-            Target::References => session.references(files.root(), &pos, cancel),
-            Target::Definition => session
-                .lookup(files.root(), &pos, cancel)
-                .map(|h| h.into_iter().collect()),
-        };
-        if let Ok(mut hits) = answer {
-            if files.comparison().is_none() {
-                for hit in &mut hits {
-                    hit.disk = true;
+        let disk = files.comparison().is_none();
+        match target {
+            Target::References => {
+                if let Ok(mut uses) = session.uses(files.root(), &pos, cancel) {
+                    for item in &mut uses.items {
+                        item.hit.disk |= disk;
+                    }
+                    return Event::Uses(uses);
                 }
             }
-            return Event::Results(Ok(hits), origin);
+            Target::Definition => {
+                if let Ok(mut hit) = session.lookup(files.root(), &pos, cancel) {
+                    if let Some(hit) = &mut hit {
+                        hit.disk |= disk;
+                    }
+                    return Event::Results(Ok(hit.into_iter().collect()), origin);
+                }
+            }
         }
     }
     if pos.path.is_absolute() || cancel() {

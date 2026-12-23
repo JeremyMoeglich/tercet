@@ -25,7 +25,11 @@ impl App {
                 },
                 DIM,
             ));
-            return button(ui, "Search as text", false).clicked();
+            let text = button(ui, "Search as text", false).clicked();
+            if text {
+                self.query.clone_from(&state.symbol);
+            }
+            return text;
         }
         let source = if state.disk {
             "On disk"
@@ -126,6 +130,9 @@ impl App {
             Dialog::Commands => "Action or keyboard shortcut",
             Dialog::Trees => "Filter by local branch or worktree path",
             Dialog::Symbols => "Symbol name, kind or container",
+            _ if self.session.search.origin == Origin::References => {
+                "Narrow by function, path or code"
+            }
             _ if self.session.search.disk => {
                 "Search this folder, including ignored and hidden files"
             }
@@ -160,6 +167,9 @@ impl App {
                             }) =>
                     {
                         self.search_after(Duration::ZERO)
+                    }
+                    Dialog::Content if self.session.search.origin == Origin::References => {
+                        self.filter_uses()
                     }
                     Dialog::Paths | Dialog::Content => self.search(),
                     Dialog::Symbols => self.outline.filter(&self.query),
@@ -258,7 +268,7 @@ impl App {
             Dialog::Trees => "Worktrees and local branches",
             Dialog::Paths => "Go to file",
             Dialog::Content => match self.session.search.origin {
-                Origin::References => "Find references",
+                Origin::References => "Uses of",
                 Origin::Words => "Word matches",
                 _ => "Search in files",
             },
@@ -273,6 +283,7 @@ impl App {
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
         let symbols = d == Dialog::Symbols;
+        let uses = d == Dialog::Content && self.session.search.origin == Origin::References;
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -281,6 +292,16 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
                 ui.label(RichText::new(title).size(17.).strong());
+                if uses {
+                    let room = width - 330.;
+                    let name = fit_font(
+                        ui,
+                        &self.session.search.symbol,
+                        room,
+                        FontId::proportional(17.),
+                    );
+                    ui.label(RichText::new(name).size(17.).color(ACCENT));
+                }
                 // Keep widget IDs stable if a reply arrives while a menu is open.
                 let (_, pending) = ui.allocate_space(Vec2::splat(14.));
                 if self.searching {
@@ -340,6 +361,9 @@ impl App {
             }
             ui.add_space(6.);
             let reset = d != Dialog::Definition && self.picker_input(ui, d, changed);
+            if uses {
+                self.uses_filter(ui);
+            }
             let query = self.query.to_lowercase();
             let matching: Vec<_> = self
                 .checkouts
@@ -406,6 +430,8 @@ impl App {
                 Some(label(&self.search_error, MINUS))
             } else if symbols && count == 0 && !self.searching && self.query.is_empty() {
                 Some(label("No symbols found in this version", DIM))
+            } else if uses && count == 0 && !self.searching && self.query.is_empty() {
+                Some(label("No uses found", DIM))
             } else if count == 0 && !self.searching && !self.query.is_empty() {
                 Some(label("No matches", DIM))
             } else {
@@ -551,7 +577,14 @@ impl App {
                             self.path_row(ui, &response, &ink, h, &name);
                             continue;
                         }
-                        (h.preview.replace('\t', " "), name)
+                        let within =
+                            (self.session.search.uses.as_ref()).map_or("", |u| u.within(i));
+                        let detail = if within.is_empty() {
+                            name
+                        } else {
+                            format!("{within}    ·    {name}")
+                        };
+                        (h.preview.replace('\t', " "), detail)
                     };
                     let font = FontId::monospace(13.);
                     let pos = rect.left_top() + vec2(10., 14.);

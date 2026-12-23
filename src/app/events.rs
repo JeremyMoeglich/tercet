@@ -188,6 +188,7 @@ impl App {
                 Event::Results(hits, origin) => {
                     self.search_results(ctx, origin, hits);
                 }
+                Event::Uses(uses) => self.show_uses(uses),
                 Event::Prepared(result) => self.checkout_ready(ctx, result),
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),
                 Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),

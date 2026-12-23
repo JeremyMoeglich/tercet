@@ -35,7 +35,7 @@ impl Action {
             Self::CopyFragment => ("Copy fragment", None),
             Self::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
             Self::Find => ("Find selection", Some(keys::FIND)),
-            Self::Navigate(Target::References) => ("Find references", Some(keys::REFERENCES)),
+            Self::Navigate(Target::References) => ("Find uses", Some(keys::REFERENCES)),
             Self::Navigate(Target::Definition) => ("Go to definition", Some(keys::DEFINITION)),
         };
         let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));

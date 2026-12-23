@@ -27,6 +27,7 @@ mod theme;
 mod track;
 mod transfer;
 mod tree;
+mod usage;
 mod view;
 mod work;
 mod wrap;

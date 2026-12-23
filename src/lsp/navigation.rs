@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    files,
-    search::{Hit, LIMIT},
-};
-use std::io::Read;
+use crate::{files, search::Hit};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -12,7 +8,7 @@ pub enum Target {
 }
 
 // Definition links and ordinary locations both use UTF-16 offsets.
-fn location(root: &Path, loc: &Value, target: Target) -> Option<Hit> {
+pub(super) fn location(root: &Path, loc: &Value, target: Target) -> Option<Hit> {
     let uri = loc["targetUri"].as_str().or(loc["uri"].as_str())?;
     let url = Url::parse(uri).ok()?;
     if url.scheme() != "file" || url.host_str().is_some() || url.path().starts_with("//") {
@@ -93,70 +89,30 @@ impl Session {
         // fall back to looking for a similar name in project text.
         Ok(import)
     }
+}
 
-    pub fn references(
-        &mut self,
-        root: &Path,
-        pos: &Position,
-        cancel: impl Fn() -> bool,
-    ) -> Result<Vec<Hit>> {
-        ensure!(!pos.base, "Historical source");
-        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
-        let reply = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
-        let mut hits = reply
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|loc| location(root, loc, Target::References))
-            .take(LIMIT + 1)
-            .collect::<Vec<_>>();
-        hits.sort_unstable_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
-        hits.dedup();
-        // Read each source once. The result remains navigable if preview
-        // text is missing or the server returned a very large project.
-        let mut budget = 32 << 20;
-        for group in hits.chunk_by_mut(|a, b| a.path == b.path) {
-            ensure!(!cancel(), "Cancelled");
-            let path = group[0].relative();
-            let mut text = String::new();
-            if budget > 0
-                && files::entry_type(root, &path).is_some_and(|ty| ty.is_file())
-                && let Ok(file) = std::fs::File::open(root.join(path))
-            {
-                let mut reader = file.take(budget.min(16 << 20));
-                let limit = reader.limit();
-                let _ = reader.read_to_string(&mut text);
-                budget -= limit - reader.limit();
-            }
-            let mut lines = text
-                .strip_prefix('\u{feff}')
-                .unwrap_or(&text)
-                .lines()
-                .enumerate()
-                .peekable();
-            for spans in group.chunk_by_mut(|a, b| a.line == b.line) {
-                let n = spans[0].line.unwrap();
-                while lines.next_if(|(i, _)| *i < n).is_some() {}
-                if let Some((i, line)) = lines.peek()
-                    && *i == n
-                {
-                    preview(spans, line, pos.language);
-                } else {
-                    for hit in spans {
-                        hit.preview.clone_from(&pos.word);
-                        hit.mark = Some(0..pos.word.len());
-                    }
-                }
+// Hits arrive in file order. They stay navigable without their text.
+pub(super) fn preview(hits: &mut [Hit], text: &str, pos: &Position) {
+    let mut lines = text.lines().enumerate().peekable();
+    for spans in hits.chunk_by_mut(|a, b| a.line == b.line) {
+        let n = spans[0].line.unwrap();
+        while lines.next_if(|(i, _)| *i < n).is_some() {}
+        if let Some((i, line)) = lines.peek()
+            && *i == n
+        {
+            preview_line(spans, line, pos.language);
+        } else {
+            for hit in spans {
+                hit.preview.clone_from(&pos.word);
+                hit.mark = Some(0..pos.word.len());
             }
         }
-        Ok(hits)
     }
 }
 
 // Sorted UTF-16 offsets let us scan even a long minified line only once.
 // The rendered highlight indexes the shortened UTF-8 string.
-fn preview(hits: &mut [Hit], line: &str, language: Language) {
+fn preview_line(hits: &mut [Hit], line: &str, language: Language) {
     let mut chars = line.char_indices().peekable();
     let mut column = 0;
     for hit in hits {

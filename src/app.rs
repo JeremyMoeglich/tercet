@@ -15,6 +15,7 @@ mod server;
 mod session;
 mod sidebar;
 mod status;
+mod uses;
 pub use places::remembered;
 mod viewer;
 mod visit;
