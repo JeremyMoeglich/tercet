@@ -982,11 +982,13 @@ fn line_summary(files: usize, known: usize, counts: crate::git::Counts) -> Strin
 
 pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
     let mut counts = crate::git::Counts::default();
-    for c in stats.values() {
+    let mut known = 0;
+    for c in s.changes.keys().filter_map(|path| stats.get(path)) {
         counts.plus += c.plus;
         counts.minus += c.minus;
+        known += 1;
     }
-    let mut text = line_summary(s.changes.len(), stats.len(), counts);
+    let mut text = line_summary(s.changes.len(), known, counts);
     if s.bulk {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }

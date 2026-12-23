@@ -64,7 +64,8 @@ impl App {
             self.sources_changed(changes);
         }
         if tree_changed {
-            self.review.stats = Default::default();
+            // Preserve the last counts and the size order until Git
+            // returns the replacements. A failed count clears them.
             self.review.moves = None;
         }
         self.review.s = Some(s.clone());

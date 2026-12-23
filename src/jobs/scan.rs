@@ -202,6 +202,7 @@ impl Worker {
                         scope.spawn(|| match git::scan_stats(&s, &stale) {
                             Ok(stats) => emit(Event::Stats(id, stats)),
                             Err(e) => {
+                                emit(Event::Stats(id, Default::default()));
                                 emit(Event::Error(id, format!("Line counts unavailable · {e:#}")))
                             }
                         });

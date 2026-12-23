@@ -140,9 +140,13 @@ impl Observer {
     pub fn due(&mut self) -> Option<Changes> {
         let mut batch = self.changes.lock().unwrap();
         let pending = batch.as_ref()?;
-        if pending.first.elapsed() < Duration::from_secs(2)
-            && pending.last.elapsed() < Duration::from_millis(240)
-        {
+        // An appended log beside the open file can keep a directory
+        // busy indefinitely. Only coalesce longer for bulk changes.
+        let limit = match &pending.changes {
+            Changes::Paths(paths) if paths.len() <= 16 => Duration::from_millis(500),
+            _ => Duration::from_secs(2),
+        };
+        if pending.first.elapsed() < limit && pending.last.elapsed() < Duration::from_millis(200) {
             return None;
         }
         let changes = batch.take()?.changes;

@@ -150,8 +150,8 @@ impl App {
                 ctx.request_repaint_after(left);
             }
         }
-        let ready = |since: &Instant| {
-            let delay = Duration::from_millis(125).saturating_sub(since.elapsed());
+        let ready = |since: &Instant, ms| {
+            let delay = Duration::from_millis(ms).saturating_sub(since.elapsed());
             if !delay.is_zero() {
                 ctx.request_repaint_after(delay);
             }
@@ -160,7 +160,7 @@ impl App {
         let lookup = self
             .lookup
             .as_ref()
-            .filter(|(since, _)| ready(since))
+            .filter(|(since, _)| ready(since, 125))
             .map(|(_, note)| note);
         let indexing = match &self.review.doc {
             Some(Document::Text(t)) => t.book.as_ref().map(|b| b.status()),
@@ -170,7 +170,7 @@ impl App {
         let progress = self
             .progress
             .iter()
-            .find(|(_, (since, _))| !self.review.snapshot() && ready(since));
+            .find(|(_, (since, _))| !self.review.snapshot() && ready(since, 750));
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),
