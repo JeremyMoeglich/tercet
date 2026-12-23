@@ -270,12 +270,16 @@ impl App {
         if self.query.trim_start().starts_with("https://") {
             match crate::remote::Link::parse(&self.query) {
                 Ok(link) => {
-                    let name = if link.source.is_some() {
-                        "View source at commit"
-                    } else if link.target.is_some() {
-                        "Open on server"
-                    } else {
-                        "Browse on server"
+                    use crate::remote::{Provider, Target};
+                    let name = match &link.target {
+                        _ if link.source.is_some() => "View source at commit".into(),
+                        Some(Target::Review(n)) if link.provider == Some(Provider::GitLab) => {
+                            format!("Open merge request !{n}")
+                        }
+                        Some(Target::Review(n)) => format!("Open pull request #{n}"),
+                        Some(Target::Branch(_)) => "Open branch".into(),
+                        Some(Target::Commit(_)) => "Open commit".into(),
+                        None => "Browse reviews and branches".into(),
                     };
                     if self
                         .icons
