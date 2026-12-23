@@ -497,7 +497,7 @@ pub fn detached_head(root: &Path) -> Option<String> {
 pub const SYMLINK: u16 = 0o120000;
 pub const GITLINK: u16 = 0o160000;
 
-#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Change {
     pub kind: char,
     pub old: Option<String>,
@@ -506,7 +506,6 @@ pub struct Change {
     // Full IDs of the Git objects in diff order. A missing side or a
     // working file has no object. Keep both IDs in one allocation.
     pub blobs: Box<str>,
-    #[serde(skip)]
     pub conflict: Option<Conflict>,
     pub deferred: bool,
 }

@@ -396,7 +396,7 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
 
 // These are Git's XY codes. HEAD and incoming stay unambiguous when
 // rebase reverses the usual sense of “ours” and “theirs”.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Conflict {
     Unresolved,
     BothAdded,

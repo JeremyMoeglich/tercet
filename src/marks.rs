@@ -11,16 +11,26 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
 };
 
+// Only hashes reach the disk. Nobody expects a viewer to keep parts of
+// the files they looked at.
 #[derive(Serialize, Deserialize)]
 struct Mark {
-    change: Change,
+    change: u64,
     disk: Option<u64>,
     #[serde(skip)]
     check: u64,
+}
+
+fn identity(change: &Change) -> u64 {
+    let mut hash = DefaultHasher::new();
+    change.hash(&mut hash);
+    hash.finish()
 }
 
 #[derive(Default)]
@@ -148,7 +158,7 @@ impl Marks {
         self.saved.insert(
             path.to_owned(),
             Mark {
-                change: change.clone(),
+                change: identity(change),
                 disk,
                 check: self.serial,
             },
@@ -165,13 +175,13 @@ impl Marks {
         self.serial += 1;
         let mut files = vec![];
         self.saved.retain(|p, m| {
-            let same = s.changes.get(p) == Some(&m.change);
-            if !same {
+            let change = s.changes.get(p);
+            let Some(change) = change.filter(|c| identity(c) == m.change) else {
                 self.active.remove(p);
                 m.check = 0;
                 return true;
-            }
-            if s.right.is_some() || m.change.kind == 'D' {
+            };
+            if s.right.is_some() || change.kind == 'D' {
                 self.active.insert(p.clone());
             } else if m.check == 0 || changes.touches(&s.root.join(crate::files::relative(p))) {
                 if m.disk.is_none() {
