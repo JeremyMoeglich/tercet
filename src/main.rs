@@ -58,6 +58,11 @@ fn repository(path: &Path) -> Result<PathBuf> {
 
 // A folder is enough to browse files. Git is only needed for a range.
 fn project(path: &Path, folder: bool) -> Result<scope::Location> {
+    #[cfg(windows)]
+    use dunce::canonicalize;
+    #[cfg(not(windows))]
+    use std::fs::canonicalize;
+
     anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
     if !folder {
         match repository(path) {
@@ -65,13 +70,13 @@ fn project(path: &Path, folder: bool) -> Result<scope::Location> {
             // Keep a repository a project even if Git cannot start. A retry
             // can then restore its comparison without reopening the folder.
             Err(e) if e.is::<git::Unavailable>() && path.join(".git").exists() => {
-                return Ok(app::remembered(path.canonicalize()?));
+                return Ok(app::remembered(canonicalize(path)?));
             }
             _ => {}
         }
     }
     std::fs::read_dir(path)?;
-    Ok(scope::Location::local(path.canonicalize()?, None))
+    Ok(scope::Location::local(canonicalize(path)?, None))
 }
 
 fn main() -> Result<()> {

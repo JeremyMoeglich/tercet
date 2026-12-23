@@ -19,6 +19,7 @@ pub enum Location {
         comparison: Compare,
     },
     Local {
+        #[cfg_attr(windows, serde(deserialize_with = "read_root"))]
         root: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comparison: Option<Compare>,
@@ -26,6 +27,14 @@ pub enum Location {
     Remote {
         remote: Remote,
     },
+}
+
+// canonicalize() can return a verbatim drive path. File URLs and Git
+// return ordinary drive paths, so the same file would look external.
+// Keep the prefix where Windows actually needs it, including long paths.
+#[cfg(windows)]
+fn read_root<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    Ok(dunce::simplified(&PathBuf::deserialize(d)?).to_owned())
 }
 
 impl Location {
