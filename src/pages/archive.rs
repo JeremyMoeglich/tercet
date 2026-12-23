@@ -5,7 +5,7 @@ use super::{
     compressed::{LIMIT, Limited},
     spool,
 };
-use crate::document::Side;
+use crate::{document::Side, keys::ListKeys, work::Work};
 use anyhow::{Context, Result, ensure};
 use std::{
     borrow::Cow,
@@ -105,7 +105,9 @@ pub type Stack = Vec<Arc<Directory>>;
 
 pub struct Listing {
     pub index: Arc<Directory>,
-    pub visible: Option<Vec<usize>>,
+    pub visible: Work<Vec<usize>>,
+    pub filter: Work<Vec<usize>>,
+    pub keys: ListKeys,
     pub focus_search: bool,
 }
 
@@ -195,7 +197,9 @@ impl Directory {
     pub fn listing(self: &Arc<Self>) -> Listing {
         Listing {
             index: self.clone(),
-            visible: None,
+            visible: Work::Empty,
+            filter: Work::Empty,
+            keys: ListKeys::default(),
             focus_search: false,
         }
     }

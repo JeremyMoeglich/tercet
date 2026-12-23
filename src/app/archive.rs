@@ -1,7 +1,10 @@
 //! An archive is one file in the sidebar. Remember only the path and
 //! reading position at each level, never member contents, in Back/Forward.
 use super::*;
-use crate::pages::archive::{Listing, MAX_DEPTH, Row};
+use crate::{
+    pages::archive::{Directory, Listing, MAX_DEPTH, Row},
+    work::Work,
+};
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Place {
@@ -40,7 +43,13 @@ impl Position {
             self.query.clear();
             reset = true;
         }
+        let results = listing.filter.get().or_else(|| listing.visible.get());
         let count = match dir.changed() {
+            _ if !self.query.is_empty() => match results.map(Vec::len) {
+                Some(1) => "1 match".to_owned(),
+                Some(n) => format!("{n} matches"),
+                None => "Filtering…".to_owned(),
+            },
             Some(0) if dir.changed_root().is_some() => "Contents unchanged".to_owned(),
             Some(0) if n > 0 => "No file changes".to_owned(),
             Some(c) if c > 0 && dir.encrypted => format!("{c} to check"),
@@ -73,12 +82,34 @@ impl Position {
         reset
     }
 
-    fn accepts(&self, changed: Option<usize>) -> impl Fn(&Row) -> bool {
+    fn accepts(&self, changed: Option<usize>) -> impl Fn(&Row) -> bool + use<> {
         let matches = tree::path_filter(&self.query);
-        move |row| {
-            (self.all || changed.unwrap_or_default() == 0 || row.change() != '=')
-                && matches(&row.name, None)
+        let all = self.all || changed.unwrap_or_default() == 0;
+        move |row| (all || row.change() != '=') && matches(&row.name, None)
+    }
+
+    fn filter(&self, ctx: &Context, dir: &Arc<Directory>) -> Work<Vec<usize>> {
+        if self.query.trim().is_empty() {
+            return Work::Ready(match &dir.changes {
+                Some(ids) if !ids.is_empty() && !self.all => ids.clone(),
+                _ => (0..dir.rows.len()).collect(),
+            });
         }
+        let accepts = self.accepts(dir.changed());
+        let dir = dir.clone();
+        let mut i = 0;
+        Work::scan(ctx, move |out: &mut Vec<usize>, slice| {
+            while let Some(row) = dir.rows.get(i) {
+                if slice.checkpoint(i, || row.name.len() > 512) {
+                    return false;
+                }
+                if accepts(row) {
+                    out.push(i);
+                }
+                i += 1;
+            }
+            true
+        })
     }
 }
 
@@ -177,13 +208,12 @@ impl Place {
             self.lists.push(Position::default());
         }
         let pos = self.lists.last_mut()?;
-        let initial = listing.visible.is_none();
         let id = Id::unique("archive-filter");
         let focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
         let keyboard = active
             && (focused || !ui.ctx().egui_wants_keyboard_input())
             && !Popup::is_any_open(ui.ctx());
-        let keys = if keyboard {
+        let step = if keyboard {
             list_step(
                 ui,
                 ((ui.available_height() / ROW) as usize).saturating_sub(1),
@@ -219,17 +249,39 @@ impl Place {
             ));
         }
         ui.add_space(6.);
-        if initial || reset {
-            let accepts = pos.accepts(dir.changed());
-            listing.visible = Some(
-                dir.rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, row)| accepts(row).then_some(i))
-                    .collect(),
-            );
+        if reset
+            || matches!(
+                (&listing.visible, &listing.filter),
+                (Work::Empty, Work::Empty)
+            )
+        {
+            listing.filter = pos.filter(ui.ctx(), dir);
+            listing.keys = ListKeys {
+                reveal: reset,
+                ..Default::default()
+            };
         }
-        let visible = listing.visible.as_ref()?;
+        // Keep the last list in place while a long query finishes, but
+        // apply navigation and Enter only to results of the latest query.
+        let refresh = listing.filter.get().is_some();
+        if refresh {
+            listing.visible = std::mem::take(&mut listing.filter);
+            if reset && !pos.query.is_empty() {
+                ui.ctx().request_repaint();
+            }
+        }
+        let pending = !matches!(listing.filter, Work::Empty);
+        if !keyboard {
+            listing.keys.enter = false;
+        }
+        let ListKeys {
+            step,
+            enter: mut open,
+            reveal: reset,
+        } = listing
+            .keys
+            .read(pending, step, keyboard && ui.input(keys::enter));
+        let visible = listing.visible.get()?;
         if visible.is_empty() {
             pos.selected = None;
             pos.offset = 0.;
@@ -262,17 +314,16 @@ impl Place {
                 })
                 .unwrap_or_default()
         };
-        let mut cursor = here.saturating_add_signed(keys).min(visible.len() - 1);
-        let mut open = keyboard && ui.input(keys::enter);
+        let mut cursor = here.saturating_add_signed(step).min(visible.len() - 1);
         ui.spacing_mut().item_spacing.y = 0.;
         let mut scroll = row_list(
             ui,
             "archive",
             ROW,
             ui.available_height(),
-            (keys != 0).then_some(cursor),
+            (step != 0).then_some(cursor),
         );
-        if initial || reset {
+        if refresh {
             let saved = if reset {
                 0.
             } else if std::mem::take(&mut pos.reveal) {
@@ -359,7 +410,7 @@ impl Place {
                 if truncated {
                     response.clone().on_hover_text(&*name);
                 }
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if !pending && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     cursor = i;
                     open = true;
                 }

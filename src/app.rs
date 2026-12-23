@@ -25,7 +25,7 @@ use crate::{
     document::{Document, Jump, Mode, Page, extension},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
-    keys,
+    keys::{self, ListKeys},
     pages::{ENCODINGS, FileInfo, Format, Options},
     paint::{Foil, Surface},
     revisions::Pick,
@@ -145,31 +145,6 @@ fn query_field(query: &mut String) -> TextEdit<'_> {
         .return_key(None)
         .desired_width(f32::INFINITY)
         .margin(7)
-}
-
-// Keep arrows and Enter together when a filter or search hasn't returned
-// yet. Editing the query or leaving the picker drops the pending input.
-#[derive(Default)]
-struct ListKeys {
-    step: isize,
-    enter: bool,
-    reveal: bool,
-}
-impl ListKeys {
-    fn cancel_open(&mut self, ctx: &Context) {
-        self.enter = false;
-        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-    }
-
-    fn read(&mut self, waiting: bool, step: isize, enter: bool) -> Self {
-        self.step += step;
-        self.enter |= enter;
-        if waiting {
-            Self::default()
-        } else {
-            std::mem::take(self)
-        }
-    }
 }
 
 // Consume all repeats delivered in this frame, including a final arrow

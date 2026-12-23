@@ -1,6 +1,31 @@
 //! Application shortcuts require the exact modifiers. Extra Alt or Shift
 //! can produce text or a different command on the same key.
-use eframe::egui::{Event, InputState, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{Context, Event, InputState, Key, KeyboardShortcut, Modifiers};
+
+// Keep arrows and Enter together when a filter or search hasn't returned
+// yet. Editing the query or leaving the picker drops the pending input.
+#[derive(Default)]
+pub struct ListKeys {
+    pub step: isize,
+    pub enter: bool,
+    pub reveal: bool,
+}
+impl ListKeys {
+    pub fn cancel_open(&mut self, ctx: &Context) {
+        self.enter = false;
+        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    }
+
+    pub fn read(&mut self, waiting: bool, step: isize, enter: bool) -> Self {
+        self.step += step;
+        self.enter |= enter;
+        if waiting {
+            Self::default()
+        } else {
+            std::mem::take(self)
+        }
+    }
+}
 
 pub fn press(e: &Event) -> Option<(Key, Modifiers, bool)> {
     match *e {

@@ -19,17 +19,17 @@ pub struct Filter {
     pub unreviewed: bool,
 }
 
-pub fn path_filter(query: &str) -> impl Fn(&str, Option<&str>) -> bool {
+pub fn path_filter(query: &str) -> impl Fn(&str, Option<&str>) -> bool + use<> {
     // A rooted prefix is literal, even if a folder name contains
     // commas or begins with an exclamation mark.
-    let prefix = query.strip_prefix("./");
+    let prefix = query.strip_prefix("./").map(String::from);
     let terms: Vec<_> = query
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
         .collect();
     move |path, old| {
-        if let Some(prefix) = prefix {
+        if let Some(prefix) = prefix.as_deref() {
             return path.starts_with(prefix);
         }
         if terms.is_empty() {
