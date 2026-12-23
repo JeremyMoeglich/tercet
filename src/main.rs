@@ -47,6 +47,7 @@ use anyhow::{Result, bail};
 use eframe::{egui, egui_wgpu};
 use process::command;
 use std::{
+    io::IsTerminal,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -295,9 +296,7 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
             })
             .min_by_key(|a| a.get_info().device_type != wgpu::DeviceType::DiscreteGpu)
             .cloned()
-            .ok_or_else(|| {
-                "Tercet needs a hardware graphics adapter (Vulkan, DirectX 12 or Metal)".into()
-            })
+            .ok_or_else(|| "No hardware graphics adapter can display this window".into())
     }));
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))?;
     let opts = eframe::NativeOptions {
@@ -319,7 +318,29 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, location, source)?))),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|error| {
+        if !matches!(error, eframe::Error::Wgpu(_)) {
+            return anyhow::anyhow!("{error}");
+        }
+        let api = if cfg!(target_os = "macos") {
+            "Metal"
+        } else if cfg!(windows) {
+            "DirectX 12 or Vulkan"
+        } else {
+            "Vulkan"
+        };
+        let help = format!(
+            "Tercet needs a GPU with {api} support. Check that the graphics driver is installed and this session can use it."
+        );
+        if !std::io::stderr().is_terminal() {
+            rfd::MessageDialog::new()
+                .set_title("Tercet could not open a window")
+                .set_level(rfd::MessageLevel::Error)
+                .set_description(&help)
+                .show();
+        }
+        anyhow::anyhow!("{help}\n{error}")
+    })
 }
 
 #[cfg(test)]
