@@ -176,6 +176,57 @@ impl View {
         })
     }
 
+    // Keep source lines rather than layout rows. Folds, Split and wrap
+    // can all change while the reader is still on the same update.
+    pub fn track_updates(&mut self, after: &Text, map: &Remap) {
+        let Some(last) = after.lines[1].len().checked_sub(1) else {
+            self.updates.clear();
+            return;
+        };
+        if !self.updates.is_empty() {
+            self.updates = self
+                .updates
+                .iter()
+                .filter_map(|(&n, &col)| map.line(1, n, last + 1).map(|(i, _)| (i, col)))
+                .collect();
+        }
+        let old = &map.original.text;
+        if old.version.is_none() || after.version == old.version {
+            return;
+        }
+        let mut mark = |source: Option<usize>, at: usize| {
+            let column = source.map_or(0, |i| {
+                let b = &after.lines[1][at].raw;
+                let prefix = old.lines[1][i]
+                    .raw
+                    .bytes()
+                    .zip(b.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                columns(&b[..b.floor_char_boundary(prefix)])
+            });
+            self.updates.insert(at.min(last), column);
+        };
+        if map.edits[1].is_empty() {
+            // Position tracking ignores indentation and line endings.
+            if let Some(i) = old.lines[1]
+                .iter()
+                .zip(&after.lines[1])
+                .position(|(a, b)| a.raw != b.raw || a.ending != b.ending)
+            {
+                mark(Some(i), i);
+            }
+        } else {
+            for edit in &map.edits[1] {
+                let both = !edit.before.is_empty() && !edit.after.is_empty();
+                mark(
+                    both.then_some(edit.before.start as usize),
+                    edit.after.start as usize,
+                );
+            }
+        }
+    }
+
     pub fn track(&mut self, after: &Text, map: &Remap) {
         let before = &map.original.text;
         let old = self.rows(before);

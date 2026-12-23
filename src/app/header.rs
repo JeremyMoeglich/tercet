@@ -256,7 +256,23 @@ impl App {
         let mut action = None;
         let mark = r.change().is_some() && r.archive.path.is_empty();
         let step = self.can_step_change();
-        if mark {
+        if mark && self.available(Action::ShowUpdate) {
+            let count = r.view.updates.len();
+            let text = if count == 1 {
+                "1 unseen edit".to_owned()
+            } else {
+                format!("{count} unseen edits")
+            };
+            let response = ui
+                .add(Button::new(label(text, ACCENT)).frame_when_inactive(false))
+                .on_hover_ui(|ui| {
+                    ui.label(hint(ui, "Show next edit on disk", keys::ADVANCE));
+                    ui.weak("This file changed outside the visible lines");
+                });
+            if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
+                action = Some(Action::ShowUpdate);
+            }
+        } else if mark {
             let checked = r.marks.active.contains(&hit.path);
             let (icon, color) = if checked {
                 (Icon::CircleCheck, PLUS)

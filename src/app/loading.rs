@@ -343,12 +343,23 @@ impl App {
                     && r.view
                         .selection
                         .is_some_and(|s| s.kind == SelectionKind::Active);
+                if pair.is_some()
+                    && !r.via_result
+                    && r.change().is_some()
+                    && let (Some(hit), Some(version)) = (&r.current, t.version)
+                    && !r.marks.matches(&hit.path, version)
+                {
+                    r.view.track_updates(t, &map);
+                } else {
+                    r.view.updates.clear();
+                }
                 r.view.track(t, &map);
                 cleared = active && r.view.selection.is_none();
                 r.view.find.refresh();
             } else if same {
                 r.view.find.refresh();
             } else {
+                r.view.updates.clear();
                 r.view.find.invalidate();
                 r.view.selection = None;
                 r.view.occurrences = Default::default();

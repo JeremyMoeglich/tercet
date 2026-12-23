@@ -28,6 +28,7 @@ pub(super) enum Action {
     Unreviewed,
     ShowMatches,
     ResumeReview,
+    ShowUpdate,
     Mark(bool),
     StepFile(bool),
     StepChange(bool),
@@ -79,6 +80,7 @@ const COMMANDS: &[Command] = &[
         StepChange(true),
     ),
     ("Resume review", Some(keys::ADVANCE), ResumeReview),
+    ("Show next edit on disk", Some(keys::ADVANCE), ShowUpdate),
     (
         "Mark reviewed and open next unreviewed file",
         Some(keys::ADVANCE),
@@ -331,7 +333,20 @@ impl App {
             ResumeReview => {
                 self.loading.is_none() && (r.interrupted().is_some() || !r.archive.path.is_empty())
             }
-            Mark(true) if r.filtering_changes() || r.interrupted().is_some() => false,
+            ShowUpdate => {
+                self.loading.is_none()
+                    && !r.view.updates.is_empty()
+                    && r.change().is_some()
+                    && r.interrupted().is_none()
+                    && matches!(r.doc, Some(Document::Text(_)))
+            }
+            Mark(true)
+                if r.filtering_changes()
+                    || r.interrupted().is_some()
+                    || !r.view.updates.is_empty() =>
+            {
+                false
+            }
             Mark(_) => r.archive.path.is_empty() && r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
@@ -643,6 +658,18 @@ impl App {
                     self.resume_review(0);
                 }
             }
+            ShowUpdate => {
+                let r = &mut self.review;
+                if let Some(Document::Text(t)) = &r.doc
+                    && let Some((line, col)) = r.view.updates.pop_first()
+                {
+                    let (line, column) = t.source_position(1, line, col);
+                    r.view.jump(t, Some(line), false, column);
+                    r.view.reveal_caret = true;
+                    r.view.release_cursor();
+                    self.message(format!("Changed on disk at line {}", line + 1));
+                }
+            }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => {
                 if let Some((depth, name)) = self.review.adjacent_member(back, false) {
@@ -825,7 +852,7 @@ impl App {
                         }
                     }
                     if repeat
-                        && (matches!(action, Mark(_) | ResumeReview)
+                        && (matches!(action, Mark(_) | ResumeReview | ShowUpdate)
                             || matches!(action, StepChange(_)) && self.loading.is_some())
                     {
                         return false;

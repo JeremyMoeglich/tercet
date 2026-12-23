@@ -379,11 +379,15 @@ impl App {
         let r = &mut self.review;
         let Some(s) = &r.s else { return };
         let on = advance || !r.marks.active.contains(path);
-        let disk = match &r.doc {
-            Some(Document::Text(t)) if r.current.as_ref().is_some_and(|h| h.path == path) => {
-                t.version
+        let disk = if let Some(Document::Text(t)) = &r.doc
+            && r.current.as_ref().is_some_and(|h| h.path == path)
+        {
+            if on {
+                r.view.updates.clear();
             }
-            _ => None,
+            t.version
+        } else {
+            None
         };
         if let Some(check) = r.marks.set(s, path, on, disk) {
             self.jobs.check_marks(s.root.clone(), check);

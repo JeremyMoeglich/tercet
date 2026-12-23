@@ -654,7 +654,26 @@ impl App {
                     unreachable!()
                 };
                 let view = &mut r.view;
+                let before = text.lines[1].len();
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
+                if !view.updates.is_empty() && before != after.lines[1].len() {
+                    let delta = after.lines[1].len() as isize - before as isize;
+                    view.updates = view
+                        .updates
+                        .iter()
+                        .map(|(&line, &column)| {
+                            let shifted = line.saturating_add_signed(delta);
+                            (
+                                if shifted >= edit.line {
+                                    shifted
+                                } else {
+                                    line.min(edit.line)
+                                },
+                                column,
+                            )
+                        })
+                        .collect();
+                }
                 view.hover = None;
                 view.find.refresh();
                 view.occurrences = Default::default();

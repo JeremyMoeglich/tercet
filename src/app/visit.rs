@@ -432,6 +432,7 @@ impl App {
         }
         let r = &mut self.review;
         r.view.zoom = Default::default();
+        r.view.updates.clear();
         r.doc = None;
         r.file_mode = visit.mode;
         r.view.split = visit.split;

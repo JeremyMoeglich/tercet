@@ -51,6 +51,12 @@ impl Check {
 }
 
 impl Marks {
+    pub fn matches(&self, path: &str, version: u64) -> bool {
+        self.saved
+            .get(path)
+            .is_some_and(|m| m.check != 0 && m.disk == Some(version))
+    }
+
     pub fn changed(&self, path: &str) -> bool {
         !self.active.contains(path) && self.saved.contains_key(path)
     }

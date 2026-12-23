@@ -59,6 +59,8 @@ pub struct View {
     pub scroll: Vec2,
     pub paging: crate::scroll::Paging,
     pub focus: Option<usize>,
+    // First changed character of each external edit not yet in view.
+    pub updates: std::collections::BTreeMap<usize, usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
     pub wipe: bool,
@@ -551,6 +553,18 @@ impl View {
                     let code = painter.with_clip_rect(clip);
                     let strip = line::Strip::new(&code, line, &piece, spans, clip, dx, advance);
                     let x = |index| strip.x(index);
+                    if side == 1
+                        && active
+                        && !popup_open
+                        && let Some(&column) = self.updates.get(&n)
+                        && (piece.start..piece.end).contains(&column)
+                        && clip.x_range().contains(x(column - piece.start))
+                        && rect.top() >= viewport.top()
+                        && rect.bottom() <= viewport.bottom()
+                    {
+                        self.updates.remove(&n);
+                        ui.ctx().request_repaint();
+                    }
                     let target = |index| strip.target(&code, &line.raw, index);
                     if !wrap
                         && self.anchor.jumping()
@@ -928,6 +942,8 @@ impl View {
                             let x = dx + target(sel.head.1) - clip.left();
                             let offset = if x <= clip.width() - 8. {
                                 0.
+                            } else if self.anchor.jumping() {
+                                x - clip.width() / 3.
                             } else if cx < clip.left() + 2. {
                                 x - 24.
                             } else {
