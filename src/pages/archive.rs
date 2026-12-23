@@ -92,7 +92,7 @@ pub struct Directory {
     pub info: FileInfo,
     pub kind: Kind,
     pub rows: Vec<Row>,
-    pub changed: Option<usize>,
+    pub changes: Option<Vec<usize>>,
     pub duplicates: bool,
     pub encrypted: bool,
     roots: Option<[String; 2]>,
@@ -170,6 +170,10 @@ fn align_releases(files: &mut Members, compare: bool) -> Option<[String; 2]> {
 }
 
 impl Directory {
+    pub fn changed(&self) -> Option<usize> {
+        self.changes.as_ref().map(Vec::len)
+    }
+
     pub fn changed_root(&self) -> Option<(&str, &str)> {
         let [a, b] = self.roots.as_ref()?;
         (a != b).then_some((a, b))
@@ -313,13 +317,18 @@ impl Directory {
                 positions,
             })
             .collect();
-        let changed = compare.then(|| rows.iter().filter(|r| r.change() != '=').count());
+        let changes = compare.then(|| {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.change() != '=').then_some(i))
+                .collect()
+        });
         Ok(Arc::new(Self {
             info,
             kind,
             encrypted: rows.iter().any(|r| r.change() == '?'),
             rows,
-            changed,
+            changes,
             duplicates,
             roots,
             readers,
@@ -494,7 +503,7 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
     let info = FileInfo::detect("release.docx", &sources, 0);
     assert_eq!(info.format, super::Format::Archive);
     let dir = Directory::open(sources, info, &|| false)?;
-    assert_eq!(dir.changed, Some(3));
+    assert_eq!(dir.changed(), Some(3));
     assert_eq!(dir.rows.iter().map(Row::change).collect::<String>(), "MAD=");
     for (side, want) in [b"old", b"new"].iter().enumerate() {
         assert_eq!(

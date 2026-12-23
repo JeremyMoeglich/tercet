@@ -21,7 +21,7 @@ impl Position {
     fn controls(&mut self, ui: &mut Ui, icons: &Icons, listing: &mut Listing, id: Id) -> bool {
         let dir = &listing.index;
         let n = dir.rows.len();
-        let partial = dir.changed.is_some_and(|count| count != 0 && count < n);
+        let partial = dir.changed().is_some_and(|count| count != 0 && count < n);
         let mut reset = false;
         ui.add_space(8.);
         let reserve = if partial { 310. } else { 204. };
@@ -40,7 +40,7 @@ impl Position {
             self.query.clear();
             reset = true;
         }
-        let count = match dir.changed {
+        let count = match dir.changed() {
             Some(0) if dir.changed_root().is_some() => "Contents unchanged".to_owned(),
             Some(0) if n > 0 => "No file changes".to_owned(),
             Some(c) if c > 0 && dir.encrypted => format!("{c} to check"),
@@ -54,7 +54,7 @@ impl Position {
             format!("{}   ·   {count}", dir.kind.label())
         };
         let summary = ui.label(label(text, DIM));
-        if dir.changed.is_some() {
+        if dir.changed().is_some() {
             summary.on_hover_text("Compares sizes, CRC32, links and executable flags.\nIgnores dates and compression.");
         }
         if partial {
@@ -203,13 +203,13 @@ impl Place {
             .inner;
         let dir = &listing.index;
         let n = dir.rows.len();
-        let partial = dir.changed.is_some_and(|count| count != 0 && count < n);
+        let partial = dir.changed().is_some_and(|count| count != 0 && count < n);
         if let Some((a, b)) = dir.changed_root() {
             let text = format!("Folder renamed   {}  →  {}", display(a), display(b));
             ui.add(Label::new(label(&text, DIM)).truncate())
                 .on_hover_text(text);
         }
-        if dir.encrypted && dir.changed.is_some() {
+        if dir.encrypted && dir.changed().is_some() {
             ui.label(label("Encrypted entries can’t be compared", DIM));
         }
         if dir.duplicates {
@@ -220,7 +220,7 @@ impl Place {
         }
         ui.add_space(6.);
         if initial || reset {
-            let accepts = pos.accepts(dir.changed);
+            let accepts = pos.accepts(dir.changed());
             listing.visible = Some(
                 dir.rows
                     .iter()
@@ -299,7 +299,7 @@ impl Place {
                 );
                 let at = rect.left_center();
                 let mut x = 15.;
-                if dir.changed.is_some() {
+                if dir.changed().is_some() {
                     let (sign, color) = match entry.change() {
                         'A' => ("+", ink.plus),
                         'D' => ("−", ink.minus),
@@ -425,18 +425,14 @@ impl Review {
             if self.view.mode != Mode::Compare {
                 return None;
             }
+            // A second arrow can arrive before the list has ever been
+            // drawn. Review order belongs to the archive, not its filter.
             if let Some(Document::Archive(list)) = &self.doc
-                && list.index.changed.unwrap_or_default() > 0
                 && self.archive.path.len() < MAX_DEPTH
-                && let Some(entries) = &list.visible
+                && let Some(entries) = &list.index.changes
+                && let Some(i) = crate::diff::next_change(entries, None, back)
             {
-                let mut rows = entries
-                    .iter()
-                    .map(|&i| &list.index.rows[i])
-                    .filter(|r| r.change() != '=');
-                if let Some(row) = if back { rows.next_back() } else { rows.next() } {
-                    return Some((self.archive.path.len(), row.name.clone()));
-                }
+                return Some((self.archive.path.len(), list.index.rows[i].name.clone()));
             }
         }
         for (depth, (dir, name)) in self
@@ -446,24 +442,21 @@ impl Review {
             .enumerate()
             .rev()
         {
-            if changes && dir.changed.unwrap_or_default() == 0 {
-                continue;
-            }
             let Ok(i) = dir.rows.binary_search_by(|row| row.name.cmp(name)) else {
                 continue;
             };
-            let visible = self.archive.lists[depth].accepts(dir.changed);
-            let take = |r: &&Row| {
-                if changes {
-                    r.change() != '='
-                } else {
-                    visible(r)
-                }
-            };
-            let next = if back {
-                dir.rows[..i].iter().rev().find(take)
+            let next = if changes {
+                dir.changes
+                    .as_ref()
+                    .and_then(|entries| crate::diff::next_change(entries, Some(i), back))
+                    .map(|j| &dir.rows[j])
             } else {
-                dir.rows[i + 1..].iter().find(take)
+                let visible = self.archive.lists[depth].accepts(dir.changed());
+                if back {
+                    dir.rows[..i].iter().rev().find(|r| visible(r))
+                } else {
+                    dir.rows[i + 1..].iter().find(|r| visible(r))
+                }
             };
             if let Some(row) = next {
                 return Some((depth, row.name.clone()));

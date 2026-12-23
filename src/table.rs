@@ -337,11 +337,7 @@ impl Table {
         self.select(p, false);
     }
     fn edge(&mut self, back: bool) -> bool {
-        let Some(&next) = (if back {
-            self.edits.last()
-        } else {
-            self.edits.first()
-        }) else {
+        let Some(next) = crate::diff::next_change(&self.edits, None, back) else {
             return false;
         };
         self.go(next);
@@ -349,12 +345,7 @@ impl Table {
     }
 
     pub fn step(&mut self, back: bool, wrap: bool) -> bool {
-        let key = self.edit_key();
-        let i = self
-            .edits
-            .partition_point(|p| *p < key || !back && *p == key);
-        let (before, after) = self.edits.split_at(i);
-        if let Some(&next) = if back { before.last() } else { after.first() } {
+        if let Some(next) = crate::diff::next_change(&self.edits, Some(self.edit_key()), back) {
             self.go(next);
             true
         } else {

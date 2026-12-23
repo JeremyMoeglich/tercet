@@ -105,6 +105,18 @@ pub fn align<T>(
 
 pub(crate) type Highlights = Box<[Range<usize>]>;
 
+// Skip the current change whether the cursor is on it or between two.
+// With no cursor, enter the list at the corresponding end.
+pub fn next_change<T: Ord + Copy>(changes: &[T], at: Option<T>, back: bool) -> Option<T> {
+    if back {
+        let end = at.map_or(changes.len(), |key| changes.partition_point(|p| *p < key));
+        changes[..end].last().copied()
+    } else {
+        let start = at.map_or(0, |key| changes.partition_point(|p| *p <= key));
+        changes.get(start).copied()
+    }
+}
+
 // Strip equal ends first, including on very long lines. Most edits need
 // no token diff. For edits far apart, use words to find matching runs.
 fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
