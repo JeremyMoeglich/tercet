@@ -150,7 +150,7 @@ impl Location {
                 if let Some(rev) = rev {
                     match git::blob(root, rev, path, LIMIT, cancel)? {
                         git::Blob::Bytes(bytes) => bytes,
-                        git::Blob::Large { .. } => bail!("Schema exceeds 4 MiB"),
+                        git::Blob::Large(_) => bail!("Schema exceeds 4 MiB"),
                     }
                 } else {
                     let file = root

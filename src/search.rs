@@ -456,74 +456,6 @@ fn git_excerpt(
     }
 }
 
-fn number(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<usize> {
-    buf.clear();
-    reader.read_until(0, buf)?;
-    buf.pop();
-    Ok(std::str::from_utf8(buf)?
-        .parse::<usize>()?
-        .saturating_sub(1))
-}
-
-fn read_hits(
-    out: impl Read,
-    historical: bool,
-    base: bool,
-    verify: Option<&regex::bytes::Regex>,
-    mut accept: impl FnMut(&str, usize) -> Result<bool>,
-    kind: Kind,
-) -> Result<Matches> {
-    let mut r = BufReader::new(out);
-    let mut hits = Matches::new(kind);
-    let mut name = vec![];
-    let mut bytes = vec![];
-    while !hits.full() {
-        name.clear();
-        if r.read_until(0, &mut name)? == 0 {
-            break;
-        }
-        name.pop();
-        let line = number(&mut r, &mut bytes)?;
-        let byte = number(&mut r, &mut bytes)?;
-        let name = files::git_paths(&name)?;
-        let path = if historical && let Some((_, file)) = name.split_once(':') {
-            file
-        } else {
-            &name
-        };
-        if hits.file_full(path) || !accept(path, line)? {
-            r.skip_until(b'\n')?;
-            continue;
-        }
-        // Already verified grouped lines need neither an excerpt nor a column.
-        if verify.is_none()
-            && let Some(n) = hits.counting(path)
-        {
-            *n += 1;
-            r.skip_until(b'\n')?;
-            continue;
-        }
-        let mut hit = Hit {
-            base,
-            line: Some(line),
-            ..Hit::file(path)
-        };
-        if let (Kind::Declaration(_), Some(re)) = (kind, verify) {
-            let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)? else {
-                continue;
-            };
-            let Some(span) = line_match(kind, re, path, text) else {
-                continue;
-            };
-            excerpt(text, span, &mut hit);
-        } else if !git_excerpt(&mut r, byte, verify, &mut bytes, &mut hit)? {
-            continue;
-        }
-        hits.push(hit);
-    }
-    Ok(hits)
-}
-
 // Only the characters outside the match must be non-word characters.
 // The query itself may start or end in punctuation, e.g. @name or call().
 pub fn whole_word(pattern: &str) -> String {
@@ -566,18 +498,16 @@ impl Options {
     }
 }
 
-impl Files {
-    pub fn search(
-        &self,
-        query: &str,
-        base: bool,
-        options: &Options,
-        cancel: impl Fn() -> bool + Sync,
-    ) -> Result<Vec<Hit>> {
-        match self {
-            Self::Comparison(s) => grep(s, query, base, options, cancel),
-            Self::Folder(root) => disk_grep(root, query, options, cancel),
-        }
+pub fn content(
+    source: &Files,
+    query: &str,
+    base: bool,
+    options: &Options,
+    cancel: impl Fn() -> bool + Sync,
+) -> Result<Vec<Hit>> {
+    match source {
+        Files::Comparison(s) => grep(s, query, base, options, cancel),
+        Files::Folder(root) => disk_grep(root, query, options, cancel),
     }
 }
 
@@ -591,51 +521,23 @@ pub fn grep(
     let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
-    let rev = s.revision(base);
-    let mut c = git::git(&s.root);
-    c.args([
-        "grep",
-        "--threads=4",
-        "--column",
-        "-n",
-        "-z",
-        "-I",
-        "--no-color",
-        "--no-textconv",
-    ]);
-    if rev.is_none() {
-        c.args(["--untracked", "--exclude-standard"]);
-    } else if rev == Some(git::INDEX) {
-        c.arg("--cached");
-    }
-    let commit = rev.filter(|rev| *rev != git::INDEX);
-    if !options.case {
-        c.arg("-i");
-    }
     // Git's fixed-string search makes a much cheaper first pass than
     // running a declaration regex against every line of every file.
     let declaration = matches!(options.kind, Kind::Declaration(_));
-    if options.word || declaration {
-        c.arg("-w");
-    }
     // Bound Git's per-file output, including its internal buffers for a
     // huge log. A later filter must be allowed to reject an entire prefix.
     let verify = (declaration || (options.word && options.kind == Kind::Literal))
         .then(|| options.matcher(&expr))
         .transpose()?;
-    if verify.is_none() && options.area != Area::ChangedLines {
-        c.arg(format!("--max-count={}", LIMIT + 1));
-    }
-    c.arg(if options.kind == Kind::Literal || declaration {
-        "-F"
-    } else {
-        "-E"
-    })
-    .arg("-e")
-    .arg(if declaration { query } else { &expr })
-    .args(commit)
-    .arg("--");
-
+    let grep = git::Grep {
+        revision: s.revision(base),
+        expression: if declaration { query } else { &expr },
+        literal: options.kind == Kind::Literal || declaration,
+        case_sensitive: options.case,
+        whole_word: options.word || declaration,
+        max_per_file: (verify.is_none() && options.area != Area::ChangedLines).then_some(LIMIT + 1),
+        folder: &options.folder,
+    };
     let mut paths = HashMap::new();
     if options.area != Area::All {
         for (path, ch) in &s.changes {
@@ -655,62 +557,83 @@ pub fn grep(
             return Ok(vec![]);
         }
     }
-    // Large path lists are filtered in the stream before the result cap.
-    if !paths.is_empty() && paths.keys().map(|p| p.len() + 3).sum::<usize>() < 16000 {
-        c.args(paths.keys().map(|name| files::native(name)));
-    } else if !options.folder.is_empty() {
-        c.arg(files::native(&options.folder));
-    }
-
-    let results = git::stream(&mut c, &cancel, true, |out| {
-        let mut blobs = None;
-        let mut current: Option<(&str, ChangedLines)> = None;
-        let accept = |name: &str, line: usize| {
-            if options.area == Area::All {
-                return Ok(true);
-            }
-            let Some(&path) = paths.get(name) else {
-                return Ok(false);
-            };
-            if let Some((last, edits)) = &mut current
-                && *last == path
-            {
-                return edits.contains(line, &cancel);
-            }
-            let change = &s.changes[path];
-            if options.area == Area::ChangedFiles || matches!(change.kind, 'A' | 'D') {
-                return Ok(true);
-            }
-            let reader = match &mut blobs {
-                Some(reader) => reader,
-                None => blobs.insert(git::Objects::new(&s.root)?),
-            };
-            let mut source = |rev: Option<&str>, file: &str| {
-                if let Some(rev) = rev
-                    && let Some(data) = reader.read(rev, file, SMALL_FILE)?
-                {
-                    return Ok(Source::bytes(data));
-                }
-                Source::from_git(&s.root, rev, file, &cancel)
-            };
-            let old = source(Some(&s.left), change.old.as_deref().unwrap_or(path))?;
-            let new = source(s.right.as_deref(), path)?;
-            let edits = ChangedLines::new(old, new, usize::from(!base))?;
-            current.insert((path, edits)).1.contains(line, &cancel)
+    let mut blobs = None;
+    let mut current: Option<(&str, ChangedLines)> = None;
+    let mut accept = |name: &str, line: usize| {
+        if options.area == Area::All {
+            return Ok(true);
+        }
+        let Some(&path) = paths.get(name) else {
+            return Ok(false);
         };
-        let hits = read_hits(
-            out,
-            commit.is_some(),
-            base,
-            verify.as_ref(),
-            accept,
-            options.kind,
-        )?;
-        let stop = hits.full();
-        Ok((hits.rows, stop))
-    })?;
+        if let Some((last, edits)) = &mut current
+            && *last == path
+        {
+            return edits.contains(line, &cancel);
+        }
+        let change = &s.changes[path];
+        if options.area == Area::ChangedFiles || matches!(change.kind, 'A' | 'D') {
+            return Ok(true);
+        }
+        let reader = match &mut blobs {
+            Some(reader) => reader,
+            None => blobs.insert(git::Objects::new(&s.root)?),
+        };
+        let mut source = |rev: Option<&str>, file: &str| {
+            if let Some(rev) = rev
+                && let Some(data) = reader.read(rev, file, SMALL_FILE)?
+            {
+                return Ok(Source::bytes(data));
+            }
+            Source::from_git(&s.root, rev, file, &cancel)
+        };
+        let old = source(Some(&s.left), change.old.as_deref().unwrap_or(path))?;
+        let new = source(s.right.as_deref(), path)?;
+        let edits = ChangedLines::new(old, new, usize::from(!base))?;
+        current.insert((path, edits)).1.contains(line, &cancel)
+    };
+    let kind = options.kind;
+    let mut hits = Matches::new(kind);
+    let mut bytes = Vec::new();
+    grep.run(
+        &s.root,
+        paths.keys().copied(),
+        &cancel,
+        |path, line, byte, mut r| {
+            if hits.file_full(path) || !accept(path, line)? {
+                r.skip_until(b'\n')?;
+                return Ok(hits.full());
+            }
+            // Already verified grouped lines need neither an excerpt nor a column.
+            if verify.is_none()
+                && let Some(n) = hits.counting(path)
+            {
+                *n += 1;
+                r.skip_until(b'\n')?;
+                return Ok(hits.full());
+            }
+            let mut hit = Hit {
+                base,
+                line: Some(line),
+                ..Hit::file(path)
+            };
+            if let (Kind::Declaration(_), Some(re)) = (kind, verify.as_ref()) {
+                let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)? else {
+                    return Ok(hits.full());
+                };
+                let Some(span) = line_match(kind, re, path, text) else {
+                    return Ok(hits.full());
+                };
+                excerpt(text, span, &mut hit);
+            } else if !git_excerpt(&mut r, byte, verify.as_ref(), &mut bytes, &mut hit)? {
+                return Ok(hits.full());
+            }
+            hits.push(hit);
+            Ok(hits.full())
+        },
+    )?;
     let highlight = verify.is_none().then_some(expr);
-    Ok(finish(results, query, options, highlight))
+    Ok(finish(hits.rows, query, options, highlight))
 }
 
 fn finish(

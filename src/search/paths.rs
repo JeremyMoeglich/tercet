@@ -240,99 +240,97 @@ pub fn disk_files(
     Ok(hits)
 }
 
-impl Files {
-    fn literal(&self, name: &str, changes: bool) -> Option<Hit> {
-        match self {
-            Self::Folder(root) => files::listed_file(root, name).then(|| Hit {
-                disk: true,
-                ..Hit::file(name)
-            }),
-            Self::Comparison(s) => Some(Hit {
-                base: [false, true]
-                    .into_iter()
-                    .find(|&base| (!base || changes) && s.path_key(name, base).is_some())?,
-                ..Hit::file(name)
-            }),
-        }
+fn literal(source: &Files, name: &str, changes: bool) -> Option<Hit> {
+    match source {
+        Files::Folder(root) => files::listed_file(root, name).then(|| Hit {
+            disk: true,
+            ..Hit::file(name)
+        }),
+        Files::Comparison(s) => Some(Hit {
+            base: [false, true]
+                .into_iter()
+                .find(|&base| (!base || changes) && s.path_key(name, base).is_some())?,
+            ..Hit::file(name)
+        }),
     }
+}
 
-    fn resolve_path(&self, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
-        let path = if path.is_absolute() {
-            path.strip_prefix(self.root())
-                .context("Path is outside this project")?
-        } else {
-            path.strip_prefix(".").unwrap_or(path)
-        };
-        let key = files::display(path).context("Invalid file path")?;
-        // A literal backslash takes priority over a displayed byte escape.
-        let mut hit = self.literal(&key, changes);
-        if !quoted
-            && hit.is_none()
-            && let Some(name) = path.to_str()
-            && files::native(name).to_str().is_none()
-        {
-            hit = self.literal(name, changes);
-        }
-        Ok(hit)
+fn resolve_path(source: &Files, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
+    let path = if path.is_absolute() {
+        path.strip_prefix(source.root())
+            .context("Path is outside this project")?
+    } else {
+        path.strip_prefix(".").unwrap_or(path)
+    };
+    let key = files::display(path).context("Invalid file path")?;
+    // A literal backslash takes priority over a displayed byte escape.
+    let mut hit = literal(source, &key, changes);
+    if !quoted
+        && hit.is_none()
+        && let Some(name) = path.to_str()
+        && files::native(name).to_str().is_none()
+    {
+        hit = literal(source, name, changes);
     }
+    Ok(hit)
+}
 
-    pub fn paths(
-        &self,
-        query: &str,
-        changes: bool,
-        recent: Vec<String>,
-        disk: &DiskPaths,
-        cancel: impl Fn() -> bool,
-    ) -> Result<Vec<Hit>> {
-        let path = Path::new(query);
-        let quoted = query.starts_with('"');
-        let explicit = quoted || path.is_absolute() || path.starts_with(".");
-        // On disk an exact match also avoids walking the dependency tree.
-        if explicit || query.contains(['/', ':', '\\']) {
-            for (name, line, column) in locations(query) {
-                let Some(path) = files::unquote(name) else {
-                    continue;
-                };
-                if let Some(hit) = self.resolve_path(&path, changes, quoted)? {
-                    return Ok(vec![Hit {
-                        line,
-                        column,
-                        ..hit
-                    }]);
-                }
-            }
-            if explicit {
-                return Ok(vec![]);
-            }
-        }
-        #[cfg(windows)]
-        let query = &query.replace('\\', "/");
-        let mut hits = match self {
-            Self::Comparison(s) => files(s, query, changes, &cancel),
-            Self::Folder(root) => disk_files(root, query, disk, &cancel)?,
-        };
-        if recent.is_empty() || cancel() {
-            return Ok(hits);
-        }
-        let mut first = vec![];
-        for path in recent {
-            let exists = match self {
-                Self::Comparison(s) => {
-                    changes && s.changes.contains_key(&path) || s.files.binary_search(&path).is_ok()
-                }
-                Self::Folder(root) => files::listed_file(root, &path),
+pub fn lookup(
+    source: &Files,
+    query: &str,
+    changes: bool,
+    recent: Vec<String>,
+    disk: &DiskPaths,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<Hit>> {
+    let path = Path::new(query);
+    let quoted = query.starts_with('"');
+    let explicit = quoted || path.is_absolute() || path.starts_with(".");
+    // On disk an exact match also avoids walking the dependency tree.
+    if explicit || query.contains(['/', ':', '\\']) {
+        for (name, line, column) in locations(query) {
+            let Some(path) = files::unquote(name) else {
+                continue;
             };
-            if exists {
-                first.push(Hit {
-                    disk: matches!(self, Self::Folder(_)),
-                    preview: "Recent".into(),
-                    ..Hit::file(path)
-                });
+            if let Some(hit) = resolve_path(source, &path, changes, quoted)? {
+                return Ok(vec![Hit {
+                    line,
+                    column,
+                    ..hit
+                }]);
             }
         }
-        hits.retain(|h| !first.iter().any(|r| r.path == h.path));
-        first.extend(hits);
-        first.truncate(LIMIT);
-        Ok(first)
+        if explicit {
+            return Ok(vec![]);
+        }
     }
+    #[cfg(windows)]
+    let query = &query.replace('\\', "/");
+    let mut hits = match source {
+        Files::Comparison(s) => files(s, query, changes, &cancel),
+        Files::Folder(root) => disk_files(root, query, disk, &cancel)?,
+    };
+    if recent.is_empty() || cancel() {
+        return Ok(hits);
+    }
+    let mut first = vec![];
+    for path in recent {
+        let exists = match source {
+            Files::Comparison(s) => {
+                changes && s.changes.contains_key(&path) || s.files.binary_search(&path).is_ok()
+            }
+            Files::Folder(root) => files::listed_file(root, &path),
+        };
+        if exists {
+            first.push(Hit {
+                disk: matches!(source, Files::Folder(_)),
+                preview: "Recent".into(),
+                ..Hit::file(path)
+            });
+        }
+    }
+    hits.retain(|h| !first.iter().any(|r| r.path == h.path));
+    first.extend(hits);
+    first.truncate(LIMIT);
+    Ok(first)
 }

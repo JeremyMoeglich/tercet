@@ -15,7 +15,6 @@ use std::{
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
     path::Path,
-    process::{Child, Stdio},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -193,20 +192,12 @@ impl From<&str> for FileInfo {
 
 pub enum Input {
     File(File, u64),
-    Git(Child),
     Stream(Box<dyn Read + Send>),
     Empty,
 }
 impl Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Git(child) => {
-                let n = child.stdout.as_mut().unwrap().read(buf)?;
-                if n == 0 && !child.wait()?.success() {
-                    return Err(io::Error::other("Git failed to read blob"));
-                }
-                Ok(n)
-            }
             Self::File(f, offset) => {
                 // Cloned file handles share a cursor. Always pass the offset,
                 // including while indexing and viewing the same live file.
@@ -219,15 +210,6 @@ impl Read for Input {
         }
     }
 }
-impl Drop for Input {
-    fn drop(&mut self) {
-        if let Self::Git(child) = self {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 pub fn fits_in_memory(text: &str) -> bool {
     text.lines()
         .enumerate()
@@ -268,12 +250,9 @@ impl Source {
             };
             match git::blob(root, rev, path, SMALL_FILE, &cancel)? {
                 git::Blob::Bytes(data) => Ok(Self::bytes(data)),
-                git::Blob::Large { id, size } => {
-                    let child = git::git(root)
-                        .args(["cat-file", "blob", &id])
-                        .stdout(Stdio::piped())
-                        .spawn()?;
-                    Self::from_input(Input::Git(child), size)
+                git::Blob::Large(blob) => {
+                    let size = blob.size;
+                    Self::from_input(Input::Stream(Box::new(blob.open(root)?)), size)
                 }
             }
         };

@@ -3,12 +3,35 @@ name = "tercet"
 version = "0.3.0"
 description = "Native Git review for branches, commits and working trees"
 repository = "https://github.com/JeremyMoeglich/tercet"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[workspace]
+members = ["repo"]
+default-members = [".", "repo"]
+resolver = "3"
+
+[workspace.package]
 license = "MIT OR Apache-2.0"
 edition = "2024"
 rust-version = "1.95"
 
-[dependencies]
+[workspace.dependencies]
+tercet-repo = { path = "repo" }
 anyhow = "1"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+url = "2"
+dunce = "1"
+windows-sys = "0.61"
+rustix = "1"
+
+[dependencies]
+tercet-repo.workspace = true
+anyhow.workspace = true
 calamine = "0.40"
 crc32fast = "1"
 csv-core = "0.1"
@@ -17,7 +40,6 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "zstd"] }
 zstd = { version = "0.14", default-features = false }
-notify = "9"
 lucide-static-svg = "1.94"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "clipboard", "wayland", "x11", "wgpu_no_default_features"] }
 wgpu = { version = "30", default-features = false, features = ["vulkan", "metal", "dx12", "wgsl", "std"] }
@@ -30,16 +52,16 @@ nucleo-matcher = "0.3"
 # 0.2.0 rescans the prefix for each frequent token. Drop the pin once
 # the bounded common-line scan ships on crates.io.
 imara-diff = { git = "https://github.com/pascalkuthe/imara-diff.git", rev = "f02e46a737c43c0d9c65a42e5e08046bd10fd739", default-features = false }
-tempfile = "3"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+tempfile.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 indexmap = "2"
 # Oxfmt 0.58.0. Its native JSON formatter is not published to crates.io.
 oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 oxc_formatter_json = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 regex = "1"
-url = "2"
-percent-encoding = "2"
+url.workspace = true
+percent-encoding.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
@@ -48,17 +70,20 @@ rfd = "0.18"
 encoding_rs = "0.8.44"
 
 [target.'cfg(windows)'.dependencies]
-dunce = "1"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+dunce.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = { version = "3", default-features = false }
+
+[dev-dependencies]
+tercet-repo = { workspace = true, features = ["fixtures"] }
 
 [build-dependencies]
 winresource = "0.1"

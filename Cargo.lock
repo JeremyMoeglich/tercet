@@ -3855,7 +3855,6 @@ dependencies = [
  "imara-diff",
  "indexmap",
  "lucide-static-svg",
- "notify",
  "nucleo-matcher",
  "oxc_allocator",
  "oxc_formatter_json",
@@ -3868,6 +3867,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "tercet-repo",
  "two-face",
  "unicode-bidi",
  "unicode-segmentation",
@@ -3881,6 +3881,22 @@ dependencies = [
  "x11rb",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "tercet-repo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dunce",
+ "notify",
+ "percent-encoding",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

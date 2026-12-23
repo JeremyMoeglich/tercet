@@ -396,9 +396,11 @@ impl Jobs {
                 }
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
-                        s.paths(&q, changes, recent, &disk, cancel)
+                        search::paths::lookup(&s, &q, changes, recent, &disk, cancel)
                     }
-                    Query::Content(p, options, base, _) => s.search(&p, base, &options, cancel),
+                    Query::Content(p, options, base, _) => {
+                        search::content(&s, &p, base, &options, cancel)
+                    }
                 };
                 if !cancel() {
                     emit(Event::Results(
@@ -493,7 +495,7 @@ impl Jobs {
                                 Target::Definition => search::Options::definition(pos.language),
                                 Target::References => search::Options::WORD,
                             };
-                            s.search(&pos.word, pos.base, &options, cancel)
+                            search::content(&s, &pos.word, pos.base, &options, cancel)
                         };
                         if !cancel() {
                             emit(Event::Results(

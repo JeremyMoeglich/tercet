@@ -63,61 +63,59 @@ pub(super) struct Review {
     pub forward: visit::History,
 }
 
-impl Location {
-    // Menus and version labels name the actual endpoint. Back, pins and
-    // recent projects keep the original intent from the location.
-    fn resolved<'a>(&'a self, s: Option<&'a Snapshot>) -> Option<&'a Compare> {
-        s.and_then(|s| s.automatic.as_ref())
-            .map(|a| &a.view)
-            .or_else(|| self.comparison())
-    }
+// Menus and version labels name the actual endpoint. Back, pins and
+// recent projects keep the original intent from the location.
+fn resolved<'a>(location: &'a Location, s: Option<&'a Snapshot>) -> Option<&'a Compare> {
+    s.and_then(|s| s.automatic.as_ref())
+        .map(|a| &a.view)
+        .or_else(|| location.comparison())
+}
 
-    pub(super) fn file_labels<'a>(
-        &'a self,
-        hit: Option<&Hit>,
-        s: Option<&'a Snapshot>,
-    ) -> [&'a str; 2] {
-        if hit.is_some_and(|h| h.external) {
-            ["Read-only"; 2]
-        } else if hit.is_some_and(|h| h.in_comparison(s)) {
-            self.side_labels(s)
-        } else {
-            ["On disk"; 2]
-        }
+pub(super) fn file_labels<'a>(
+    location: &'a Location,
+    hit: Option<&Hit>,
+    s: Option<&'a Snapshot>,
+) -> [&'a str; 2] {
+    if hit.is_some_and(|h| h.external) {
+        ["Read-only"; 2]
+    } else if hit.is_some_and(|h| h.in_comparison(s)) {
+        side_labels(location, s)
+    } else {
+        ["On disk"; 2]
     }
+}
 
-    pub(super) fn side_labels<'a>(&'a self, s: Option<&'a Snapshot>) -> [&'a str; 2] {
-        use crate::git::{INDEX, PARENT, ref_label as short};
-        if let Some(remote) = self.remote() {
-            return match remote.target {
-                crate::remote::Target::Review(_) => ["Base", "Head"],
-                crate::remote::Target::Commit(_) => ["First parent", "Commit"],
-                crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
-            };
-        }
-        let Some(cmp) = self.resolved(s) else {
-            return ["Base", "On disk"];
+pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -> [&'a str; 2] {
+    use crate::git::{INDEX, PARENT, ref_label as short};
+    if let Some(remote) = location.remote() {
+        return match remote.target {
+            crate::remote::Target::Review(_) => ["Base", "Head"],
+            crate::remote::Target::Commit(_) => ["First parent", "Commit"],
+            crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
         };
-        // Keep version controls compact even for generated branch names.
-        let before = match cmp.base.as_str() {
-            "" => "Base",
-            branch if cmp.automatic() || crate::git::branch_ref(branch) => "Branch point",
-            name if short(name).len() <= 16 => short(name),
-            _ => "Before",
-        };
-        let after = match cmp.target.as_str() {
-            INDEX => "Staged",
-            "" => "Working tree",
-            _ if cmp.snapshot_only() => "Snapshot",
-            _ if cmp.base == PARENT => "Commit",
-            name if short(name).len() <= 16 => short(name),
-            _ => "After",
-        };
-        if before == after {
-            ["Before", "After"]
-        } else {
-            [before, after]
-        }
+    }
+    let Some(cmp) = resolved(location, s) else {
+        return ["Base", "On disk"];
+    };
+    // Keep version controls compact even for generated branch names.
+    let before = match cmp.base.as_str() {
+        "" => "Base",
+        branch if cmp.automatic() || crate::git::branch_ref(branch) => "Branch point",
+        name if short(name).len() <= 16 => short(name),
+        _ => "Before",
+    };
+    let after = match cmp.target.as_str() {
+        INDEX => "Staged",
+        "" => "Working tree",
+        _ if cmp.snapshot_only() => "Snapshot",
+        _ if cmp.base == PARENT => "Commit",
+        name if short(name).len() <= 16 => short(name),
+        _ => "After",
+    };
+    if before == after {
+        ["Before", "After"]
+    } else {
+        [before, after]
     }
 }
 
@@ -243,14 +241,13 @@ impl Review {
     }
 
     pub fn file_labels(&self) -> [&str; 2] {
-        self.location
-            .file_labels(self.current.as_ref(), self.s.as_deref())
+        file_labels(&self.location, self.current.as_ref(), self.s.as_deref())
     }
     pub fn comparison(&self) -> Option<&Compare> {
-        self.location.resolved(self.s.as_deref())
+        resolved(&self.location, self.s.as_deref())
     }
     pub fn side_labels(&self) -> [&str; 2] {
-        self.location.side_labels(self.s.as_deref())
+        side_labels(&self.location, self.s.as_deref())
     }
 
     pub fn only(&self) -> Option<Mode> {

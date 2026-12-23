@@ -266,9 +266,8 @@ impl Worker {
 
 #[test]
 fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tercet_repo::fixtures::init();
     let root = dir.path();
-    git::line(root, &["init", "-q", "-b", "main"]).unwrap();
     let cmp = Compare {
         base: "HEAD".into(),
         target: String::new(),

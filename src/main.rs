@@ -1,15 +1,11 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
-mod checkout;
 mod desktop;
 mod diff;
 mod document;
-mod files;
 mod find;
-mod git;
 mod gutter;
-mod history;
 mod icons;
 mod jobs;
 mod json;
@@ -21,10 +17,6 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
-mod process;
-mod remote;
-mod revisions;
-mod scope;
 mod scroll;
 mod search;
 mod selection;
@@ -35,9 +27,6 @@ mod track;
 mod transfer;
 mod tree;
 mod view;
-mod watch;
-#[cfg(windows)]
-mod windows_file;
 mod work;
 mod wrap;
 #[cfg(target_os = "linux")]
@@ -45,16 +34,16 @@ mod xclipboard;
 
 use anyhow::{Result, bail};
 use eframe::{egui, egui_wgpu};
-use process::command;
 use std::{
     io::IsTerminal,
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-fn repository(path: &Path) -> Result<PathBuf> {
-    Ok(git::line(path, &["rev-parse", "--show-toplevel"])?.into())
-}
+#[cfg(windows)]
+use tercet_repo::windows_file;
+use tercet_repo::{
+    checkout, files, git, history, process, process::command, remote, revisions, scope, watch,
+};
 
 // A folder is enough to browse files. Git is only needed for a range.
 fn project(path: &Path, folder: bool) -> Result<scope::Location> {
@@ -65,7 +54,7 @@ fn project(path: &Path, folder: bool) -> Result<scope::Location> {
 
     anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
     if !folder {
-        match repository(path) {
+        match git::repository(path) {
             Ok(root) => return Ok(app::remembered(root)),
             // Keep a repository a project even if Git cannot start. A retry
             // can then restore its comparison without reopening the folder.
@@ -222,7 +211,7 @@ that branch's committed changes without switching the checkout.
         // Supplying a revision must be reproducible, independent of the
         // comparison or hosted checkout last opened in this directory.
         anyhow::ensure!(!folder, "--folder cannot be combined with Git revisions");
-        let root = repository(&path)
+        let root = git::repository(&path)
             .map_err(|e| anyhow::anyhow!("Git revisions require a repository · {e}"))?;
         let mut cmp = if let Some((flag, rev)) = single {
             anyhow::ensure!(!range, "Use {flag} REF on its own in a Git repository");

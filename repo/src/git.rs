@@ -1,3 +1,5 @@
+mod grep;
+pub use grep::Grep;
 pub mod patch;
 mod worktree;
 pub use worktree::*;
@@ -15,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-pub fn git(root: &Path) -> Command {
+pub(crate) fn git(root: &Path) -> Command {
     let mut c = crate::command("git");
     // A hook, alias or parent shell may have selected a different repository.
     // Always use the scope's checkout, index and object store. Keep the
@@ -60,7 +62,7 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
-pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
+pub(crate) fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
     c.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -108,7 +110,7 @@ fn scan_output(
 
 // A result limit or hunk boundary can stop the reader before Git exits.
 // Only grep treats a silent exit with status 1 as an empty result.
-pub fn stream<T: Send>(
+fn stream<T: Send>(
     command: &mut Command,
     cancel: impl Fn() -> bool,
     allow_no_match: bool,
@@ -122,11 +124,15 @@ pub fn stream<T: Send>(
 }
 
 // Preserve the input pipe for git blame --contents=-.
-pub fn read(command: &mut Command, limit: u64, cancel: impl Fn() -> bool) -> Result<Vec<u8>> {
+pub(crate) fn read(
+    command: &mut Command,
+    limit: u64,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<u8>> {
     checked(collect(command, None, limit, cancel)?)
 }
 
-pub fn empty_tree(root: &Path) -> Result<String> {
+pub(crate) fn empty_tree(root: &Path) -> Result<String> {
     let out = run(
         git(root).args(["hash-object", "-t", "tree", "--stdin"]),
         Some(vec![]),
@@ -134,7 +140,11 @@ pub fn empty_tree(root: &Path) -> Result<String> {
     Ok(String::from_utf8(out)?.trim().to_owned())
 }
 
-pub fn line(root: &Path, args: &[&str]) -> Result<String> {
+pub fn repository(path: &Path) -> Result<PathBuf> {
+    Ok(line(path, &["rev-parse", "--show-toplevel"])?.into())
+}
+
+pub(crate) fn line(root: &Path, args: &[&str]) -> Result<String> {
     output_line(git(root).args(args))
 }
 
@@ -388,7 +398,7 @@ impl Compare {
 
 // A shallow boundary looks like a root to rev-list and log. The object
 // header still records its actual parents, even if they aren't on disk.
-pub fn parents(root: &Path, commit: &str) -> Result<String> {
+pub(crate) fn parents(root: &Path, commit: &str) -> Result<String> {
     let bytes = run(git(root).args(["cat-file", "commit", commit]), None)?;
     parent_ids(&bytes)
 }
@@ -516,7 +526,7 @@ pub struct Counts {
 }
 pub type Stats = HashMap<String, Counts>;
 #[derive(Debug)]
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(any(test, feature = "fixtures"), derive(Default))]
 pub struct Snapshot {
     pub remote: Option<Box<crate::remote::Fetched>>,
     pub root: PathBuf,
@@ -1186,7 +1196,44 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
 
 pub enum Blob {
     Bytes(Vec<u8>),
-    Large { id: String, size: u64 },
+    Large(LargeBlob),
+}
+
+pub struct LargeBlob {
+    id: String,
+    pub size: u64,
+}
+
+impl LargeBlob {
+    // Defer opening the stream so bounded readers can reject a large
+    // object without spawning a second process.
+    pub fn open(self, root: &Path) -> Result<impl Read + Send + use<>> {
+        let child = git(root)
+            .args(["cat-file", "blob", &self.id])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(BlobReader(child))
+    }
+}
+
+struct BlobReader(Child);
+impl Read for BlobReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self.0.stdout.as_mut().unwrap().read(buf)?;
+        if n == 0 && !self.0.wait()?.success() {
+            return Err(std::io::Error::other("Git failed to read blob"));
+        }
+        Ok(n)
+    }
+}
+impl Drop for BlobReader {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 // One lookup provides both the size and contents. In particular, re-staging
@@ -1214,10 +1261,10 @@ pub fn blob(
         let size: u64 = size.parse()?;
         if size > limit {
             return Ok((
-                Blob::Large {
+                Blob::Large(LargeBlob {
                     id: id.into(),
                     size,
-                },
+                }),
                 true,
             ));
         }
@@ -1229,14 +1276,14 @@ pub fn blob(
     Ok(result)
 }
 
-pub fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {
+pub(crate) fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {
     let mut cmd = git(root);
     cmd.args(["cat-file", mode])
         .arg(native(&format!("{rev}:{path}")));
     cmd
 }
 
-pub fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
+fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
     if let Some(hash) = rev {
         Ok(output_line(&mut cat_file(root, "-s", hash, path))?.parse()?)
     } else {

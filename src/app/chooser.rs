@@ -11,7 +11,7 @@ enum Choice {
 
 impl App {
     fn search_scope(&mut self, ui: &mut Ui) -> bool {
-        let [before, after] = self.review.location.side_labels(self.review.s.as_deref());
+        let [before, after] = review::side_labels(&self.review.location, self.review.s.as_deref());
         let snapshot = self.review.snapshot_only();
         let live = !self.review.snapshot();
         let state = &mut self.review.search;
