@@ -224,7 +224,13 @@ impl History {
             };
             add(kind, name, oid);
         }
-        let position = |oid: &str| by_id.get(oid).copied();
+        let position = |oid: &str| {
+            if range && oid == git::INDEX {
+                Some(1)
+            } else {
+                by_id.get(oid).copied()
+            }
+        };
         if range {
             rows[0].commit = head.as_deref().and_then(position);
             rows[1].commit = rows[0].commit;
@@ -239,6 +245,51 @@ impl History {
             base: base.as_deref().and_then(position),
             target: target.as_deref().and_then(position),
         })
+    }
+
+    // Mark exactly the visible part of "git log end ^start". A merge
+    // can bring in commits outside the rows between the two endpoints.
+    pub fn included(
+        &self,
+        pick: Pick,
+        cmp: &Compare,
+        endpoints: (Option<&str>, Option<&str>),
+        choice: Option<usize>,
+    ) -> Option<Vec<bool>> {
+        let find = |id: Option<&str>| {
+            self.rows[..self.graph_len()]
+                .iter()
+                .position(|r| Some(r.name.as_str()) == id)
+        };
+        let mut start = find(endpoints.0);
+        let mut end = find(endpoints.1);
+        if let Some(i) = choice {
+            let row = &self.rows[i];
+            if row.disabled.is_some() {
+                return None;
+            }
+            let point = match row.kind {
+                Kind::Worktree | Kind::Index => i,
+                _ => row.commit?,
+            };
+            if pick == Pick::After {
+                start = if row.kind == Kind::Branch {
+                    row.split
+                } else {
+                    Some(point)
+                };
+            } else {
+                end = Some(point);
+                if git::branch_ref(&cmp.base) {
+                    start = row.split;
+                }
+            }
+        }
+        let mut included = ancestors(&self.parents, end?);
+        for (in_range, before) in included.iter_mut().zip(ancestors(&self.parents, start?)) {
+            *in_range &= !before;
+        }
+        Some(included)
     }
 
     pub fn start(&self, name: &str) -> Option<Choice> {
@@ -288,6 +339,19 @@ impl History {
     }
 }
 
+fn ancestors(parents: &[Vec<Option<usize>>], tip: usize) -> Vec<bool> {
+    let mut reached = vec![false; parents.len()];
+    reached[tip] = true;
+    for (i, links) in parents.iter().enumerate().skip(tip) {
+        if reached[i] {
+            for &j in links.iter().flatten() {
+                reached[j] = true;
+            }
+        }
+    }
+    reached
+}
+
 // Git's topological order places children before parents. Compute eligibility
 // for the entire visible history in two walks. A truncated path is unknown,
 // not unrelated.
@@ -298,18 +362,10 @@ fn restrict(
     cmp: &Compare,
     source: bool,
 ) {
-    let mut ancestors = vec![false; parents.len()];
-    ancestors[pivot] = true;
+    let ancestors = ancestors(parents, pivot);
     let mut incomplete = vec![false; parents.len()];
     let mut descendants = vec![false; parents.len()];
     let mut common = vec![None; parents.len()];
-    for (i, links) in parents.iter().enumerate().skip(1) {
-        if ancestors[i] {
-            for &j in links.iter().flatten() {
-                ancestors[j] = true;
-            }
-        }
-    }
     for i in (1..parents.len()).rev() {
         descendants[i] = i == pivot;
         common[i] = ancestors[i].then_some(i);

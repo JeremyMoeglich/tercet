@@ -783,7 +783,10 @@ impl App {
         } else {
             self.review.remember_find();
         }
-        let names = self.review.file_labels();
+        let names = self
+            .review
+            .location
+            .file_labels(Some(&hit), self.review.s.as_deref());
         let mut field = None;
         match &mut self.review.doc {
             Some(Document::Text(t)) => {

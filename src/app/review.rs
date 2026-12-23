@@ -86,6 +86,52 @@ pub(super) struct Review {
     pub forward: visit::History,
 }
 
+impl Location {
+    pub(super) fn file_labels(&self, hit: Option<&Hit>, s: Option<&Snapshot>) -> [&str; 2] {
+        if hit.is_some_and(|h| h.external) {
+            ["Read-only"; 2]
+        } else if hit.is_some_and(|h| h.in_comparison(s)) {
+            self.side_labels()
+        } else {
+            ["On disk"; 2]
+        }
+    }
+
+    pub(super) fn side_labels(&self) -> [&str; 2] {
+        use crate::git::{INDEX, PARENT, ref_label as short};
+        if let Some(remote) = self.remote() {
+            return match remote.target {
+                crate::remote::Target::Review(_) => ["Base", "Head"],
+                crate::remote::Target::Commit(_) => ["First parent", "Commit"],
+                crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
+            };
+        }
+        let Some(cmp) = self.comparison() else {
+            return ["Base", "On disk"];
+        };
+        // Keep version controls compact even for generated branch names.
+        let before = match cmp.base.as_str() {
+            "" => "Base",
+            branch if crate::git::branch_ref(branch) => "Branch point",
+            name if short(name).len() <= 16 => short(name),
+            _ => "Before",
+        };
+        let after = match cmp.target.as_str() {
+            INDEX => "Staged",
+            "" => "Working tree",
+            _ if cmp.snapshot_only() => "Snapshot",
+            _ if cmp.base == PARENT => "Commit",
+            name if short(name).len() <= 16 => short(name),
+            _ => "After",
+        };
+        if before == after {
+            ["Before", "After"]
+        } else {
+            [before, after]
+        }
+    }
+}
+
 impl Review {
     pub fn new(location: Location) -> Self {
         let all = !location.empty() && !location.has_comparison();
@@ -198,44 +244,9 @@ impl Review {
                 && matches!(&self.doc, Some(Document::Text(t)) if self.view.active_side(t) == Some(0))
     }
 
-    pub fn file_labels(&self) -> [&'static str; 2] {
-        if self.current.as_ref().is_some_and(|h| h.external) {
-            ["Read-only"; 2]
-        } else if self.in_comparison() {
-            self.side_labels()
-        } else {
-            ["On disk"; 2]
-        }
-    }
-
-    pub fn side_labels(&self) -> [&'static str; 2] {
-        use crate::git::{INDEX, PARENT};
-        if let Some(remote) = self.location.remote() {
-            return match remote.target {
-                crate::remote::Target::Review(_) => ["Base", "Head"],
-                crate::remote::Target::Commit(_) => ["First parent", "Commit"],
-                crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
-            };
-        }
-        let Some(cmp) = self.location.comparison() else {
-            return ["Base", "On disk"];
-        };
-        let before = match cmp.base.as_str() {
-            "HEAD" => "HEAD",
-            INDEX => "Staged",
-            PARENT => "First parent",
-            branch if crate::git::branch_ref(branch) => "Branch point",
-            _ => "Base",
-        };
-        let after = match cmp.target.as_str() {
-            INDEX => "Staged",
-            "" => "Working tree",
-            _ if cmp.snapshot_only() => "Snapshot",
-            _ if cmp.base == PARENT => "Commit",
-            "HEAD" => "HEAD",
-            _ => "Target",
-        };
-        [before, after]
+    pub fn file_labels(&self) -> [&str; 2] {
+        self.location
+            .file_labels(self.current.as_ref(), self.s.as_deref())
     }
 
     pub fn only(&self) -> Option<Mode> {

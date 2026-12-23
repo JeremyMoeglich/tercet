@@ -726,6 +726,25 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
     );
     let mut targets = sources;
     targets.choose(&cmp, crate::revisions::Pick::Through);
+    // Hovering Working tree includes both live layers, but neither
+    // the fork nor a commit unique to the other branch.
+    let mask = targets
+        .included(
+            crate::revisions::Pick::Through,
+            &cmp,
+            (Some(&start), None),
+            Some(0),
+        )
+        .unwrap();
+    let included = |name: &str| {
+        mask[targets
+            .rows
+            .iter()
+            .position(|row| row.name == name)
+            .unwrap()]
+    };
+    assert!(included("") && included(git::INDEX) && included(&first));
+    assert!(!included(&main) && !included(&start));
     assert!(
         targets
             .rows

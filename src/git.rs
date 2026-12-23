@@ -217,7 +217,7 @@ impl Compare {
             (base, target) if branch_ref(base) => {
                 format!("{} branch point → {}", ref_label(base), ref_label(target))
             }
-            (base, target) => format!("After {} → {}", ref_label(base), ref_label(target)),
+            (base, target) => format!("{} → {}", ref_label(base), ref_label(target)),
         }
     }
 

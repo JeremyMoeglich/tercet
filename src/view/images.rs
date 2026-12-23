@@ -131,7 +131,7 @@ impl ImageZoom {
 
 pub struct ImageView<'a> {
     pub images: &'a mut Pictures,
-    pub names: [&'static str; 2],
+    pub names: [&'a str; 2],
     pub target: usize,
     pub active: bool,
 }

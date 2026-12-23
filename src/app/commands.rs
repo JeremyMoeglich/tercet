@@ -441,10 +441,10 @@ impl App {
             ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => {
-                return format!("{name} · {} only", r.side_labels()[0]).into();
+                return format!("{name} · {} only", r.location.side_labels()[0]).into();
             }
             SetMode(Mode::Current) => {
-                return format!("{name} · {} only", r.side_labels()[1]).into();
+                return format!("{name} · {} only", r.location.side_labels()[1]).into();
             }
             _ => name,
         };

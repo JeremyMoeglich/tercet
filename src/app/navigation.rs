@@ -314,14 +314,17 @@ impl App {
         let mut local = false;
         if let Some(base) = self.review.default_branch.as_deref() {
             local = cmp.live() && cmp.base == base;
-            let info = format!("Since {} · includes edits", crate::git::ref_label(base));
+            let branch = crate::git::ref_label(base);
+            let info = format!("Since {} · includes edits", fit(ui, branch, 94.));
             if ui
                 .add(
                     Button::new("Branch changes")
                         .right_text(label(info, DIM))
                         .selected(local),
                 )
-                .on_hover_text("Commits since the branch point plus staged and unstaged changes")
+                .on_hover_text(format!(
+                    "Commits since the split with {branch}, plus staged and unstaged changes"
+                ))
                 .clicked()
             {
                 picked = Some(BranchChanges);
@@ -329,7 +332,20 @@ impl App {
         }
         for layer in [Local::All, Local::Staged, Local::Unstaged] {
             let view = layer.comparison();
-            let title = view.label();
+            let (title, help) = match layer {
+                Local::All => (
+                    view.label(),
+                    "All staged and unstaged changes, including untracked files",
+                ),
+                Local::Staged => (
+                    format!(" {}", view.label()),
+                    "What would go in a commit now",
+                ),
+                Local::Unstaged => (
+                    format!(" {}", view.label()),
+                    "Edits since staging, including untracked files",
+                ),
+            };
             let detail = format!(
                 "{}  →  {}",
                 crate::git::ref_label(&view.base),
@@ -343,6 +359,7 @@ impl App {
                         .right_text(label(detail, DIM))
                         .selected(selected && self.review.location.remote().is_none()),
                 )
+                .on_hover_text(help)
                 .clicked()
             {
                 picked = Some(Working(layer));

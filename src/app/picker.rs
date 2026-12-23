@@ -49,7 +49,7 @@ impl Picker {
                 let first = if crate::git::branch_ref(&cmp.base) {
                     "Branch point with"
                 } else {
-                    "After"
+                    "Start after"
                 };
                 for (pick, title, rev, shortcut) in [
                     (start, first, &cmp.base, keys::BASE),
@@ -153,18 +153,15 @@ impl Picker {
         });
     }
 
-    fn step(&mut self, down: bool) {
+    fn step(&self, down: bool, anchor: Option<usize>) -> Option<usize> {
         let valid = |&i: &usize| self.history.rows[self.matches[i]].disabled.is_none();
+        let at = self.selected.or(anchor);
         let next = if down {
-            (self.selected.map_or(0, |i| i + 1)..self.matches.len()).find(valid)
+            (at.map_or(0, |i| i + 1)..self.matches.len()).find(valid)
         } else {
-            (0..self.selected.unwrap_or(self.matches.len()))
-                .rev()
-                .find(valid)
+            (0..at.unwrap_or(self.matches.len())).rev().find(valid)
         };
-        if let Some(i) = next {
-            self.selected = Some(i);
-        }
+        next.or(self.selected)
     }
 
     fn submit(&self, query: &str) -> Option<String> {
@@ -218,7 +215,11 @@ impl Picker {
             Pick::After | Pick::Through if let Some(start) = row.and_then(|r| r.split) => {
                 let at = &self.history.rows[start];
                 return (
-                    format!("After the split at {}   ·   {}", &at.oid[..8], at.title()),
+                    format!(
+                        "Start after the split at {}   ·   {}",
+                        &at.oid[..8],
+                        at.title()
+                    ),
                     BLUE,
                 );
             }
@@ -420,10 +421,14 @@ impl List<'_> {
             }
         }
         if (source || target) && self.pick.range() {
+            // The bar previews a candidate range. Keep the existing
+            // endpoints labelled even as the preview crosses them.
             let (title, color) = if target {
-                ("Through", BLUE)
+                ("Current end", BLUE)
+            } else if self.through.is_none() {
+                ("Excluded", GOLD)
             } else {
-                ("After", GOLD)
+                ("Current start", GOLD)
             };
             left.x = badge(&p, left, title, color, false).right() + 6.;
         }
@@ -665,15 +670,6 @@ impl App {
             list_step(ui, (height / HEIGHT) as usize),
             ui.input(keys::enter),
         );
-        for _ in 0..step.unsigned_abs() {
-            picker.step(step > 0);
-        }
-        let mut pick = if enter && !picker.checking {
-            picker.submit(&self.query)
-        } else {
-            None
-        };
-
         let s = self.review.s.as_deref();
         let (after, through, current) = if let Some((name, oid)) = &picker.start {
             let from = if name == crate::git::INDEX {
@@ -701,6 +697,33 @@ impl App {
             };
             (after, through, Some(current.as_str()))
         };
+        let graph = picker.tab == Tab::Graph && self.query.trim().is_empty();
+        // Reveal the endpoint without selecting its commit. Enter alone
+        // must never turn a moving branch into a fixed revision.
+        let anchor = if (reset || step != 0) && self.query.is_empty() && picker.selected.is_none() {
+            let name = match (graph, kind) {
+                (false, _) => current,
+                (_, Pick::After) => after,
+                _ => through,
+            };
+            name.and_then(|id| {
+                picker
+                    .matches
+                    .iter()
+                    .position(|&i| picker.history.rows[i].name == id)
+            })
+        } else {
+            None
+        };
+        for _ in 0..step.unsigned_abs() {
+            picker.selected = picker.step(step > 0, anchor);
+        }
+        let mut pick = if enter && !picker.checking {
+            picker.submit(&self.query)
+        } else {
+            None
+        };
+
         let list = List {
             history: &picker.history,
             foil: &self.foil,
@@ -709,7 +732,7 @@ impl App {
             through,
             current,
             pick: kind,
-            graph: picker.tab == Tab::Graph && self.query.trim().is_empty(),
+            graph,
             navigating: picker.selected.is_some(),
             pointer: self.hover_rows,
         };
@@ -717,9 +740,14 @@ impl App {
         let mut inspect = None;
         let count = picker.matches.len();
         let reveal = (reset || step != 0).then_some(picker.selected.unwrap_or_default());
-        let area = picker_scroll(ui, height, HEIGHT, reveal);
+        let mut area = picker_scroll(ui, height, HEIGHT, reveal);
+        if reset && let Some(i) = anchor {
+            let offset = (i as f32 - (height / (2. * HEIGHT)).floor()) * HEIGHT;
+            area = area.vertical_scroll_offset(offset.max(0.));
+        }
         area.show_rows(ui, HEIGHT, count, |ui, range| {
-            for j in range {
+            let from = ui.next_widget_position();
+            for j in range.clone() {
                 let (hit, clicked, details) =
                     list.show_row(ui, picker.matches[j], picker.selected == Some(j));
                 if let Some(i) = hit {
@@ -733,6 +761,26 @@ impl App {
                     }
                     if clicked && row.disabled.is_none() && !picker.checking {
                         pick = Some(row.name.clone());
+                    }
+                }
+            }
+            // The hovered branch badge can mean a different start than
+            // its row. Resolve it once hit testing is complete.
+            if list.graph
+                && matches!(kind, Pick::After | Pick::Through)
+                && let Some(included) =
+                    picker
+                        .history
+                        .included(kind, &cmp, (after, through), hover.or(picker.selected))
+            {
+                for (n, i) in range.enumerate() {
+                    if included[i] {
+                        let top = from + vec2(0., HEIGHT * n as f32);
+                        let rect = Rect::from_min_size(top, vec2(ui.available_width(), HEIGHT));
+                        ui.painter()
+                            .rect_filled(rect, 3., BLUE.gamma_multiply(0.075));
+                        ui.painter()
+                            .vline(top.x + 1., rect.y_range(), Stroke::new(2., BLUE));
                     }
                 }
             }

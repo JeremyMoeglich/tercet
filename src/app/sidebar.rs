@@ -1105,7 +1105,7 @@ impl Review {
             action(ui, "Search in folder", Action::SearchFolder);
             action(ui, "Filter to folder", Action::OnlyFolder);
         } else if let Some(ch) = ch {
-            let [before, after] = self.side_labels();
+            let [before, after] = self.location.side_labels();
             action(
                 ui,
                 if reviewed {
