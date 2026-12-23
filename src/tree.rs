@@ -1,5 +1,5 @@
-use crate::git::{Change, Counts, Snapshot, Stats};
-use std::{collections::HashSet, sync::Arc};
+use crate::git::{Counts, Snapshot, Stats};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Order {
@@ -74,65 +74,47 @@ impl Filter {
         path_filter(&self.query)
     }
 
-    fn matching<'a>(&'a self, s: &'a Snapshot) -> impl Iterator<Item = (&'a String, &'a Change)> {
-        let matches = self.matches();
-        s.changes
-            .iter()
-            .filter(move |(path, ch)| matches(path, ch.old.as_deref()))
-    }
-
-    fn excluded(&self, ch: &Change) -> (bool, bool) {
-        (
-            self.kind.is_some_and(|kind| ch.status() != kind),
-            self.hide_deferred && ch.deferred,
-        )
-    }
-
-    pub fn changes<'a>(
-        &'a self,
-        s: &'a Snapshot,
-    ) -> impl Iterator<Item = (&'a String, &'a Change)> {
-        self.matching(s)
-            .filter(|(_, ch)| self.excluded(ch) == (false, false))
-    }
-
     pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>, stats: &Stats) -> Tree {
-        let mut tree = Tree {
-            filtered: !self.query.trim().is_empty(),
-            ..Tree::default()
-        };
+        let mut root = Folder::default();
+        let mut hidden = Hidden::default();
+        let matches = self.matches();
         if self.all {
-            let matches = self.matches();
             for path in &s.files {
                 if matches(path, None) {
-                    tree.insert(path, None, false);
+                    root.insert(path, false, false);
                 }
             }
-            tree.sort_folders();
-            return tree;
-        }
-        for (path, ch) in self.matching(s) {
-            let (kind, generated) = self.excluded(ch);
-            let marked = self.unreviewed && reviewed.contains(path);
-            if kind || generated || marked {
-                let hidden = &mut tree.hidden;
-                hidden.count += 1;
-                hidden.kind |= kind;
-                hidden.generated |= generated;
-                hidden.reviewed |= marked;
-                continue;
+        } else {
+            for (path, ch) in &s.changes {
+                if !matches(path, ch.old.as_deref()) {
+                    continue;
+                }
+                let kind = self.kind.is_some_and(|kind| ch.status() != kind);
+                let generated = self.hide_deferred && ch.deferred;
+                let marked = self.unreviewed && reviewed.contains(path);
+                if kind || generated || marked {
+                    hidden.count += 1;
+                    hidden.kind |= kind;
+                    hidden.generated |= generated;
+                    hidden.reviewed |= marked;
+                } else if self.order == Order::Folders {
+                    root.insert(path, ch.deferred, false);
+                } else {
+                    root.files.push(path.as_str().into());
+                }
             }
-            if self.order == Order::Folders {
-                tree.insert(path, Some(ch), false);
-            } else {
-                tree.leaves.push(path.as_str().into());
-                tree.total += 1;
-            }
         }
-        match self.order {
-            Order::Folders => tree.sort_folders(),
-            Order::Size => tree.largest_first(stats),
-            Order::Paths => {}
+        let mut tree = root.finish(
+            !self.query.trim().is_empty(),
+            self.all || self.order == Order::Folders,
+        );
+        tree.hidden = hidden;
+        if !self.all && self.order == Order::Size && !stats.is_empty() {
+            // Keep path order for ties, including files with no usable counts.
+            tree.size_order = true;
+            tree.files.sort_by_cached_key(|p| {
+                std::cmp::Reverse(stats.get(p.as_ref()).map(|c| c.plus + c.minus))
+            });
         }
         tree
     }
@@ -147,19 +129,16 @@ impl Filter {
         use crate::files::{self, Walk};
         let matches = self.matches();
         let filtered = !self.query.trim().is_empty();
-        let mut tree = Tree {
-            filtered,
-            ..Default::default()
-        };
+        let mut listing = Folder::default();
         let mut escaped = false;
         let prefix = self.query.strip_prefix("./");
         visit(root);
-        tree.warning = files::walk(root, cancel, |path, ty, file| {
+        let warning = files::walk(root, cancel, |path, ty, file| {
             let directory = ty.is_dir();
             let matched = matches(path, None);
             if matched || (directory && prefix.and_then(|p| p.strip_suffix('/')) == Some(path)) {
                 escaped |= path.contains('\\');
-                tree.insert(path, None, directory);
+                listing.insert(path, false, directory);
             }
             if !directory || (!filtered && !folds.is_open(path, false)) {
                 return Walk::Skip;
@@ -177,9 +156,8 @@ impl Filter {
         });
         // Native byte order can differ from the escaped display order
         // used by the binary searches in reveal().
-        if escaped {
-            tree.sort_folders();
-        }
+        let mut tree = listing.finish(filtered, escaped);
+        tree.warning = warning;
         tree
     }
 }
@@ -230,12 +208,21 @@ pub struct Hidden {
 #[derive(Default)]
 pub struct Tree {
     pub hidden: Hidden,
-    folders: Vec<(String, Tree)>,
-    leaves: Vec<Arc<str>>,
-    pub total: usize,
     pub warning: Option<String>,
-    filtered: bool,
+    pub files: Vec<Arc<str>>,
+    root: Folder<Range<usize>>,
+    size_order: bool,
+}
+
+// Gather names in the order Git or the filesystem supplies them. The
+// finished tree has just one list in display order, even inside folds.
+#[derive(Default)]
+struct Folder<T = Vec<Arc<str>>> {
+    folders: Vec<(String, Folder<T>)>,
+    files: T,
+    total: usize,
     deferred: usize,
+    filtered: bool,
 }
 
 #[derive(Debug)]
@@ -255,72 +242,25 @@ impl Row {
     }
 }
 
-impl Tree {
-    pub fn has_folders(&self) -> bool {
-        !self.folders.is_empty()
-    }
-
-    // A flat listing starts in lexicographic path order. Keep that order
-    // for ties, including files with no usable line counts.
-    fn largest_first(&mut self, stats: &Stats) {
-        if !stats.is_empty() {
-            self.leaves.sort_by_cached_key(|p| {
-                std::cmp::Reverse(stats.get(p.as_ref()).map(|c| c.plus + c.minus))
-            });
-        }
-    }
-
-    fn child(&self, name: &str) -> Option<&Self> {
-        let i = self
-            .folders
-            .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
-            .ok()?;
-        Some(&self.folders[i].1)
-    }
-
-    // Only the hovered folder needs a summary. Reuse the filtered tree,
-    // including the files in collapsed children.
-    pub fn counts(&self, folder: &str, stats: &Stats) -> (usize, Counts) {
-        let mut totals = Counts::default();
-        let mut files = 0;
-        if !stats.is_empty()
-            && let Some(node) = folder.split('/').try_fold(self, Self::child)
-        {
-            node.visit(&mut |path| {
-                if let Some(c) = stats.get(path) {
-                    files += 1;
-                    totals.plus += c.plus;
-                    totals.minus += c.minus;
-                }
-            });
-        }
-        (files, totals)
-    }
-
-    fn insert(&mut self, path: &str, ch: Option<&Change>, directory: bool) {
+impl Folder {
+    fn insert(&mut self, path: &str, deferred: bool, directory: bool) {
         let mut node = self;
         let mut name = path;
         loop {
             node.total += usize::from(!directory);
-            node.deferred += usize::from(ch.is_some_and(|c| c.deferred));
+            node.deferred += usize::from(deferred);
             let (dir, rest) = match name.split_once('/') {
                 Some(parts) => parts,
                 None if directory => (name, ""),
                 None => {
-                    node.leaves.push(path.into());
+                    node.files.push(path.into());
                     break;
                 }
             };
             // All paths under a directory are contiguous. Only the last
             // child can match, with one allocation per directory name.
             if node.folders.last().is_none_or(|(last, _)| last != dir) {
-                node.folders.push((
-                    dir.into(),
-                    Tree {
-                        filtered: node.filtered,
-                        ..Default::default()
-                    },
-                ));
+                node.folders.push((dir.into(), Folder::default()));
             }
             node = &mut node.folders.last_mut().unwrap().1;
             if rest.is_empty() {
@@ -329,44 +269,94 @@ impl Tree {
             name = rest;
         }
     }
-    fn sort_folders(&mut self) {
-        // "a-b/" precedes "a/" in Git paths. Display "a" first.
-        self.folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        self.leaves.sort_unstable();
-        for (_, child) in &mut self.folders {
-            child.sort_folders();
+
+    fn finish(self, filtered: bool, sort: bool) -> Tree {
+        let mut files = Vec::with_capacity(self.total);
+        let root = self.collect(&mut files, filtered, sort);
+        Tree {
+            files,
+            root,
+            ..Tree::default()
         }
-    }
-    pub fn visit<'a>(&'a self, f: &mut impl FnMut(&'a str)) {
-        for (_, folder) in &self.folders {
-            folder.visit(f);
-        }
-        for file in &self.leaves {
-            f(file);
-        }
-    }
-    pub fn contains(&self, path: &str) -> bool {
-        // A flat listing can also be ordered by change size.
-        if self.folders.is_empty() {
-            return self.leaves.iter().any(|p| p.as_ref() == path);
-        }
-        let node = match path.rsplit_once('/') {
-            Some((dir, _)) => dir.split('/').try_fold(self, Self::child),
-            None => Some(self),
-        };
-        node.is_some_and(|n| n.leaves.binary_search_by(|p| p.as_ref().cmp(path)).is_ok())
     }
 
-    fn is_open(&self, path: &str, expansion: &Expansion, all: bool) -> bool {
-        expansion.is_open(
-            path,
-            self.filtered || (!all && self.total <= 200 && self.deferred < self.total),
-        )
+    fn collect(
+        mut self,
+        out: &mut Vec<Arc<str>>,
+        filtered: bool,
+        sort: bool,
+    ) -> Folder<Range<usize>> {
+        if sort {
+            // "a-b/" precedes "a/" in Git paths. Display "a" first.
+            self.folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            self.files.sort_unstable();
+        }
+        let first = out.len();
+        let folders = self
+            .folders
+            .into_iter()
+            .map(|(dir, child)| (dir, child.collect(out, filtered, sort)))
+            .collect();
+        let start = out.len();
+        if out.capacity() == 0 {
+            // A flat listing can keep its allocation.
+            *out = self.files;
+        } else {
+            out.append(&mut self.files);
+        }
+        Folder {
+            folders,
+            files: start..out.len(),
+            total: out.len() - first,
+            deferred: self.deferred,
+            filtered,
+        }
     }
+}
+
+impl Tree {
+    pub fn has_folders(&self) -> bool {
+        !self.root.folders.is_empty()
+    }
+
+    pub fn position(&self, path: &str) -> Option<usize> {
+        if self.size_order {
+            return self.files.iter().position(|p| p.as_ref() == path);
+        }
+        let node = match path.rsplit_once('/') {
+            Some((dir, _)) if self.has_folders() => {
+                dir.split('/').try_fold(&self.root, Folder::child)?
+            }
+            _ => &self.root,
+        };
+        self.files[node.files.clone()]
+            .binary_search_by(|p| p.as_ref().cmp(path))
+            .ok()
+            .map(|i| node.files.start + i)
+    }
+    // Only the hovered folder needs a summary. Reuse the filtered tree,
+    // including the files in collapsed children.
+    pub fn counts(&self, folder: &str, stats: &Stats) -> (usize, Counts) {
+        let mut totals = Counts::default();
+        let mut files = 0;
+        if !stats.is_empty()
+            && let Some(node) = folder.split('/').try_fold(&self.root, Folder::child)
+        {
+            for path in &self.files[node.files.end - node.total..node.files.end] {
+                if let Some(c) = stats.get(path.as_ref()) {
+                    files += 1;
+                    totals.plus += c.plus;
+                    totals.minus += c.minus;
+                }
+            }
+        }
+        (files, totals)
+    }
+
     // Only expand ancestors of a matching file. Compressed folders are
     // keyed by the last directory in the chain, just like ordinary rows.
     pub fn reveal(&self, path: &str, expansion: &mut Expansion, all: bool) -> bool {
-        let mut node = self;
+        let mut node = &self.root;
         let mut ancestors = vec![];
         for (end, _) in path.match_indices('/') {
             let full = &path[..end];
@@ -380,8 +370,7 @@ impl Tree {
             }
         }
         if ancestors.is_empty()
-            || node
-                .leaves
+            || self.files[node.files.clone()]
                 .binary_search_by(|p| p.as_ref().cmp(path))
                 .is_err()
         {
@@ -394,11 +383,29 @@ impl Tree {
     }
     pub fn rows(&self, expansion: &Expansion, all: bool) -> Vec<Row> {
         let mut rows = vec![];
-        self.flatten("", 0, expansion, all, &mut rows);
+        self.root
+            .flatten(&self.files, "", 0, expansion, all, &mut rows);
         rows
+    }
+}
+impl Folder<Range<usize>> {
+    fn child(&self, name: &str) -> Option<&Self> {
+        let i = self
+            .folders
+            .binary_search_by(|(dir, _)| dir.as_str().cmp(name))
+            .ok()?;
+        Some(&self.folders[i].1)
+    }
+
+    fn is_open(&self, path: &str, expansion: &Expansion, all: bool) -> bool {
+        expansion.is_open(
+            path,
+            self.filtered || (!all && self.total <= 200 && self.deferred < self.total),
+        )
     }
     fn flatten(
         &self,
+        files: &[Arc<str>],
         parent: &str,
         indent: usize,
         expansion: &Expansion,
@@ -408,7 +415,7 @@ impl Tree {
         for (dir, child) in &self.folders {
             let mut name = dir.clone();
             let mut child = child;
-            while !all && child.leaves.is_empty() && child.folders.len() == 1 {
+            while !all && child.files.is_empty() && child.folders.len() == 1 {
                 let (sub, next) = child.folders.first().unwrap();
                 name.push('/');
                 name.push_str(sub);
@@ -426,10 +433,10 @@ impl Tree {
                 count: child.total,
             });
             if open {
-                child.flatten(&format!("{path}/"), indent + 1, expansion, all, rows);
+                child.flatten(files, &format!("{path}/"), indent + 1, expansion, all, rows);
             }
         }
-        for path in &self.leaves {
+        for path in &files[self.files.clone()] {
             rows.push(Row {
                 path: path.clone(),
                 prefix: parent.len(),

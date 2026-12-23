@@ -191,14 +191,12 @@ impl App {
         if !self.follows_changes() {
             return false;
         }
-        if !r.filter.all {
-            return r.tree.total > 1 + r.marks.active.len() || r.neighbor(false, true).is_some();
-        }
-        r.s.as_ref().is_some_and(|s| {
-            r.filter.changes(s).any(|(path, _)| {
-                r.current.as_ref().is_none_or(|h| h.path != *path) && !r.marks.active.contains(path)
+        // Accept a step while a large change order is being rebuilt. The
+        // queued step below waits for both that and the file read.
+        r.filtering_changes()
+            || r.change_tree().is_some_and(|tree| {
+                tree.files.len() > 1 + r.marks.active.len() || r.neighbor(false, true).is_some()
             })
-        })
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
@@ -206,7 +204,7 @@ impl App {
             self.visit_member(Some(name), depth, Jump::Change { back });
             return true;
         }
-        self.follows_changes() && !self.review.filtering_changes() && self.step_file(back, true)
+        self.follows_changes() && self.step_file(back, true)
     }
 
     // Finish each jump before counting the next one, including when
@@ -215,7 +213,7 @@ impl App {
         if count != 0 && self.loading.is_none() && self.resume_review(count) {
             return;
         }
-        while count != 0 && self.loading.is_none() {
+        while count != 0 && self.loading.is_none() && !self.review.filtering_changes() {
             self.step_change(count < 0);
             count -= count.signum();
         }

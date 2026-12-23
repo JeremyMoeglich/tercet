@@ -33,6 +33,8 @@ pub(super) struct Review {
     // while it is suspended, being retried or shown alongside disk files.
     pub issue: Option<(crate::jobs::Issue, String)>,
     pub tree: Tree,
+    // Preserve the review order while the sidebar shows disk or a snapshot.
+    pub change_order: crate::work::Work<Box<Tree>>,
     pub disk_warning: Option<String>,
     pub search: results::Search,
     pub filter: tree::Filter,
@@ -130,6 +132,7 @@ impl Review {
             s: None,
             issue: None,
             tree: Default::default(),
+            change_order: Default::default(),
             disk_warning: None,
             search: Default::default(),
             filter: tree::Filter {
@@ -256,6 +259,7 @@ impl Review {
     }
 
     fn suspend(&mut self) {
+        self.change_order = Default::default();
         self.archives.clear();
         self.view.find.close();
         self.view.hover = None;

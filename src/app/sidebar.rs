@@ -244,19 +244,42 @@ impl Review {
             .position(|row| !row.folder && *row.path == hit.path);
     }
 
-    pub(super) fn filtering_changes(&self) -> bool {
-        !self.filter.all && self.filtering
+    pub(super) fn change_tree(&self) -> Option<&Tree> {
+        if self.filter.all {
+            self.change_order.get().map(Box::as_ref)
+        } else {
+            Some(&self.tree)
+        }
     }
 
-    // If All files is showing, the Changes order is needed only for a
-    // deliberate review step or when the open file leaves the comparison.
-    fn change_tree(&self) -> Option<Tree> {
-        if !self.filter.all {
-            return None;
+    pub(super) fn filtering_changes(&self) -> bool {
+        if self.filter.all {
+            !matches!(self.change_order, crate::work::Work::Empty)
+                && self.change_order.get().is_none()
+        } else {
+            self.filtering
         }
+    }
+
+    // A disk listing must never wait for Git. Only prepare the other
+    // order when the open file actually has review actions.
+    pub(super) fn prepare_changes(&mut self, ctx: &Context) {
+        use crate::work::Work;
+        if !matches!(self.change_order, Work::Empty) {
+            return;
+        }
+        let Some(s) = &self.s else { return };
         let mut filter = self.filter.clone();
         filter.all = false;
-        Some(filter.build(self.s.as_ref()?, &Default::default(), &self.stats))
+        let small = s.changes.len() <= 512;
+        let s = s.clone();
+        let stats = self.stats.clone();
+        let build = move || Box::new(filter.build(&s, &Default::default(), &stats));
+        self.change_order = if small {
+            Work::Ready(build())
+        } else {
+            Work::background(ctx, move |_| build())
+        };
     }
 
     pub(super) fn follow_gap(&mut self, next: &Snapshot) {
@@ -266,27 +289,23 @@ impl Review {
                 self.route = Route::File;
             }
         } else if self.route == Route::File && self.change().is_some() {
-            let mut index = 0;
-            let mut found = false;
-            self.change_tree()
-                .as_ref()
-                .unwrap_or(&self.tree)
-                .visit(&mut |p| {
-                    if p == hit.path {
-                        found = true;
-                    } else if !found && next.changes.contains_key(p) {
-                        index += 1;
-                    }
-                });
+            let index = self
+                .change_tree()
+                .into_iter()
+                .flat_map(|t| &t.files)
+                .take_while(|p| p.as_ref() != hit.path)
+                .filter(|p| next.changes.contains_key(p.as_ref()))
+                .count();
             self.route = Route::Gap(index);
         }
     }
 
-    // Visit the filtered tree in display order, independent of which
-    // folders are folded. Remember both ends so navigation can wrap.
     pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
-        let changes = unreviewed.then(|| self.change_tree()).flatten();
-        let tree = changes.as_ref().unwrap_or(&self.tree);
+        let tree = if unreviewed {
+            self.change_tree()?
+        } else {
+            &self.tree
+        };
         let gap = match self.route {
             Route::Gap(at) if unreviewed || !self.filter.all => Some(at),
             _ => None,
@@ -294,38 +313,27 @@ impl Review {
         let current = self.current.as_ref().map(|h| h.path.as_str());
         // Page shortcuts follow the displayed list. If the file isn't in
         // it, keep our place even after a lookup or a change of filters.
-        let prior = if gap.is_none() && !unreviewed && current.is_some_and(|p| !tree.contains(p)) {
+        let at = gap.or_else(|| current.and_then(|p| tree.position(p)));
+        let prior = if at.is_none() && !unreviewed && current.is_some() {
             self.history
                 .files
                 .iter()
                 .rev()
-                .map(|v| v.hit.path.as_str())
-                .find(|p| tree.contains(p))
+                .find_map(|visit| tree.position(&visit.hit.path))
         } else {
             None
         };
-        let (mut first, mut last, mut before, mut after) = (None, None, None, None);
-        let mut passed = false;
-        let mut index = 0;
-        tree.visit(&mut |path| {
-            passed |= gap == Some(index);
-            index += 1;
-            if Some(path) == prior.or(current) {
-                passed = true;
-            } else if !unreviewed || !self.marks.active.contains(path) {
-                first.get_or_insert(path);
-                last = Some(path);
-                if passed {
-                    after.get_or_insert(path);
-                } else {
-                    before = Some(path);
-                }
-            }
-        });
+        let pivot = at.or(prior).unwrap_or(0).min(tree.files.len());
+        let prior = prior.map(|i| tree.files[i].as_ref());
+        let (before, after) = tree.files.split_at(pivot);
+        let mut files = after.iter().chain(before).map(AsRef::as_ref);
+        let eligible = |&p: &&str| {
+            Some(p) != prior.or(current) && (!unreviewed || !self.marks.active.contains(p))
+        };
         if back {
-            before.or(last)
+            files.rfind(eligible)
         } else {
-            after.or(first)
+            files.find(eligible)
         }
         .or(prior)
         .map(str::to_owned)
@@ -358,6 +366,7 @@ impl App {
     }
 
     pub(super) fn refilter(&mut self) {
+        self.review.change_order = Default::default();
         self.tree_nav = Default::default();
         self.review.expansions[1] = Default::default();
         self.review.reset_scroll = true;
@@ -368,15 +377,27 @@ impl App {
     pub(super) fn show_all(&mut self, all: bool) {
         let r = &mut self.review;
         r.leave_text();
+        // A pasted folder link or Reveal may have changed the query before
+        // switching tabs. Only reuse a complete, unfiltered Changes order.
+        let reuse = all
+            && !r.filter.all
+            && !r.filtering
+            && !r.filter.active()
+            && r.s
+                .as_ref()
+                .is_some_and(|s| s.changes.len() == r.tree.files.len());
+        let old = std::mem::take(&mut r.tree);
         r.filter.all = all;
         r.rows.clear();
-        r.tree = Default::default();
         // F4 follows the previous search, even if Reveal switches lists.
         // Disk results may need rechecking once we stop watching the tree.
         if r.search.disk && !r.disk_list() && r.search.origin == Origin::Search {
             r.search.changed();
         }
         self.refilter();
+        if reuse {
+            self.review.change_order = crate::work::Work::Ready(Box::new(old));
+        }
     }
 
     pub(super) fn reveal_current(&mut self) {
@@ -546,7 +567,7 @@ impl App {
             self.reveal_current();
             ui.close();
         }
-        if self.review.tree.total > 0
+        if !self.review.tree.files.is_empty()
             && ui
                 .button(if self.review.disk_list() && !self.review.filter.active() {
                     "Copy visible file paths"
@@ -556,12 +577,12 @@ impl App {
                 .clicked()
         {
             let mut list = String::new();
-            self.review.tree.visit(&mut |p| {
+            for p in &self.review.tree.files {
                 if !list.is_empty() {
                     list.push('\n');
                 }
                 list.push_str(&crate::files::clipboard(p, None));
-            });
+            }
             ui.ctx().copy_text(list);
             ui.close();
         }
@@ -799,7 +820,7 @@ impl App {
                 return;
             }
             let r = &self.review;
-            let listed = r.tree.total;
+            let listed = r.tree.files.len();
             let count = |long: String, short: String| {
                 [long, short]
                     .into_iter()

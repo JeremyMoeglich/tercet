@@ -41,6 +41,7 @@ impl App {
         }
         if tree_changed {
             r.follow_gap(&s);
+            r.change_order = Default::default();
         }
         let old = r.s.as_deref();
         let reload = renamed

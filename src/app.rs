@@ -646,12 +646,15 @@ impl App {
                     }
                 }
                 Event::Stats(id, stats) if id == self.jobs.generation() => {
-                    let reorder = !self.review.filter.all
-                        && self.review.filter.order == tree::Order::Size
+                    let reorder = self.review.filter.order == tree::Order::Size
                         && *self.review.stats != stats;
                     self.review.stats = Arc::new(stats);
                     if reorder {
-                        self.filter();
+                        if self.review.filter.all {
+                            self.review.change_order = Default::default();
+                        } else {
+                            self.filter();
+                        }
                     }
                 }
                 Event::Error(id, msg) if id == self.jobs.generation() => self.warn(msg),
@@ -696,9 +699,7 @@ impl App {
                     }
                     self.review.archive.follow(&archives);
                     self.review.archives = archives;
-                    let steps = std::mem::take(&mut self.queued_changes);
                     self.loaded(ctx, doc, remap.map(|m| *m), jump);
-                    self.step_changes(steps);
                 }
                 Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
                     self.searching = false;
@@ -1126,6 +1127,13 @@ impl eframe::App for App {
         // a queued reload that may have moved the selection.
         self.edit_input(&ctx);
         self.receive(&ctx);
+        if self.review.filter.all && self.follows_changes() {
+            self.review.prepare_changes(&ctx);
+        }
+        if self.queued_changes != 0 && self.loading.is_none() && !self.review.filtering_changes() {
+            let count = std::mem::take(&mut self.queued_changes);
+            self.step_changes(count);
+        }
         if !self.transfer.modal()
             && !self.destination.applying
             && let Some(path) = ctx.input_mut(|input| {

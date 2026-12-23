@@ -297,7 +297,7 @@ impl App {
             }
             FileHistory => r.in_comparison(),
             List(all) => r.location.has_comparison() && all != r.filter.all,
-            Sort(order) => !r.filter.all && r.filter.order != order && r.tree.total > 0,
+            Sort(order) => !r.filter.all && r.filter.order != order && !r.tree.files.is_empty(),
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
@@ -342,7 +342,7 @@ impl App {
                     && r.change().is_some_and(|c| c.conflict.is_none())
                     && self.loading.is_none()
             }
-            StepFile(_) => !r.filtering && r.tree.total > 0,
+            StepFile(_) => !r.filtering && !r.tree.files.is_empty(),
             ShowMatches => r.tree.hidden.count > 0,
             Unreviewed => r.filter.unreviewed || !r.marks.active.is_empty(),
             SetMode(mode) => {

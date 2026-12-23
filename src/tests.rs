@@ -613,7 +613,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
             filter.build(&s, &Default::default(), &Default::default())
         };
         let rows = tree.rows(&Default::default(), all);
-        assert_eq!(tree.total, count);
+        assert_eq!(tree.files.len(), count);
         assert_eq!(rows.iter().filter(|r| !r.folder).count(), count);
         if count > 0 {
             assert!(rows[0].open);
@@ -1277,7 +1277,8 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
             ..Default::default()
         }
         .build(&s, &Default::default(), &stats)
-        .total,
+        .files
+        .len(),
         1
     );
     Ok(())
@@ -1892,7 +1893,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     };
     let mut visited = vec![];
     let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
-    assert_eq!(tree.total, 1);
+    assert_eq!(tree.files.len(), 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
     let paths =
         search::paths::disk_files(root, "ignored/.sample:2", &Default::default(), || false)?;
