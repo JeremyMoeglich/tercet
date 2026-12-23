@@ -130,7 +130,7 @@ impl Worker {
             location.qualify();
             emit(Event::Qualified(id, location.clone()));
         }
-        let mut watch = None;
+        let mut watch: Option<Watch> = None;
         let mut missed_edits = false;
         let mut changes = Changes::All;
         while !stale() {
@@ -156,6 +156,7 @@ impl Worker {
             if stale() {
                 return;
             }
+            let refresh_refs = watch.as_ref().is_none_or(Watch::needs_update);
             let mut issue = None;
             match result {
                 Ok(None) => emit(Event::Current(id)),
@@ -232,6 +233,18 @@ impl Worker {
                 }
             }
             emit(Event::Done(id, issue));
+            // Other comparisons use the default branch only as a menu
+            // shortcut. Refresh it after the diff, on Git metadata updates.
+            if refresh_refs
+                && let Location::Local {
+                    root,
+                    comparison: Some(cmp),
+                } = &location
+                && !cmp.automatic()
+                && !stale()
+            {
+                emit(Event::DefaultBranch(id, git::working_base(root, &stale)));
+            }
             let (Some(watch), Some(s)) = (&mut watch, &previous) else {
                 return;
             };

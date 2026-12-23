@@ -406,11 +406,10 @@ impl App {
                     && matches!(&r.doc, Some(Document::Text(t)) if t.book.is_none())
             }
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Document::Text(_))),
-            BranchChanges => r.default_branch.as_deref().is_some_and(|base| {
-                r.location
-                    .comparison()
-                    .is_some_and(|c| !c.live() || c.base != base)
-            }),
+            BranchChanges => {
+                r.default_branch.is_some()
+                    && r.location.comparison().is_some_and(|c| !c.automatic())
+            }
             Working(layer) => r
                 .location
                 .comparison()
@@ -466,10 +465,10 @@ impl App {
             ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => {
-                return format!("{name} · {} only", r.location.side_labels()[0]).into();
+                return format!("{name} · {} only", r.side_labels()[0]).into();
             }
             SetMode(Mode::Current) => {
-                return format!("{name} · {} only", r.location.side_labels()[1]).into();
+                return format!("{name} · {} only", r.side_labels()[1]).into();
             }
             _ => name,
         };
@@ -585,11 +584,7 @@ impl App {
             Open(d) if self.dialog == Some(d) => self.focus = true,
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),
-            BranchChanges => {
-                if let Some(base) = self.review.default_branch.as_deref() {
-                    self.change_comparison(ctx, Compare::since(base));
-                }
-            }
+            BranchChanges => self.change_comparison(ctx, Compare::branch()),
             Refresh => self.refresh(),
             Commits => self.open_log(self.commit_list().1),
             CommitDetails => {

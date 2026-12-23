@@ -7,6 +7,85 @@ use std::{
 };
 
 #[derive(Default)]
+pub(super) struct Operation {
+    pub(super) label: String,
+    pub(super) rebasing: Option<String>,
+    merging: Vec<String>,
+}
+
+impl Operation {
+    pub fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Self {
+        let Ok(dir) = super::git_dir(root, cancel) else {
+            return Self::default();
+        };
+        for (name, step, total) in [
+            ("rebase-merge", "msgnum", "end"),
+            ("rebase-apply", "next", "last"),
+        ] {
+            let dir = dir.join(name);
+            if !dir.is_dir() {
+                continue;
+            }
+            let read = |name: &str| {
+                std::fs::read_to_string(dir.join(name))
+                    .ok()
+                    .map(|s| s.trim_end().to_owned())
+            };
+            let number = |name| read(name)?.parse::<usize>().ok();
+            let rebasing = read("head-name").filter(|s| s.starts_with("refs/heads/"));
+            let label = match (number(step), number(total)) {
+                _ if dir.join("applying").is_file() => "applying patches".into(),
+                (Some(i), Some(n)) if i <= n && i > 0 => format!("rebasing {i}/{n}"),
+                _ => "rebasing".into(),
+            };
+            return Self {
+                label,
+                rebasing,
+                ..Self::default()
+            };
+        }
+        let merging = std::fs::read_to_string(dir.join("MERGE_HEAD"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|s| super::oid(s))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let label = if !merging.is_empty() {
+            "merging"
+        } else if dir.join("CHERRY_PICK_HEAD").is_file() {
+            "cherry-picking"
+        } else if dir.join("REVERT_HEAD").is_file() {
+            "reverting"
+        } else {
+            ""
+        };
+        Self {
+            label: label.into(),
+            merging,
+            ..Self::default()
+        }
+    }
+
+    // Before a merge commit exists, its prospective parents are HEAD
+    // and MERGE_HEAD. Include both when finding the common ancestor.
+    pub fn fork(
+        &self,
+        root: &Path,
+        base: &str,
+        target: &str,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        let mut command = git(root);
+        command.args(["merge-base", base, target]);
+        if target == "HEAD" {
+            command.args(&self.merging);
+        }
+        let out = scan_output(cancel, &mut command, None)?;
+        Ok(String::from_utf8(out)?.trim_end().into())
+    }
+}
+
+#[derive(Default)]
 pub struct Mainline {
     local: Option<String>,
     tracking: Option<String>,
@@ -91,35 +170,74 @@ impl Mainline {
             .unwrap_or_else(|| "HEAD".into())
     }
 
-    // Pick the nearer fork by ancestry, not by author or fetch time.
-    // Git treats all tips after HEAD as a hypothetical merge. If the
-    // best shared commit belongs to both histories, favor the local name.
-    fn for_tree(&self, root: &Path, on_mainline: bool, cancel: &dyn Fn() -> bool) -> Option<&str> {
-        let local = self.local.as_deref().filter(|_| !on_mainline);
-        let remote = self.tracking.as_deref();
-        if let (Some(a), Some(b)) = (local, remote)
-            && let Ok(fork) =
-                scan_output(cancel, git(root).args(["merge-base", "HEAD", a, b]), None)
-        {
-            let fork = std::str::from_utf8(&fork).ok()?.trim();
-            let local = scan_output(
-                cancel,
-                git(root).args(["merge-base", "--is-ancestor", fork, a]),
-                None,
-            );
-            return Some(if local.is_ok() { a } else { b });
+    // Pick by ancestry, not by author or fetch time. A rebase
+    // temporarily detaches HEAD while retaining the original branch.
+    fn for_tree<'a>(
+        &'a self,
+        root: &Path,
+        here: bool,
+        op: &Operation,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<(&'a str, String)> {
+        let point = |name: &'a str| {
+            op.fork(root, name, "HEAD", cancel)
+                .ok()
+                .map(|id| (name, id))
+        };
+        let local = self
+            .local
+            .as_deref()
+            .filter(|name| !here && Some(*name) != op.rebasing.as_deref())
+            .and_then(point);
+        let remote = self.tracking.as_deref().and_then(point);
+        match (local, remote) {
+            (Some(local), Some(remote))
+                if local.1 != remote.1
+                    && scan_output(
+                        cancel,
+                        git(root).args(["merge-base", "--is-ancestor", &local.1, &remote.1]),
+                        None,
+                    )
+                    .is_ok() =>
+            {
+                Some(remote)
+            }
+            (a, b) => a.or(b),
         }
-        // Unborn branches, unrelated histories, a pruned upstream or a
-        // shallow boundary may leave just one usable tip, or none.
-        [local, remote].into_iter().flatten().find(|base| {
-            scan_output(cancel, git(root).args(["merge-base", "HEAD", base]), None).is_ok()
-        })
+    }
+}
+
+// Keep the chosen name with the scan that actually used it. Either
+// candidate can move the fork, including a fetch without a checkout.
+#[derive(Debug)]
+pub struct Automatic {
+    pub view: super::Compare,
+    pub refs: [Option<String>; 2],
+}
+impl Mainline {
+    pub(super) fn resolve(
+        self,
+        root: &Path,
+        op: &Operation,
+        cancel: &dyn Fn() -> bool,
+    ) -> (Automatic, Option<String>) {
+        let fork = self.for_tree(root, self.here, op, cancel);
+        let view = super::Compare::since(fork.as_ref().map_or("HEAD", |p| p.0));
+        let id = fork.map(|p| p.1);
+        (
+            Automatic {
+                view,
+                refs: [self.local, self.tracking],
+            },
+            id,
+        )
     }
 }
 
 pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<String> {
-    let bases = Mainline::read(root, cancel);
-    bases.for_tree(root, bases.here, cancel).map(str::to_owned)
+    let (a, id) =
+        Mainline::read(root, cancel).resolve(root, &Operation::read(root, cancel), cancel);
+    id.map(|_| a.view.base)
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +334,14 @@ pub struct Checkouts {
 // branches need a switch, and listing them doesn't need a history graph.
 pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
     let mut trees = worktrees(root, cancel)?;
+    for w in trees.iter_mut().filter(|w| !w.attached) {
+        if let Some(name) = Operation::read(&w.root, cancel).rebasing {
+            // The worktree picker should route this branch here. The
+            // checkout path separately verifies Git's actual HEAD.
+            w.branch = ref_label(&name).to_owned();
+            w.attached = true;
+        }
+    }
     trees.sort_by_key(|w| w.root == root);
     let open: HashSet<_> = trees
         .iter()
@@ -362,10 +488,14 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
             .local
             .as_deref()
             .is_some_and(|s| ref_label(s) == w.branch);
-    let base = choices.for_tree(root, on_mainline, cancel);
+    let op = Operation::read(root, cancel);
+    let base = choices.for_tree(root, on_mainline, &op, cancel);
     let changes = status(root, cancel)?.count;
     let mut parts = vec![];
-    if let Some(base) = base
+    if !op.label.is_empty() {
+        parts.push(op.label);
+    }
+    if let Some((base, _)) = base
         && let Ok(count) = scan_output(
             cancel,
             git(root).args([

@@ -510,7 +510,10 @@ impl App {
         if let Some((name, _)) = &self.revisions.start {
             return Some(Compare::since(name));
         }
-        let mut cmp = self.review.location.comparison()?.clone();
+        let mut cmp = self.review.comparison()?.clone();
+        if cmp.automatic() {
+            cmp = Local::All.comparison();
+        }
         if cmp.base == crate::git::PARENT || cmp.snapshot_only() {
             cmp.base = self
                 .review

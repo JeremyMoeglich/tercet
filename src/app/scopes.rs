@@ -214,7 +214,7 @@ pub fn remembered(root: PathBuf) -> Location {
         .comparisons(&root)
         .next()
         .cloned()
-        .unwrap_or_else(|| Compare::default_for(&root));
+        .unwrap_or_else(Compare::branch);
     Location::local(root, Some(comparison))
 }
 

@@ -3,7 +3,7 @@ use crate::search::{self, Area, Kind};
 
 impl App {
     fn search_scope(&mut self, ui: &mut Ui) -> bool {
-        let [before, after] = self.review.location.side_labels();
+        let [before, after] = self.review.location.side_labels(self.review.s.as_deref());
         let snapshot = self.review.location.snapshot_only();
         let live = !self.review.snapshot();
         let state = &mut self.review.search;
@@ -286,7 +286,7 @@ impl App {
                     let source = if self.review.disk_list() {
                         "On disk"
                     } else if self.review.filter.all {
-                        self.review.location.side_labels()[1]
+                        self.review.side_labels()[1]
                     } else {
                         ""
                     };
@@ -297,7 +297,7 @@ impl App {
                 if symbols {
                     if self.review.view.mode == Mode::Compare {
                         let was = self.go_base;
-                        let [before, after] = self.review.location.side_labels();
+                        let [before, after] = self.review.side_labels();
                         ui.selectable_value(&mut self.go_base, true, before);
                         ui.selectable_value(&mut self.go_base, false, after);
                         if was != self.go_base {

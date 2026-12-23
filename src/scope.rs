@@ -46,8 +46,7 @@ impl Location {
     }
 
     pub fn worktree(root: PathBuf) -> Self {
-        let cmp = Compare::default_for(&root);
-        Self::local(root, Some(cmp))
+        Self::local(root, Some(Compare::branch()))
     }
 
     pub fn local(root: PathBuf, comparison: Option<Compare>) -> Self {

@@ -82,7 +82,7 @@ fn available(tree: &Worktree, common: &Path) -> Result<()> {
         root.join(".git").exists() && common_dir(root)? == common,
         "Worktree unavailable or replaced"
     );
-    let dir = PathBuf::from(git::line(root, &["rev-parse", "--absolute-git-dir"])?);
+    let dir = git::git_dir(root, &|| false)?;
     for marker in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",

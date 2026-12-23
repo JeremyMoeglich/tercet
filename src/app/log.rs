@@ -93,7 +93,7 @@ impl Review {
         }
         let range = if let Some(remote) = self.location.remote() {
             matches!(remote.target, crate::remote::Target::Review(_))
-        } else if let Some(cmp) = self.location.comparison() {
+        } else if let Some(cmp) = self.comparison() {
             let at_head = matches!(cmp.base.as_str(), "HEAD" | INDEX)
                 || self
                     .s

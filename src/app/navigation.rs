@@ -39,7 +39,7 @@ impl App {
     fn location_bar(&mut self, ui: &mut Ui, compact: bool) -> Option<Dialog> {
         let location = &self.review.location;
         let hosted = location.remote().is_some();
-        let cmp = location.comparison();
+        let cmp = self.review.comparison();
         let comparison = cmp
             .filter(|_| !hosted)
             .map(Compare::label)
@@ -68,6 +68,14 @@ impl App {
         let projects = self.dialog == Some(Dialog::Scopes);
         let mut open = None;
         let project = if let Some(branch) = branch {
+            let active;
+            let branch = if let Some(s) = self.review.s.as_ref().filter(|s| !s.operation.is_empty())
+            {
+                active = format!("{branch} · {}", s.operation);
+                &active
+            } else {
+                branch
+            };
             let (repo, target) = pair(ui, &name, branch, width - 40.);
             let project = self.icons.button(ui, icon, &repo, projects);
             ui.add_space(-6.);
@@ -125,20 +133,23 @@ impl App {
             return open;
         };
         let space = ui.available_width() - DROPDOWN;
-        let title =
-            if comparison_width <= space || cmp.snapshot_only() || cmp.base == crate::git::PARENT {
-                fit(ui, &comparison, space)
-            } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
-                fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
-            } else {
-                fit_pair(
-                    ui,
-                    crate::git::ref_label(&cmp.base),
-                    " → ",
-                    crate::git::ref_label(&cmp.target),
-                    space,
-                )
-            };
+        let title = if comparison_width <= space
+            || cmp.snapshot_only()
+            || cmp.automatic()
+            || cmp.base == crate::git::PARENT
+        {
+            fit(ui, &comparison, space)
+        } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
+            fit_pair(ui, "Since", " ", crate::git::ref_label(&cmp.base), space)
+        } else {
+            fit_pair(
+                ui,
+                crate::git::ref_label(&cmp.base),
+                " → ",
+                crate::git::ref_label(&cmp.target),
+                space,
+            )
+        };
         let popup = matches!(self.dialog, Some(Dialog::Revisions(_)));
         let chooser = self
             .icons
@@ -290,7 +301,7 @@ impl App {
             }
             ui.separator();
         }
-        if let Some(cmp) = location.comparison() {
+        if let Some(cmp) = self.review.comparison() {
             picked = self.local_options(ui, cmp).or(picked);
         }
         if self.review.s.is_some() {
@@ -313,7 +324,11 @@ impl App {
         let mut picked = None;
         let mut local = false;
         if let Some(base) = self.review.default_branch.as_deref() {
-            local = cmp.live() && cmp.base == base;
+            local = self
+                .review
+                .location
+                .comparison()
+                .is_some_and(Compare::automatic);
             let branch = crate::git::ref_label(base);
             let info = format!("Since {} · includes edits", fit(ui, branch, 94.));
             if ui
@@ -323,7 +338,7 @@ impl App {
                         .selected(local),
                 )
                 .on_hover_text(format!(
-                    "The net change from the split with {branch} to the files on disk"
+                    "From the split with {branch} to disk. Follows the closest shared commit with the local or last fetched default branch."
                 ))
                 .clicked()
             {

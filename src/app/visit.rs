@@ -211,7 +211,7 @@ impl Review {
     }
 
     fn visit_row(&self, ui: &mut Ui, visit: &Visit) -> Response {
-        let [before, after] = self.location.side_labels();
+        let [before, after] = self.side_labels();
         let version = match self.only_for(&visit.hit).unwrap_or(visit.mode) {
             _ if visit.options.format == Format::Archive => "Archive",
             _ if matches!(visit.bookmark.as_deref(), Some(Bookmark::Table(_))) => "Table",

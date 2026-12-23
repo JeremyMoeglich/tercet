@@ -141,6 +141,7 @@ fn fields(data: &[u8]) -> impl Iterator<Item = &str> {
 // ref name, so it fits the two existing endpoint slots without ambiguity.
 pub const INDEX: &str = ":0";
 pub const PARENT: &str = ":parent";
+const BRANCH: &str = ":branch";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Local {
@@ -172,8 +173,11 @@ pub struct Compare {
     pub target: String,
 }
 impl Compare {
-    pub fn default_for(root: &Path) -> Self {
-        Self::since(working_base(root, &|| false).as_deref().unwrap_or("HEAD"))
+    pub fn branch() -> Self {
+        Self::since(BRANCH)
+    }
+    pub fn automatic(&self) -> bool {
+        self.base == BRANCH && self.live()
     }
 
     pub fn since(base: &str) -> Self {
@@ -202,6 +206,7 @@ impl Compare {
 
     pub fn label(&self) -> String {
         match (self.base.as_str(), self.target.as_str()) {
+            (BRANCH, "") => "Branch changes".into(),
             ("HEAD", INDEX) => "Staged changes".into(),
             (INDEX, "") => "Unstaged changes".into(),
             ("HEAD", "") => "Uncommitted changes".into(),
@@ -236,7 +241,7 @@ impl Compare {
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
-            if matches!(rev.as_str(), "" | "HEAD" | INDEX | PARENT)
+            if matches!(rev.as_str(), "" | "HEAD" | INDEX | PARENT | BRANCH)
                 || rev.starts_with("refs/")
                 || oid(rev)
             {
@@ -261,13 +266,15 @@ impl Compare {
     // Validate a prospective picker change before replacing the current review.
     // CLI snapshot comparisons may intentionally be reversed or identical.
     pub fn check(&self, root: &Path) -> Result<()> {
-        self.endpoints(root, true, &|| false).map(|_| ())
+        self.endpoints(root, true, &Operation::read(root, &|| false), &|| false)
+            .map(|_| ())
     }
 
     fn endpoints(
         &self,
         root: &Path,
         check: bool,
+        operation: &Operation,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(String, Option<String>)> {
         if self.base.is_empty() {
@@ -313,9 +320,9 @@ impl Compare {
         let mut left = left?;
         let target = right.as_deref().filter(|r| *r != INDEX).unwrap_or("HEAD");
         if branch_ref(&self.base) {
-            let base = scan_output(cancel, git(root).args(["merge-base", &left, target]), None)
+            left = operation
+                .fork(root, &left, target, cancel)
                 .context("No shared history with this branch")?;
-            left = String::from_utf8(base)?.trim_end().to_owned();
         } else if check {
             ensure!(
                 git(root)
@@ -462,6 +469,8 @@ pub struct Snapshot {
     pub left: String,
     pub right: Option<String>,
     pub branch: String,
+    pub operation: String,
+    pub automatic: Option<Automatic>,
     // These have an index version different from both HEAD and disk.
     pub partial: std::collections::BTreeSet<String>,
     pub changes: BTreeMap<String, Change>,
@@ -744,6 +753,15 @@ fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let dir = root.join(".git");
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    let path = scan_output(cancel, git(root).args(["rev-parse", "--git-dir"]), None)?;
+    Ok(root.join(native(git_paths(&path)?.trim_end_matches('\n'))))
+}
+
 // Even with --no-optional-locks, git diff can refresh the index after
 // a file was rewritten with identical contents. Disabling refresh reports
 // spurious changes. Let raw, stats and patch reads refresh a private copy.
@@ -761,17 +779,7 @@ fn worktree_index(
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     let dir = builder.tempdir()?;
-    let src = if root.join(".git").is_dir() {
-        root.join(".git/index")
-    } else {
-        // Linked worktrees and submodules have a gitfile.
-        let path = scan_output(
-            cancel,
-            git(root).args(["rev-parse", "--git-path", "index"]),
-            None,
-        )?;
-        root.join(native(git_paths(&path)?.trim_end_matches('\n')))
-    };
+    let src = git_dir(root, cancel)?.join("index");
     let dst = dir.path().join("index");
     if src.try_exists()? {
         // Git rechecks same-size edits as new as the index. A fresh copy
@@ -820,14 +828,33 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         let state = compare
             .live()
             .then(|| scope.spawn(|| worktree::status(root, cancel)));
+        let operation = if compare.live() || compare.target == INDEX {
+            Operation::read(root, cancel)
+        } else {
+            Operation::default()
+        };
         let branch = if compare.shared() {
             String::new()
         } else {
-            line(root, &["symbolic-ref", "-q", "HEAD"])
-                .map(|name| ref_label(&name).to_owned())
-                .unwrap_or_else(|_| "detached".into())
+            let name = operation
+                .rebasing
+                .as_ref()
+                .cloned()
+                .or_else(|| line(root, &["symbolic-ref", "-q", "HEAD"]).ok());
+            name.as_deref().map_or("detached", ref_label).to_owned()
         };
-        let (left, right) = compare.endpoints(root, false, cancel)?;
+        let (automatic, left, right) = if compare.automatic() {
+            let (base, id) = Mainline::read(root, cancel).resolve(root, &operation, cancel);
+            // Reuse the merge base instead of resolving a moving ref twice.
+            let left = match id {
+                Some(id) => id,
+                None => base.view.endpoints(root, false, &operation, cancel)?.0,
+            };
+            (Some(base), left, None)
+        } else {
+            let (left, right) = compare.endpoints(root, false, &operation, cancel)?;
+            (None, left, right)
+        };
         let mut state = state
             .map(|s| s.join().unwrap())
             .transpose()?
@@ -936,6 +963,8 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 left,
                 right,
                 branch,
+                operation: operation.label,
+                automatic,
                 partial: state.partial,
                 changes,
                 files,

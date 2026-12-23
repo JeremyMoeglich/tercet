@@ -573,17 +573,7 @@ impl Jobs {
         previous: Option<Arc<Snapshot>>,
         preview: Option<remote::Preview>,
     ) {
-        // The shortcut to the default branch should never hold up a diff.
-        let local = match &location {
-            crate::scope::Location::Local { root, .. } => Some(root.clone()),
-            _ => None,
-        };
         self.scan.submit(location, previous, preview);
-        if let Some(root) = local {
-            self.background(&self.scan.generation, move |id, stale| {
-                Event::DefaultBranch(id, git::working_base(&root, stale))
-            });
-        }
     }
     pub fn check_marks(&self, root: PathBuf, check: crate::marks::Check) {
         self.background(&self.scan.generation, move |id, cancel| {

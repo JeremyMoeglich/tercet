@@ -61,17 +61,29 @@ pub(super) struct Review {
 }
 
 impl Location {
-    pub(super) fn file_labels(&self, hit: Option<&Hit>, s: Option<&Snapshot>) -> [&str; 2] {
+    // Menus and version labels name the actual endpoint. Back, pins and
+    // recent projects keep the original intent from the location.
+    fn resolved<'a>(&'a self, s: Option<&'a Snapshot>) -> Option<&'a Compare> {
+        s.and_then(|s| s.automatic.as_ref())
+            .map(|a| &a.view)
+            .or_else(|| self.comparison())
+    }
+
+    pub(super) fn file_labels<'a>(
+        &'a self,
+        hit: Option<&Hit>,
+        s: Option<&'a Snapshot>,
+    ) -> [&'a str; 2] {
         if hit.is_some_and(|h| h.external) {
             ["Read-only"; 2]
         } else if hit.is_some_and(|h| h.in_comparison(s)) {
-            self.side_labels()
+            self.side_labels(s)
         } else {
             ["On disk"; 2]
         }
     }
 
-    pub(super) fn side_labels(&self) -> [&str; 2] {
+    pub(super) fn side_labels<'a>(&'a self, s: Option<&'a Snapshot>) -> [&'a str; 2] {
         use crate::git::{INDEX, PARENT, ref_label as short};
         if let Some(remote) = self.remote() {
             return match remote.target {
@@ -80,13 +92,13 @@ impl Location {
                 crate::remote::Target::Branch(_) => ["Base", "Snapshot"],
             };
         }
-        let Some(cmp) = self.comparison() else {
+        let Some(cmp) = self.resolved(s) else {
             return ["Base", "On disk"];
         };
         // Keep version controls compact even for generated branch names.
         let before = match cmp.base.as_str() {
             "" => "Base",
-            branch if crate::git::branch_ref(branch) => "Branch point",
+            branch if cmp.automatic() || crate::git::branch_ref(branch) => "Branch point",
             name if short(name).len() <= 16 => short(name),
             _ => "Before",
         };
@@ -221,6 +233,12 @@ impl Review {
     pub fn file_labels(&self) -> [&str; 2] {
         self.location
             .file_labels(self.current.as_ref(), self.s.as_deref())
+    }
+    pub fn comparison(&self) -> Option<&Compare> {
+        self.location.resolved(self.s.as_deref())
+    }
+    pub fn side_labels(&self) -> [&str; 2] {
+        self.location.side_labels(self.s.as_deref())
     }
 
     pub fn only(&self) -> Option<Mode> {

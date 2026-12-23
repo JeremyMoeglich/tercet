@@ -8,7 +8,7 @@ impl Review {
     // and saved checkouts whose server review has since advanced.
     pub(super) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
         let Some(s) = &self.s else { return };
-        let [before, after] = self.location.side_labels();
+        let [before, after] = self.side_labels();
         let mut show = |name, id: Option<&str>| {
             let value = match id {
                 Some(crate::git::INDEX) => "Git index",

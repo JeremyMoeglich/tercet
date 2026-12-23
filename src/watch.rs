@@ -220,6 +220,9 @@ pub struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
+    pub fn needs_update(&self) -> bool {
+        self.resubscribe
+    }
     pub fn sync(
         watch: &mut Option<Self>,
         s: &Snapshot,
@@ -280,7 +283,22 @@ impl<'a> Watch<'a> {
             self.common.join("info/attributes"),
         ]);
         // Follow symbolic refs such as HEAD and refs/remotes/origin/HEAD.
-        for name in refs.into_iter().flatten() {
+        let automatic = s
+            .automatic
+            .iter()
+            .flat_map(|a| a.refs.iter().filter_map(Option::as_deref));
+        if s.right.is_none() || s.indexed() {
+            for name in [
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+                "refs/remotes/origin/master",
+                "refs/heads/main",
+                "refs/heads/master",
+            ] {
+                self.metadata.insert(self.common.join(name));
+            }
+        }
+        for name in refs.into_iter().flatten().chain(automatic) {
             let path = if name == "HEAD" {
                 self.git_dir.join(name)
             } else {
@@ -295,7 +313,16 @@ impl<'a> Watch<'a> {
         }
         let mut dirs = HashSet::new();
         if s.right.is_none() || s.indexed() {
-            self.metadata.insert(self.git_dir.join("index"));
+            for name in [
+                "index",
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "REVERT_HEAD",
+                "rebase-merge/msgnum",
+                "rebase-apply/next",
+            ] {
+                self.metadata.insert(self.git_dir.join(name));
+            }
         }
         if s.right.is_none() {
             dirs.insert(s.root.clone());

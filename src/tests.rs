@@ -86,7 +86,7 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     let t = sample();
     let root = t.path();
     let index = fs::read(root.join(".git/index"))?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert_eq!(s.changes.len(), 4);
     let renamed = &s.changes[RENAMED];
     assert_eq!(renamed.kind, 'R');
@@ -118,7 +118,7 @@ fn rewriting_identical_bytes_does_not_refresh_the_real_index() -> Result<()> {
         .write(true)
         .open(&file)?
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert!(s.changes.is_empty());
     assert_eq!(index, fs::read(root.join(".git/index"))?);
     Ok(())
@@ -146,7 +146,7 @@ fn rename_index_preserves_gits_racy_timestamp_check() -> Result<()> {
     touch(&tracked)?;
     touch(&index)?;
     fs::write(root.join("untracked"), "new file")?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert!(!s.bulk);
     assert_eq!(s.changes["tracked"].kind, 'M');
     let stats = git::stats(&s)?;
@@ -298,7 +298,7 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     let prefix = format!("éled catα {}\t", "Å😺".repeat(2200));
     let text = format!("{prefix}cat 123\ncatfish CAT λcat caté\n");
     fs::write(t.path().join("src/long.txt"), format!("\u{feff}{text}"))?;
-    let s = git::index(t.path(), &Compare::default_for(t.path()))?;
+    let s = git::index(t.path(), &Compare::branch())?;
     let mut options = Options {
         area: search::Area::ChangedFiles,
         ..Default::default()
@@ -441,7 +441,7 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
         fs::remove_file(root.join("link"))?;
         fs::write(root.join("link"), "plain\ntext\n")?;
     }
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     let patch = |path, hunk| -> Result<_> {
         let mut data = vec![];
         git::patch::write(&s, path, hunk, &mut data, || false)?;
@@ -545,7 +545,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     use crate::history::{Request, load};
     let t = sample();
     let root = t.path();
-    let cmp = Compare::default_for(root);
+    let cmp = Compare::branch();
     let s = git::index(root, &cmp)?;
     let line = || Request::Line {
         path: RENAMED.into(),
@@ -581,7 +581,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
 fn filter_file_folder_and_path_across_modes() -> Result<()> {
     let t = sample();
     let root = t.path();
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     for (all, q, count) in [
         (false, "Src", 3),
         (true, "SRC", 4),
@@ -633,23 +633,21 @@ fn diverged_branch_and_worktree() -> Result<()> {
     );
     fs::write(other.path().join("unrelated"), "only main")?;
     commit(other.path());
-    let mut cmp = Compare::default_for(root);
+    let mut cmp = Compare::branch();
     let s = git::index(root, &cmp)?;
     assert!(!s.changes.contains_key("unrelated"));
     cmp.base = git::resolve(root, "main")?;
     assert_eq!(git::index(root, &cmp)?.changes["unrelated"].kind, 'D');
     assert_eq!(git::worktrees(root, &|| false)?.len(), 2);
     assert_eq!(
-        git::index(other.path(), &Compare::default_for(other.path()))?
-            .changes
-            .len(),
+        git::index(other.path(), &Compare::branch())?.changes.len(),
         0
     );
     run(root, &["switch", "--orphan", "separate"]);
-    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
+    assert_eq!(git::working_base(root, &|| false), None);
     fs::write(root.join("file"), "first")?;
     commit(root);
-    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
+    assert_eq!(git::working_base(root, &|| false), None);
     Ok(())
 }
 #[test]
@@ -658,17 +656,47 @@ fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> 
     let root = dir.path();
     fs::write(root.join("base"), "start")?;
     commit(root);
-    assert_eq!(Compare::default_for(root), Compare::since("HEAD"));
+    assert_eq!(git::working_base(root, &|| false), None);
     let remote = "refs/remotes/origin/main";
     run(root, &["update-ref", remote, "HEAD"]);
     fs::write(root.join("local"), "new")?;
     commit(root);
-    assert_eq!(Compare::default_for(root).base, remote);
+    assert_eq!(git::working_base(root, &|| false).unwrap(), remote);
     run(root, &["switch", "-qc", "feature"]);
-    assert_eq!(Compare::default_for(root).base, "refs/heads/main");
+    assert_eq!(
+        git::working_base(root, &|| false).unwrap(),
+        "refs/heads/main"
+    );
     run(root, &["update-ref", remote, "HEAD"]);
     run(root, &["branch", "-f", "main", "HEAD^"]);
-    assert_eq!(Compare::default_for(root).base, remote);
+    assert_eq!(git::working_base(root, &|| false).unwrap(), remote);
+
+    // Updating from a newer upstream must not turn its additions into
+    // ours until the merge is committed. A named base remains exact.
+    run(root, &["switch", "-qc", "upstream"]);
+    fs::write(root.join("upstream"), "incoming")?;
+    commit(root);
+    run(root, &["update-ref", remote, "HEAD"]);
+    run(root, &["switch", "-q", "feature"]);
+    fs::write(root.join("topic"), "mine")?;
+    commit(root);
+    let branch = Compare::branch();
+    let before = git::index(root, &branch)?.left.clone();
+    run(root, &["merge", "--no-commit", remote]);
+    let pending = git::index(root, &branch)?;
+    assert_eq!(pending.left, git::resolve(root, remote)?);
+    assert_eq!(pending.changes.keys().collect::<Vec<_>>(), ["topic"]);
+    assert_eq!(
+        git::index(root, &Compare::since("refs/heads/main"))?.left,
+        git::resolve(root, "main")?
+    );
+    let historical = Compare {
+        base: remote.into(),
+        target: "HEAD".into(),
+    };
+    assert_eq!(git::index(root, &historical)?.left, before);
+    commit(root);
+    assert_eq!(pending.changes, git::index(root, &branch)?.changes);
     Ok(())
 }
 #[test]
@@ -793,7 +821,7 @@ fn graph_follows_both_merge_parents_and_allows_head_to_worktree() -> Result<()> 
     use crate::revisions::History;
     let dir = init();
     let root = dir.path();
-    let mut cmp = Compare::default_for(root);
+    let mut cmp = git::Local::All.comparison();
     cmp.check(root)?;
     assert_eq!(History::load(root, &cmp, true, &|| false)?.graph_len(), 2);
     fs::write(root.join("a"), "base")?;
@@ -826,7 +854,7 @@ fn initial_commit_and_empty_files() -> Result<()> {
     let t = init();
     let root = t.path();
     fs::write(root.join("blank"), "")?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert_eq!(s.changes["blank"].kind, 'A');
     assert_eq!(git::stats(&s)?["blank"].plus, 0);
     Ok(())
@@ -1052,7 +1080,7 @@ fn ts_definition_across_modules() -> Result<()> {
 fn live_notifications_coalesce_writes() -> Result<()> {
     let t = sample();
     let root = t.path();
-    let cmp = Compare::default_for(root);
+    let cmp = Compare::branch();
     let s = git::index(root, &cmp)?;
     fs::create_dir_all(root.join("empty/nested"))?;
     let mut watch = None;
@@ -1120,7 +1148,7 @@ fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
             "HEAD",
         ],
     );
-    let cmp = Compare::default_for(root);
+    let cmp = Compare::branch();
     let s = git::index(root, &cmp)?;
     let mut watch = None;
     Watch::sync(&mut watch, &s, &cmp, &|| false)?;
@@ -1177,7 +1205,7 @@ fn live_notifications_filter_detached_worktree_noise() -> Result<()> {
 fn live_notifications_distinguish_edits_from_tree_changes() -> Result<()> {
     let t = sample();
     let root = t.path();
-    let cmp = Compare::default_for(root);
+    let cmp = Compare::branch();
     let before = git::index(root, &cmp)?;
     fs::write(
         root.join("src/lib.rs"),
@@ -1217,7 +1245,7 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
         fs::write(root.join(format!("gen/{i}.data")), "")?;
     }
     fs::write(root.join("source.txt"), "count me\n")?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert!(s.bulk);
     assert_eq!(s.changes.len(), 4099);
     assert_eq!(s.changes["gen/new.data"].kind, 'A');
@@ -1312,7 +1340,7 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
     let t = sample();
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     let names = |changes| {
         search::paths::files(&s, "", changes, || false)
             .into_iter()
@@ -1365,7 +1393,7 @@ fn split_and_merge_across_revisions() -> Result<()> {
     )?;
     fs::write(root.join("two.rs"), format!("// another module\n{b}"))?;
     // Force independent paths in this fixture, even if Git would pair a split.
-    let mut snap = git::index(root, &Compare::default_for(root))?.snapshot;
+    let mut snap = git::index(root, &Compare::branch())?.snapshot;
     let s = std::sync::Arc::get_mut(&mut snap).unwrap();
     s.changes.clear();
     for (path, kind) in [
@@ -1418,7 +1446,7 @@ fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
     let moved = routine("cyan");
     fs::write(root.join("colors.rs"), format!("{keep}{moved}"))?;
     commit(root);
-    let cmp = Compare::default_for(root);
+    let cmp = Compare::branch();
     fs::remove_file(root.join("colors.rs"))?;
     fs::write(root.join("primary.rs"), &keep)?;
     fs::write(root.join("secondary.rs"), &moved)?;
@@ -1460,7 +1488,7 @@ fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
     fs::write(root.join("first.rs"), &retained)?;
     fs::write(root.join("second.rs"), routine("unique"))?;
     fs::write(root.join("third.rs"), format!("{retained}{repeated}"))?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert!(crate::moves::detect(&s, || false).is_empty());
     Ok(())
 }
@@ -1506,7 +1534,7 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
     fs::write(root.join("active.rs"), &new)?;
     fs::write(root.join("source.rs"), header)?;
     fs::write(root.join("destination.rs"), &old)?;
-    let snapshot = git::index(root, &Compare::default_for(root))?;
+    let snapshot = git::index(root, &Compare::branch())?;
     let links = crate::moves::detect(&snapshot, || false);
     let links = &links["active.rs"];
     assert_eq!(links.len(), 2);
@@ -1782,7 +1810,7 @@ fn listing_distinguishes_tag_like_names_and_missing_staged_files() -> Result<()>
     fs::write(root.join("gone"), "added then removed")?;
     run(root, &["add", "gone"]);
     fs::remove_file(root.join("gone"))?;
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert_eq!(s.files, ["H moved", "R present"]);
     assert_eq!(s.changes["removed"].kind, 'D');
     assert_eq!(s.changes["H moved"].old.as_deref(), Some("renamed"));
@@ -1856,7 +1884,7 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
         (hits[0].path.as_str(), hits[0].line, hits[0].column),
         ("ignored/.sample", Some(1), 4)
     );
-    let s = git::index(root, &Compare::default_for(root))?;
+    let s = git::index(root, &Compare::branch())?;
     assert_eq!(s.changes["src/lib.rs"].kind, 'D');
     assert!(!s.changes.contains_key("ignored/.sample"));
     Ok(())
@@ -2012,9 +2040,10 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
     fs::remove_file(root.join("build"))?;
     fs::write(root.join("extra"), "untracked")?;
     let opened = plan.apply(&dest)?;
+    assert_eq!(opened.comparison(), Some(&Compare::branch()));
     assert_eq!(
-        opened.comparison(),
-        Some(&Compare::since("refs/heads/main"))
+        git::index(root, opened.comparison().unwrap())?.left,
+        git::resolve(root, "main")?
     );
     assert_eq!(fs::read(root.join("extra"))?, b"untracked");
     assert_eq!(fs::read(root.join("file"))?, b"feature");

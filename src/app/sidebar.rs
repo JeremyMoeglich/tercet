@@ -143,7 +143,7 @@ impl Review {
                 .as_ref()
                 .is_some_and(|s| !s.partial.is_empty() && !s.indexed())
             {
-                let title = if self.location.comparison().is_some_and(|c| c.base == "HEAD") {
+                let title = if self.comparison().is_some_and(|c| c.base == "HEAD") {
                     "Working tree matches HEAD"
                 } else {
                     "No net changes in this comparison"
@@ -155,7 +155,6 @@ impl Review {
             }
             let all = Some(("Uncommitted changes".into(), Working(Local::All)));
             match self
-                .location
                 .comparison()
                 .map(|c| (c.base.as_str(), c.target.as_str()))
             {
@@ -1220,7 +1219,7 @@ impl Review {
             action(ui, "Search in folder", Action::SearchFolder);
             action(ui, "Filter to folder", Action::OnlyFolder);
         } else if let Some(ch) = ch {
-            let [before, after] = self.location.side_labels();
+            let [before, after] = self.side_labels();
             if ch.conflict.is_none() {
                 action(
                     ui,
