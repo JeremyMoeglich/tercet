@@ -4,12 +4,9 @@ use super::*;
 use crate::document::Text;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Event as Input;
-use std::{
-    collections::VecDeque,
-    fs,
-    io::{Read, Write},
-    ops::Range,
-};
+use std::{collections::VecDeque, ops::Range};
+mod save;
+use save::replace;
 
 // The app routes edits, shortcuts and selection movement in different
 // parts of a frame. Finish the preceding gesture before routing text, even
@@ -135,127 +132,8 @@ fn input(e: &Input) -> Option<Action> {
     }
 }
 
-// A replacement file inherits the directory's default ACL, which can
-// differ from the original's. Preserve user metadata, never transfer file
-// capabilities, and stop if a protected label would change.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn preserve_attributes(current: &fs::File, temp: &fs::File) -> Result<()> {
-    use rustix::fs::{
-        XattrFlags, fgetxattr, fgetxattr_query, flistxattr, flistxattr_query, fremovexattr,
-        fsetxattr,
-    };
-    fn attributes(file: &fs::File) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
-        let mut attrs = BTreeMap::new();
-        let size = match flistxattr_query(file) {
-            Ok(0) | Err(rustix::io::Errno::NOTSUP) => return Ok(attrs),
-            n => n?,
-        };
-        let mut names = vec![0; size];
-        let n = flistxattr(file, &mut names)?;
-        let mut remaining = 1 << 20;
-        for key in names[..n].split(|b| *b == 0).filter(|k| !k.is_empty()) {
-            let size = fgetxattr_query(file, key)?;
-            ensure!(
-                size <= remaining,
-                "File has too much extended metadata for a small edit"
-            );
-            remaining -= size;
-            let mut value = vec![0; size];
-            ensure!(
-                fgetxattr(file, key, &mut value)? == size,
-                "File metadata changed"
-            );
-            attrs.insert(key.to_vec(), value);
-        }
-        Ok(attrs)
-    }
-    let mut inherited = attributes(temp)?;
-    let editable = |key: &[u8]| {
-        cfg!(target_os = "macos") || key.starts_with(b"user.") || key == b"system.posix_acl_access"
-    };
-    for (key, value) in attributes(current)? {
-        if inherited.remove(&key).as_ref() != Some(&value) {
-            ensure!(editable(&key), "Cannot preserve protected file metadata");
-            fsetxattr(temp, key.as_slice(), &value, XattrFlags::empty())?;
-        }
-    }
-    for key in inherited.keys() {
-        ensure!(
-            editable(key),
-            "Cannot replace a file with different protected metadata"
-        );
-        fremovexattr(temp, key.as_slice())?;
-    }
-    Ok(())
-}
-
-fn replace(root: &Path, relative: &Path, old: &str, new: &str, bom: bool) -> Result<()> {
-    ensure!(
-        crate::files::entry_type(root, relative).is_some_and(|ty| ty.is_file()),
-        "This path is no longer a regular file"
-    );
-    let path = root.join(relative);
-    // Opening without truncating also respects write permissions in a
-    // writable directory. Replacing a hard link would silently split it.
-    let current = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-    let meta = crate::files::edit_metadata(&current)?;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => {
-                anyhow::anyhow!("Cannot write to the containing folder")
-            }
-            _ => e.into(),
-        })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, fchown};
-        let target = temp.as_file().metadata()?;
-        ensure!(
-            meta.uid() == target.uid(),
-            "Replacing this file would change its owner"
-        );
-        if meta.gid() != target.gid() {
-            fchown(temp.as_file(), None, Some(meta.gid()))?;
-        }
-    }
-    let prefix = if bom { "\u{feff}" } else { "" };
-    temp.write_all(prefix.as_bytes())?;
-    temp.write_all(new.as_bytes())?;
-    temp.as_file().set_permissions(meta.permissions())?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    preserve_attributes(&current, temp.as_file()).context("Cannot preserve file attributes")?;
-    let mut bytes = Vec::with_capacity(old.len() + prefix.len() + 1);
-    (&current)
-        .take((old.len() + prefix.len() + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let fresh = fs::symlink_metadata(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(
-            fresh.ino() == meta.ino() && fresh.dev() == meta.dev() && fresh.nlink() == 1,
-            "File replaced on disk"
-        );
-        ensure!(
-            (fresh.ctime(), fresh.ctime_nsec()) == (meta.ctime(), meta.ctime_nsec()),
-            "File changed on disk"
-        );
-    }
-    ensure!(
-        fresh.is_file()
-            && fresh.len() == meta.len()
-            && fresh.modified()? == meta.modified()?
-            && bytes.strip_prefix(prefix.as_bytes()) == Some(old.as_bytes()),
-        "File changed on disk"
-    );
-    #[cfg(windows)]
-    crate::windows_file::replace(&path, current, temp)?;
-    #[cfg(not(windows))]
-    temp.persist(&path)?;
-    Ok(())
-}
-
 struct Edit {
+    concurrent: Option<String>,
     data: Option<(String, u64)>,
     bom: bool,
     line: usize,
@@ -267,6 +145,7 @@ impl Edit {
         let prefix = &value[..caret];
         Self {
             data: None,
+            concurrent: None,
             bom,
             line: prefix.bytes().filter(|&b| b == b'\n').count(),
             col: prefix.rsplit('\n').next().unwrap().encode_utf16().count(),
@@ -285,6 +164,104 @@ struct Change {
     at: usize,
     removed: String,
     added: String,
+}
+
+// Enclose an outside edit in one conservative range in the old
+// text. Repeated text can make more than one position valid. Treat
+// the entire ambiguous stretch as changed, including its endpoints.
+#[derive(Clone, Copy)]
+struct Outside {
+    first: usize,
+    last: usize,
+    delta: isize,
+}
+
+impl Outside {
+    fn between(old: &str, new: &str) -> Self {
+        let prefix = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = old
+            .bytes()
+            .rev()
+            .zip(new.bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let common = old.len().min(new.len());
+        Self {
+            first: prefix.min(common - suffix),
+            last: old.len() - suffix.min(common - prefix),
+            delta: new.len() as isize - old.len() as isize,
+        }
+    }
+
+    fn offset(self, range: Range<usize>) -> Option<isize> {
+        if range.end < self.first {
+            Some(0)
+        } else if range.start > self.last {
+            Some(self.delta)
+        } else {
+            None
+        }
+    }
+
+    // Before the watcher has caught up, only retry if the entire
+    // target plus three lines on either side are unchanged.
+    fn retry(
+        self,
+        old: &str,
+        latest: &str,
+        edited: &mut String,
+        target: Range<usize>,
+    ) -> Result<isize> {
+        let left = old[..target.start]
+            .rmatch_indices('\n')
+            .nth(3)
+            .map_or(0, |(i, _)| i + 1);
+        let right = old[target.end..]
+            .match_indices('\n')
+            .nth(3)
+            .map_or(old.len(), |(i, _)| target.end + i + 1);
+        let offset = self.offset(left..right).context("File changed on disk")?;
+        let start = target
+            .start
+            .checked_add_signed(offset)
+            .context("File changed on disk")?;
+        let mut merged = latest.to_owned();
+        let added = &edited[target.start..edited.len() - (old.len() - target.end)];
+        merged.replace_range(start..start + target.len(), added);
+        *edited = merged;
+        Ok(offset)
+    }
+
+    // Each undo step uses offsets in the text at that point in
+    // history. Walk outwards from the current revision, stopping
+    // on either side at the first step touching the outside edit.
+    fn follow(&mut self, change: &mut Change, redo: bool) -> bool {
+        let (before, after) = change.sides(redo);
+        let size_delta = after.len() as isize - before.len() as isize;
+        if change.at + before.len() < self.first {
+            self.first = self.first.saturating_add_signed(size_delta);
+            self.last = self.last.saturating_add_signed(size_delta);
+        } else if change.at > self.last {
+            change.at = change.at.saturating_add_signed(self.delta);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+impl Change {
+    fn sides(&self, redo: bool) -> (&str, &str) {
+        if redo {
+            (&self.removed, &self.added)
+        } else {
+            (&self.added, &self.removed)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -310,6 +287,22 @@ impl FileEdits {
         } else {
             self.next != 0
         }
+    }
+
+    fn follow(&mut self, outside: Outside) {
+        let mut undo = outside;
+        let mut redo = outside;
+        let first = (0..self.next)
+            .rev()
+            .find(|&i| !undo.follow(&mut self.changes[i], false))
+            .map_or(0, |i| i + 1);
+        if let Some(last) =
+            (self.next..self.changes.len()).find(|&i| !redo.follow(&mut self.changes[i], true))
+        {
+            self.changes.truncate(last);
+        }
+        self.changes.drain(..first);
+        self.next -= first;
     }
 
     fn record(&mut self, change: Change, group: Option<Group>, extend: bool) {
@@ -371,6 +364,25 @@ impl History {
         self.files.iter().position(|f| f.path == path)
     }
 
+    pub fn follow(&mut self, r: &Review, old: &Text, new: &Text) -> bool {
+        if old.editable
+            && new.editable
+            && old.version != new.version
+            && let Some(i) = self.current(r)
+            && Some(self.files[i].version) == old.version
+            && let Some(version) = new.version
+        {
+            let file = &mut self.files[i];
+            let had_undo = file.next != 0;
+            file.follow(Outside::between(&old.contents(1), &new.contents(1)));
+            file.version = version;
+            self.group = None;
+            self.saved = None;
+            return had_undo && file.next == 0;
+        }
+        false
+    }
+
     pub fn available(&self, r: &Review, redo: bool) -> bool {
         matches!(&r.doc, Some(Document::Text(t)) if t.editable)
             && !r.snapshot()
@@ -416,7 +428,6 @@ impl History {
             .filter(|f| Some(f.version) == t.version);
         let mut value = old.clone();
         let mut cut = None;
-        let mut next = previous.map_or(0, |f| f.next);
         let mut group = match actions[0] {
             Action::Insert(_) => Some(Group::Typing),
             Action::Delete { back, word: false } if range.is_empty() => Some(if back {
@@ -427,20 +438,19 @@ impl History {
             _ => None,
         };
         let undone = matches!(actions[0], Action::Undo(false));
-        let (caret, record) = if let Action::Undo(redo) = actions[0] {
+        let (mut caret, mut record, target) = if let Action::Undo(redo) = actions[0] {
             let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
             };
-            let index = if redo { next } else { next - 1 };
-            let change = &file.changes[index];
-            let (before, after) = if redo {
-                (&change.removed, &change.added)
-            } else {
-                (&change.added, &change.removed)
-            };
-            value.replace_range(change.at..change.at + before.len(), after);
-            next = if redo { index + 1 } else { index };
-            (change.at + after.len(), None)
+            let change = &file.changes[if redo { file.next } else { file.next - 1 }];
+            let (before, after) = change.sides(redo);
+            let target = change.at..change.at + before.len();
+            ensure!(
+                value.get(target.clone()) == Some(before),
+                "File changed on disk"
+            );
+            value.replace_range(target.clone(), after);
+            (change.at + after.len(), None, target)
         } else {
             let mut at = range.start;
             let mut tail = value.len() - range.end;
@@ -499,11 +509,6 @@ impl History {
                 self.group = None;
                 return Ok(Some(Edit::at(&value, range.start, bom)));
             }
-            ensure!(
-                value.len() + 3 * usize::from(bom) <= crate::pages::SMALL_FILE as usize
-                    && crate::pages::fits_in_memory(&value),
-                "This edit would require the paged viewer"
-            );
             let change = Change {
                 at,
                 removed: old[at..old.len() - tail].into(),
@@ -515,9 +520,23 @@ impl History {
             {
                 group = None;
             }
-            (range.start, Some(change))
+            (range.start, Some(change), at..old.len() - tail)
         };
-        replace(root, &relative, &old, &value, bom)?;
+        let concurrent = replace(root, &relative, &old, &value, bom)?;
+        let mut outside = None;
+        if let Some(latest) = &concurrent {
+            let update = Outside::between(&old, latest);
+            let offset = update.retry(&old, latest, &mut value, target)?;
+            caret = caret.saturating_add_signed(offset);
+            if let Some(ref mut c) = record {
+                c.at = c.at.saturating_add_signed(offset);
+            }
+            ensure!(
+                replace(root, &relative, latest, &value, bom)?.is_none(),
+                "File changed again on disk"
+            );
+            outside = Some(update);
+        }
         if let Some(cut) = cut {
             ctx.copy_text(cut);
         }
@@ -529,6 +548,9 @@ impl History {
                 path: root.join(relative),
                 ..Default::default()
             });
+        if let Some(update) = outside {
+            file.follow(update);
+        }
         let record_step = record.is_some();
         if let Some(change) = record {
             let extend = index == Some(0)
@@ -537,8 +559,10 @@ impl History {
                     .saved
                     .is_some_and(|i| i.elapsed() < Duration::from_millis(750));
             file.record(change, group, extend);
+        } else if undone {
+            file.next -= 1;
         } else {
-            file.next = next;
+            file.next += 1;
         }
         let version = crate::files::version(value.as_bytes(), bom);
         file.version = version;
@@ -552,6 +576,7 @@ impl History {
 
         let mut edit = Edit::at(&value, caret, bom);
         edit.data = Some((value, version));
+        edit.concurrent = concurrent;
         Ok(Some(edit))
     }
 }
@@ -653,8 +678,15 @@ impl App {
                 let Some(Document::Text(text)) = r.doc.take() else {
                     unreachable!()
                 };
+                let before = if let Some(latest) = edit.concurrent
+                    && r.route == Route::File
+                    && r.change().is_some()
+                {
+                    r.view.track_concurrent(&text, &latest)
+                } else {
+                    text.lines[1].len()
+                };
                 let view = &mut r.view;
-                let before = text.lines[1].len();
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
                 if !view.updates.is_empty() && before != after.lines[1].len() {
                     let delta = after.lines[1].len() as isize - before as isize;
@@ -729,6 +761,30 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn retry_never_guesses_between_identical_lines() {
+        let block = "same\n".repeat(12);
+        let old = format!("{}\n{block}{}", "top\n".repeat(6), "end\n".repeat(8));
+        let at = old.find("same").unwrap() + 25;
+        let mut typed = old.clone();
+        typed.insert(at, 'x');
+        for n in [8, 18] {
+            let replaced = old.replace(&block, &"same\n".repeat(n));
+            assert!(
+                Outside::between(&old, &replaced)
+                    .retry(&old, &replaced, &mut typed, at..at)
+                    .is_err()
+            );
+        }
+        let latest = format!("🍊\n{old}");
+        Outside::between(&old, &latest)
+            .retry(&old, &latest, &mut typed, at..at)
+            .unwrap();
+        let mut expected = latest;
+        expected.insert(at + "🍊\n".len(), 'x');
+        assert_eq!(typed, expected);
+    }
+
+    #[test]
     fn shortcut_text_never_reaches_a_later_edit_batch() {
         let key = |modifiers| Input::Key {
             key: Key::C,
@@ -747,21 +803,5 @@ mod tests {
         order(&mut events, &mut pending);
         assert!(events.iter().all(|e| input(e).is_none()));
         assert!(matches!(pending.as_slice(), [Input::Text(s)] if s == "¢"));
-    }
-
-    #[test]
-    fn saving_checks_the_displayed_bytes_including_the_bom() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        let path = Path::new("source");
-        fs::write(root.join(path), "\u{feff}one\r\n")?;
-        replace(root, path, "one\r\n", "two", true)?;
-        assert_eq!(fs::read_to_string(root.join(path))?, "\u{feff}two");
-        fs::write(root.join(path), "\u{feff}new")?;
-        assert!(replace(root, path, "two", "lost", true).is_err());
-        assert_eq!(fs::read_to_string(root.join(path))?, "\u{feff}new");
-        fs::hard_link(root.join(path), root.join("other"))?;
-        assert!(replace(root, path, "new", "split", true).is_err());
-        Ok(())
     }
 }

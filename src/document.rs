@@ -830,7 +830,7 @@ pub fn split_ending(s: &str) -> (&str, &'static str) {
         (s, "")
     }
 }
-fn set_lines(lines: &mut Vec<Line>, data: &str) {
+pub(crate) fn set_lines(lines: &mut Vec<Line>, data: &str) {
     let mut parts = data.split_inclusive('\n').map(split_ending);
     for (i, line) in lines.iter_mut().enumerate() {
         let Some((raw, ending)) = parts.next() else {

@@ -332,6 +332,7 @@ impl App {
         }
         let previous_block = std::mem::replace(&mut r.block, block);
         let mut cleared = false;
+        let mut undo_changed = false;
         if let Some((old, new)) = pair
             && let (Some(a), Some(b)) = (&old.book, &new.book)
             && Arc::ptr_eq(a, b)
@@ -343,6 +344,7 @@ impl App {
             r.view.gutter = text.and_then(|t| r.gutter(ctx, t));
             r.view.paging = Default::default();
             if let (Some(map), Some(t)) = (remap, text) {
+                undo_changed = old.is_some_and(|before| self.edits.follow(r, before, t));
                 let active = t.editable
                     && r.view
                         .selection
@@ -378,7 +380,9 @@ impl App {
             self.text_services(t);
         }
         self.review.doc = Some(doc);
-        if cleared {
+        if undo_changed {
+            self.message("File changed at your last edit · Undo no longer available".into());
+        } else if cleared {
             self.edits.leave_file();
             self.message("File changed on disk · Click in the file to resume editing".into());
         }

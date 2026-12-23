@@ -179,7 +179,26 @@ impl View {
     // Keep source lines rather than layout rows. Folds, Split and wrap
     // can all change while the reader is still on the same update.
     pub fn track_updates(&mut self, after: &Text, map: &Remap) {
-        let Some(last) = after.lines[1].len().checked_sub(1) else {
+        let old = &map.original.text;
+        if old.version.is_some() && after.version != old.version {
+            self.mark_updates(&old.lines[1], &after.lines[1], &map.edits[1]);
+        }
+    }
+
+    // A retry can see a write before the watcher. Track those lines
+    // without building and laying out a second comparison.
+    pub fn track_concurrent(&mut self, before: &Text, fresh: &str) -> usize {
+        let old = &before.lines[1];
+        let mut disk = Text::default();
+        crate::document::set_lines(&mut disk.lines[1], fresh);
+        disk.allow_input(Mode::Current); // include the same final insertion row
+        let lines = &disk.lines[1];
+        self.mark_updates(old, lines, &edits(old, lines));
+        lines.len()
+    }
+
+    fn mark_updates(&mut self, old: &[Line], after: &[Line], edits: &[Hunk]) {
+        let Some(last) = after.len().checked_sub(1) else {
             self.updates.clear();
             return;
         };
@@ -187,17 +206,13 @@ impl View {
             self.updates = self
                 .updates
                 .iter()
-                .filter_map(|(&n, &col)| map.line(1, n, last + 1).map(|(i, _)| (i, col)))
+                .filter_map(|(&n, &col)| Remap::mapped(edits, n, last + 1).map(|(i, _)| (i, col)))
                 .collect();
-        }
-        let old = &map.original.text;
-        if old.version.is_none() || after.version == old.version {
-            return;
         }
         let mut mark = |source: Option<usize>, at: usize| {
             let column = source.map_or(0, |i| {
-                let b = &after.lines[1][at].raw;
-                let prefix = old.lines[1][i]
+                let b = &after[at].raw;
+                let prefix = old[i]
                     .raw
                     .bytes()
                     .zip(b.bytes())
@@ -207,17 +222,17 @@ impl View {
             });
             self.updates.insert(at.min(last), column);
         };
-        if map.edits[1].is_empty() {
+        if edits.is_empty() {
             // Position tracking ignores indentation and line endings.
-            if let Some(i) = old.lines[1]
+            if let Some(i) = old
                 .iter()
-                .zip(&after.lines[1])
+                .zip(after)
                 .position(|(a, b)| a.raw != b.raw || a.ending != b.ending)
             {
                 mark(Some(i), i);
             }
         } else {
-            for edit in &map.edits[1] {
+            for edit in edits {
                 let both = !edit.before.is_empty() && !edit.after.is_empty();
                 mark(
                     both.then_some(edit.before.start as usize),
