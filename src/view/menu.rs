@@ -1,7 +1,7 @@
 //! A source row owns its menu while the pointer moves over the popup.
 //! Return actions only for the current frame, never as state on the file.
 use super::*;
-use crate::{git::Snapshot, text_menu::Action};
+use crate::{git::Snapshot, selection::SMALL_TEXT_LIMIT, text_menu::Action};
 
 pub enum TextAction {
     Copy(Selection),
@@ -22,6 +22,49 @@ impl View {
             s.include_segments(self.source_cell(t, false)?.0);
         }
         Some(TextAction::Copy(s))
+    }
+
+    // A place to paste into a conversation. The code finds it again after
+    // an edit above. Lines that aren't on disk name their version.
+    pub fn reference(
+        &self,
+        t: &Text,
+        hit: &Hit,
+        snapshot: Option<&Snapshot>,
+        (row, mut side, line): (usize, usize, usize),
+    ) -> String {
+        let excerpt = self.selection.and_then(|s| s.excerpt(t, side, row));
+        let mut lines = (line, line);
+        if let Some(e) = &excerpt {
+            (side, lines) = (e.side, e.lines);
+        }
+        let path = hit.path_on_side(snapshot, side == 0);
+        let mut out = format!("{}:{}", crate::files::clipboard(path, None), lines.0 + 1);
+        if lines.1 > lines.0 {
+            out += &format!("-{}", lines.1 + 1);
+        }
+        let version = snapshot
+            .filter(|_| hit.in_comparison(snapshot))
+            .and_then(|s| s.revision(side == 0))
+            .map(|rev| match rev {
+                crate::git::INDEX => "staged",
+                rev => crate::git::ref_label(rev),
+            });
+        match version {
+            Some(rev) if side == 0 => out += &format!(" (old version, {rev})"),
+            Some(rev) => out += &format!(" ({rev})"),
+            None => {}
+        }
+        if let Some(e) = excerpt.filter(|e| e.code.len() <= SMALL_TEXT_LIMIT) {
+            let fence = if e.code.contains("```") {
+                "````"
+            } else {
+                "```"
+            };
+            let kind = if e.patch { "diff" } else { "" };
+            out += &format!("\n{fence}{kind}\n{}{fence}\n", e.code);
+        }
+        out
     }
 
     pub(super) fn select_all(&mut self, ctx: &Context) {
@@ -131,10 +174,13 @@ impl View {
                         .and_then(|sel| sel.source_lines(t, side, i))
                         .unwrap_or((line, line));
                     return Some(TextAction::CopyPath(project.permalink(id, path, lines)));
-                } else {
-                    let path = crate::files::clipboard(path, None);
-                    return Some(TextAction::CopyPath(format!("{path}:{}", line + 1)));
                 }
+                return Some(TextAction::CopyPath(self.reference(
+                    t,
+                    hit,
+                    snapshot,
+                    (i, side, line),
+                )));
             }
             Action::SelectAll => self.select_all(ctx),
             Action::Find => self.open_find(t),
@@ -143,4 +189,36 @@ impl View {
         }
         None
     }
+}
+
+#[test]
+fn a_reference_names_the_version_and_carries_the_selection() {
+    let t = Text::new("one\ntwo\nend\n", "one\nTWO\nend\n", "rs");
+    let s = Snapshot {
+        left: "814f4a422927b82f5f8a43f8fab6d3839e3983f2".into(),
+        ..Default::default()
+    };
+    let hit = Hit::file("a.rs");
+    // Unified rows are one, two, TWO, end.
+    let copied = |rows: Option<(usize, usize)>, place| {
+        let view = View {
+            selection: rows.map(|(a, b)| Selection {
+                anchor: (a, 1),
+                head: (b, 2),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        view.reference(&t, &hit, Some(&s), place)
+    };
+    assert_eq!(copied(None, (2, 1, 1)), "a.rs:2");
+    assert_eq!(copied(None, (1, 0, 1)), "a.rs:2 (old version, 814f4a422)");
+    assert_eq!(
+        copied(Some((2, 3)), (2, 1, 1)),
+        "a.rs:2-3\n```\nTWO\nend\n```\n"
+    );
+    assert_eq!(
+        copied(Some((0, 2)), (0, 1, 0)),
+        "a.rs:1-2\n```diff\n one\n-two\n+TWO\n```\n"
+    );
 }

@@ -39,7 +39,10 @@ impl App {
     }
 
     pub(super) fn copy_path(&mut self, ctx: &Context, value: String) {
-        self.message(format!("Copied {value}"));
+        self.message(format!(
+            "Copied {}",
+            value.lines().next().unwrap_or_default()
+        ));
         ctx.copy_text(value);
     }
 
@@ -49,9 +52,9 @@ impl App {
             && let Some(hit) = &r.current
             && let Some((side, line)) = r.view.location(t)
         {
-            let path = hit.path_on_side(r.s.as_deref(), side == 0);
-            let path = crate::files::clipboard(path, None);
-            self.copy_path(ctx, format!("{path}:{}", line + 1));
+            let row = r.view.selection.map_or(0, |s| s.anchor.min(s.head).0);
+            let place = r.view.reference(t, hit, r.s.as_deref(), (row, side, line));
+            self.copy_path(ctx, place);
         }
     }
 

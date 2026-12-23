@@ -490,23 +490,11 @@ impl Selection {
     // A permalink points at one revision. A unified selection containing
     // both added and deleted lines falls back to the clicked line.
     pub fn source_lines(self, t: &Text, side: usize, row: usize) -> Option<(usize, usize)> {
-        let rows = self.rows(t);
         if let Some(all) = self.whole {
             let last = t.lines[side].len().checked_sub(1)?;
             return (side == all && t.book.is_none()).then(|| (0, t.number(side, last)));
         }
-        if self.pane.is_some_and(|p| p != side)
-            || self.head_page != t.page
-            || self.anchor_page != t.page
-        {
-            return None;
-        }
-        let ((lo, _), (hi, col)) = (self.anchor.min(self.head), self.anchor.max(self.head));
-        let hi = hi.saturating_sub(usize::from(col == 0 && hi > lo));
-        if !(lo..=hi).contains(&row) {
-            return None;
-        }
-        let selected = rows.get(lo..=hi)?;
+        let selected = self.around(t, side, row)?;
         let number = |r: &Row| r.line(side).map(|n| t.number(side, n));
         if self.pane.is_none() && selected.iter().any(|r| number(r).is_none()) {
             return None;
@@ -515,6 +503,57 @@ impl Selection {
             selected.iter().find_map(number)?,
             selected.iter().rev().find_map(number)?,
         ))
+    }
+
+    // The selected rows, if they are on this page and include this one.
+    fn around<'a>(&self, t: &'a Text, side: usize, row: usize) -> Option<&'a [Row]> {
+        if self.pane.is_some_and(|p| p != side)
+            || self.head_page != t.page
+            || self.anchor_page != t.page
+        {
+            return None;
+        }
+        let ((lo, _), (hi, col)) = (self.anchor.min(self.head), self.anchor.max(self.head));
+        let hi = hi.saturating_sub(usize::from(col == 0 && hi > lo));
+        (lo..=hi)
+            .contains(&row)
+            .then(|| self.rows(t).get(lo..=hi))?
+    }
+
+    // Whole lines with their numbers, to show someone else. A selection
+    // over both versions reads as a patch.
+    pub fn excerpt(&self, t: &Text, side: usize, row: usize) -> Option<Excerpt> {
+        if self.whole.is_some() || self.empty() || self.kind == SelectionKind::Search {
+            return None;
+        }
+        let rows = self.around(t, side, row)?;
+        let patch = rows.iter().any(|r| r.line(side).is_none()) && self.pane.is_none();
+        let mut code = String::new();
+        for r in rows {
+            let side = if patch { r.side() } else { side };
+            let Some(n) = r.line(side) else { continue };
+            if patch {
+                code.push(match (r.changed, side) {
+                    (false, _) => ' ',
+                    (true, 0) => '-',
+                    (true, _) => '+',
+                });
+            }
+            code.push_str(&t.lines[side][n].raw);
+            code.push('\n');
+        }
+        // Name lines that still exist where there are any.
+        let side = if patch { 1 } else { side };
+        let mut lines = rows
+            .iter()
+            .filter_map(|r| r.line(side).map(|n| t.number(side, n)));
+        let first = lines.next()?;
+        Some(Excerpt {
+            side,
+            lines: (first, lines.last().unwrap_or(first)),
+            code,
+            patch,
+        })
     }
 
     // Source line and byte column of the two ends of an edit.
@@ -729,6 +768,13 @@ impl Selection {
         self.write_page(t, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
     }
+}
+
+pub struct Excerpt {
+    pub side: usize,
+    pub lines: (usize, usize),
+    pub code: String,
+    pub patch: bool,
 }
 
 pub const SMALL_TEXT_LIMIT: usize = 16 * 1024;

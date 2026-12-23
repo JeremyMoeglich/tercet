@@ -71,13 +71,13 @@ After a lookup, press **Ctrl+Enter** or click the return arrow to go back withou
 
 | Key | Action |
 | --- | --- |
-| Ctrl+P | Find a file by name or path. Append `:line:column` for a position |
+| Ctrl+P | Find a file by name or path. Append `:line:column` or a range like `:40-52` |
 | Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or a hex offset |
 | Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
 | Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
 | Ctrl+F / F3 / Shift+F3 | Find in the file / next match / previous match |
 | Ctrl+Shift+F / F4 / Shift+F4 | Search across files / next result / previous result |
-| Ctrl+Shift+C | Copy the path and line, or a JSON pointer in the explorer |
+| Ctrl+Shift+C | Copy the path and line, with any selected code, or a JSON pointer in the explorer |
 
 In **All files**, typing a query searches the directory, including ignored paths. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Project text search can use either version and restrict results to changed files, added lines or removed lines. Right-click a folder for **Search in folder**. Git searches use extended regular expressions. Disk search and in-file Find use Rust regex syntax.
 

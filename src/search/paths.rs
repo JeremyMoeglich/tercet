@@ -14,6 +14,11 @@ use std::path::Path;
 fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usize)> {
     std::iter::successors(Some((input, None, 0)), |(name, line, _)| {
         let (prefix, n) = name.rsplit_once(':')?;
+        // A range opens at its first line.
+        let n = match n.split_once('-') {
+            Some((first, last)) if last.parse::<usize>().is_ok() => first,
+            _ => n,
+        };
         Some((
             prefix,
             Some(n.parse::<usize>().ok()?.saturating_sub(1)),
