@@ -63,7 +63,7 @@ Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists
 
 **Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
-After a lookup, click the return arrow labelled with the filename or press **Ctrl+Enter** to return without marking the result. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
+After a lookup, press **Ctrl+Enter** or click the return arrow to go back without marking anything. The arrow shows the file you left, or the line number for a jump within that file. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
 
 **Ctrl+Shift+G** lists commits in the comparison or history leading to the selected revision. Open a commit and press it again to continue through the list. **Ctrl+Shift+H** follows the file's history across renames. **Alt+H** shows the origin of the current line. Inspecting a commit keeps your saved comparison. Click the comparison name to return.
 

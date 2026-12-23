@@ -171,19 +171,19 @@ impl Review {
     // A lookup can itself land in a changed file. Only deliberate file
     // opens advance the review. Use the same positions and lifetime as Back.
     pub fn interrupted(&self) -> Option<&Visit> {
-        let current = self.current.as_ref()?;
         let s = self.s.as_deref()?;
-        if s.changes.is_empty()
+        if self.current.is_none()
+            || s.changes.is_empty()
             || matches!(self.route, Route::Gap(_))
             || (self.route == Route::File && self.change().is_some())
         {
             return None;
         }
-        let last = self.history.files.iter().rev().find(|v| {
+        // The definition or result may be in this file, past unread changes.
+        self.history.files.iter().rev().find(|v| {
             v.route != Route::Lookup
                 && (matches!(v.route, Route::Gap(_)) || v.hit.change(Some(s)).is_some())
-        })?;
-        (last.hit.path != current.path).then_some(last)
+        })
     }
 
     pub fn visits(&self) -> impl Iterator<Item = &Visit> {

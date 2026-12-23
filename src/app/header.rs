@@ -318,6 +318,11 @@ impl App {
             })
         } else {
             interrupted.filter(|_| !entry).map(|v| {
+                if hit.path == v.hit.path
+                    && let Some(n) = v.hit.line
+                {
+                    return format!("Line {}", n + 1);
+                }
                 let path = v.hit.path_on_side(r.s.as_deref(), v.hit.base);
                 fit(
                     ui,
