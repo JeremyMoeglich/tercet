@@ -126,7 +126,28 @@ fn main() -> Result<()> {
             "--inspect" => inspect = true,
             "-h" | "--help" => {
                 println!(
-                    "tercet URL [--instance-path /gitlab] [--inspect]\ntercet [path] [--folder | --snapshot REF | --commit REF | --working | --staged | --unstaged | --base REF --target REF --direct] [--inspect] [--version]\n  --folder    Browse this exact directory, even inside a Git worktree\n  --snapshot  Browse files at a branch, tag or commit\n  --commit    Only this commit, compared to its first parent\n  --working   HEAD to working tree, including untracked files\n  --staged    HEAD (or --base REF) to staged files\n  --unstaged  Staged files to working tree, including untracked files"
+                    "tercet [DIRECTORY] [VIEW] [--inspect]
+tercet URL [--instance-path /gitlab] [--inspect]
+
+Open a project or a hosted review. A directory remembers its last comparison.
+Choose a view to override it.
+
+  --folder          Browse this directory, even inside a Git worktree
+  --snapshot REF    Browse the files at a branch, tag or commit
+  --commit REF      Compare one commit with its first parent
+  --working         Compare HEAD with the working tree, including untracked files
+  --staged          Compare HEAD (or --base REF) with the staging area
+  --unstaged        Compare the staging area with the working tree
+
+  --base REF        Start at this revision or the fork with this branch
+  --target REF      End at this revision instead of the working tree
+  --direct          Start at the branch tip instead of its fork
+
+Omit --base to use the default branch. For example, --target feature shows
+that branch's committed changes without switching the checkout.
+
+  --inspect         Print a summary without opening a window
+  --version         Print the installed version"
                 );
                 return Ok(());
             }
@@ -216,15 +237,13 @@ fn main() -> Result<()> {
             cmp
         } else if let Some(base) = base {
             git::Compare { base, target }
-        } else {
-            let mut cmp = git::Compare::snapshot(target);
-            cmp.qualify(&root);
-            if !direct && git::branch_ref(&cmp.target) {
-                git::Compare::branch_at(cmp.target)
-            } else {
-                cmp.base = git::Mainline::read(&root, &|| false).default_ref();
-                cmp
+        } else if direct {
+            git::Compare {
+                base: git::Mainline::read(&root, &|| false).default_ref(),
+                target,
             }
+        } else {
+            git::Compare::through(target)
         };
         if direct {
             cmp.qualify(&root);

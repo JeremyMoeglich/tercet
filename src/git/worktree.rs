@@ -227,7 +227,12 @@ impl Mainline {
         // checked out here. Never choose the target itself as its base.
         let (branch, commit, here, fallback) = if let Some((name, id)) = target {
             self.tracking = self.tracking.filter(|r| r != name);
-            (name, id, self.local.as_deref() == Some(name), "")
+            let here = if matches!(name, "HEAD" | "@") {
+                self.here
+            } else {
+                self.local.as_deref() == Some(name)
+            };
+            (name, id, here, "")
         } else {
             ("", "HEAD", self.here, "HEAD")
         };

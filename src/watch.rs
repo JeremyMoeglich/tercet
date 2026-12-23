@@ -243,7 +243,7 @@ impl<'a> Watch<'a> {
                 _ => None,
             }
         });
-        if refs == [None, None] {
+        if refs == [None, None] && s.automatic.is_none() {
             return Ok(());
         }
         let watch = match watch {

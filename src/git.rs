@@ -190,7 +190,7 @@ impl Compare {
         Self::since(BRANCH)
     }
 
-    pub fn branch_at(target: String) -> Self {
+    pub fn through(target: String) -> Self {
         Self {
             target,
             ..Self::branch()
@@ -236,6 +236,7 @@ impl Compare {
             (INDEX, "") => "Unstaged changes".into(),
             ("HEAD", "") => "Uncommitted changes".into(),
             (BRANCH | "", target) if branch_ref(target) => self.branch_label(),
+            (BRANCH, target) => format!("Through {}", ref_label(target)),
             ("", target) => format!("Snapshot · {}", ref_label(target)),
             (PARENT, target) => format!("Commit {}", ref_label(target)),
             (base, "") if branch_ref(base) => format!("Branch changes since {}", ref_label(base)),
@@ -276,9 +277,12 @@ impl Compare {
     // tag has the same short name. HEAD and revision expressions stay exact.
     pub fn qualify(&mut self, root: &Path) {
         for rev in [&mut self.base, &mut self.target] {
-            if matches!(rev.as_str(), "" | "HEAD" | INDEX | PARENT | BRANCH)
-                || rev.starts_with("refs/")
-                || oid(rev)
+            // Keep the suffix intact, but watch the underlying branch for
+            // expressions such as topic~2 or topic^.
+            let prefix = rev.split(['~', '^']).next().unwrap();
+            if matches!(prefix, "" | "HEAD" | "@" | INDEX | PARENT | BRANCH)
+                || prefix.starts_with("refs/")
+                || oid(prefix)
             {
                 continue;
             }
@@ -289,11 +293,11 @@ impl Compare {
                     "--symbolic-full-name",
                     "--verify",
                     "--end-of-options",
-                    rev,
+                    prefix,
                 ],
             ) && (branch_ref(&name) || name.starts_with("refs/tags/"))
             {
-                *rev = name;
+                rev.replace_range(..prefix.len(), &name);
             }
         }
     }

@@ -695,7 +695,7 @@ fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> 
     run(root, &["merge", "--no-commit", remote]);
     let pending = git::index(root, &branch)?;
     // Viewing a named branch ignores the worktree's pending merge.
-    let preview = git::index(root, &Compare::branch_at("refs/heads/feature".into()))?;
+    let preview = git::index(root, &Compare::through("refs/heads/feature".into()))?;
     assert_eq!(preview.left, before);
     assert_eq!(preview.right, Some(git::resolve(root, "feature")?));
     assert_eq!(pending.left, git::resolve(root, remote)?);
@@ -742,6 +742,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
         serde_json::from_str(r#"{"base":"main","target":"feature~1","merge":false}"#)?;
     cmp.qualify(root);
     assert_eq!(cmp.base, "refs/heads/main");
+    assert_eq!(cmp.target, "refs/heads/feature~1");
     cmp.check(root)?;
     let index = git::index(root, &cmp)?;
     assert_eq!(index.left, start);

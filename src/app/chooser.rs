@@ -652,7 +652,7 @@ impl App {
             }
             Some(Choice::Branch(name)) => {
                 if let Some(root) = self.review.location.root() {
-                    let cmp = Compare::branch_at(format!("refs/heads/{name}"));
+                    let cmp = Compare::through(format!("refs/heads/{name}"));
                     self.compare_to(
                         ctx,
                         Location::local(root.to_owned(), Some(cmp)),
