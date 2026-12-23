@@ -657,6 +657,13 @@ impl App {
                 Event::Error(id, msg) if id == self.jobs.generation() => self.warn(msg),
                 Event::Current(id) if id == self.jobs.generation() => self.preview_ready(),
                 Event::Done(id, issue) if id == self.jobs.generation() => {
+                    if matches!(issue, Some((crate::jobs::Issue::Git, _)))
+                        && self.review.s.is_none()
+                        && !self.review.filter.all
+                        && self.review.comparison().is_some_and(Compare::live)
+                    {
+                        self.show_all(true);
+                    }
                     self.review.issue = issue;
                     self.busy = false;
                     if self.review.location.preview() {

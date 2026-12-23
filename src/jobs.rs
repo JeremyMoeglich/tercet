@@ -30,6 +30,7 @@ use std::{
 
 pub enum Issue {
     Scan,
+    Git,
     Revision(String),
     Removed,
     Watch,

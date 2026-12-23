@@ -51,13 +51,26 @@ pub fn git(root: &Path) -> Command {
     c
 }
 
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not start Git. Check that git is installed and on PATH")
+    }
+}
+
 pub fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
     c.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     });
-    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context(Unavailable)?;
     let writer = stdin.map(|data| {
         let mut input = child.stdin.take().unwrap();
         std::thread::spawn(move || input.write_all(&data))

@@ -59,6 +59,16 @@ impl App {
             "Comparison unavailable"
         };
         let (title, button, action) = match issue {
+            Issue::Git => (
+                if r.s.is_some() {
+                    format!("{title} · Could not start Git")
+                } else {
+                    crate::git::Unavailable.to_string()
+                }
+                .into(),
+                "Retry",
+                Action::Refresh,
+            ),
             Issue::Revision(name) => (
                 if r.s.is_some() {
                     format!("{title} · Cannot resolve {name}")

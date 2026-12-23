@@ -222,6 +222,8 @@ impl Worker {
                         .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
                     {
                         Issue::Removed
+                    } else if e.is::<git::Unavailable>() {
+                        Issue::Git
                     } else if location.remote().is_none()
                         && let Some(rev) = e.downcast_ref::<git::Unresolved>()
                     {
