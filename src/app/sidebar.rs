@@ -213,24 +213,53 @@ impl Review {
         !self.filter.all && self.filtering
     }
 
+    // If All files is showing, the Changes order is needed only for a
+    // deliberate review step or when the open file leaves the comparison.
+    fn change_tree(&self) -> Option<Tree> {
+        if !self.filter.all {
+            return None;
+        }
+        let mut filter = self.filter.clone();
+        filter.all = false;
+        Some(filter.build(self.s.as_ref()?, &Default::default(), &self.stats))
+    }
+
+    pub(super) fn follow_gap(&mut self, next: &Snapshot) {
+        let Some(hit) = &self.current else { return };
+        if hit.change(Some(next)).is_some() {
+            if matches!(self.route, Route::Gap(_)) {
+                self.route = Route::File;
+            }
+        } else if self.route == Route::File && self.change().is_some() {
+            let mut index = 0;
+            let mut found = false;
+            self.change_tree()
+                .as_ref()
+                .unwrap_or(&self.tree)
+                .visit(&mut |p| {
+                    if p == hit.path {
+                        found = true;
+                    } else if !found && next.changes.contains_key(p) {
+                        index += 1;
+                    }
+                });
+            self.route = Route::Gap(index);
+        }
+    }
+
     // Visit the filtered tree in display order, independent of which
     // folders are folded. Remember both ends so navigation can wrap.
     pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
-        // Review commands always follow Changes. Only reconstruct its
-        // order for a deliberate step while a different list is visible.
-        let changes;
-        let tree = if self.filter.all && unreviewed {
-            let mut filter = self.filter.clone();
-            filter.all = false;
-            changes = filter.build(self.s.as_ref()?, &Default::default(), &self.stats);
-            &changes
-        } else {
-            &self.tree
+        let changes = unreviewed.then(|| self.change_tree()).flatten();
+        let tree = changes.as_ref().unwrap_or(&self.tree);
+        let gap = match self.route {
+            Route::Gap(at) if unreviewed || !self.filter.all => Some(at),
+            _ => None,
         };
         let current = self.current.as_ref().map(|h| h.path.as_str());
         // Page shortcuts follow the displayed list. If the file isn't in
         // it, keep our place even after a lookup or a change of filters.
-        let prior = if !unreviewed && current.is_some_and(|p| !tree.contains(p)) {
+        let prior = if gap.is_none() && !unreviewed && current.is_some_and(|p| !tree.contains(p)) {
             self.history
                 .files
                 .iter()
@@ -242,7 +271,10 @@ impl Review {
         };
         let (mut first, mut last, mut before, mut after) = (None, None, None, None);
         let mut passed = false;
+        let mut index = 0;
         tree.visit(&mut |path| {
+            passed |= gap == Some(index);
+            index += 1;
             if Some(path) == prior.or(current) {
                 passed = true;
             } else if !unreviewed || !self.marks.active.contains(path) {
@@ -401,7 +433,9 @@ impl App {
     }
 
     pub(super) fn mark_current(&mut self, advance: bool) {
-        if let Some(hit) = self.review.current.clone() {
+        if advance && matches!(self.review.route, Route::Gap(_)) {
+            self.step_file(false, true);
+        } else if let Some(hit) = self.review.current.clone() {
             self.mark(&hit.path, advance);
         }
     }

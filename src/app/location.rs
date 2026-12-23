@@ -163,6 +163,7 @@ impl App {
     pub(super) fn follows_changes(&self) -> bool {
         let r = &self.review;
         r.change().is_some()
+            || matches!(r.route, Route::Gap(_))
             || r.current.as_ref().is_some_and(|hit| !hit.disk)
                 && (r.file_mode == Mode::Compare || matches!(r.doc, Some(Document::Missing)))
     }

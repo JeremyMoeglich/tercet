@@ -266,7 +266,7 @@ impl App {
             visit.hit.disk = true;
             visit.hit.base = false;
             visit.mode = Mode::Current;
-            visit.via_result = false;
+            visit.route = Route::File;
             if visit.hit.line.is_some() {
                 visit.viewport = None;
             }

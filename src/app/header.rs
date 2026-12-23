@@ -452,6 +452,7 @@ impl App {
                 let state = match r.change().map(|c| c.kind) {
                     _ if entry == Some(Mode::Current) => "New entry",
                     _ if entry == Some(Mode::Previous) => "Deleted entry",
+                    _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
                     _ if unchanged => "No changes",
                     Some('A') if !r.location.snapshot_only() => "New file",
                     Some('D') => "Deleted file",
@@ -460,6 +461,13 @@ impl App {
                 let status = ui.label(label(state, DIM));
                 if r.current.as_ref().is_some_and(|hit| hit.external) {
                     status.on_hover_text("Definition outside this project");
+                } else if matches!(r.route, Route::Gap(_)) {
+                    status.on_hover_ui(|ui| {
+                        ui.label("The file is no longer in this comparison");
+                        if let Some(next) = r.neighbor(false, true) {
+                            ui.label(hint(ui, &format!("Continue with {next}"), keys::ADVANCE));
+                        }
+                    });
                 } else if r.in_comparison() {
                     status.on_hover_ui(|ui| r.endpoints(ui, mode));
                 }

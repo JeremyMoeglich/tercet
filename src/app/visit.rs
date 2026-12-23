@@ -114,7 +114,7 @@ impl Review {
         }
         Some(Visit {
             hit,
-            via_result: self.via_result,
+            route: self.route,
             caret,
             context,
             bookmark: self.bookmark.clone(),
@@ -173,15 +173,16 @@ impl Review {
     pub fn interrupted(&self) -> Option<&Visit> {
         let current = self.current.as_ref()?;
         let s = self.s.as_deref()?;
-        if s.changes.is_empty() || (!self.via_result && self.change().is_some()) {
+        if s.changes.is_empty()
+            || matches!(self.route, Route::Gap(_))
+            || (self.route == Route::File && self.change().is_some())
+        {
             return None;
         }
-        let last = self
-            .history
-            .files
-            .iter()
-            .rev()
-            .find(|v| !v.via_result && v.hit.change(Some(s)).is_some())?;
+        let last = self.history.files.iter().rev().find(|v| {
+            v.route != Route::Lookup
+                && (matches!(v.route, Route::Gap(_)) || v.hit.change(Some(s)).is_some())
+        })?;
         (last.hit.path != current.path).then_some(last)
     }
 
@@ -277,7 +278,7 @@ impl App {
                     || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
         };
         if hit.line.is_none() && previous.as_ref().is_some_and(same_file) {
-            self.review.via_result = false;
+            self.review.route = Route::File;
             let shown = self.review.view.mode;
             // Clicking the current path in the full list need not throw
             // away the diff. It already includes the current version.
@@ -329,7 +330,11 @@ impl App {
             })
         });
         let next = Visit {
-            via_result: hit.mark.is_some(),
+            route: if hit.mark.is_some() {
+                Route::Lookup
+            } else {
+                Route::File
+            },
             hit,
             caret: Default::default(),
             context: None,
@@ -417,10 +422,12 @@ impl App {
         } else {
             r.archives.clear();
         }
-        self.review.via_result = visit.via_result;
+        self.review.route = visit.route;
         self.review.current = Some(visit.hit);
-        if self.review.via_result && self.review.interrupted().is_none() {
-            self.review.via_result = false;
+        if (self.review.route == Route::Lookup && self.review.interrupted().is_none())
+            || (matches!(self.review.route, Route::Gap(_)) && self.review.change().is_some())
+        {
+            self.review.route = Route::File;
         }
         self.review.bookmark = visit.bookmark;
         self.review.archive = visit.archive;

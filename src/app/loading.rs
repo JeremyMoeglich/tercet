@@ -35,6 +35,9 @@ impl App {
         if renamed {
             self.edits.leave_file();
         }
+        if tree_changed {
+            r.follow_gap(&s);
+        }
         let old = r.s.as_deref();
         let reload = renamed
             || r.current
@@ -207,7 +210,7 @@ impl App {
         if let Some(previous) = self.review.visit() {
             self.review.remember(previous);
         }
-        self.review.via_result = false;
+        self.review.route = Route::File;
         self.change_mode(mode);
     }
 
@@ -344,7 +347,7 @@ impl App {
                         .selection
                         .is_some_and(|s| s.kind == SelectionKind::Active);
                 if pair.is_some()
-                    && !r.via_result
+                    && r.route == Route::File
                     && r.change().is_some()
                     && let (Some(hit), Some(version)) = (&r.current, t.version)
                     && !r.marks.matches(&hit.path, version)

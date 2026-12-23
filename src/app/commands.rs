@@ -347,6 +347,11 @@ impl App {
             {
                 false
             }
+            Mark(true) if matches!(r.route, Route::Gap(_)) => {
+                self.loading.is_none()
+                    && r.archive.path.is_empty()
+                    && r.neighbor(false, true).is_some()
+            }
             Mark(_) => r.archive.path.is_empty() && r.change().is_some() && self.loading.is_none(),
             StepFile(_) => !r.filtering && r.tree.total > 0,
             ShowMatches => r.tree.hidden.count > 0,
@@ -440,6 +445,7 @@ impl App {
             Split if r.view.split => "Use unified diff",
             Collapse if r.view.collapse => "Show unchanged lines",
             ResumeReview if !r.archive.path.is_empty() => "Return to archive",
+            Mark(true) if matches!(r.route, Route::Gap(_)) => "Next unreviewed file",
             Mark(true) if matches!(r.doc, Some(Document::Archive(_))) => {
                 "Mark whole archive reviewed and continue"
             }

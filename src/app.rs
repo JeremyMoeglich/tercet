@@ -228,10 +228,18 @@ enum Focus {
     Source(crate::remote::Source),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Route {
+    File,
+    Lookup,
+    // Number of rows left before a file that dropped out of Changes.
+    Gap(usize),
+}
+
 #[derive(Clone, PartialEq)]
 struct Visit {
     hit: Hit,
-    via_result: bool,
+    route: Route,
     bookmark: Option<Arc<Bookmark>>,
     archive: archive::Place,
     // Preserve fractional offsets and removed lines, which have no target line number.
