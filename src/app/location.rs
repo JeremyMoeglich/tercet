@@ -33,7 +33,7 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
 
 impl App {
     pub(super) fn copy_patch(&mut self, ctx: &Context, path: String, hunk: Option<(usize, usize)>) {
-        if let Some(s) = &self.review.s {
+        if let Some(s) = &self.session.s {
             self.transfer.patch(ctx, s.clone(), path, hunk);
         }
     }
@@ -44,7 +44,7 @@ impl App {
     }
 
     pub(super) fn copy_location(&mut self, ctx: &Context) {
-        let r = &self.review;
+        let r = &self.session;
         if let Some(Document::Text(t)) = &r.doc
             && let Some(hit) = &r.current
             && let Some((side, line)) = r.view.location(t)
@@ -56,7 +56,7 @@ impl App {
     }
 
     pub(super) fn load_outline(&mut self) {
-        let r = &self.review;
+        let r = &self.session;
         let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current) else {
             self.close();
             return;
@@ -80,7 +80,7 @@ impl App {
     }
 
     pub(super) fn line_picker(&mut self, ctx: &Context) {
-        let r = &self.review;
+        let r = &self.session;
         let Some(Document::Text(t)) = &r.doc else {
             self.close();
             return;
@@ -161,7 +161,7 @@ impl App {
     }
 
     pub(super) fn follows_changes(&self) -> bool {
-        let r = &self.review;
+        let r = &self.session;
         r.change().is_some()
             || matches!(r.route, Route::Gap(_))
             || r.current.as_ref().is_some_and(|hit| !hit.disk)
@@ -169,7 +169,7 @@ impl App {
     }
 
     pub(super) fn can_step_change(&self) -> bool {
-        let r = &self.review;
+        let r = &self.session;
         if r.navigation().is_some_and(|viewer| viewer.has_changes()) {
             return true;
         }
@@ -198,7 +198,7 @@ impl App {
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
-        if let Some((depth, name)) = self.review.adjacent_member(back, true) {
+        if let Some((depth, name)) = self.session.adjacent_member(back, true) {
             self.visit_member(Some(name), depth, Jump::Change { back });
             return true;
         }
@@ -211,7 +211,7 @@ impl App {
         if count != 0 && self.loading.is_none() && self.resume_review(count) {
             return;
         }
-        while count != 0 && self.loading.is_none() && !self.review.filtering_changes() {
+        while count != 0 && self.loading.is_none() && !self.session.filtering_changes() {
             self.step_change(count < 0);
             count -= count.signum();
         }
@@ -219,11 +219,11 @@ impl App {
     }
 
     fn step_change(&mut self, back: bool) {
-        let r = &mut self.review;
+        let r = &mut self.session;
         if let Some(viewer) = r.navigation_mut() {
             if !viewer.step_change(back, false)
                 && !self.cross_file(back)
-                && let Some(viewer) = self.review.navigation_mut()
+                && let Some(viewer) = self.session.navigation_mut()
             {
                 viewer.step_change(back, true);
             }
@@ -274,19 +274,19 @@ impl App {
         };
         if let Some(book) = &t.book {
             let target = Page::Text(book.clone(), t.page);
-            self.review.pending = Some(jump.into());
+            self.session.pending = Some(jump.into());
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
-            self.review.view.land(&t, jump, None);
+            self.session.view.land(&t, jump, None);
         }
     }
 
     pub(super) fn seek(&mut self, base: bool, line: usize, column: usize) {
         self.close();
-        let Some(previous) = self.review.visit() else {
+        let Some(previous) = self.session.visit() else {
             return;
         };
-        let r = &mut self.review;
+        let r = &mut self.session;
         // Confirming the current position can give the caret focus
         // without adding a duplicate Back stop.
         if (previous.hit.base, previous.hit.line, previous.hit.column) != (base, Some(line), column)

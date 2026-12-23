@@ -12,7 +12,7 @@ use details::{file_details, file_notes};
 use super::*;
 use crate::{document::Navigation, language::Language, pages::FileInfo};
 
-impl Review {
+impl Session {
     pub(super) fn navigation(&self) -> Option<&dyn Navigation> {
         match self.doc.as_ref()? {
             Document::Json(e) => Some(e.as_ref()),
@@ -125,7 +125,7 @@ fn name(format: Format, lang: Language, svg: bool) -> &'static str {
 }
 
 fn alternative(
-    review: &Review,
+    session: &Session,
     file: FileInfo,
     actual: Format,
     options: Options,
@@ -159,7 +159,7 @@ fn alternative(
             Format::JsonExplorer,
             None,
         )),
-        (Format::JsonExplorer, _) if review.formatted_return() => Some((
+        (Format::JsonExplorer, _) if session.formatted_return() => Some((
             Icon::CodeXml,
             "Show field in formatted JSON   F12",
             Format::JsonFormatted,
@@ -178,12 +178,12 @@ fn alternative(
 
 impl App {
     pub(super) fn explore_json(&mut self) {
-        let mut options = self.review.view.options;
+        let mut options = self.session.view.options;
         if matches!(
-            self.review.doc,
+            self.session.doc,
             Some(Document::Json(_) | Document::Error(_))
         ) {
-            options.format = if self.review.formatted_return() {
+            options.format = if self.session.formatted_return() {
                 Format::JsonFormatted
             } else {
                 Format::Text
@@ -198,7 +198,7 @@ impl App {
 
     // Follow the same field between source, table and JSON views.
     fn navigate_format(&mut self, options: Options) -> Option<()> {
-        let r = &self.review;
+        let r = &self.session;
         let view = &r.view;
         let translate = (view.options.format == Format::JsonFormatted)
             != (options.format == Format::JsonFormatted);
@@ -241,7 +241,7 @@ impl App {
             _ => return None,
         };
         let mut visit = r.visit()?;
-        self.review.remember(visit.clone());
+        self.session.remember(visit.clone());
         visit.options = options;
         visit.viewport = None;
         visit.block = 0;
@@ -256,40 +256,40 @@ impl App {
             }
         });
         self.restore_at(visit, jump, None);
-        self.review.leave_text();
+        self.session.leave_text();
         Some(())
     }
 
     fn interpret(&mut self, options: Options) {
-        if self.review.current.is_none() || self.navigate_format(options).is_some() {
+        if self.session.current.is_none() || self.navigate_format(options).is_some() {
             return;
         }
-        let previous = std::mem::replace(&mut self.review.view.options, options);
+        let previous = std::mem::replace(&mut self.session.view.options, options);
         if options == previous
             && !matches!(
-                self.review.doc,
+                self.session.doc,
                 None | Some(Document::Missing | Document::Error(_))
             )
         {
             return;
         }
-        self.review.view.hover = None;
+        self.session.view.hover = None;
         self.jobs.cancel_hover();
         if previous.encoding == options.encoding
             && self.loading.is_none()
-            && let Some(Document::Text(t)) = &self.review.doc
+            && let Some(Document::Text(t)) = &self.session.doc
             && !t.book.as_ref().is_some_and(|b| b.hex)
             && previous.format != Format::JsonFormatted
             && options.resolve(t.file_info) == Format::Text
         {
-            self.review.view.overview = Default::default();
+            self.session.view.overview = Default::default();
             self.text_services(t);
-            for neighbor in self.review.view.paging.neighbors.iter().flatten() {
+            for neighbor in self.session.view.paging.neighbors.iter().flatten() {
                 self.text_services(neighbor);
             }
             return;
         }
-        let jump = match &self.review.doc {
+        let jump = match &self.session.doc {
             Some(Document::Error(error)) if options.format == Format::Text => {
                 crate::json::input::problem_line(error).map(|(side, line)| Jump::Line {
                     side,
@@ -299,7 +299,7 @@ impl App {
             }
             _ => None,
         };
-        let r = &mut self.review;
+        let r = &mut self.session;
         r.view.find.close();
         r.view.zoom = Default::default();
         r.view.preferred_column = None;
@@ -325,7 +325,7 @@ impl FileInfo {
     }
 }
 
-impl Review {
+impl Session {
     pub(super) fn can_ignore_space(&self) -> bool {
         self.view.mode != Mode::Previous && self.only().is_none() && self.change().is_some()
     }
@@ -333,7 +333,7 @@ impl Review {
 
 impl App {
     pub(super) fn toggle_ignore_space(&mut self) {
-        self.review.view.ignore_space ^= true;
+        self.session.view.ignore_space ^= true;
         self.load(None);
     }
 }

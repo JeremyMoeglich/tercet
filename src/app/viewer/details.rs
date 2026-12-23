@@ -40,7 +40,7 @@ pub(in crate::app) fn git_info(change: &crate::git::Change) -> Option<String> {
 
 // Keep durable properties in the path tooltip. The extra row is for
 // conflicts, mode changes, and differences that the text alone conceals.
-pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
+pub(super) fn file_details(ui: &mut Ui, r: &Session, format: Format) {
     if let Some(summary) = r.change().and_then(git_info) {
         ui.weak(summary);
     }
@@ -97,7 +97,7 @@ pub(super) fn file_details(ui: &mut Ui, r: &Review, format: Format) {
     }
 }
 
-pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> Option<commands::Action> {
+pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<commands::Action> {
     use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
     let conflict = change.and_then(|c| c.conflict);
@@ -146,7 +146,7 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Review, format: Format) -> Option<comm
             ui.horizontal(|ui| {
                 if partial
                     && button(ui, "Staged version differs", true)
-                        .on_hover_text("Review the staged version that would go in a commit")
+                        .on_hover_text("Session the staged version that would go in a commit")
                         .clicked()
                 {
                     action = Some(commands::Action::Working(Local::Staged));

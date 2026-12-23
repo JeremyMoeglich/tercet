@@ -23,7 +23,7 @@ pub(super) struct Tracking {
 impl Tracking {
     // Returning from local edits rechecks HEAD immediately. Reuse the
     // current review's server result until its minute is up. A check that
-    // was cancelled on leaving the scope has no deadline and must restart.
+    // was cancelled on leaving the review has no deadline and must restart.
     pub fn resume(&mut self) {
         self.next.get_or_insert_with(Instant::now);
     }
@@ -52,14 +52,14 @@ impl Tracking {
 
 impl App {
     pub(super) fn start_checkout(&mut self, goal: Goal, update: Option<Resolved>) {
-        let Some(repo) = self.review.location.root().map(Path::to_owned) else {
+        let Some(repo) = self.session.location.root().map(Path::to_owned) else {
             return;
         };
         self.dialog(Dialog::Checkout);
         self.destination.goal = Some(goal.clone());
         self.searching = true;
         self.jobs
-            .prepare_checkout(repo, goal, self.scopes.checkouts(), update);
+            .prepare_checkout(repo, goal, self.places.checkouts(), update);
     }
 
     pub(super) fn checkout_ready(
@@ -120,25 +120,27 @@ impl App {
             }
             Ok(location) => {
                 let current = plan.map(|plan| plan.resolved.clone());
-                let same = location == self.review.location;
+                let same = location == self.session.location;
                 let file = self
-                    .review
+                    .session
                     .current
                     .as_ref()
-                    .filter(|_| self.review.location.root() == location.root())
+                    .filter(|_| self.session.location.root() == location.root())
                     .map(|hit| Hit::file(&hit.path));
-                self.switch(ctx, location, Switch::Open);
+                if !self.switch(ctx, location, Switch::Open) {
+                    return;
+                }
                 self.edits = Default::default();
-                self.review.leave_text();
+                self.session.leave_text();
                 if same {
                     self.scan(None);
                 } else {
                     self.focus_after_scan = file.map(|hit| Focus::File(hit, None));
                 }
                 if let Some(tip) = current
-                    && self.review.location.remote().is_some()
+                    && self.session.location.remote().is_some()
                 {
-                    self.review.tracking.checked(Ok(tip));
+                    self.session.tracking.checked(Ok(tip));
                 }
                 ctx.request_discard("Checked out revision");
             }
@@ -340,10 +342,10 @@ impl App {
     }
 
     pub(super) fn check_server(&mut self, ctx: &Context) {
-        let Some(remote) = self.review.location.remote() else {
+        let Some(remote) = self.session.location.remote() else {
             return;
         };
-        let tracking = &mut self.review.tracking;
+        let tracking = &mut self.session.tracking;
         let Some(next) = tracking.next else { return };
         if matches!(remote.target, Target::Commit(_)) {
             return;
@@ -351,7 +353,7 @@ impl App {
         let wait = next.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
-        } else if self.review.location.preview() {
+        } else if self.session.location.preview() {
             if !self.busy {
                 self.scan(None);
             }
@@ -362,12 +364,12 @@ impl App {
     }
 
     pub(super) fn update_checkout(&mut self) {
-        let Location::Checkout { remote, .. } = &self.review.location else {
+        let Location::Checkout { remote, .. } = &self.session.location else {
             return;
         };
         // Confirm the exact revision the update button advertised. If the
         // worktree moved instead, check the review again before offering it.
-        let tracking = &self.review.tracking;
+        let tracking = &self.session.tracking;
         let update = tracking
             .tip
             .as_ref()

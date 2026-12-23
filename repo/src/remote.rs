@@ -1,5 +1,5 @@
 //! A hosted target identifies the same revision for preview and checkout.
-//! Only the checkout scope binds it to a particular directory.
+//! Only a checkout binds it to a particular directory.
 mod api;
 mod fetch;
 pub use api::{Listing, Page, Review as PullRequest, Row};
@@ -261,8 +261,8 @@ fn web_url(value: &str) -> Result<Url> {
 }
 
 // Navigation only. A source link belongs to a commit, never to its own
-// saved scope. Line numbers are zero-based and inclusive after parsing.
-#[derive(Debug, Clone, PartialEq)]
+// list entry. Line numbers are zero-based and inclusive after parsing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub path: String,
     pub lines: Option<(usize, usize)>,

@@ -108,10 +108,10 @@ pub const VIEWER: KeyboardShortcut =
 pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
 pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
 pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
-pub const PREVIOUS_SCOPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
-pub const REOPEN_SCOPE: KeyboardShortcut =
+pub const PREVIOUS_PLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
+pub const REOPEN_PLACE: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
-pub const SCOPES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub const PLACES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 pub const FILES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
 pub const NEXT_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
 pub const PREVIOUS_MATCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);

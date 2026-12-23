@@ -5,14 +5,14 @@ use crate::document::Text;
 
 impl App {
     pub(in crate::app) fn viewer(&mut self, ui: &mut Ui) {
-        let Some(hit) = self.review.current.clone() else {
+        let Some(hit) = self.session.current.clone() else {
             ui.vertical_centered(|ui| self.empty_viewer(ui));
             return;
         };
         let Some(detected) = self.file_header(ui, &hit) else {
             return;
         };
-        if let Some(action) = super::file_notes(ui, &self.review, detected) {
+        if let Some(action) = super::file_notes(ui, &self.session, detected) {
             if let commands::Action::Working(layer) = action {
                 self.review_layer(ui.ctx(), layer, &hit.path);
                 return;
@@ -20,30 +20,30 @@ impl App {
             self.run(ui.ctx(), action);
         }
         let active = self.dialog.is_none() && !self.transfer.modal();
-        match &mut self.review.doc {
+        match &mut self.session.doc {
             Some(Document::Text(t)) => {
                 let t = t.clone();
                 self.draw_text(ui, &t, &hit, detected, active);
             }
             Some(Document::Archive(dir)) => {
                 if let Some(name) =
-                    self.review
+                    self.session
                         .archive
                         .show(ui, dir, &self.icons, &self.foil, active)
                 {
-                    self.visit_member(Some(name), self.review.archive.path.len(), Jump::Start);
+                    self.visit_member(Some(name), self.session.archive.path.len(), Jump::Start);
                 }
             }
             Some(Document::Table(table)) => {
                 let open = table.show(ui, &self.icons, &mut self.transfer, active);
                 if let Some(location) = table.take_location() {
-                    self.review.bookmark = Some(Arc::new(Bookmark::Table(location)));
+                    self.session.bookmark = Some(Arc::new(Bookmark::Table(location)));
                 }
                 if let Some(format) = open {
                     self.interpret(Options {
                         format,
                         language: None,
-                        ..self.review.view.options
+                        ..self.session.view.options
                     });
                 }
             }
@@ -51,7 +51,7 @@ impl App {
                 explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
                 let field = explorer.schema_request();
                 if let Some(location) = explorer.take_location() {
-                    self.review.bookmark = Some(Arc::new(Bookmark::Json(location)));
+                    self.session.bookmark = Some(Arc::new(Bookmark::Json(location)));
                 }
                 if let Some(request) = field {
                     self.request_schema(&hit, request);
@@ -60,17 +60,17 @@ impl App {
             Some(Document::Images(pics)) => {
                 let page = ImageView {
                     images: pics,
-                    names: review::file_labels(
-                        &self.review.location,
+                    names: session::file_labels(
+                        &self.session.location,
                         Some(&hit),
-                        self.review.s.as_deref(),
+                        self.session.s.as_deref(),
                     ),
                     active,
-                    target: self.review.block,
+                    target: self.session.block,
                 }
                 .show(
                     ui,
-                    &mut self.review.view,
+                    &mut self.session.view,
                     &mut self.jobs.svg,
                     &mut self.vectors,
                     &self.icons,
@@ -78,15 +78,15 @@ impl App {
                 let page = match page {
                     Ok(page) => page,
                     Err(error) => {
-                        self.review.doc = Some(Document::Error(error));
+                        self.session.doc = Some(Document::Error(error));
                         ui.ctx().request_repaint();
                         return;
                     }
                 };
                 if let crate::document::media::Media::Video(player) = &pics.media {
-                    self.review.block = player.position();
+                    self.session.block = player.position();
                 } else if let (Some(page), Some(pdf)) = (page, pics.pdf()) {
-                    self.review.block = page;
+                    self.session.block = page;
                     // If the file changed during navigation, read it afresh
                     // at the requested page instead of reviving stale bytes.
                     let source = (!matches!(self.loading, Some(Loading::File)))
@@ -110,21 +110,21 @@ impl App {
     }
 
     fn request_schema(&mut self, hit: &Hit, mut request: crate::json::schema::Request) {
-        if let Some(files) = self.review.files(hit.disk) {
-            request.archive = self.review.archives.last().map(Arc::downgrade);
+        if let Some(files) = self.session.files(hit.disk) {
+            request.archive = self.session.archives.last().map(Arc::downgrade);
             self.jobs
-                .schema(files, hit, self.review.archive.name(), request);
+                .schema(files, hit, self.session.archive.name(), request);
         }
     }
 
     fn draw_text(&mut self, ui: &mut Ui, t: &Arc<Text>, hit: &Hit, detected: Format, active: bool) {
-        if self.review.view.find.open {
-            let split = self.review.view.split && self.review.view.mode == Mode::Compare;
-            let view = &mut self.review.view;
+        if self.session.view.find.open {
+            let split = self.session.view.split && self.session.view.mode == Mode::Compare;
+            let view = &mut self.session.view;
             view.find
                 .bar(ui, &self.icons, &self.jobs, t, split, view.top());
         }
-        if let Some(page) = self.review.view.find.destination() {
+        if let Some(page) = self.session.view.find.destination() {
             if let Some(book) = &t.book
                 && match self.loading {
                     None => true,
@@ -136,9 +136,14 @@ impl App {
                 self.loading = Some(Loading::Match(page));
             }
         } else {
-            self.review.remember_find();
+            self.session.remember_find();
         }
-        let was_hovering = self.review.view.hover.as_ref().is_some_and(|h| h.requested);
+        let was_hovering = self
+            .session
+            .view
+            .hover
+            .as_ref()
+            .is_some_and(|h| h.requested);
         // Clicking in the document places a caret or finishes a
         // selection. Let the reader see it until the pointer moves.
         if ui.rect_contains_pointer(ui.available_rect_before_wrap())
@@ -146,13 +151,13 @@ impl App {
         {
             self.hover_rows = false;
         }
-        let action = self.review.view.show(
+        let action = self.session.view.show(
             ui,
             t,
             hit,
-            self.review.s.as_deref(),
+            self.session.s.as_deref(),
             super::links(
-                self.review
+                self.session
                     .moves
                     .as_ref()
                     .filter(|_| t.file_info.source_lines()),
@@ -173,12 +178,12 @@ impl App {
             self.text_hover(ui.ctx(), t, hit, was_hovering);
         }
         if self.loading.is_none()
-            && let Some(target) = self.review.view.paging.target
-            && let Some(Document::Text(t)) = &self.review.doc
+            && let Some(target) = self.session.view.paging.target
+            && let Some(Document::Text(t)) = &self.session.doc
             && let Some(book) = &t.book
         {
             if target.page == t.page {
-                self.review.view.paging.arrive(t.page);
+                self.session.view.paging.arrive(t.page);
                 ui.ctx().request_repaint();
             } else {
                 self.load(Some(Page::Text(book.clone(), target.page)));
@@ -207,13 +212,20 @@ impl App {
     }
 
     fn text_hover(&mut self, ctx: &Context, t: &Arc<Text>, hit: &Hit, was_hovering: bool) {
-        if was_hovering && !self.review.view.hover.as_ref().is_some_and(|h| h.requested) {
+        if was_hovering
+            && !self
+                .session
+                .view
+                .hover
+                .as_ref()
+                .is_some_and(|h| h.requested)
+        {
             self.jobs.cancel_hover();
         }
-        let Some(hover) = &mut self.review.view.hover else {
+        let Some(hover) = &mut self.session.view.hover else {
             return;
         };
-        let live = hit.disk || self.review.s.as_ref().is_some_and(|s| s.right.is_none());
+        let live = hit.disk || self.session.s.as_ref().is_some_and(|s| s.right.is_none());
         if hover.requested
             || self.loading.is_some()
             || self.lookup.is_some()
@@ -229,7 +241,7 @@ impl App {
         hover.requested = true;
         match &hover.target {
             HoverTarget::Symbol(pos) => {
-                if let Some(root) = self.review.location.root() {
+                if let Some(root) = self.session.location.root() {
                     self.jobs.hover(root.into(), pos.clone());
                 }
             }

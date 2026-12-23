@@ -3,13 +3,14 @@
 //! checkout::Plan::apply switches a worktree or creates one.
 
 pub mod checkout;
+pub mod claim;
 pub mod files;
 pub mod git;
 pub mod history;
+pub mod location;
 pub mod process;
 pub mod remote;
 pub mod revisions;
-pub mod scope;
 pub mod watch;
 #[cfg(windows)]
 pub mod windows_file;

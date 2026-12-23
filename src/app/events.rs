@@ -7,15 +7,17 @@ impl App {
         while let Some(event) = self.jobs.next_event() {
             match event {
                 Event::Found(result) => {
-                    if let Some(Document::Text(t)) = &self.review.doc {
-                        let view = &mut self.review.view;
+                    if let Some(Document::Text(t)) = &self.session.doc {
+                        let view = &mut self.session.view;
                         view.find.receive(result, t, view.rows(t), view.top());
                     }
                 }
                 Event::Folder(result) => {
                     self.searching = false;
                     match result {
-                        Ok(Some(location)) => self.switch(ctx, location, Switch::Recent),
+                        Ok(Some((location, file))) => {
+                            self.open_place(ctx, location, Switch::Recent, file);
+                        }
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
                             self.search_error = e;
@@ -41,22 +43,22 @@ impl App {
                     self.range_ready(ctx, result);
                 }
                 Event::DefaultBranch(branch) => {
-                    self.review.default_branch = branch;
+                    self.session.default_branch = branch;
                 }
                 Event::Qualified(location) => {
-                    if self.review.location == location {
+                    if self.session.location == location {
                         continue;
                     }
-                    self.review.location = location;
+                    self.session.location = location;
                     if let Some(Dialog::Revisions(pick)) = self.dialog {
                         self.load_revisions(pick);
                     }
                 }
                 Event::DiskWatch(error) => {
-                    self.review.disk_warning = error;
+                    self.session.disk_warning = error;
                 }
                 Event::Disk(changes) => {
-                    let r = &self.review;
+                    let r = &self.session;
                     let update = r.current.as_ref().is_some_and(|h| {
                         h.disk
                             && r.location
@@ -68,7 +70,7 @@ impl App {
                     if paths {
                         self.filter();
                     }
-                    if self.review.disk() {
+                    if self.session.disk() {
                         self.sources_changed(changes);
                     }
                     if update {
@@ -77,7 +79,7 @@ impl App {
                 }
                 Event::Ignored(paths) => {
                     for (i, path) in paths {
-                        if let Some(row) = self.review.rows.get_mut(i)
+                        if let Some(row) = self.session.rows.get_mut(i)
                             && row.path == path
                         {
                             row.ignored = true;
@@ -85,17 +87,18 @@ impl App {
                     }
                 }
                 Event::Filtered(tree, rows) => {
-                    if self.review.location.folder() && (tree.warning.is_none() || !rows.is_empty())
+                    if !self.session.location.scanned()
+                        && (tree.warning.is_none() || !rows.is_empty())
                     {
-                        self.activate_scope();
+                        self.activate_place();
                     }
-                    self.tree_nav.reanchor(ctx, &self.review.rows, &rows);
-                    self.review.tree = tree;
-                    self.review.rows = rows;
-                    self.review.filtering = false;
-                    self.review.reveal_file();
+                    self.tree_nav.reanchor(ctx, &self.session.rows, &rows);
+                    self.session.tree = tree;
+                    self.session.rows = rows;
+                    self.session.filtering = false;
+                    self.session.reveal_file();
                     if let Some(cursor) = self.tree_nav.row {
-                        self.review.scroll_to = Some(cursor);
+                        self.session.scroll_to = Some(cursor);
                     }
                 }
                 Event::Snapshot {
@@ -103,8 +106,8 @@ impl App {
                     changes,
                     tree_changed,
                 } => {
-                    if self.review.location.preview() {
-                        self.review.tracking.next = None;
+                    if self.session.location.preview() {
+                        self.session.tracking.next = None;
                     }
                     self.apply_snapshot(ctx, s, changes, tree_changed);
                 }
@@ -112,26 +115,26 @@ impl App {
                     // A scan can produce several snapshots. The same review
                     // can already be displaying a newer one.
                     if self
-                        .review
+                        .session
                         .s
                         .as_ref()
                         .is_some_and(|s| snapshot.ptr_eq(&Arc::downgrade(s)))
                     {
-                        self.review.moves = Some(links);
+                        self.session.moves = Some(links);
                     }
                 }
                 Event::Marks(check) => {
-                    if self.review.marks.checked(check) && self.review.filter.hides_reviewed() {
+                    if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
                         self.filter();
                     }
                 }
                 Event::Stats(stats) => {
-                    let reorder = self.review.filter.order == tree::Order::Size
-                        && *self.review.stats != stats;
-                    self.review.stats = Arc::new(stats);
+                    let reorder = self.session.filter.order == tree::Order::Size
+                        && *self.session.stats != stats;
+                    self.session.stats = Arc::new(stats);
                     if reorder {
-                        if self.review.filter.all {
-                            self.review.change_order = Default::default();
+                        if self.session.filter.all {
+                            self.session.change_order = Default::default();
                         } else {
                             self.filter();
                         }
@@ -141,16 +144,16 @@ impl App {
                 Event::Current => self.preview_ready(),
                 Event::Done(issue) => {
                     if matches!(issue, Some((crate::jobs::Issue::Git, _)))
-                        && self.review.s.is_none()
-                        && !self.review.filter.all
-                        && self.review.comparison().is_some_and(Compare::live)
+                        && self.session.s.is_none()
+                        && !self.session.filter.all
+                        && self.session.comparison().is_some_and(Compare::live)
                     {
                         self.show_all(true);
                     }
-                    self.review.issue = issue;
+                    self.session.issue = issue;
                     self.busy = false;
-                    if self.review.location.preview() {
-                        self.review.tracking.defer();
+                    if self.session.location.preview() {
+                        self.session.tracking.defer();
                     }
                 }
                 Event::Neighbor(text) => self.neighbor(text),
@@ -164,7 +167,7 @@ impl App {
                     self.progress.remove(&name);
                 }
                 Event::Hover(text) => {
-                    if let Some(hover) = &mut self.review.view.hover
+                    if let Some(hover) = &mut self.session.view.hover
                         && hover.requested
                     {
                         hover.text = Some(text);
@@ -186,8 +189,8 @@ impl App {
                 }
                 Event::Prepared(result) => self.checkout_ready(ctx, result),
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),
-                Event::CheckoutMatches(matches) => self.review.tracking.matches = Some(matches),
-                Event::ServerTip(tip) => self.review.tracking.checked(tip),
+                Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),
+                Event::ServerTip(tip) => self.session.tracking.checked(tip),
                 Event::Remotes(result) => {
                     self.searching = false;
                     match result {

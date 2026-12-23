@@ -3,7 +3,7 @@ use super::*;
 
 impl App {
     pub(super) fn file_error(&mut self, ui: &mut Ui) {
-        let r = &self.review;
+        let r = &self.session;
         let Some(Document::Error(error)) = &r.doc else {
             return;
         };
@@ -106,7 +106,7 @@ impl App {
     }
 
     pub(super) fn missing_file(&mut self, ui: &mut Ui) {
-        let r = &self.review;
+        let r = &self.session;
         let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
             Some(crate::git::INDEX) => "File missing from staging area",
             Some(_) => "File not in this revision",
@@ -125,7 +125,7 @@ impl App {
     }
 
     pub(super) fn empty_viewer(&mut self, ui: &mut Ui) {
-        let r = &self.review;
+        let r = &self.session;
         ui.add_space((ui.available_height() - 210.).max(0.) * 0.45);
         if self.unavailable()
             && let Some(problem) = self.warning()
@@ -137,19 +137,19 @@ impl App {
                 title.on_hover_text(problem.detail);
             }
             ui.add_space(6.);
-            let open = matches!(problem.action, commands::Action::Open(Dialog::Scopes));
+            let open = matches!(problem.action, commands::Action::Open(Dialog::Places));
             if let Some(action) = problem.control(ui, self.busy) {
                 self.run(ui.ctx(), action);
             }
             if !open
-                && self.review.location.comparison().is_some()
+                && self.session.location.comparison().is_some()
                 && button(ui, "Browse files on disk", false).clicked()
             {
                 self.sidebar_hidden = false;
                 self.on_disk(ui.ctx());
             }
-            if !open && button(ui, hint(ui, "Open project", keys::SCOPES), false).clicked() {
-                self.dialog(Dialog::Scopes);
+            if !open && button(ui, hint(ui, "Open another place", keys::PLACES), false).clicked() {
+                self.dialog(Dialog::Places);
             }
         } else if (self.busy && !r.disk_list() && r.s.is_none())
             || (r.rows.is_empty() && r.filtering)
@@ -180,7 +180,7 @@ impl App {
             }
             if empty && r.filter.active() {
                 if button(ui, "Clear filters", other.is_none()).clicked() {
-                    self.review.filter.clear();
+                    self.session.filter.clear();
                     self.refilter();
                 }
             } else if empty && r.filter.all {

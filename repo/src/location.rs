@@ -1,5 +1,5 @@
 //! A checked-out review remembers exactly what was put on disk. Restoring
-//! a scope reads those commits and never runs a checkout.
+//! a location reads those commits and never runs a checkout.
 use crate::{
     git::Compare,
     remote::{Remote, Target},
@@ -27,6 +27,36 @@ pub enum Location {
     Remote {
         remote: Remote,
     },
+    File {
+        file: PathBuf,
+    },
+}
+
+// Where a location is, whatever comparison it shows there. One window owns
+// a place. A file on its own is separate from the worktree around it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Place {
+    Folder(PathBuf),
+    File(PathBuf),
+    Hosted(Remote),
+}
+
+impl Place {
+    // Names a file shared by every running version of Tercet.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Folder(path) => key((0, path)),
+            Self::File(path) => key((1, path)),
+            Self::Hosted(remote) => key((2, remote.url())),
+        }
+    }
+}
+
+fn key(parts: impl std::hash::Hash) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    parts.hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 
 // canonicalize() can return a verbatim drive path. File URLs and Git
@@ -39,8 +69,8 @@ fn read_root<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error
 
 impl Location {
     // Updating the same review in place changes its checked-out commits,
-    // but keeps the scope, reading position and pin.
-    pub fn same_scope(&self, other: &Self) -> bool {
+    // but keeps the review, reading position and list entry.
+    pub fn same_view(&self, other: &Self) -> bool {
         match (self, other) {
             (
                 Location::Checkout {
@@ -54,6 +84,18 @@ impl Location {
         }
     }
 
+    // Equal for locations with the same view.
+    pub fn view_key(&self) -> String {
+        match self {
+            Self::Checkout { root, remote, .. } => key((3, root, remote.url())),
+            Self::Local {
+                root,
+                comparison: Some(cmp),
+            } => key((4, root, &cmp.base, &cmp.target)),
+            _ => self.place().key(),
+        }
+    }
+
     pub fn worktree(root: PathBuf) -> Self {
         Self::local(root, Some(Compare::branch()))
     }
@@ -61,10 +103,22 @@ impl Location {
     pub fn local(root: PathBuf, comparison: Option<Compare>) -> Self {
         Self::Local { root, comparison }
     }
+    pub fn file(file: PathBuf) -> Self {
+        Self::File { file }
+    }
+    pub fn place(&self) -> Place {
+        match self {
+            Self::Local { root, .. } | Self::Checkout { root, .. } => Place::Folder(root.clone()),
+            Self::Remote { remote } => Place::Hosted(remote.clone()),
+            Self::File { file } => Place::File(file.clone()),
+        }
+    }
+    // A file is read through its folder, which is never listed.
     pub fn root(&self) -> Option<&Path> {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Some(root),
-            _ => None,
+            Self::File { file } => file.parent(),
+            Self::Remote { .. } => None,
         }
     }
     pub fn comparison(&self) -> Option<&Compare> {
@@ -84,6 +138,11 @@ impl Location {
         }
     }
 
+    // A comparison worth keeping in the menu.
+    pub fn custom(&self) -> bool {
+        self.comparison_root().is_some() && self.comparison().is_some_and(|c| !c.standard())
+    }
+
     pub fn preview(&self) -> bool {
         matches!(self, Self::Remote { .. })
     }
@@ -101,6 +160,22 @@ impl Location {
         match self {
             Self::Remote { remote } | Self::Checkout { remote, .. } => Some(remote),
             _ => None,
+        }
+    }
+    pub fn single_file(&self) -> Option<&Path> {
+        match self {
+            Self::File { file } => Some(file),
+            _ => None,
+        }
+    }
+    // Everything else opens straight from disk.
+    pub fn scanned(&self) -> bool {
+        self.comparison().is_some() || self.preview()
+    }
+    pub fn exists(&self) -> bool {
+        match self {
+            Self::File { file } => file.is_file(),
+            _ => self.root().is_none_or(Path::is_dir),
         }
     }
     pub fn empty(&self) -> bool {
@@ -128,12 +203,14 @@ impl Location {
                 .unwrap_or(root.as_os_str())
                 .to_string_lossy(),
             Self::Remote { remote } => remote.project.name().into(),
+            Self::File { file } => file.file_name().unwrap_or_default().to_string_lossy(),
         }
     }
     pub fn address(&self) -> Cow<'_, str> {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => root.to_string_lossy(),
             Self::Remote { remote } => remote.project.url().into(),
+            Self::File { file } => file.to_string_lossy(),
         }
     }
     pub fn label(&self) -> String {
@@ -154,6 +231,7 @@ impl Location {
             Self::Local { comparison, .. } => comparison
                 .as_ref()
                 .map_or_else(|| "Folder".to_owned(), Compare::label),
+            Self::File { .. } => "File".into(),
         }
     }
 }

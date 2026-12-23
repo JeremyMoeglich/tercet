@@ -23,12 +23,12 @@ impl History {
         self.files.is_empty() && self.comparisons.is_empty()
     }
 
-    fn cross(&mut self, review: &Review, current: Option<Visit>) {
+    fn cross(&mut self, session: &Session, current: Option<Visit>) {
         self.comparisons.push_back(Comparison {
-            location: review.location.clone(),
-            inspection: review.inspection.clone(),
+            location: session.location.clone(),
+            inspection: session.inspection.clone(),
             current,
-            all: review.filter.all,
+            all: session.filter.all,
             files: std::mem::take(&mut self.files),
         });
         self.trim();
@@ -57,7 +57,7 @@ impl History {
     }
 }
 
-impl Review {
+impl Session {
     pub(super) fn worktree_return(&self) -> Option<&Compare> {
         self.location.comparison_root()?;
         let current = self.location.comparison().filter(|c| !c.live())?;
@@ -244,11 +244,11 @@ impl App {
         self.open_at(hit, mode, None);
     }
     pub(super) fn open_at(&mut self, hit: Hit, mode: Mode, jump: Option<Jump>) {
-        self.open_from(hit, mode, jump, self.review.visit(), Route::File);
+        self.open_from(hit, mode, jump, self.session.visit(), Route::File);
     }
 
     pub(super) fn open_lookup(&mut self, hit: Hit, mode: Mode) {
-        self.open_from(hit, mode, None, self.review.visit(), Route::Lookup);
+        self.open_from(hit, mode, None, self.session.visit(), Route::Lookup);
     }
 
     pub(super) fn open_from(
@@ -263,7 +263,7 @@ impl App {
             Mode::Current
         } else if hit.base {
             // Search hits from the left revision use the pre-rename path.
-            if let Some(s) = &self.review.s
+            if let Some(s) = &self.session.s
                 && let Some(key) = s.path_key(&hit.path, true)
                 && key != hit.path
             {
@@ -274,12 +274,12 @@ impl App {
             } else {
                 Mode::Previous
             }
-        } else if mode == Mode::Compare && hit.change(self.review.s.as_deref()).is_none() {
+        } else if mode == Mode::Compare && hit.change(self.session.s.as_deref()).is_none() {
             Mode::Current
         } else {
             mode
         };
-        let snapshot = self.review.s.as_deref();
+        let snapshot = self.session.s.as_deref();
         let same_file = |v: &Visit| {
             v.archive.path.is_empty()
                 && v.hit.path == hit.path
@@ -287,33 +287,33 @@ impl App {
                     || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
         };
         if hit.line.is_none() && previous.as_ref().is_some_and(same_file) {
-            self.review.route = Route::File;
-            let shown = self.review.view.mode;
+            self.session.route = Route::File;
+            let shown = self.session.view.mode;
             // Clicking the current path in the full list need not throw
             // away the diff. It already includes the current version.
             if matches!(
-                self.review.doc,
+                self.session.doc,
                 Some(Document::Error(_) | Document::Missing)
-            ) || (self.review.doc.is_none() && hit.disk && !self.review.disk())
+            ) || (self.session.doc.is_none() && hit.disk && !self.session.disk())
             {
                 // A failed or pending Git read does not count as showing
                 // the file on disk. Retry through the chosen source.
-                self.review.current = Some(hit);
+                self.session.current = Some(hit);
                 self.change_mode(mode);
             } else if shown == mode
-                || self.review.only().is_some()
-                || (self.review.filter.all && shown == Mode::Compare && mode == Mode::Current)
+                || self.session.only().is_some()
+                || (self.session.filter.all && shown == Mode::Compare && mode == Mode::Current)
             {
                 self.close();
             } else if let Some(previous) = previous {
-                self.review.remember(previous);
+                self.session.remember(previous);
                 self.change_mode(mode);
             }
             return;
         }
         // Look in both stacks before navigation clears Forward. An ordinary
         // file open restores the viewport, never a typing target.
-        let prior = self.review.visits().find(|v| same_file(v));
+        let prior = self.session.visits().find(|v| same_file(v));
         let mut options = prior.map(|v| v.options).unwrap_or_default();
         if hit.line.is_some() {
             if options.format == Format::JsonExplorer {
@@ -321,7 +321,7 @@ impl App {
             }
             options.format = Format::Text;
         }
-        let split = self.review.view.split;
+        let split = self.session.view.split;
         let resume = prior.filter(|v| hit.line.is_none() && jump.is_none() && v.viewport.is_some());
         // When the layout differs, use source coordinates instead of a
         // display row from a different projection of this file.
@@ -352,7 +352,7 @@ impl App {
             block: resume.map_or(0, |v| v.block),
         };
         if let Some(previous) = previous {
-            self.review.remember(previous);
+            self.session.remember(previous);
         }
         self.restore_at(next, jump, None);
     }
@@ -365,7 +365,7 @@ impl App {
             },
             Mode::Compare,
         );
-        self.review.leave_text();
+        self.session.leave_text();
     }
     pub(super) fn restore(&mut self, visit: Visit) {
         self.restore_at(visit, None, None);
@@ -378,7 +378,7 @@ impl App {
     ) {
         self.edits.leave_file();
         self.close();
-        self.review.pending = jump
+        self.session.pending = jump
             .or_else(|| {
                 let hit = &visit.hit;
                 let column = hit.column;
@@ -394,19 +394,19 @@ impl App {
                             caret: visit.caret,
                         });
                 }
-                let mode = self.review.only_for(hit).unwrap_or(visit.mode);
+                let mode = self.session.only_for(hit).unwrap_or(visit.mode);
                 Some(hit.line.map_or(Jump::Start, |line| Jump::Line {
                     side: usize::from(mode != Mode::Previous && !hit.base),
                     line,
                     column,
                 }))
             })
-            .map(|jump| review::Arrival {
+            .map(|jump| session::Arrival {
                 jump,
                 focus: from.is_none(),
                 from,
             });
-        let r = &mut self.review;
+        let r = &mut self.session;
         if r.current
             .as_ref()
             .is_some_and(|h| h.disk == visit.hit.disk && h.path == visit.hit.path)
@@ -423,22 +423,22 @@ impl App {
         } else {
             r.archives.clear();
         }
-        self.review.route = visit.route;
-        self.review.current = Some(visit.hit);
-        if (self.review.route == Route::Lookup && self.review.interrupted().is_none())
-            || (matches!(self.review.route, Route::Gap(_)) && self.review.change().is_some())
+        self.session.route = visit.route;
+        self.session.current = Some(visit.hit);
+        if (self.session.route == Route::Lookup && self.session.interrupted().is_none())
+            || (matches!(self.session.route, Route::Gap(_)) && self.session.change().is_some())
         {
-            self.review.route = Route::File;
+            self.session.route = Route::File;
         }
-        self.review.bookmark = visit.bookmark;
-        self.review.archive = visit.archive;
-        self.review.reveal = true;
-        if self.review.expand_disk_path() {
+        self.session.bookmark = visit.bookmark;
+        self.session.archive = visit.archive;
+        self.session.reveal = true;
+        if self.session.expand_disk_path() {
             self.filter();
         } else {
-            self.review.reveal_file();
+            self.session.reveal_file();
         }
-        let r = &mut self.review;
+        let r = &mut self.session;
         r.view.zoom = Default::default();
         r.view.updates.clear();
         r.doc = None;
@@ -457,11 +457,11 @@ impl App {
         self.read_current(None);
     }
     pub(super) fn resume_review(&mut self, step: isize) -> bool {
-        let Some(mut target) = self.review.interrupted().cloned() else {
+        let Some(mut target) = self.session.interrupted().cloned() else {
             return false;
         };
-        if let Some(previous) = self.review.visit() {
-            self.review.remember(previous);
+        if let Some(previous) = self.session.visit() {
+            self.session.remember(previous);
         }
         // Stepping always uses the diff. A one-sided view has different
         // display rows, so use its source position for that transition.
@@ -471,26 +471,26 @@ impl App {
             target.viewport = None;
         }
         self.restore(target);
-        self.review.leave_text();
+        self.session.leave_text();
         self.queued_changes = step;
         true
     }
 
     pub(super) fn compare_to(&mut self, ctx: &Context, location: Location, how: Switch) {
-        if self.review.location == location && self.review.inspection.is_none() {
+        if self.session.location == location && self.session.inspection.is_none() {
             self.close();
             return;
         }
-        let history = self.review.leave_comparison();
+        let history = self.session.leave_comparison();
         self.switch(ctx, location, how);
-        self.review.history = history;
-        self.review.forward = History::default();
+        self.session.history = history;
+        self.session.forward = History::default();
     }
 
     // The original comparison might also have been opened during a
     // detour, for example to look at the working copy of a commit.
     pub(super) fn end_inspection(&mut self, ctx: &Context) {
-        let Some(i) = &self.review.inspection else {
+        let Some(i) = &self.session.inspection else {
             return;
         };
         self.return_to_comparison(ctx, i.original.clone());
@@ -498,7 +498,7 @@ impl App {
 
     pub(super) fn return_to_comparison(&mut self, ctx: &Context, location: Location) {
         let original = self
-            .review
+            .session
             .history
             .comparisons
             .iter()
@@ -512,11 +512,11 @@ impl App {
     }
 
     fn restore_comparison(&mut self, all: bool, file: Option<Visit>) {
-        if self.review.filter.all != all {
+        if self.session.filter.all != all {
             self.show_all(all);
         }
         if let Some(visit) = file
-            && self.review.visit().as_ref() != Some(&visit)
+            && self.session.visit().as_ref() != Some(&visit)
         {
             self.restore(visit);
         }
@@ -525,8 +525,8 @@ impl App {
     // Transfer skipped visits without opening intermediate files. A jump
     // to the previous comparison can skip the rest of the file list.
     pub(super) fn navigate(&mut self, ctx: &Context, forward: bool, steps: usize) {
-        let mut current = self.review.visit();
-        let r = &mut self.review;
+        let mut current = self.session.visit();
+        let r = &mut self.session;
         let (from, to) = if forward {
             (&mut r.forward, &mut r.history)
         } else {
@@ -553,21 +553,21 @@ impl App {
         let target = from.comparisons.pop_back().unwrap();
         from.files = target.files;
         let (from, mut to) = (std::mem::take(from), std::mem::take(to));
-        to.cross(&self.review, current);
+        to.cross(&self.session, current);
         let how = if target.inspection.is_some() {
             Switch::Inspect
         } else {
             Switch::Compare
         };
         self.switch(ctx, target.location, how);
-        self.review.inspection = target.inspection;
-        let r = &mut self.review;
+        self.session.inspection = target.inspection;
+        let r = &mut self.session;
         (r.history, r.forward) = if forward { (to, from) } else { (from, to) };
         self.restore_comparison(target.all, target.current);
     }
 
     pub(super) fn history_button(&mut self, ui: &mut Ui, forward: bool) {
-        let r = &self.review;
+        let r = &self.session;
         let (visits, icon, title, key) = if forward {
             (&r.forward, Icon::ArrowRight, "Forward", keys::FORWARD)
         } else {
@@ -588,7 +588,7 @@ impl App {
                 ui.label(label(v.archive.location(v, r.s.as_deref()), FG));
             } else if let Some(c) = comparison {
                 ui.label(c.location.label());
-            } else if let Some(i) = &self.review.inspection {
+            } else if let Some(i) = &self.session.inspection {
                 ui.label(i.return_to());
             }
             ui.label(label("Right-click for history", DIM));

@@ -7,8 +7,9 @@ survive new features, with no promise of compatibility for outside callers.
 
 ## Following a file from disk to the screen
 
-1. **Identify the source.** [Location](../repo/src/scope.rs) records what the
-   user chose. A [Snapshot](../repo/src/git.rs) describes the result of a scan.
+1. **Identify the source.** [Location](../repo/src/location.rs) records what the
+   user chose. Its place is the folder, file or hosted review, whichever
+   comparison is showing. A [Snapshot](../repo/src/git.rs) describes the result of a scan.
    A branch may move between scans. Preserve the choice in history and use
    the resolved snapshot for reads. All files reads the directory independently
    of Git. [Checkout](../repo/src/checkout.rs) owns worktree creation and
@@ -20,11 +21,26 @@ survive new features, with no promise of compatibility for outside callers.
    the document, any position mapping and the bookmark used for the read.
    A refresh can finish after the reader moves again. [Apply the result](../src/app/loading.rs)
    against the current position.
-3. **Display and navigate.** [Review](../src/app/review.rs) holds the state
+3. **Display and navigate.** [Session](../src/app/session.rs) holds the state
    that travels together when switching comparisons. [Viewer](../src/app/viewer.rs)
    connects that state to the active format. A viewer can move within a file.
    [Review navigation](../src/app/location.rs) decides when to cross into an
    archive member or another file and when to wrap.
+
+## Sharing a computer with other windows
+
+Every window is a process. One owns each [place](../repo/src/claim.rs) by
+holding a file lock, which the system releases if the process dies. A window
+owns only the place it is showing. [Windows](../src/app/windows.rs) claims a
+place before switching to it and otherwise leaves a request for the owner,
+which [comes forward](../src/raise.rs) off the drawing thread because a hidden
+window may draw no frames.
+
+[Review marks](../src/marks.rs) rely on this. Only the owner writes them, so
+they need no merging. A session reads them again after its window has been
+elsewhere. Anything else saved for a place should follow the same rule. The
+list of [recent places](../src/app/places.rs) belongs to every window and is
+merged under its own lock.
 
 ## Adding a viewer
 
@@ -55,4 +71,4 @@ Keep blocking I/O off the UI thread and the small CPU pool. Use
 [Work](../src/work.rs) for bounded calculations that can finish in the
 current frame or continue in the pool. Keep caches in memory, scoped to
 the source that makes them valid. New viewer state needs no entry in
-the recent-projects file.
+the recent places file.

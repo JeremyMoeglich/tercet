@@ -65,7 +65,7 @@ impl Inspection {
     }
 }
 
-impl Review {
+impl Session {
     pub(super) fn single_commit(&self) -> Option<&str> {
         use crate::remote::Target;
         let id = self.s.as_ref()?.right.as_deref()?;
@@ -117,8 +117,8 @@ impl Review {
 impl App {
     // Look up the comparison again after Back/Forward. Its Git snapshot
     // may have refreshed while the commit was out of view.
-    fn series(&self) -> Option<(&Review, &Series)> {
-        let i = self.review.inspection.as_ref()?;
+    fn series(&self) -> Option<(&Session, &Series)> {
+        let i = self.session.inspection.as_ref()?;
         let series = i.series.as_ref()?;
         let original = self
             .recent
@@ -128,7 +128,9 @@ impl App {
     }
 
     pub(super) fn commit_list(&self) -> (&'static str, Request) {
-        self.series().map_or(&self.review, |(r, _)| r).commit_list()
+        self.series()
+            .map_or(&self.session, |(r, _)| r)
+            .commit_list()
     }
 
     pub(super) fn file_history(&mut self, path: String, base: bool) {
@@ -136,7 +138,7 @@ impl App {
     }
 
     pub(super) fn line_origin(&mut self, side: usize, line: usize) {
-        if let Some(hit) = &self.review.current {
+        if let Some(hit) = &self.session.current {
             self.open_log(Request::Line {
                 path: hit.path.clone(),
                 base: side == 0,
@@ -147,7 +149,7 @@ impl App {
 
     pub(super) fn open_log(&mut self, request: Request) {
         self.dialog(Dialog::Log);
-        let mut source = self.review.s.clone();
+        let mut source = self.session.s.clone();
         let mut limit = crate::history::INITIAL;
         if matches!(request, Request::Range | Request::History)
             && let Some((original, series)) = self.series()
@@ -155,7 +157,7 @@ impl App {
             source = original.s.clone();
             limit = series.limit;
             self.query = series.query.clone();
-            self.log.select = self.review.single_commit().map(str::to_owned);
+            self.log.select = self.session.single_commit().map(str::to_owned);
         }
         let Some(s) = source else {
             self.close();
@@ -195,21 +197,21 @@ impl App {
     ) {
         let series = (self.dialog == Some(Dialog::Log)
             && matches!(self.log.request, Request::Range | Request::History)
-            && (self.review.inspection.is_none() || self.series().is_some()))
+            && (self.session.inspection.is_none() || self.series().is_some()))
         .then(|| Series {
             query: std::mem::take(&mut self.query),
             limit: self.log.page.rows.len(),
         });
         self.close();
-        if self.review.single_commit() == Some(&id) {
+        if self.session.single_commit() == Some(&id) {
             if let Some(hit) = focus {
                 self.open(hit, Mode::Compare);
             }
             return;
         }
-        let location = if let Some(root) = self.review.location.root() {
+        let location = if let Some(root) = self.session.location.root() {
             Location::local(root.to_owned(), Some(Compare::commit(id)))
-        } else if let Some(remote) = self.review.location.remote() {
+        } else if let Some(remote) = self.session.location.remote() {
             Location::Remote {
                 remote: crate::remote::Remote {
                     project: remote.project.clone(),
@@ -219,9 +221,9 @@ impl App {
         } else {
             return;
         };
-        let original = self.review.origin().clone();
+        let original = self.session.origin().clone();
         self.compare_to(ctx, location, Switch::Inspect);
-        self.review.inspection = Some(Inspection {
+        self.session.inspection = Some(Inspection {
             original,
             subject,
             series,
@@ -231,7 +233,7 @@ impl App {
     }
 
     pub(super) fn inspection_controls(&mut self, ui: &mut Ui, compact: bool) {
-        let Some(i) = &self.review.inspection else {
+        let Some(i) = &self.session.inspection else {
             return;
         };
         let destination = if let Some(remote) = i.original.remote() {
@@ -259,7 +261,7 @@ impl App {
                 ui.weak(i.original.address().as_ref());
             })
             .clicked();
-        let location = &self.review.location;
+        let location = &self.session.location;
         let name = location
             .comparison()
             .map_or_else(|| location.label(), Compare::label);
@@ -272,7 +274,7 @@ impl App {
                 matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
             .on_hover_ui(|ui| {
-                self.review.endpoints(ui, Mode::Compare);
+                self.session.endpoints(ui, Mode::Compare);
                 ui.label("Commit details and comparison options");
             });
         let details = ui
@@ -321,7 +323,7 @@ impl App {
                         .clicked();
                     if self.searching {
                         ui.spinner();
-                    } else if log.page.more || (shallow && self.review.location.preview()) {
+                    } else if log.page.more || (shallow && self.session.location.preview()) {
                         let (title, tip) = if log.page.more {
                             (
                                 "Show older commits",
@@ -473,7 +475,7 @@ impl App {
                     ui.label(label(format!("{status}{limit}"), DIM));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.review.single_commit() != Some(entry.id.as_str()) {
+                    if self.session.single_commit() != Some(entry.id.as_str()) {
                         inspect |= button(ui, "Inspect commit   Enter", true).clicked();
                     } else if entry.path.is_some() {
                         inspect |= button(ui, "Open file   Enter", true).clicked();

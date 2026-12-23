@@ -42,12 +42,12 @@ impl App {
     }
 
     pub(super) fn unavailable(&self) -> bool {
-        let r = &self.review;
+        let r = &self.session;
         !r.disk_list() && r.s.is_none() && r.current.is_none() && r.issue.is_some()
     }
 
     pub(super) fn warning(&self) -> Option<Warning<'_>> {
-        let r = &self.review;
+        let r = &self.session;
         let (issue, detail) = match &r.issue {
             Some((cause, detail)) => (cause, detail),
             None if let Some(detail) = &r.tree.warning => (&Issue::Folder, detail),
@@ -81,8 +81,8 @@ impl App {
             ),
             Issue::Removed => (
                 "Worktree no longer available".into(),
-                "Open project…",
-                Action::Open(Dialog::Scopes),
+                "Open…",
+                Action::Open(Dialog::Places),
             ),
             Issue::Folder => (
                 "Some files could not be listed".into(),
@@ -115,10 +115,10 @@ impl App {
     }
 
     fn checkout_notice(&self) -> Option<Warning<'_>> {
-        let Location::Checkout { comparison, .. } = &self.review.location else {
+        let Location::Checkout { comparison, .. } = &self.session.location else {
             return None;
         };
-        let tracking = &self.review.tracking;
+        let tracking = &self.session.tracking;
         let (title, button) = if tracking.matches == Some(false) {
             (
                 "Checkout changed · viewing saved revision",
@@ -172,7 +172,7 @@ impl App {
             .as_ref()
             .filter(|(since, _)| ready(since, 125))
             .map(|(_, note)| note);
-        let indexing = match &self.review.doc {
+        let indexing = match &self.session.doc {
             Some(Document::Text(t)) => t.book.as_ref().map(|b| b.status()),
             _ => None,
         }
@@ -180,7 +180,7 @@ impl App {
         let progress = self
             .progress
             .iter()
-            .find(|(_, (since, _))| !self.review.snapshot() && ready(since, 750));
+            .find(|(_, (since, _))| !self.session.snapshot() && ready(since, 750));
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),
@@ -205,7 +205,7 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     let width = (ui.available_width() + 12.) / parts as f32 - 12.;
-                    let tracking = &self.review.tracking;
+                    let tracking = &self.session.tracking;
                     let busy = self.busy || (tracking.error.is_some() && tracking.next.is_none());
                     for (i, warning) in warnings.into_iter().flatten().enumerate() {
                         ui.allocate_ui(vec2(width, ui.available_height()), |ui| {

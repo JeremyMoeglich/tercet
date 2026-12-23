@@ -1,6 +1,6 @@
 # Tercet
 
-Tercet is a native file viewer for reviewing Git changes on Linux, Windows and macOS. See everything since your branch split from the base, including uncommitted edits. Read each diff in the full file, follow a call to its definition and press Back to return to the call.
+Tercet is a native file viewer for reviewing Git changes on Linux, Windows and macOS. Open a file on its own, or see everything since your branch split from the base, including uncommitted edits. Read each diff in the full file, follow a call to its definition and press Back to return to the call.
 
 ![Tercet showing a TypeScript diff on the free-shipping branch, with two of eleven files reviewed](docs/review.png)
 
@@ -14,7 +14,7 @@ Tercet is a native file viewer for reviewing Git changes on Linux, Windows and m
 
 ## Review a change
 
-Drop a directory on the window or press Ctrl+O to open a project or paste a pull request link. You can also start in a terminal.
+Drop a file or directory on the window, or press Ctrl+O to open one or paste a pull request link. You can also start in a terminal.
 
 ```sh
 tercet .                       # Reopen this worktree's last comparison
@@ -22,11 +22,12 @@ tercet . --staged              # See what a commit would record
 tercet . --commit HEAD         # Inspect the latest commit
 tercet . --target feature      # Read a local branch without checking it out
 tercet --folder ./assets       # Browse a directory on disk
+tercet prices.csv              # Open one file in its own window
 ```
 
 1. **Pick a comparison.** Start with **Branch changes**, or choose **Uncommitted**, **Staged** or **Unstaged**. Ctrl+W lists worktrees and local branches. Ctrl+Shift+R opens GitHub, GitLab and Forgejo reviews.
 2. **Read the diff.** Alt+Down steps through changes. Alt+S switches between unified and split views. Ctrl+P finds a file. F12 follows a definition and Alt+Left takes you back.
-3. **Keep your place.** Ctrl+Enter marks a file reviewed and moves on. After a lookup, it returns to the review first. Marks last in memory and stay private.
+3. **Keep your place.** Ctrl+Enter marks a file reviewed and moves on. After a lookup, it returns to the review first. Marks are saved on this computer and stay private.
 
 **Typing in a working file saves directly to disk.** Click in the text to edit. Ctrl+Z undoes an edit. Snapshots, staged content and hosted reviews are read-only. Viewing a branch leaves your checkout alone. **Switch…** and **Check out for review** ask where to change files before proceeding.
 

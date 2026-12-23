@@ -1,5 +1,5 @@
 use super::*;
-use crate::{remote, scope::Location};
+use crate::{location::Location, remote};
 use std::sync::Mutex;
 
 struct Scan {

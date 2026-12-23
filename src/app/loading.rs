@@ -6,7 +6,7 @@ use crate::{
     jobs::Loaded,
 };
 
-impl Review {
+impl Session {
     fn gutter(&self, ctx: &Context, text: &Arc<Text>) -> Option<crate::gutter::Gutter> {
         if text.file_info.member || self.view.mode != Mode::Current || self.change().is_none() {
             return None;
@@ -29,8 +29,9 @@ impl App {
         changes: crate::watch::Changes,
         tree_changed: bool,
     ) {
-        self.activate_scope();
-        let r = &mut self.review;
+        self.activate_place();
+        self.read_marks();
+        let r = &mut self.session;
         if let Some(resolved) = &s.automatic
             && resolved.view.live()
         {
@@ -73,30 +74,32 @@ impl App {
         if tree_changed {
             // Preserve the last counts and the size order until Git
             // returns the replacements. A failed count clears them.
-            self.review.moves = None;
+            self.session.moves = None;
         }
-        self.review.s = Some(s.clone());
-        if self.review.snapshot_only() && !self.review.filter.all {
+        self.session.s = Some(s.clone());
+        if self.session.snapshot_only() && !self.session.filter.all {
             self.show_all(true);
-        } else if tree_changed || (marks_changed && self.review.filter.hides_reviewed()) {
+        } else if tree_changed || (marks_changed && self.session.filter.hides_reviewed()) {
             self.filter();
         }
-        self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);
+        self.refresh_results(tree_changed && !self.session.disk_list(), text_changed);
         // A fresh review worktree has no changes yet. Carry the
         // selected file across so the first edit can start there.
         let focus = self.focus_after_scan.take();
         if let Some(Focus::Source(source)) = focus {
             self.read_source(source, false);
+        } else if let Some(Focus::Arrive(file)) = focus {
+            self.arrive(ctx, file);
         } else if let Some(Focus::File(hit, jump)) = focus
             && !self
-                .review
+                .session
                 .current
                 .as_ref()
                 .is_some_and(|h| !h.disk && h.path == hit.path)
             && (s.changes.contains_key(&hit.path)
                 || (s.right.is_none()
-                    || self.review.inspection.is_some()
-                    || self.review.snapshot_only())
+                    || self.session.inspection.is_some()
+                    || self.session.snapshot_only())
                     && s.files.binary_search(&hit.path).is_ok())
         {
             let mode = if s.changes.contains_key(&hit.path) {
@@ -105,8 +108,8 @@ impl App {
                 Mode::Current
             };
             self.open_at(hit, mode, jump);
-            self.review.leave_text();
-        } else if self.review.current.is_none() && !self.review.filter.all {
+            self.session.leave_text();
+        } else if self.session.current.is_none() && !self.session.filter.all {
             let first = s
                 .changes
                 .iter()
@@ -125,7 +128,7 @@ impl App {
                 self.open(Hit::file(p), Mode::Compare);
             }
         } else if reload {
-            let r = &mut self.review;
+            let r = &mut self.session;
             if !r.disk() {
                 self.load(None);
             } else if let Some(Document::Text(t)) = &r.doc {
@@ -138,13 +141,13 @@ impl App {
 
     pub(super) fn load(&mut self, page: Option<Page>) {
         if page.is_none() {
-            self.review.archives.clear();
+            self.session.archives.clear();
         }
         self.read_current(page)
     }
 
     pub(super) fn read_current(&mut self, page: Option<Page>) {
-        let r = &mut self.review;
+        let r = &mut self.session;
         let Some(hit) = &r.current else { return };
         let Some(files) = r.files(hit.disk) else {
             return;
@@ -184,7 +187,7 @@ impl App {
             Loading::File
         });
         let jump = r.pending.as_ref().map(|a| a.jump);
-        // Scope the reader and file watch to the external file’s parent.
+        // Limit the reader and file watch to the external file’s parent.
         // Project searches and the language server stay rooted at the caller.
         let (files, path) = match hit.external_file() {
             Some((root, name)) => (crate::files::Files::Folder(root), name.to_owned()),
@@ -217,16 +220,16 @@ impl App {
     }
 
     pub(super) fn choose_mode(&mut self, mode: Mode) {
-        if let Some(previous) = self.review.visit() {
-            self.review.remember(previous);
+        if let Some(previous) = self.session.visit() {
+            self.session.remember(previous);
         }
-        self.review.route = Route::File;
+        self.session.route = Route::File;
         self.change_mode(mode);
     }
 
     pub(super) fn change_mode(&mut self, mode: Mode) {
         self.close();
-        let r = &mut self.review;
+        let r = &mut self.session;
         r.pending = match &r.doc {
             // Page numbers and playback time are shared by both revisions.
             Some(Document::Images(_)) => None,
@@ -256,7 +259,7 @@ impl App {
     }
 
     pub(super) fn text_services(&self, t: &Arc<Text>) {
-        let r = &self.review;
+        let r = &self.session;
         let lang = r.view.options.language.unwrap_or(t.file_info.language);
         if t.book.as_ref().is_some_and(|b| b.hex) {
             return;
@@ -268,6 +271,7 @@ impl App {
             && crate::lsp::primary(lang)
             && let Some(hit) = &r.current
             && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
+            && r.location.single_file().is_none()
             && let Some(root) = r.location.root()
         {
             self.jobs
@@ -276,13 +280,13 @@ impl App {
     }
 
     pub(super) fn neighbor(&mut self, text: Arc<Text>) {
-        if let Some(Document::Text(t)) = &self.review.doc
+        if let Some(Document::Text(t)) = &self.session.doc
             && t.page.abs_diff(text.page) == 1
         {
             let side = usize::from(text.page > t.page);
-            if self.review.view.paging.neighbors[side].is_none() {
+            if self.session.view.paging.neighbors[side].is_none() {
                 self.text_services(&text);
-                self.review.view.paging.neighbors[side] = Some(text);
+                self.session.view.paging.neighbors[side] = Some(text);
             }
         }
     }
@@ -296,31 +300,31 @@ impl App {
             bookmark,
         } = file;
         // A live refresh may have started before the last move.
-        if bookmark != self.review.bookmark {
-            doc.restore(jump, self.review.bookmark.as_deref());
+        if bookmark != self.session.bookmark {
+            doc.restore(jump, self.session.bookmark.as_deref());
         }
-        self.review.archive.follow(&archives);
-        self.review.archives = archives;
+        self.session.archive.follow(&archives);
+        self.session.archives = archives;
         let loading = self.loading.take();
-        let arrival = self.review.pending.take();
+        let arrival = self.session.pending.take();
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.
         if let Some(Loading::Match(page)) = loading {
-            if self.review.view.find.destination() != Some(page) {
+            if self.session.view.find.destination() != Some(page) {
                 return;
             }
-            self.review.remember_find();
+            self.session.remember_find();
         }
         // Wrapping to the first or last hunk in a paged diff crosses
         // a file boundary when there are more files to review.
         if let (Some(Loading::Page), Some(Jump::Change { back }), Document::Text(t)) =
             (loading, jump, &doc)
-            && (t.page == self.review.block || (t.page > self.review.block) == back)
+            && (t.page == self.session.block || (t.page > self.session.block) == back)
             && self.cross_file(back)
         {
             return;
         }
-        let r = &mut self.review;
+        let r = &mut self.session;
         let matched = r.current.as_mut().and_then(|hit| {
             hit.line = None;
             hit.take_match()
@@ -395,7 +399,7 @@ impl App {
             }
             self.text_services(t);
         }
-        self.review.doc = Some(doc);
+        self.session.doc = Some(doc);
         if undo_changed {
             self.message("File changed at your last edit · Undo no longer available".into());
         } else if cleared {

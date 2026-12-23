@@ -510,14 +510,14 @@ impl App {
         if let Some((name, _)) = &self.revisions.start {
             return Some(Compare::since(name));
         }
-        let mut cmp = self.review.comparison()?.clone();
+        let mut cmp = self.session.comparison()?.clone();
         // Before the first successful scan the automatic fork is unknown.
         if cmp.automatic() {
             cmp.base = "HEAD".into();
         }
         if cmp.base == crate::git::PARENT || cmp.snapshot_only() {
             cmp.base = self
-                .review
+                .session
                 .s
                 .as_ref()
                 .map_or_else(|| "HEAD".into(), |s| s.left.clone());
@@ -562,7 +562,7 @@ impl App {
                 self.revisions.tab = Tab::Graph;
                 self.change_end(&cmp, Pick::Through);
             }
-            Ok(Choice::View(cmp)) if self.review.location.comparison() == Some(&cmp) => {
+            Ok(Choice::View(cmp)) if self.session.location.comparison() == Some(&cmp) => {
                 self.close()
             }
             Ok(Choice::View(cmp)) => self.change_comparison(ctx, cmp),
@@ -599,7 +599,7 @@ impl App {
     pub(super) fn load_revisions(&mut self, pick: Pick) {
         if !self.revisions.checking
             && let Some(cmp) = self.range_input()
-            && let Some(root) = self.review.location.root()
+            && let Some(root) = self.session.location.root()
         {
             self.revisions.loaded = false;
             self.jobs.revisions(root.into(), cmp, pick);
@@ -622,7 +622,7 @@ impl App {
         if dismiss_picker(ctx, opening, anchor, &menu.response) {
             self.close();
         } else if let Some(cmp) = menu.inner
-            && let Some(root) = self.review.location.root()
+            && let Some(root) = self.session.location.root()
         {
             if pick == Pick::Range
                 && let Some(start) = self.revisions.history.start(&cmp.base)
@@ -674,7 +674,7 @@ impl App {
             list_step(ui, (height / HEIGHT) as usize),
             ui.input(keys::enter),
         );
-        let s = self.review.s.as_deref();
+        let s = self.session.s.as_deref();
         let (after, through, current) = if let Some((name, oid)) = &picker.start {
             let from = if name == crate::git::INDEX {
                 Some(crate::git::INDEX)

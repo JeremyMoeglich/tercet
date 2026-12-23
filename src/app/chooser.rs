@@ -10,11 +10,12 @@ enum Choice {
 }
 
 impl App {
-    fn search_scope(&mut self, ui: &mut Ui) -> bool {
-        let [before, after] = review::side_labels(&self.review.location, self.review.s.as_deref());
-        let snapshot = self.review.snapshot_only();
-        let live = !self.review.snapshot();
-        let state = &mut self.review.search;
+    fn search_place(&mut self, ui: &mut Ui) -> bool {
+        let [before, after] =
+            session::side_labels(&self.session.location, self.session.s.as_deref());
+        let snapshot = self.session.snapshot_only();
+        let live = !self.session.snapshot();
+        let state = &mut self.session.search;
         if state.origin == Origin::References {
             ui.label(label(
                 if self.searching {
@@ -76,7 +77,7 @@ impl App {
     }
 
     fn search_options(&mut self, ui: &mut Ui) -> bool {
-        let state = &mut self.review.search;
+        let state = &mut self.session.search;
         let options = &mut state.options;
         let mut changed = false;
         for (flag, icon, name) in [
@@ -125,12 +126,12 @@ impl App {
             Dialog::Commands => "Action or keyboard shortcut",
             Dialog::Trees => "Filter by local branch or worktree path",
             Dialog::Symbols => "Symbol name, kind or container",
-            _ if self.review.search.disk => {
+            _ if self.session.search.disk => {
                 "Search this folder, including ignored and hidden files"
             }
             _ => "Search for text",
         };
-        let options = d == Dialog::Content && self.review.search.origin == Origin::Search;
+        let options = d == Dialog::Content && self.session.search.origin == Origin::Search;
         let mut reset = std::mem::take(&mut self.focus);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
@@ -174,7 +175,7 @@ impl App {
             return String::new();
         }
         let mut tag = hit
-            .result_change(self.review.s.as_deref())
+            .result_change(self.session.s.as_deref())
             .map(|c| sidebar::change_name(c.status()).to_owned())
             .unwrap_or_default();
         if hit.lines > 1 {
@@ -193,7 +194,7 @@ impl App {
         self.icons
             .file(&p, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
         let mut end = r.right() - 12.;
-        let change = hit.change(self.review.s.as_deref());
+        let change = hit.change(self.session.s.as_deref());
         let renamed;
         let tag = match change {
             _ if !hit.preview.is_empty() => &hit.preview,
@@ -249,14 +250,14 @@ impl App {
             Dialog::Checkout => return self.checkout_picker(ctx),
             Dialog::Server => return self.server_picker(ctx),
             Dialog::Log => return self.log_picker(ctx),
-            Dialog::Scopes => return self.scope_picker(ctx),
+            Dialog::Places => return self.place_picker(ctx),
             Dialog::Line => return self.line_picker(ctx),
             Dialog::Viewer => return self.viewer_picker(ctx),
             Dialog::Revisions(pick) => return self.revision_picker(ctx, pick),
             Dialog::Commands => "Commands and shortcuts",
             Dialog::Trees => "Worktrees and local branches",
             Dialog::Paths => "Go to file",
-            Dialog::Content => match self.review.search.origin {
+            Dialog::Content => match self.session.search.origin {
                 Origin::References => "Find references",
                 Origin::Words => "Word matches",
                 _ => "Search in files",
@@ -287,14 +288,14 @@ impl App {
                 }
                 if d == Dialog::Content {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        changed = self.search_scope(ui);
+                        changed = self.search_place(ui);
                     });
                 }
                 if d == Dialog::Paths {
-                    let source = if self.review.disk_list() {
+                    let source = if self.session.disk_list() {
                         "On disk"
-                    } else if self.review.filter.all {
-                        self.review.side_labels()[1]
+                    } else if self.session.filter.all {
+                        self.session.side_labels()[1]
                     } else {
                         ""
                     };
@@ -303,9 +304,9 @@ impl App {
                     }
                 }
                 if symbols {
-                    if self.review.view.mode == Mode::Compare {
+                    if self.session.view.mode == Mode::Compare {
                         let was = self.go_base;
-                        let [before, after] = self.review.side_labels();
+                        let [before, after] = self.session.side_labels();
                         ui.selectable_value(&mut self.go_base, true, before);
                         ui.selectable_value(&mut self.go_base, false, after);
                         if was != self.go_base {
@@ -322,9 +323,9 @@ impl App {
                     ui.label(label(&self.query, ACCENT));
                 }
             });
-            if d == Dialog::Content && !self.review.search.options.folder.is_empty() {
+            if d == Dialog::Content && !self.session.search.options.folder.is_empty() {
                 ui.horizontal(|ui| {
-                    let folder = &mut self.review.search.options.folder;
+                    let folder = &mut self.session.search.options.folder;
                     let name = fit(ui, folder, width - 58.);
                     if self
                         .icons
@@ -359,10 +360,10 @@ impl App {
                 .collect();
             let home = matching
                 .iter()
-                .position(|w| Some(w.root.as_path()) == self.review.location.root());
-            let returning = d == Dialog::Trees && self.review.worktree_return().is_some();
+                .position(|w| Some(w.root.as_path()) == self.session.location.root());
+            let returning = d == Dialog::Trees && self.session.worktree_return().is_some();
             if d == Dialog::Trees && (reset || self.picker_keys.reveal) {
-                self.chosen = if query.is_empty() && self.review.snapshot() {
+                self.chosen = if query.is_empty() && self.session.snapshot() {
                     home
                 } else {
                     matching.iter().position(|w| w.branch == self.query)
@@ -474,14 +475,14 @@ impl App {
                             if chosen {
                                 pick = Some(Choice::Worktree(w.root.clone()));
                             }
-                            let verb = match (home == Some(i), self.review.snapshot()) {
+                            let verb = match (home == Some(i), self.session.snapshot()) {
                                 (false, _) => "Open",
                                 (true, false) => "Current",
                                 (true, true) if returning => "Return",
                                 (true, true) => "On disk",
                             };
                             let name = self
-                                .scopes
+                                .places
                                 .checked_out(w)
                                 .map_or_else(|| w.branch.clone(), Location::label);
                             (
@@ -506,7 +507,7 @@ impl App {
                             } else if chosen {
                                 pick = Some(Choice::Branch(name.clone()));
                             }
-                            let verb = if self.review.viewed_branch() == Some(name.as_str()) {
+                            let verb = if self.session.viewed_branch() == Some(name.as_str()) {
                                 "Viewing"
                             } else {
                                 "View"
@@ -613,7 +614,7 @@ impl App {
                 ui.add(Label::new(message).wrap());
             } else if count > 0 {
                 let counter = if d == Dialog::Content {
-                    self.review.search.counter(&self.hits, self.chosen)
+                    self.session.search.counter(&self.hits, self.chosen)
                 } else {
                     let limited = (d == Dialog::Paths && count == search::paths::LIMIT)
                         || (symbols && self.outline.limited());
@@ -654,7 +655,7 @@ impl App {
             Some(Choice::Result(i)) if symbols => {
                 let sym = self.outline.get(i);
                 self.seek(self.go_base, sym.line, sym.column);
-                self.review.leave_text();
+                self.session.leave_text();
             }
             Some(Choice::Result(i)) => self.open_result(i),
             Some(Choice::Command(action)) => {
@@ -665,7 +666,7 @@ impl App {
                 self.start_checkout(crate::checkout::Goal::Branch(name), None);
             }
             Some(Choice::Branch(name)) => {
-                if let Some(root) = self.review.location.root() {
+                if let Some(root) = self.session.location.root() {
                     let cmp = Compare::through(format!("refs/heads/{name}"));
                     self.compare_to(
                         ctx,
@@ -677,7 +678,7 @@ impl App {
             }
             Some(Choice::Worktree(path)) => {
                 self.open_worktree(ctx, path);
-                ctx.request_discard("Switched project");
+                ctx.request_discard("Switched place");
             }
         }
     }

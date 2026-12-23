@@ -1,6 +1,6 @@
 # Tercet guide
 
-[Comparisons](#choose-a-comparison) · [Navigation](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Worktrees](#projects-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Build](#build-from-source)
+[Comparisons](#choose-a-comparison) · [Navigation](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Build](#build-from-source)
 
 Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt.
 
@@ -43,7 +43,7 @@ Revision options override the remembered comparison. For example, to see the net
 | `--snapshot origin/main` | Browse the last fetched files for that branch |
 | `--folder` | Browse this directory even inside a larger worktree |
 
-Use `--inspect` to print a summary without opening a window. With no directory argument Tercet opens the current repository or shows the project list.
+`tercet src/cart.rs:42:7` opens [one file](#open-a-file) at a line and column. Use `--inspect` to print a summary without opening a window. With no argument Tercet opens the current repository or shows recent places.
 
 ## Read a change
 
@@ -53,13 +53,13 @@ Switching lists keeps the document and reading position. The folder beside **Sna
 
 - **Alt+Down / Alt+Up** move between changes, then across files in Changes order. They respect filters, include collapsed folders and skip reviewed files. **Alt+Page Down / Alt+Page Up** follow the active file list, including reviewed files.
 - **Ctrl+Enter** marks the file reviewed and advances. **Ctrl+Shift+M** toggles the mark without moving. Click the reviewed count to hide completed files. A conflict or a file that has left Changes advances without a mark.
-- A clock indicates a change since review. If the reviewed contents return, so does the mark. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.
+- A clock indicates a change since review. If the reviewed contents return, so does the mark. Marks belong to one comparison and are still there after a restart. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.
 - **Alt+S** switches Unified and Split. The menu named for the current view also offers either version on its own, whitespace markers, a minimap and other viewers. **Alt+Z** toggles wrapping. **Alt+C** collapses unchanged sections. Click a line count to expand it.
 - Follow a **Moved from** or **Moved to** link to read the other end of a move. Tercet matches blocks across changed text files. Matches are approximate. Right-click a changed line or file to copy a patch when available.
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists references. **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the project opens read-only.
+Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists references. **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only.
 
 **Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
@@ -101,13 +101,21 @@ Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and
 
 Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries.
 
-## Projects and worktrees
+## Open a file
 
-**Ctrl+O** opens Projects. Search recent entries by project, branch, path or revision. Paste a directory and press Enter to open its worktree, or Shift+Enter to browse exactly that directory. **Ctrl+Tab** returns to the previous project or comparison in this window.
+Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back.
 
-New entries go to **Recent**. Each worktree remembers its last local comparison. **Pin this comparison** keeps another one available. Pins keep a place in the list and branches continue to advance. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed. Removing a worktree outside Tercet can make its saved local comparisons unavailable.
+**Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
 
-Click the branch beside the project name or press **Ctrl+W**. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
+## Folders and worktrees
+
+**Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. Paste a directory and press Enter to open its worktree, or Shift+Enter to browse exactly that directory. **Ctrl+Tab** returns to the previous place in this window.
+
+**Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open.
+
+Each worktree remembers its last comparison. **Keep this comparison in the menu** adds a range or commit to the top of that worktree's comparison menu, and branches in it continue to advance. **Pin to recent places** keeps the worktree at the top of the list. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed.
+
+Click the branch beside the folder name or press **Ctrl+W**. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
 
 | Action | What happens |
 | --- | --- |
@@ -119,7 +127,7 @@ Tercet checks the destination again before switching. It blocks tracked edits, l
 
 ## Hosted reviews
 
-Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste an HTTPS link in Projects or pass it to the CLI.
+Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste an HTTPS link into **Ctrl+O** or pass it to the CLI.
 
 ```sh
 tercet https://github.com/BurntSushi/ripgrep/pull/3672
@@ -198,8 +206,8 @@ Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` a
 
 ## Storage and network access
 
-- **On disk** · The user configuration file `tercet/scopes.json` holds recent and pinned paths, comparisons and hosted targets. An empty `scopes.lock` coordinates saves between windows. The recent list holds up to 30 unpinned entries. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
-- **In memory** · Navigation, filters, undo steps and review marks last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
+- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. An empty `places.lock` coordinates saves between windows. The recent list holds up to 30 unpinned entries. Files opened on their own aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. They hold paths, Git object IDs and checksums, never file contents. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
+- **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
 ## Build from source

@@ -1,4 +1,5 @@
 use super::*;
+use crate::location::Place;
 use std::collections::VecDeque;
 
 // A jump survives a refresh, but a sidebar press while loading must
@@ -19,11 +20,13 @@ impl From<Jump> for Arrival {
     }
 }
 
-// A review is moved out of the window as a unit. Keep the rendered text,
+// A session is moved out of the window as a unit. Keep the rendered text,
 // layout and navigation state together so a return doesn't need a worker
-// round trip. Only the active review has a watcher and language servers.
-pub(super) struct Review {
+// round trip. Only the active session has a watcher and language servers.
+pub(super) struct Session {
     pub location: Location,
+    // Whether a single file has a Git worktree around it.
+    pub in_worktree: bool,
     pub inspection: Option<log::Inspection>,
     pub tracking: checkout::Tracking,
     // Mainline ref and its actual common ancestor with the worktree.
@@ -49,7 +52,7 @@ pub(super) struct Review {
     pub stats: Arc<Stats>,
     pub moves: Option<crate::moves::Links>,
     pub current: Option<Hit>,
-    // Following a definition or search result need not move the review.
+    // Following a definition or search result need not move the comparison.
     pub route: Route,
     pub doc: Option<Document>,
     pub view: View,
@@ -119,11 +122,17 @@ pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -
     }
 }
 
-impl Review {
+impl Session {
     pub fn new(location: Location) -> Self {
         let all = !location.empty() && (location.folder() || location.snapshot_only());
+        let in_worktree = location.single_file().is_some_and(|file| {
+            file.ancestors()
+                .skip(1)
+                .any(|dir| dir.join(".git").exists())
+        });
         Self {
             location,
+            in_worktree,
             inspection: None,
             tracking: Default::default(),
             default_branch: None,
@@ -176,6 +185,11 @@ impl Review {
             .map_or(&self.location, |i| &i.original)
     }
 
+    // The unit one window owns. Looking at a commit stays inside it.
+    pub fn place(&self) -> Place {
+        self.origin().place()
+    }
+
     // Counts finish with the scan. Move detection runs independently
     // and may still be pending when the reader switches away.
     pub fn preview_complete(&self) -> bool {
@@ -193,7 +207,7 @@ impl Review {
     }
 
     pub fn has_comparison(&self) -> bool {
-        !self.location.folder() && !self.snapshot_only()
+        self.location.scanned() && !self.snapshot_only()
     }
 
     pub fn disk_list(&self) -> bool {
@@ -264,6 +278,7 @@ impl Review {
     }
 
     fn suspend(&mut self) {
+        self.marks.release();
         self.change_order = Default::default();
         self.archives.clear();
         self.view.find.close();
@@ -313,10 +328,10 @@ impl Review {
 }
 
 #[derive(Default)]
-pub(super) struct Recent(VecDeque<Review>);
+pub(super) struct Recent(VecDeque<Session>);
 
 impl Recent {
-    pub fn iter(&self) -> impl Iterator<Item = &Review> {
+    pub fn iter(&self) -> impl Iterator<Item = &Session> {
         self.0.iter()
     }
 
@@ -326,16 +341,16 @@ impl Recent {
         if let Some(r) = self.0.iter_mut().find(|r| r.origin() == location) {
             r.leave_comparison()
         } else {
-            Review::new(location.clone()).leave_comparison()
+            Session::new(location.clone()).leave_comparison()
         }
     }
 
-    pub fn forget(&mut self, scope: &scopes::Scope) {
-        self.0.retain(|r| !scope.matches(r));
+    pub fn forget(&mut self, place: &Place) {
+        self.0.retain(|r| r.place() != *place);
     }
 
-    pub fn switch(&mut self, current: &mut Review, location: Location, how: &Switch) {
-        if current.inspection.is_none() && current.location.same_scope(&location) {
+    pub fn switch(&mut self, current: &mut Session, location: Location, how: &Switch) {
+        if current.inspection.is_none() && current.location.same_view(&location) {
             current.location = location;
             return;
         }
@@ -347,7 +362,7 @@ impl Recent {
             self.0
                 .iter()
                 .position(|r| match &r.inspection {
-                    None => r.location.same_scope(&location),
+                    None => r.location.same_view(&location),
                     Some(i) => matches!(how, Switch::Recent) && i.original == location,
                 })
                 .and_then(|i| self.0.remove(i))
@@ -358,7 +373,7 @@ impl Recent {
             }
             prior
         } else {
-            let mut next = Review::new(location);
+            let mut next = Session::new(location);
             next.view.split = current.view.split;
             next
         };
@@ -371,31 +386,31 @@ impl Recent {
         next.view.background = current.view.background;
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
-        // A temporary commit belongs to its original review. Only
-        // park it when leaving that review for a different scope.
+        // A temporary commit belongs to its original comparison. Only
+        // park it when leaving that comparison for a different place.
         let keep = old.inspection.is_none()
             || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
-                && !old.origin().same_scope(&current.location);
+                && !old.origin().same_view(&current.location);
         if keep
             && !old.location.empty()
-            && (old.location.folder() || old.s.is_some() || old.current.is_some())
+            && (!old.location.scanned() || old.s.is_some() || old.current.is_some())
         {
             // Empty folders and projects too large to keep rendered still
             // participate in this window's Ctrl+Tab order.
             if old.paths() > MAX_PATHS {
-                old = Review::new(old.origin().clone());
+                old = Session::new(old.origin().clone());
             } else {
                 old.suspend();
             }
             self.0.retain(|r| {
                 r.inspection.is_some() != old.inspection.is_some()
-                    || !r.origin().same_scope(old.origin())
+                    || !r.origin().same_view(old.origin())
             });
             self.0.push_front(old);
             // Bound both the number of open documents and the combined
             // size of repository listings, even with mass imports.
-            while self.0.len() > 5 || self.0.iter().map(Review::paths).sum::<usize>() > MAX_PATHS {
-                // Keep a review with progress ahead of a quick look at a
+            while self.0.len() > 5 || self.0.iter().map(Session::paths).sum::<usize>() > MAX_PATHS {
+                // Keep a session with progress ahead of a quick look at a
                 // different branch. The most recent stop still owns Ctrl+Tab.
                 let empty = self.0.iter().rposition(|r| r.marks.active.is_empty());
                 self.0
@@ -410,8 +425,8 @@ mod tests {
     use super::*;
     use crate::{document::Text, selection::Selection};
 
-    fn review(root: &str) -> Review {
-        let mut r = Review::new(Location::local(
+    fn session(root: &str) -> Session {
+        let mut r = Session::new(Location::local(
             root.into(),
             Some(Compare {
                 base: "refs/heads/main".into(),
@@ -444,7 +459,7 @@ mod tests {
     #[test]
     fn switch_restores_the_rendered_review_before_git_responds() {
         let mut recent = Recent::default();
-        let mut active = review("first");
+        let mut active = session("first");
         let text = Arc::new(Text::new("one", "two", "rs"));
         active.doc = Some(Document::Text(text.clone()));
         active.view.selection = Some(Selection::caret(0, None, (1, 2)));
@@ -459,7 +474,7 @@ mod tests {
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
         assert!(!active.filter.active());
         active.view.wrap = false;
-        recent.switch(&mut active, review("first").location, &Switch::Open);
+        recent.switch(&mut active, session("first").location, &Switch::Open);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
         assert_eq!(active.current.unwrap().path, "src/main.rs");
@@ -469,14 +484,14 @@ mod tests {
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
         assert!(active.view.split && !active.view.wrap);
         assert_eq!(
-            recent.iter().map(Review::origin).collect::<Vec<_>>(),
+            recent.iter().map(Session::origin).collect::<Vec<_>>(),
             [&Location::local("second".into(), None)]
         );
     }
 
     #[test]
     fn two_ranges_in_one_worktree_restore_independent_views() {
-        let mut active = review("repo");
+        let mut active = session("repo");
         let live = active.location.clone();
         let commit = Some(Compare {
             base: "HEAD~".into(),
@@ -489,7 +504,7 @@ mod tests {
             &Switch::Open,
         );
         assert!(active.current.is_none());
-        active.s = review("repo").s;
+        active.s = session("repo").s;
         active.filter.query = "tests".into();
         recent.switch(&mut active, live, &Switch::Open);
         assert_eq!(active.filter.query, "main");
@@ -504,7 +519,7 @@ mod tests {
     #[test]
     fn bounded_recency_and_range_changes() {
         let mut recent = Recent::default();
-        let mut active = review("0");
+        let mut active = session("0");
         for i in 1..=6 {
             let name = i.to_string();
             recent.switch(
@@ -512,14 +527,14 @@ mod tests {
                 Location::local(name.clone().into(), None),
                 &Switch::Open,
             );
-            active = review(&name);
+            active = session(&name);
         }
         assert_eq!(recent.0.len(), 5);
         assert_eq!(
             recent.0.back().unwrap().location.root(),
             Some(Path::new("1"))
         );
-        recent.switch(&mut active, review("1").location, &Switch::Open);
+        recent.switch(&mut active, session("1").location, &Switch::Open);
         assert!(active.s.is_some());
         let next = Compare {
             base: "HEAD~3".into(),

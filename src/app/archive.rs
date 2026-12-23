@@ -460,7 +460,7 @@ fn detail(row: &Row) -> String {
     format!("{note}{text}")
 }
 
-impl Review {
+impl Session {
     pub(super) fn entry_only(&self) -> Option<Mode> {
         if self.view.mode != Mode::Compare {
             return None;
@@ -525,10 +525,10 @@ impl App {
             ));
             return;
         }
-        let Some(mut visit) = self.review.visit() else {
+        let Some(mut visit) = self.session.visit() else {
             return;
         };
-        self.review.remember(visit.clone());
+        self.session.remember(visit.clone());
         visit.archive.path.truncate(depth);
         visit.archive.lists.truncate(depth + 1);
         if let Some(name) = name {

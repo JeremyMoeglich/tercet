@@ -1,0 +1,312 @@
+//! One window shows a place at a time. Selecting a place that another
+//! window has brings that window forward and leaves this one as it was.
+use super::*;
+use crate::{
+    claim::{Claim, Handoff, Position, Registry, Request, Watcher},
+    location::Place,
+    raise::{Permission, Raise},
+};
+use anyhow::{Context as _, Result};
+use std::sync::{Mutex, mpsc};
+
+// The first window claims its place before starting the graphics stack.
+pub type Held = (Option<Registry>, Option<Claim>);
+
+pub struct Start {
+    pub location: Location,
+    pub held: Held,
+    pub file: Option<Position>,
+    pub source: Option<crate::remote::Source>,
+}
+
+#[derive(Default)]
+struct Shared {
+    claim: Option<Claim>,
+    raise: Option<Raise>,
+}
+
+pub(super) struct Owner {
+    registry: Option<Registry>,
+    held: Arc<Mutex<Shared>>,
+    requests: mpsc::Receiver<Request>,
+    sweep: Arc<dyn Fn() + Send + Sync>,
+    permission: Permission,
+    _watcher: Option<Watcher>,
+}
+
+impl Owner {
+    pub fn new(cc: &eframe::CreationContext<'_>, (registry, claim): Held) -> Self {
+        let raise = Raise::new(cc);
+        let permission = Permission::new(&raise);
+        let held = Arc::new(Mutex::new(Shared {
+            claim,
+            raise: Some(raise),
+        }));
+        let (send, requests) = mpsc::channel();
+        let sweep = {
+            let (registry, held) = (registry.clone(), held.clone());
+            let send = Mutex::new(send);
+            move || {
+                let held = held.lock().unwrap();
+                let (Some(registry), Some(claim), Some(raise)) =
+                    (&registry, &held.claim, &held.raise)
+                else {
+                    return;
+                };
+                for request in registry.requests(claim) {
+                    raise.run(request.token.as_deref());
+                    let _ = send.lock().unwrap().send(request);
+                }
+            }
+        };
+        let sweep: Arc<dyn Fn() + Send + Sync> = Arc::new(sweep);
+        let changed = sweep.clone();
+        let watcher = registry.as_ref().and_then(|registry| {
+            registry
+                .watch(move || changed())
+                .inspect_err(|e| eprintln!("{e:#}"))
+                .ok()
+        });
+        // One may have been waiting since before the window opened.
+        sweep();
+        Self {
+            registry,
+            held,
+            requests,
+            sweep,
+            permission,
+            _watcher: watcher,
+        }
+    }
+
+    pub fn claim(&self, place: &Place) -> Result<bool> {
+        let Some(registry) = &self.registry else {
+            return Ok(true);
+        };
+        let mut held = self.held.lock().unwrap();
+        if held.claim.as_ref().is_some_and(|claim| claim.is(place)) {
+            return Ok(true);
+        }
+        let Some(claim) = registry.claim(place)? else {
+            return Ok(false);
+        };
+        held.claim = Some(claim);
+        drop(held);
+        (self.sweep)();
+        Ok(true)
+    }
+
+    fn ask(&mut self, request: &mut Request) -> Result<Handoff> {
+        request.token = self.permission.grant();
+        self.registry
+            .as_ref()
+            .context("No access to the runtime folder")?
+            .ask(request)
+    }
+
+    pub fn release(&self) {
+        self.held.lock().unwrap().claim = None;
+    }
+
+    // The window handle is about to become invalid.
+    pub fn shutdown(&mut self) {
+        self.permission = Permission::default();
+        *self.held.lock().unwrap() = Shared::default();
+    }
+}
+
+pub(super) struct Handover {
+    location: Location,
+    request: Request,
+    sent: Option<Handoff>,
+}
+
+impl App {
+    pub(super) fn hand_over(&mut self, location: Location, file: Option<Position>) {
+        // A checkout already changed the files on disk. Otherwise the
+        // other window keeps the comparison it is showing.
+        let view = matches!(location, Location::Checkout { .. }).then(|| location.clone());
+        self.handover = Some(Handover {
+            request: Request {
+                place: location.place(),
+                view,
+                file,
+                source: None,
+                token: None,
+            },
+            location,
+            sent: None,
+        });
+    }
+
+    pub(super) fn hand_over_source(&mut self, source: crate::remote::Source) {
+        if let Some(handover) = &mut self.handover {
+            handover.request.source = Some(source);
+        }
+    }
+
+    pub(super) fn exchange_places(&mut self, ctx: &Context) {
+        self.owner.permission.follow();
+        while let Ok(request) = self.owner.requests.try_recv() {
+            self.requested(ctx, request);
+        }
+        let Some(mut handover) = self.handover.take() else {
+            return;
+        };
+        let name = handover.location.name();
+        if let Some(sent) = &handover.sent {
+            if sent.accepted() {
+                self.message(format!("{name} is open in another window"));
+                return;
+            }
+            // It may have closed or moved on in the meantime.
+            if let Ok(true) = self.owner.claim(&handover.request.place) {
+                handover.sent = None;
+                let Handover {
+                    location, request, ..
+                } = handover;
+                self.open_place(ctx, location, Switch::Recent, request.file);
+                return;
+            }
+            if sent.expired() {
+                self.warn(format!(
+                    "{name} is open in another window that isn’t responding"
+                ));
+                return;
+            }
+        } else {
+            match self.owner.ask(&mut handover.request) {
+                Ok(sent) => handover.sent = Some(sent),
+                Err(e) => {
+                    self.warn(format!("Could not reach the other window · {e}"));
+                    return;
+                }
+            }
+        }
+        self.handover = Some(handover);
+        ctx.request_repaint_after(Duration::from_millis(12));
+    }
+
+    fn requested(&mut self, ctx: &Context, request: Request) {
+        // Leave a running checkout alone. The window is already in front.
+        if self.destination.applying {
+            return;
+        }
+        let Request {
+            place,
+            view,
+            file,
+            source,
+            ..
+        } = request;
+        if place != self.session.place() {
+            // This window moved on just after the request was read.
+            let location = view.unwrap_or_else(|| match place {
+                Place::Folder(root) => places::remembered(root),
+                Place::File(file) => Location::file(file),
+                Place::Hosted(remote) => Location::Remote { remote },
+            });
+            self.open_place(ctx, location, Switch::Recent, file);
+            return;
+        }
+        if let Some(view) = view
+            && view != self.session.location
+        {
+            let checkout = matches!(view, Location::Checkout { .. });
+            self.compare_to(ctx, view, Switch::Compare);
+            if checkout {
+                self.edits = Default::default();
+                self.session.leave_text();
+            }
+        }
+        if let Some(file) = file {
+            self.arrive(ctx, file);
+        } else if let Some(source) = source {
+            if self.session.s.is_some() {
+                self.close();
+                self.read_source(source, false);
+            } else {
+                self.focus_after_scan = Some(Focus::Source(source));
+            }
+        }
+    }
+
+    // Open a file on disk in the place just entered, at its changes if it
+    // has any.
+    pub(super) fn arrive(&mut self, ctx: &Context, file: Position) {
+        self.close();
+        if self.session.location.single_file().is_some() {
+            self.open_single_file(Some(file));
+            return;
+        }
+        if self.session.snapshot()
+            && let Some(root) = self.session.location.root().map(Path::to_owned)
+        {
+            let view = self.session.last_working_comparison(false).cloned();
+            let view = Some(view.unwrap_or_else(Compare::branch));
+            self.compare_to(ctx, Location::local(root, view), Switch::Compare);
+        }
+        if self.session.location.scanned() && self.session.s.is_none() {
+            self.focus_after_scan = Some(Focus::Arrive(file));
+            return;
+        }
+        let mut hit = Hit {
+            line: file.line,
+            column: file.column,
+            ..Hit::file(file.path)
+        };
+        if hit.change(self.session.s.as_deref()).is_some() {
+            self.open(hit, Mode::Compare);
+        } else {
+            if !self.session.filter.all {
+                self.show_all(true);
+            }
+            hit.disk = true;
+            self.open(hit, Mode::Current);
+        }
+        self.session.leave_text();
+    }
+
+    pub(super) fn open_single_file(&mut self, position: Option<Position>) {
+        let Some(name) = self
+            .session
+            .location
+            .single_file()
+            .and_then(|file| crate::files::display(Path::new(file.file_name()?)))
+        else {
+            return;
+        };
+        if self.session.current.is_some() && position.is_none() {
+            return;
+        }
+        let (line, column) = position.map_or((None, 0), |p| (p.line, p.column));
+        let hit = Hit {
+            disk: true,
+            line,
+            column,
+            ..Hit::file(name)
+        };
+        self.open(hit, Mode::Current);
+        self.session.leave_text();
+    }
+
+    // Continue in the folder or worktree around a single file.
+    pub(super) fn open_around(&mut self) {
+        let Some(file) = self.session.location.single_file().map(Path::to_owned) else {
+            return;
+        };
+        let (line, column) = match &self.session.doc {
+            Some(Document::Text(t)) => {
+                self.session
+                    .view
+                    .capture_reading(t)
+                    .map_or((None, 0), |reading| {
+                        let (_, line, column) = reading.position();
+                        (Some(line), column)
+                    })
+            }
+            _ => (None, 0),
+        };
+        self.open_folder(Folder::Around(file, line, column));
+    }
+}

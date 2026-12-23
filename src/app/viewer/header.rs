@@ -2,7 +2,7 @@
 //! preferences and overrides share one menu, even at narrow widths.
 use super::{commands::Action, *};
 
-impl Review {
+impl Session {
     // Identify the revisions actually displayed, even for moving branches
     // and saved checkouts whose server review has since advanced.
     pub(in crate::app) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
@@ -28,19 +28,19 @@ impl Review {
 impl App {
     pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
         let path = hit.path_on_side(
-            self.review.s.as_deref(),
-            self.review.view.mode == Mode::Previous,
+            self.session.s.as_deref(),
+            self.session.view.mode == Mode::Previous,
         );
-        let mut options = self.review.view.options;
-        let info = self.review.display_info(path);
-        let missing = matches!(self.review.doc, Some(Document::Missing));
+        let mut options = self.session.view.options;
+        let info = self.session.display_info(path);
+        let missing = matches!(self.session.doc, Some(Document::Missing));
         let DisplayInfo {
             file,
             format,
             encoding,
         } = info;
         let links = super::links(
-            self.review.moves.as_ref().filter(|_| file.source_lines()),
+            self.session.moves.as_ref().filter(|_| file.source_lines()),
             hit,
             format,
         );
@@ -64,7 +64,7 @@ impl App {
             if !missing
                 && ui.available_width() > 125.
                 && let Some((icon, title, new_format, language)) =
-                    super::alternative(&self.review, file, format, options)
+                    super::alternative(&self.session, file, format, options)
                 && self
                     .icons
                     .button(
@@ -118,12 +118,12 @@ impl App {
                 ui.add_space(9.);
                 ui.spacing_mut().item_spacing.x = 6.;
                 let old = self
-                    .review
+                    .session
                     .change()
                     .and_then(|c| c.old.as_deref())
-                    .filter(|_| self.review.view.mode == Mode::Compare);
-                up = self.review.archive.trail(ui, path);
-                let member = self.review.archive.name();
+                    .filter(|_| self.session.view.mode == Mode::Compare);
+                up = self.session.archive.trail(ui, path);
+                let member = self.session.archive.name();
                 let inner = member.map(archive::display);
                 let response = path_label(
                     ui,
@@ -134,22 +134,22 @@ impl App {
                 .on_hover_ui(|ui| {
                     let title =
                         old.map_or_else(|| path.to_owned(), |old| format!("{old}  →  {path}"));
-                    ui.label(self.review.archive.describe(title));
+                    ui.label(self.session.archive.describe(title));
                     if !self
-                        .review
+                        .session
                         .change()
                         .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
                         && let Some(sizes) = file.description()
                     {
                         ui.weak(sizes);
                     }
-                    super::file_details(ui, &self.review, format);
+                    super::file_details(ui, &self.session, format);
                     ui.weak(if member.is_some() {
                         "Click to copy entry path · Right-click for archive actions"
                     } else {
                         "Click to copy path · Right-click for file actions"
                     });
-                    if matches!(&self.review.doc,Some(Document::Text(t)) if t.editable) {
+                    if matches!(&self.session.doc,Some(Document::Text(t)) if t.editable) {
                         ui.label(format!(
                             "Edits save automatically · {} to undo",
                             ui.ctx().format_shortcut(&keys::UNDO)
@@ -193,9 +193,9 @@ impl App {
             return None;
         }
         if let Some((mode, paired)) = layout {
-            let view = &mut self.review.view;
+            let view = &mut self.session.view;
             if mode == Mode::Compare {
-                match &self.review.doc {
+                match &self.session.doc {
                     Some(Document::Text(t))
                         if view.mode == Mode::Compare && paired != view.split =>
                     {
@@ -214,7 +214,7 @@ impl App {
         }
         if let Some(a) = action {
             self.run(ui.ctx(), a);
-        } else if options != self.review.view.options {
+        } else if options != self.session.view.options {
             self.interpret(options);
         }
         Some(format)
@@ -224,7 +224,7 @@ impl App {
     // available versions can change under the pointer on every step.
     fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
         use Action::*;
-        let r = &self.review;
+        let r = &self.session;
         let interrupted = r.interrupted();
         let entry = !r.archive.path.is_empty();
         let step = self.can_step_change();
@@ -357,7 +357,7 @@ impl App {
         options: &mut Options,
         action: &mut Option<Action>,
     ) -> (Rect, Option<(Mode, bool)>) {
-        let r = &self.review;
+        let r = &self.session;
         let mode = r.view.mode;
         let [before, after] = r.file_labels();
         let (first, second, paired) = match info.format {
@@ -513,14 +513,14 @@ impl App {
                 }
             }
         } else if let Some((_, title, kind, language)) =
-            super::alternative(&self.review, file, format, *options)
+            super::alternative(&self.session, file, format, *options)
             && ui.button(title).clicked()
         {
             options.format = kind;
             options.language = language;
             ui.close();
         }
-        let v = &self.review.view;
+        let v = &self.session.view;
         if format.is_text() || format == Format::Hex {
             ui.separator();
             for (a, on) in [

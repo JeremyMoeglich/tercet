@@ -117,7 +117,7 @@ impl Server {
     }
 }
 
-impl Review {
+impl Session {
     pub fn pull_request(&self) -> Option<&crate::remote::PullRequest> {
         self.s
             .as_ref()
@@ -128,15 +128,15 @@ impl Review {
 
 impl App {
     pub(super) fn begin_server(&mut self) {
-        if let Some(remote) = self.review.location.remote() {
+        if let Some(remote) = self.session.location.remote() {
             self.server.project = Some(remote.project.clone());
-            self.server.page = if self.review.snapshot_only() {
+            self.server.page = if self.session.snapshot_only() {
                 Page::Branches
             } else {
                 Page::Reviews
             };
             self.fetch_listing(true);
-        } else if let Some(root) = self.review.location.root() {
+        } else if let Some(root) = self.session.location.root() {
             self.searching = true;
             self.jobs.remotes(root.into());
         }
@@ -150,7 +150,7 @@ impl App {
             .cache
             .iter()
             .map(|page| &page.project)
-            .chain(self.scopes.projects());
+            .chain(self.places.projects());
         for project in saved {
             if link.provider.is_none_or(|kind| project.provider == kind)
                 && project.url() == link.url
@@ -195,7 +195,7 @@ impl App {
             self.search_error = e.to_string();
         } else if let Some(source) = source {
             self.open_source(ctx, remote, source);
-        } else if self.review.location.comparison().is_some() {
+        } else if self.session.location.comparison().is_some() {
             self.start_checkout(crate::checkout::Goal::Hosted(remote), None);
         } else {
             self.switch(ctx, Location::Remote { remote }, Switch::Open);
@@ -207,7 +207,7 @@ impl App {
         // Reuse either side of the open review, including a renamed base file.
         // Following a source citation never changes a worktree.
         if let Target::Commit(id) = &remote.target
-            && let Some(s) = &self.review.s
+            && let Some(s) = &self.session.s
             && s.remote
                 .as_ref()
                 .is_some_and(|r| r.project == remote.project)
@@ -217,8 +217,9 @@ impl App {
             self.read_source(source, s.right.as_ref() != Some(id));
             return;
         }
-        self.switch(ctx, Location::Remote { remote }, Switch::Open);
-        if self.review.s.is_some() {
+        if !self.switch(ctx, Location::Remote { remote }, Switch::Open) {
+            self.hand_over_source(source);
+        } else if self.session.s.is_some() {
             self.read_source(source, false);
         } else {
             self.focus_after_scan = Some(Focus::Source(source));
@@ -226,12 +227,12 @@ impl App {
     }
 
     pub(super) fn read_source(&mut self, source: Source, base: bool) {
-        let Some(s) = &self.review.s else { return };
+        let Some(s) = &self.session.s else { return };
         if !base && source.folder(&s.files) {
             self.sidebar_hidden = false;
-            self.review.filter.query.clear();
+            self.session.filter.query.clear();
             if !source.path.is_empty() {
-                self.review.filter.query = format!("./{}/", source.path);
+                self.session.filter.query = format!("./{}/", source.path);
             }
             self.show_all(true);
             return;
@@ -242,8 +243,8 @@ impl App {
             self.warn(message);
             return;
         }
-        if !base && !s.changes.contains_key(&path) && !self.review.filter.all {
-            self.review.filter.query.clear();
+        if !base && !s.changes.contains_key(&path) && !self.session.filter.all {
+            self.session.filter.query.clear();
             self.show_all(true);
         }
         let mode = if base { Mode::Previous } else { Mode::Current };
@@ -263,7 +264,7 @@ impl App {
     pub(super) fn set_remotes(&mut self, list: Vec<(String, Link)>) {
         self.server.remotes = list;
         if self.server.remotes.is_empty() {
-            self.dialog(Dialog::Scopes);
+            self.dialog(Dialog::Places);
             self.search_error =
                 "No supported remote in this checkout. Paste a project or review URL.".into();
         } else {
@@ -325,20 +326,20 @@ impl App {
     // A previous preview reads immutable commits, so a dropped document
     // can open from the object store before the next network check.
     pub(super) fn preview_ready(&mut self) {
-        self.activate_scope();
-        if self.review.doc.is_none() && self.loading.is_none() {
+        self.activate_place();
+        if self.session.doc.is_none() && self.loading.is_none() {
             self.load(None);
         }
     }
 
     pub(super) fn server_toolbar(&mut self, ui: &mut Ui) {
-        let Some(remote) = self.review.location.remote() else {
+        let Some(remote) = self.session.location.remote() else {
             return;
         };
-        let checked = self.review.tracking.tip.as_ref();
-        let pr = self.review.pull_request();
+        let checked = self.session.tracking.tip.as_ref();
+        let pr = self.session.pull_request();
         let current =
-            checked.is_none_or(|tip| self.review.location.comparison() == Some(&tip.comparison));
+            checked.is_none_or(|tip| self.session.location.comparison() == Some(&tip.comparison));
         let target = remote.label();
         let room = ui.available_width() - 70.;
         let name = if let Some(pr) = pr {
@@ -368,7 +369,7 @@ impl App {
                     }
                 }
                 ui.label(remote.url());
-                self.review.endpoints(ui, Mode::Compare);
+                self.session.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
             });
         self.comparison_popup(ui, &browse);
@@ -636,7 +637,7 @@ impl App {
                 if count > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(label(
-                            if self.review.location.comparison().is_some() {
+                            if self.session.location.comparison().is_some() {
                                 "Enter   Choose worktree or preview"
                             } else {
                                 "Enter   Preview"

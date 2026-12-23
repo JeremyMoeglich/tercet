@@ -359,12 +359,12 @@ impl History {
         });
     }
 
-    fn current(&self, r: &Review) -> Option<usize> {
+    fn current(&self, r: &Session) -> Option<usize> {
         let path = r.location.root()?.join(r.current.as_ref()?.relative());
         self.files.iter().position(|f| f.path == path)
     }
 
-    pub fn follow(&mut self, r: &Review, old: &Text, new: &Text) -> bool {
+    pub fn follow(&mut self, r: &Session, old: &Text, new: &Text) -> bool {
         if old.editable
             && new.editable
             && old.version != new.version
@@ -383,7 +383,7 @@ impl History {
         false
     }
 
-    pub fn available(&self, r: &Review, redo: bool) -> bool {
+    pub fn available(&self, r: &Session, redo: bool) -> bool {
         matches!(&r.doc, Some(Document::Text(t)) if t.editable)
             && !r.snapshot()
             && r.view.mode != Mode::Previous
@@ -392,7 +392,7 @@ impl History {
                 .is_some_and(|i| self.files[i].available(redo))
     }
 
-    fn empty(&self, r: &Review, redo: bool) -> String {
+    fn empty(&self, r: &Session, redo: bool) -> String {
         let verb = if redo { "redo" } else { "undo" };
         if let Some(i) = self.current(r) {
             if self.files[i].available(redo) {
@@ -412,7 +412,7 @@ impl History {
     fn apply(
         &mut self,
         ctx: &Context,
-        r: &Review,
+        r: &Session,
         t: &Text,
         mut range: Range<usize>,
         actions: Vec<Action>,
@@ -591,7 +591,7 @@ impl App {
         {
             return;
         }
-        let r = &mut self.review;
+        let r = &mut self.session;
         if let Some(Document::Table(table)) = &r.doc
             && ctx.input(|i| {
                 i.events
@@ -620,7 +620,7 @@ impl App {
     }
 
     fn apply_edits(&mut self, ctx: &Context, actions: Vec<Action>) {
-        let r = &mut self.review;
+        let r = &mut self.session;
         let Some(Document::Text(t)) = &r.doc else {
             return;
         };

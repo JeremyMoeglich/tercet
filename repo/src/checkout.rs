@@ -1,9 +1,9 @@
 //! The only place that switches HEAD or creates a Git worktree. Scanning,
-//! refreshing and restoring scopes never call apply.
+//! refreshing and restoring a location never call apply.
 use crate::{
     git::{self, Compare, Worktree},
+    location::Location,
     remote::{self, Remote},
-    scope::Location,
 };
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};

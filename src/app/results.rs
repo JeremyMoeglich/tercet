@@ -120,7 +120,7 @@ fn locate(hit: &Hit, hits: &[Hit]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-impl Review {
+impl Session {
     // A definition jump can also highlight text. Only continue a search
     // when the reader is still on its result, or is waiting for it.
     fn current_result(&self) -> Option<usize> {
@@ -211,14 +211,14 @@ impl App {
         pos: crate::lsp::Position,
         target: crate::lsp::Target,
     ) {
-        let disk = self.review.disk() && !(pos.path.is_absolute() && self.review.s.is_some());
-        let Some(s) = self.review.files(disk) else {
+        let disk = self.session.disk() && !(pos.path.is_absolute() && self.session.s.is_some());
+        let Some(s) = self.session.files(disk) else {
             return;
         };
-        let v = &mut self.review.view;
+        let v = &mut self.session.view;
         if v.selection.is_none()
             && v.find.open
-            && let Some(Document::Text(t)) = &self.review.doc
+            && let Some(Document::Text(t)) = &self.session.doc
         {
             // Find closes on navigation. Leave its source in Back.
             v.place(t, pos.line, pos.base, pos.column);
@@ -231,7 +231,7 @@ impl App {
             self.focus = true;
             self.chosen = 0;
             self.searching = true;
-            self.review.search = Search {
+            self.session.search = Search {
                 base: pos.base,
                 disk,
                 options: crate::search::Options::WORD,
@@ -245,8 +245,8 @@ impl App {
     }
 
     pub(super) fn search_folder(&mut self, path: String) {
-        let disk = self.review.disk_list();
-        let saved = &mut self.review.search;
+        let disk = self.session.disk_list();
+        let saved = &mut self.session.search;
         saved.invalidate();
         saved.disk = disk;
         saved.options.folder = format!("{path}/");
@@ -254,7 +254,7 @@ impl App {
     }
 
     pub(super) fn restore_search(&mut self) {
-        let r = &mut self.review;
+        let r = &mut self.session;
         let disk = r.disk_list();
         let base = r.active_base() && !disk && !r.snapshot_only();
         let seed = match (&r.doc, &r.view.selection) {
@@ -317,8 +317,8 @@ impl App {
         self.picker_keys = ListKeys::default();
         self.hits.clear();
         if self.dialog == Some(Dialog::Content) {
-            self.review.search.origin = Origin::Search;
-            self.review.search.active = None;
+            self.session.search.origin = Origin::Search;
+            self.session.search.active = None;
         }
         self.refresh_picker(delay);
     }
@@ -327,14 +327,14 @@ impl App {
         let disk = if self.dialog == Some(Dialog::Content) {
             // A file change must never convert semantic references to a
             // text search for every identifier with the same spelling.
-            if self.review.search.origin != Origin::Search {
+            if self.session.search.origin != Origin::Search {
                 return;
             }
-            self.review.search.disk
+            self.session.search.disk
         } else {
-            self.review.disk_list()
+            self.session.disk_list()
         };
-        let Some(files) = self.review.files(disk) else {
+        let Some(files) = self.session.files(disk) else {
             return;
         };
         self.search_error.clear();
@@ -342,16 +342,16 @@ impl App {
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
             if let ("", Some(line), column) = search::paths::location(&self.query)
-                && let Some(file) = &self.review.current
+                && let Some(file) = &self.session.current
             {
-                let base = self.review.active_base();
+                let base = self.session.active_base();
                 self.hits = vec![Hit {
                     line: Some(line),
                     column,
                     base,
                     disk: file.disk,
                     external: file.external,
-                    ..Hit::file(file.path_on_side(self.review.s.as_deref(), base))
+                    ..Hit::file(file.path_on_side(self.session.s.as_deref(), base))
                 }];
                 return;
             }
@@ -359,7 +359,7 @@ impl App {
             if self.query.is_empty() {
                 let mut seen = std::collections::HashSet::new();
                 recent.extend(
-                    self.review
+                    self.session
                         .recent_files()
                         .filter(|v| seen.insert(&v.hit.path))
                         .take(20)
@@ -368,11 +368,11 @@ impl App {
             }
             let paths = search::paths::DiskPaths {
                 names: self.disk_names.clone(),
-                comparison: if disk { self.review.s.clone() } else { None },
+                comparison: if disk { self.session.s.clone() } else { None },
             };
-            Query::Paths(self.query.clone(), !self.review.filter.all, recent, paths)
+            Query::Paths(self.query.clone(), !self.session.filter.all, recent, paths)
         } else {
-            let search = &self.review.search;
+            let search = &self.session.search;
             if self.query.is_empty() {
                 return;
             }
@@ -385,7 +385,7 @@ impl App {
     fn results(&mut self, ctx: &Context, hits: Vec<Hit>) {
         if let Some(selected) = self.hits.get(self.chosen) {
             if self.dialog == Some(Dialog::Content) {
-                let active = &mut self.review.search.active;
+                let active = &mut self.session.search.active;
                 *active = active
                     .and_then(|i| self.hits.get(i))
                     .and_then(|h| locate(h, &hits));
@@ -405,7 +405,7 @@ impl App {
 
     pub(super) fn refresh_results(&mut self, paths: bool, text: bool) {
         if text && self.dialog != Some(Dialog::Content) {
-            self.review.search.changed();
+            self.session.search.changed();
             if matches!(self.lookup, Some((_, Lookup::Step(_)))) {
                 self.update_step();
             }
@@ -419,7 +419,7 @@ impl App {
     }
 
     fn open_definition(&mut self, hit: Hit) {
-        if let Some(here) = self.review.symbol()
+        if let Some(here) = self.session.symbol()
             && hit.base == here.base
             && hit.line == Some(here.line)
             && hit.column == here.column
@@ -440,16 +440,16 @@ impl App {
         if self.dialog == Some(Dialog::Paths)
             && let Some(n) = hit.line
             && search::paths::location(&self.query).0.is_empty()
-            && matches!(self.review.doc, Some(Document::Text(_)))
+            && matches!(self.session.doc, Some(Document::Text(_)))
         {
             self.seek(hit.base, n, hit.column);
             return;
         }
         match self.dialog {
             Some(Dialog::Content) => {
-                self.review.search.active = Some(index);
+                self.session.search.active = Some(index);
                 let grouped = hit.lines > 0;
-                self.open_lookup(hit, self.review.search.result_mode());
+                self.open_lookup(hit, self.session.search.result_mode());
                 if grouped {
                     self.result_message(index);
                 }
@@ -484,19 +484,19 @@ impl App {
             } else {
                 search::LIMIT
             };
-            self.review.search.more = list.len() > limit;
+            self.session.search.more = list.len() > limit;
             list.truncate(limit);
             // The folder reader never waits for Git. Use change metadata
             // only if it is already available when the results arrive.
             if grouped
-                && let Some(s) = &self.review.s
+                && let Some(s) = &self.session.s
                 && !s.changes.is_empty()
             {
                 list.sort_by_cached_key(|h| h.result_change(Some(s)).is_none());
             }
         }
         if self.dialog == Some(Dialog::Content) {
-            self.review.search.origin = origin;
+            self.session.search.origin = origin;
         }
         if self.dialog.is_some() {
             match hits {
@@ -529,7 +529,7 @@ impl App {
             },
             Some((_, Lookup::Step(step))) => match hits {
                 Ok(h) if !h.is_empty() => {
-                    let step = self.review.search.refreshed_step(h, step);
+                    let step = self.session.search.refreshed_step(h, step);
                     self.advance_result(step);
                 }
                 result => self.message(result.err().unwrap_or_else(|| "No matches left".into())),
@@ -539,8 +539,8 @@ impl App {
     }
 
     fn update_step(&mut self) {
-        let saved = &self.review.search;
-        if let Some(files) = self.review.files(saved.disk) {
+        let saved = &self.session.search;
+        if let Some(files) = self.session.files(saved.disk) {
             self.jobs
                 .search(files, saved.content(&saved.query, Duration::ZERO));
         }
@@ -553,9 +553,9 @@ impl App {
             if *pending == 0 {
                 self.close();
             }
-        } else if self.review.search.hits.is_empty() {
+        } else if self.session.search.hits.is_empty() {
             self.dialog(Dialog::Content);
-        } else if self.review.search.stale {
+        } else if self.session.search.stale {
             self.lookup = Some((Instant::now(), Lookup::Step(step)));
             self.update_step();
         } else {
@@ -566,12 +566,12 @@ impl App {
     fn advance_result(&mut self, step: isize) {
         // Shift+F4 retraces results. Back returns to the departure point,
         // unless the reader has since moved somewhere else.
-        let previous = if self.review.current_result().is_some() {
+        let previous = if self.session.current_result().is_some() {
             None
         } else {
-            self.review.visit()
+            self.session.visit()
         };
-        let saved = &mut self.review.search;
+        let saved = &mut self.session.search;
         let count = saved.hits.len();
         let start = saved.active.unwrap_or(if step > 0 { count - 1 } else { 0 });
         let index = (start as isize + step).rem_euclid(count as isize) as usize;
@@ -583,7 +583,7 @@ impl App {
         self.result_message(index);
     }
     fn result_message(&mut self, index: usize) {
-        let saved = &self.review.search;
+        let saved = &self.session.search;
         let keys = if saved.hits[index].lines > 0 {
             "F4 next file   F3 in file"
         } else {

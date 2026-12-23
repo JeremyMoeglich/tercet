@@ -17,6 +17,7 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
+mod raise;
 mod scroll;
 mod search;
 mod selection;
@@ -42,17 +43,27 @@ use std::{
 #[cfg(windows)]
 use tercet_repo::windows_file;
 use tercet_repo::{
-    checkout, files, git, history, process, process::command, remote, revisions, scope, watch,
+    checkout, claim, files, git, history, location, process, process::command, remote, revisions,
+    watch,
 };
 
 // A folder is enough to browse files. Git is only needed for a range.
-fn project(path: &Path, folder: bool) -> Result<scope::Location> {
+// A file opens on its own, whichever folder it is in.
+fn project(path: &Path, folder: bool) -> Result<location::Location> {
     #[cfg(windows)]
     use dunce::canonicalize;
     #[cfg(not(windows))]
     use std::fs::canonicalize;
 
-    anyhow::ensure!(path.is_dir(), "Expected a folder · {}", path.display());
+    if !path.is_dir() {
+        anyhow::ensure!(
+            path.is_file() && !folder,
+            "Expected a {} · {}",
+            if folder { "folder" } else { "file or folder" },
+            path.display()
+        );
+        return Ok(location::Location::file(canonicalize(path)?));
+    }
     if !folder {
         match git::repository(path) {
             Ok(root) => return Ok(app::remembered(root)),
@@ -65,7 +76,19 @@ fn project(path: &Path, folder: bool) -> Result<scope::Location> {
         }
     }
     std::fs::read_dir(path)?;
-    Ok(scope::Location::local(canonicalize(path)?, None))
+    Ok(location::Location::local(canonicalize(path)?, None))
+}
+
+// An editor or compiler can name a line. The literal name comes first.
+fn position(input: PathBuf) -> (PathBuf, Option<usize>, usize) {
+    if !input.exists()
+        && let Some(text) = input.to_str()
+        && let (name, line, column) = search::paths::location(text)
+        && Path::new(name).is_file()
+    {
+        return (name.into(), line, column);
+    }
+    (input, None, 0)
 }
 
 fn main() -> Result<()> {
@@ -122,10 +145,12 @@ fn main() -> Result<()> {
             "-h" | "--help" => {
                 println!(
                     "tercet [DIRECTORY] [VIEW] [--inspect]
+tercet FILE[:LINE[:COLUMN]]
 tercet URL [--instance-path /gitlab] [--inspect]
 
-Open a project or a hosted review. A directory remembers its last comparison.
-Choose a view to override it.
+Open a project, a single file or a hosted review. A directory remembers its
+last comparison. Choose a view to override it. A window that already has the
+same thing open comes to the front.
 
   --folder          Browse this directory, even inside a Git worktree
   --snapshot REF    Browse the files at a branch, tag or commit
@@ -147,7 +172,7 @@ that branch's committed changes without switching the checkout.
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("Unknown option {arg}"),
-            _ if directory.is_some() => bail!("Expected one folder or review URL"),
+            _ if directory.is_some() => bail!("Expected one file, folder or review URL"),
             _ => directory = Some(PathBuf::from(arg)),
         }
     }
@@ -194,16 +219,21 @@ that branch's committed changes without switching the checkout.
             }
             return Ok(());
         }
-        return run(scope::Location::Remote { remote }, link.source);
+        let mut request = opening(&location::Location::Remote {
+            remote: remote.clone(),
+        });
+        request.source = link.source;
+        return start(location::Location::Remote { remote }, request);
     }
     anyhow::ensure!(prefix.is_empty(), "--instance-path requires a remote URL");
     let explicit = directory.is_some() || folder;
-    let path = directory.unwrap_or(std::env::current_dir()?);
+    let (path, line, column) = position(directory.unwrap_or(std::env::current_dir()?));
     let range = local.is_some() || base.is_some() || !target.is_empty() || direct;
-    let location = if single.is_none() && !range {
+    let explicit_view = single.is_some() || range;
+    let location = if !explicit_view {
         let loc = project(&path, folder)?;
         if !inspect && !explicit && loc.folder() {
-            scope::Location::local(PathBuf::new(), None)
+            location::Location::local(PathBuf::new(), None)
         } else {
             loc
         }
@@ -246,11 +276,23 @@ that branch's committed changes without switching the checkout.
                 cmp.base = git::resolve(&root, &cmp.base)?;
             }
         }
-        scope::Location::local(root, Some(cmp))
+        location::Location::local(root, Some(cmp))
     };
     if !inspect {
-        return run(location, None);
+        let mut request = opening(&location);
+        // Naming a comparison replaces what an open window is showing.
+        request.view = explicit_view.then(|| location.clone());
+        request.file = line.map(|line| claim::Position {
+            path: String::new(),
+            line: Some(line),
+            column,
+        });
+        return start(location, request);
     }
+    anyhow::ensure!(
+        location.single_file().is_none(),
+        "--inspect summarizes a folder or a hosted review"
+    );
     let repo = location.root().unwrap();
     let start = std::time::Instant::now();
     let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});
@@ -275,7 +317,79 @@ that branch's committed changes without switching the checkout.
     Ok(())
 }
 
-fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> {
+fn opening(location: &location::Location) -> claim::Request {
+    claim::Request {
+        place: location.place(),
+        view: None,
+        file: None,
+        source: None,
+        token: None,
+    }
+}
+
+// Bring forward the window that already has this place, or open one.
+fn start(location: location::Location, mut request: claim::Request) -> Result<()> {
+    let result = reserve(&location, &mut request).and_then(|held| match held {
+        Some(held) => run(app::Start {
+            location,
+            held,
+            file: request.file,
+            source: request.source,
+        }),
+        None => Ok(()),
+    });
+    if let Err(e) = &result
+        && !std::io::stderr().is_terminal()
+    {
+        rfd::MessageDialog::new()
+            .set_title("Tercet could not open a window")
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(e.to_string())
+            .show();
+    }
+    result
+}
+
+fn reserve(
+    location: &location::Location,
+    request: &mut claim::Request,
+) -> Result<Option<app::Held>> {
+    let dir = dirs::runtime_dir()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("tercet-windows");
+    let registry = match claim::Registry::open(dir) {
+        Ok(registry) => registry,
+        // Reading files is still useful without finding other windows.
+        Err(e) => {
+            eprintln!("Could not look for other windows · {e}");
+            return Ok(Some((None, None)));
+        }
+    };
+    if location.empty() {
+        return Ok(Some((Some(registry), None)));
+    }
+    let mut claim = registry.claim(&request.place)?;
+    if claim.is_none() {
+        request.token = raise::borrow();
+        let sent = registry.ask(request)?;
+        while claim.is_none() {
+            if sent.accepted() {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                !sent.expired(),
+                "{} is open in another window that isn’t responding.",
+                location.name()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            claim = registry.claim(&request.place)?;
+        }
+    }
+    Ok(Some((Some(registry), claim)))
+}
+
+fn run(start: app::Start) -> Result<()> {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = wgpu::Backends::PRIMARY;
     setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
@@ -297,7 +411,7 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
         viewport: egui::ViewportBuilder::default()
             .with_app_id("tercet")
             .with_icon(icon)
-            .with_title(location.name())
+            .with_title(start.location.name())
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
@@ -310,7 +424,7 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
     eframe::run_native(
         "Tercet",
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, location, source)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)?))),
     )
     .map_err(|error| {
         if !matches!(error, eframe::Error::Wgpu(_)) {
@@ -326,14 +440,7 @@ fn run(location: scope::Location, source: Option<remote::Source>) -> Result<()> 
         let help = format!(
             "Tercet needs a GPU with {api} support. Check that the graphics driver is installed and this session can use it."
         );
-        if !std::io::stderr().is_terminal() {
-            rfd::MessageDialog::new()
-                .set_title("Tercet could not open a window")
-                .set_level(rfd::MessageLevel::Error)
-                .set_description(&help)
-                .show();
-        }
-        anyhow::anyhow!("{help}\n{error}")
+        anyhow::anyhow!("{help}\n\n{error}")
     })
 }
 

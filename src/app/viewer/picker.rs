@@ -150,12 +150,12 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
 
 impl App {
     pub(in crate::app) fn viewer_picker(&mut self, ctx: &Context) {
-        let Some(hit) = &self.review.current else {
+        let Some(hit) = &self.session.current else {
             self.close();
             return;
         };
-        let file = self.review.display_info(&hit.path).file;
-        let mut options = self.review.view.options;
+        let file = self.session.display_info(&hit.path).file;
+        let mut options = self.session.view.options;
         if options.format == Format::Text && options.language.is_none() {
             options.language = Some(file.language);
         }

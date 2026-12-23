@@ -14,10 +14,13 @@ pub(super) enum Action {
     LineOrigin,
     Symbol(Target),
     EndInspection,
-    PinScope,
-    PreviousScope,
-    FolderScope,
-    ReopenScope,
+    PinPlace,
+    SaveComparison,
+    Saved(usize),
+    OpenAround,
+    PreviousPlace,
+    OnDisk,
+    ReopenPlace,
     Navigate(bool),
     Filter,
     Sidebar,
@@ -116,7 +119,12 @@ const COMMANDS: &[Command] = &[
         Some(keys::WORKTREES),
         Open(Trees),
     ),
-    ("Open project", Some(keys::SCOPES), Open(Scopes)),
+    (
+        "Open recent, folder or file",
+        Some(keys::PLACES),
+        Open(Places),
+    ),
+    ("Open worktree around this file", None, OpenAround),
     (
         "Browse pull requests, merge requests and branches",
         Some(keys::SERVER),
@@ -215,16 +223,17 @@ const COMMANDS: &[Command] = &[
     ),
     (Desktop::Reveal.label(), None, FileOnDisk(Desktop::Reveal)),
     (
-        "Return to last project or comparison",
-        Some(keys::PREVIOUS_SCOPE),
-        PreviousScope,
+        "Return to the last place",
+        Some(keys::PREVIOUS_PLACE),
+        PreviousPlace,
     ),
-    ("Pin this comparison", None, PinScope),
-    ("Open folder without Git", None, FolderScope),
+    ("Keep this comparison in the menu", None, SaveComparison),
+    ("Pin to recent places", None, PinPlace),
+    ("Open folder without Git", None, OnDisk),
     (
-        "Reopen last removed project or comparison",
-        Some(keys::REOPEN_SCOPE),
-        ReopenScope,
+        "Reopen last removed entry",
+        Some(keys::REOPEN_PLACE),
+        ReopenPlace,
     ),
     ("Refresh files and changes", Some(keys::REFRESH), Refresh),
 ];
@@ -244,7 +253,7 @@ pub(super) fn bindings(
     })
 }
 
-impl Review {
+impl Session {
     pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
         !self.snapshot()
             && ch.is_none_or(|c| {
@@ -263,17 +272,17 @@ impl Review {
 
 impl App {
     pub(super) fn available(&self, action: Action) -> bool {
-        let r = &self.review;
+        let r = &self.session;
 
         match action {
             Undo(redo) => self.edits.available(r, redo),
-            Open(Server) => !r.location.folder(),
-            Open(Scopes | Commands) | Sidebar => true,
-            PreviousScope => self.has_previous(),
-            FolderScope => {
-                r.location.comparison().is_some() && (r.snapshot() || self.unavailable())
-            }
-            ReopenScope => self.forgotten.is_some(),
+            Open(Server) => r.location.scanned(),
+            Open(Places | Commands) => true,
+            Sidebar => r.location.single_file().is_none(),
+            OpenAround => r.location.single_file().is_some(),
+            PreviousPlace => self.has_previous(),
+            OnDisk => r.location.comparison().is_some() && (r.snapshot() || self.unavailable()),
+            ReopenPlace => self.forgotten.is_some(),
             FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
                 !hit.external
                     && r.archive.path.is_empty()
@@ -282,7 +291,12 @@ impl App {
                     && r.can_open_external(&hit.path, r.change())
             }),
             FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && !r.snapshot(),
-            CopyPath(false) | Locate if r.current.as_ref().is_some_and(|h| h.external) => false,
+            CopyPath(false) | Locate
+                if r.location.single_file().is_some()
+                    || r.current.as_ref().is_some_and(|h| h.external) =>
+            {
+                false
+            }
             CopyPath(false) => r.current.is_some(),
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
@@ -294,7 +308,7 @@ impl App {
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
             Open(Line) => matches!(&r.doc, Some(Document::Text(_))) && self.loading.is_none(),
-            EndInspection => self.review.inspection.is_some(),
+            EndInspection => self.session.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
             CopyHunk => {
                 r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
@@ -308,7 +322,7 @@ impl App {
                 if forward {
                     !r.forward.is_empty()
                 } else {
-                    !r.history.is_empty() || self.review.inspection.is_some()
+                    !r.history.is_empty() || self.session.inspection.is_some()
                 }
             }
             ResumeReview => {
@@ -348,6 +362,7 @@ impl App {
             Symbol(target) => {
                 self.loading.is_none()
                     && (target == Target::References || !self.available(ExploreJson))
+                    && r.location.single_file().is_none()
                     && r.symbol().is_some()
             }
             ExploreJson => {
@@ -386,8 +401,10 @@ impl App {
                 .comparison()
                 .is_some_and(|c| *c != layer.comparison()),
             Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
-            PinScope if self.review.inspection.is_some() => r.s.is_some(),
-            Refresh | PinScope => !r.location.empty(),
+            Refresh => !r.location.empty(),
+            PinPlace => !r.location.empty() && r.location.single_file().is_none(),
+            SaveComparison => r.location.custom() && r.s.is_some(),
+            Saved(_) => true,
             Commits => r.s.is_some(),
             CommitDetails => r.toolbar_commit().is_some(),
             Open(Log | Definition | Checkout) => false,
@@ -395,18 +412,19 @@ impl App {
     }
 
     fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
-        let r = &self.review;
+        let r = &self.session;
         let name = match action {
             Commits => self.commit_list().0,
             EndInspection => self
-                .review
+                .session
                 .inspection
                 .as_ref()
                 .map_or(name, log::Inspection::return_to),
-            FolderScope if r.snapshot() && !self.unavailable() => "Open working copy on disk",
-            PinScope if r.inspection.is_some() => "Pin this commit",
-            PinScope if self.scopes.pinned(r) => "Unpin from project list",
-            PinScope if r.location.folder() => "Pin this folder",
+            OnDisk if r.snapshot() && !self.unavailable() => "Open working copy on disk",
+            PinPlace if self.places.pinned(r) => "Unpin from recent places",
+            SaveComparison if self.is_saved() => "Remove this comparison from the menu",
+            SaveComparison if r.inspection.is_some() => "Keep this commit in the menu",
+            OpenAround if !r.in_worktree => "Open folder around this file",
             CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
@@ -471,7 +489,7 @@ impl App {
 
     pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command<Cow<'static, str>>> {
         let query = query.trim();
-        let r = &self.review;
+        let r = &self.session;
         let mut matches = Vec::new();
         for &(name, key, action) in COMMANDS {
             if !self.available(action) {
@@ -504,12 +522,14 @@ impl App {
                     Open(Revisions(Pick::Commit)) => "single commit",
                     Open(Revisions(Pick::Range)) => "range",
                     Open(Revisions(Pick::After)) => "base",
-                    Open(Scopes) => "switch scope folder recent projects",
+                    Open(Places) => "switch folder project file",
                     Open(Viewer) => "choose viewer language syntax highlighting",
-                    PinScope => "pin current scope keep pinned",
-                    PreviousScope => "previous scope switch back",
-                    ReopenScope => "forgotten scope",
-                    FolderScope => "worktree folder on disk",
+                    PinPlace => "folder",
+                    SaveComparison => "pin save comparison",
+                    OpenAround => "folder worktree",
+                    PreviousPlace => "previous folder switch back",
+                    ReopenPlace => "forgotten folder",
+                    OnDisk => "worktree folder on disk",
                     EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
                     Commits => "git history commits",
@@ -559,36 +579,39 @@ impl App {
             Refresh => self.refresh(),
             Commits => self.open_log(self.commit_list().1),
             CommitDetails => {
-                if let Some(id) = self.review.toolbar_commit() {
+                if let Some(id) = self.session.toolbar_commit() {
                     self.open_log(crate::history::Request::Commit(id.into()));
                 }
             }
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
-                if let Some(hit) = &self.review.current {
-                    self.file_history(hit.path.clone(), self.review.active_base());
+                if let Some(hit) = &self.session.current {
+                    self.file_history(hit.path.clone(), self.session.active_base());
                 }
             }
             CopyFilePatch => {
-                if let Some(hit) = &self.review.current {
+                if let Some(hit) = &self.session.current {
                     self.copy_patch(ctx, hit.path.clone(), None);
                 }
             }
             LineOrigin | CopyHunk => {
-                if let Some(Document::Text(t)) = &self.review.doc
-                    && let Some((side, line)) = self.review.view.location(t)
+                if let Some(Document::Text(t)) = &self.session.doc
+                    && let Some((side, line)) = self.session.view.location(t)
                 {
                     if matches!(action, LineOrigin) {
                         self.line_origin(side, line);
-                    } else if let Some(hit) = &self.review.current {
+                    } else if let Some(hit) = &self.session.current {
                         self.copy_patch(ctx, hit.path.clone(), Some((side, line)));
                     }
                 }
             }
-            PinScope => self.toggle_pin(),
-            PreviousScope => self.previous_scope(ctx),
-            FolderScope => self.on_disk(ctx),
-            ReopenScope => self.undo_forget(ctx),
+            PinPlace => self.toggle_pin(),
+            SaveComparison => self.toggle_saved(),
+            Saved(index) => self.open_saved(ctx, index),
+            OpenAround => self.open_around(),
+            PreviousPlace => self.previous_place(ctx),
+            OnDisk => self.on_disk(ctx),
+            ReopenPlace => self.undo_forget(ctx),
             Navigate(forward) => self.navigate(ctx, forward, 1),
             Filter => {
                 self.sidebar_hidden = false;
@@ -596,13 +619,13 @@ impl App {
             }
             Sidebar => self.sidebar_hidden ^= true,
             Locate => {
-                self.review.leave_text();
+                self.session.leave_text();
                 self.reveal_current();
             }
             Fold(open) => self.fold(None, open),
             Sort(order) => {
                 self.sidebar_hidden = false;
-                self.review.filter.order = order;
+                self.session.filter.order = order;
                 self.refilter();
             }
             List(all) => {
@@ -610,8 +633,8 @@ impl App {
                 self.show_all(all);
             }
             ShowMatches => {
-                let hidden = &self.review.tree.hidden;
-                let f = &mut self.review.filter;
+                let hidden = &self.session.tree.hidden;
+                let f = &mut self.session.filter;
                 f.unreviewed &= !hidden.reviewed;
                 f.hide_deferred &= !hidden.generated;
                 if hidden.kind {
@@ -620,22 +643,22 @@ impl App {
                 self.refilter();
             }
             Unreviewed => {
-                self.review.filter.unreviewed ^= true;
-                if self.review.filter.all {
+                self.session.filter.unreviewed ^= true;
+                if self.session.filter.all {
                     self.show_all(false);
                 } else {
                     self.refilter();
                 }
             }
             ResumeReview => {
-                if !self.review.archive.path.is_empty() {
+                if !self.session.archive.path.is_empty() {
                     self.visit_member(None, 0, Jump::Start);
                 } else {
                     self.resume_review(0);
                 }
             }
             ShowUpdate => {
-                let r = &mut self.review;
+                let r = &mut self.session;
                 if let Some(Document::Text(t)) = &r.doc
                     && let Some((line, col)) = r.view.updates.pop_first()
                 {
@@ -648,7 +671,7 @@ impl App {
             }
             Mark(advance) => self.mark_current(advance),
             StepFile(back) => {
-                if let Some((depth, name)) = self.review.adjacent_member(back, false) {
+                if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);
                 } else {
                     self.step_file(back, false);
@@ -657,29 +680,29 @@ impl App {
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
             Symbol(target) => {
-                if let Some(position) = self.review.symbol() {
+                if let Some(position) = self.session.symbol() {
                     self.navigate_symbol(position, target);
                 }
             }
             ExploreJson => self.explore_json(),
-            StepMatch(back) => self.review.step_match(back),
+            StepMatch(back) => self.session.step_match(back),
             JsonPointer => {
-                if let Some(Document::Json(e)) = &self.review.doc {
+                if let Some(Document::Json(e)) = &self.session.doc {
                     ctx.copy_text(e.pointer());
                 }
             }
             JsonValue => {
-                if let Some(Document::Json(e)) = &self.review.doc {
+                if let Some(Document::Json(e)) = &self.session.doc {
                     e.copy_value(ctx, &mut self.transfer);
                 }
             }
-            Find => self.review.find(),
-            Whitespace => self.review.view.whitespace ^= true,
+            Find => self.session.find(),
+            Whitespace => self.session.view.whitespace ^= true,
             IgnoreSpace => self.toggle_ignore_space(),
-            Minimap => self.review.view.minimap ^= true,
+            Minimap => self.session.view.minimap ^= true,
             Wrap | Split | Collapse => {
-                if let Some(Document::Text(t)) = &self.review.doc {
-                    let view = &mut self.review.view;
+                if let Some(Document::Text(t)) = &self.session.doc {
+                    let view = &mut self.session.view;
                     if matches!(action, Wrap) {
                         view.wrap ^= true;
                         view.restore_reading(t);
@@ -692,8 +715,8 @@ impl App {
             }
             SetMode(mode) => self.choose_mode(mode),
             FileOnDisk(action) => {
-                if let Some(hit) = &self.review.current
-                    && let Some(root) = self.review.location.root()
+                if let Some(hit) = &self.session.current
+                    && let Some(root) = self.session.location.root()
                 {
                     if let Some((parent, name)) = hit.external_file() {
                         self.jobs.desktop(
@@ -709,7 +732,7 @@ impl App {
             }
             CopyLocation => self.copy_location(ctx),
             CopyPath(absolute) => {
-                let r = &self.review;
+                let r = &self.session;
                 let Some(hit) = &r.current else {
                     return;
                 };
@@ -735,28 +758,28 @@ impl App {
         // Clicking empty space ends the selection. Actual controls
         // (including layout switches) keep the current reading position.
         if self.dialog.is_none()
-            && self.review.view.selection.is_some()
+            && self.session.view.selection.is_some()
             && ctx.input(|i| i.pointer.primary_clicked())
             && ctx.interaction_snapshot(|s| s.clicked.is_none())
             && !Popup::is_any_open(ctx)
         {
-            self.review.view.clear_selection();
+            self.session.view.clear_selection();
         }
         if self.transfer.busy() && pressed(keys::ESCAPE) {
             self.transfer.cancel();
             return;
         }
-        if self.dialog == Some(Scopes) && pressed(keys::REOPEN_SCOPE) {
+        if self.dialog == Some(Places) && pressed(keys::REOPEN_PLACE) {
             self.undo_forget(ctx);
             return;
         }
-        if self.dialog == Some(Checkout) || self.review.location.empty() {
+        if self.dialog == Some(Checkout) || self.session.location.empty() {
             return;
         }
         if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {
             self.run(ctx, Open(Commands));
-        } else if (self.dialog == Some(Paths) && self.review.disk_list()
-            || self.dialog == Some(Content) && self.review.search.origin == Origin::Search)
+        } else if (self.dialog == Some(Paths) && self.session.disk_list()
+            || self.dialog == Some(Content) && self.session.search.origin == Origin::Search)
             && pressed(keys::REFRESH)
         {
             self.disk_names = Default::default();
@@ -766,8 +789,8 @@ impl App {
         } else if ctx.memory(|m| m.had_focus_last_frame(Id::unique("filter")))
             && pressed(keys::ESCAPE)
         {
-            if !self.review.filter.query.is_empty() {
-                self.review.filter.query.clear();
+            if !self.session.filter.query.is_empty() {
+                self.session.filter.query.clear();
                 self.refilter();
             }
         } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {
@@ -782,17 +805,17 @@ impl App {
             self.navigate(ctx, true, 1);
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
             && self
-                .review
+                .session
                 .navigation()
                 .is_some_and(|viewer| viewer.handles_escape())
         {
             // The active viewer clears its selection or search.
         } else if pressed(keys::ESCAPE) {
-            if self.review.view.find.open {
-                self.review.view.find.hide();
+            if self.session.view.find.open {
+                self.session.view.find.hide();
                 self.jobs.cancel_find();
-            } else if !ctx.egui_wants_keyboard_input() && self.review.view.selection.is_some() {
-                self.review.view.clear_selection();
+            } else if !ctx.egui_wants_keyboard_input() && self.session.view.selection.is_some() {
+                self.session.view.clear_selection();
             }
         } else {
             self.dispatch_shortcut(ctx);
@@ -808,10 +831,10 @@ impl App {
                             // The revision picker switches its own endpoints. In
                             // text fields Ctrl+W deletes the previous word.
                             Open(Revisions(_)) if matches!(picker, Revisions(_)) => return false,
-                            Open(Trees) if picker != Scopes || !self.query.is_empty() => {
+                            Open(Trees) if picker != Places || !self.query.is_empty() => {
                                 return false;
                             }
-                            Open(_) | FileHistory | Commits | PreviousScope => {}
+                            Open(_) | FileHistory | Commits | PreviousPlace => {}
                             _ => return false,
                         }
                     }
@@ -826,7 +849,7 @@ impl App {
             })
         }) && (!matches!(action, Symbol(_))
             || (!Popup::is_any_open(ctx)
-                && (self.review.view.find.open || !ctx.egui_wants_keyboard_input())))
+                && (self.session.view.find.open || !ctx.egui_wants_keyboard_input())))
             && ctx.input_mut(|i| keys::consume(i, shortcut))
         {
             self.run(ctx, action);

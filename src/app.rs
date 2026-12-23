@@ -9,15 +9,16 @@ mod location;
 mod log;
 mod navigation;
 mod picker;
+mod places;
 mod results;
-mod review;
-mod scopes;
 mod server;
+mod session;
 mod sidebar;
 mod status;
-pub use scopes::remembered;
+pub use places::remembered;
 mod viewer;
 mod visit;
+mod windows;
 use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
@@ -26,10 +27,10 @@ use crate::{
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
     keys::{self, ListKeys},
+    location::Location,
     pages::{ENCODINGS, Format, Options},
     paint::{Foil, Surface},
     revisions::Pick,
-    scope::Location,
     search::{Hit, Origin},
     selection::SelectionKind,
     theme::*,
@@ -37,14 +38,15 @@ use crate::{
     view::*,
 };
 use eframe::egui::{Frame, *};
-use review::{Recent, Review};
-use scopes::Switch;
+use places::Switch;
+use session::{Recent, Session};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use windows::{Held, Start};
 
 fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
     format!("{action}   {}", ui.ctx().format_shortcut(&shortcut))
@@ -84,7 +86,7 @@ enum Dialog {
     Revisions(Pick),
     Trees,
     Checkout,
-    Scopes,
+    Places,
     Server,
 }
 
@@ -246,6 +248,7 @@ fn picker_list(
 
 enum Focus {
     File(Hit, Option<Jump>),
+    Arrive(crate::claim::Position),
     Source(crate::remote::Source),
 }
 
@@ -285,7 +288,7 @@ enum Loading {
 }
 
 pub struct App {
-    review: Review,
+    session: Session,
     recent: Recent,
     edits: edit::History,
     pending_input: Vec<eframe::egui::Event>,
@@ -324,19 +327,23 @@ pub struct App {
     parked: Option<Pos2>,
     searching: bool,
     search_error: String,
-    scopes: scopes::Scopes,
+    places: places::Places,
     server: server::Server,
     destination: checkout::Picker,
-    forgotten: Option<scopes::Scope>,
-    scope_button: Rect,
-    scope_pending: Option<Location>,
+    forgotten: Option<places::Entry>,
+    place_button: Rect,
+    place_pending: bool,
+    owner: windows::Owner,
+    handover: Option<windows::Handover>,
 }
 impl App {
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        location: Location,
-        source: Option<crate::remote::Source>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Start) -> anyhow::Result<Self> {
+        let Start {
+            location,
+            held,
+            file,
+            source,
+        } = start;
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
         let info = gpu.adapter.get_info();
@@ -346,10 +353,10 @@ impl App {
         let mut vectors = loader.vectors()?;
         let icons = Icons::new(&mut vectors, &cc.egui_ctx)?;
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
-        let scopes = scopes::Scopes::load();
+        let places = places::Places::load();
         let mut a = Self {
-            scope_pending: Some(location.clone()),
-            review: Review::new(location),
+            place_pending: location.single_file().is_none(),
+            session: Session::new(location),
             recent: Default::default(),
             edits: Default::default(),
             pending_input: vec![],
@@ -388,26 +395,31 @@ impl App {
             parked: None,
             searching: false,
             search_error: String::new(),
-            scopes,
+            places,
+            owner: windows::Owner::new(cc, held),
+            handover: None,
             server: Default::default(),
             destination: Default::default(),
             forgotten: None,
-            scope_button: Rect::NOTHING,
+            place_button: Rect::NOTHING,
         };
-        if a.review.location.empty() {
-            a.clear_review(&cc.egui_ctx);
+        if a.session.location.empty() {
+            a.clear_session(&cc.egui_ctx);
+        } else if a.session.location.single_file().is_some() {
+            a.scan(None);
+            a.open_single_file(Some(file.unwrap_or_default()));
         } else {
-            a.scan(None)
+            a.scan(None);
         }
         Ok(a)
     }
     fn sources_changed(&mut self, changes: crate::watch::Changes) {
         // A type can come from an imported file. Requery even when the
         // pointer hasn't moved and the visible source itself is unchanged.
-        self.review.view.hover = None;
-        if let Some(root) = self.review.location.root() {
-            if self.review.disk()
-                && let Some(Document::Json(explorer)) = &mut self.review.doc
+        self.session.view.hover = None;
+        if let Some(root) = self.session.location.root() {
+            if self.session.disk()
+                && let Some(Document::Json(explorer)) = &mut self.session.doc
             {
                 explorer.refresh_schema(|p| changes.touches(&root.join(crate::files::relative(p))));
             }
@@ -416,32 +428,32 @@ impl App {
     }
     fn refresh(&mut self) {
         self.notice = None;
-        if self.review.disk() {
+        if self.session.disk() {
             self.sources_changed(crate::watch::Changes::All);
         }
-        if matches!(self.review.location, Location::Checkout { .. }) {
-            self.review.tracking.refresh();
+        if matches!(self.session.location, Location::Checkout { .. }) {
+            self.session.tracking.refresh();
         }
         self.scan(None);
     }
     fn scan(&mut self, preview: Option<crate::remote::Preview>) {
         // Refresh the disk immediately. Even with All files open, an
         // explicit refresh should retry a failed comparison as well.
-        if self.review.disk_list() {
+        if self.session.disk_list() {
             self.filter();
         }
-        if self.review.disk() {
+        if self.session.disk() {
             self.load(None);
         }
-        if self.review.search.disk {
-            self.review.search.changed();
+        if self.session.search.disk {
+            self.session.search.changed();
         }
-        self.busy = !self.review.location.folder();
+        self.busy = self.session.location.scanned();
         if !self.busy {
             self.jobs.stop_scan();
             return;
         }
-        let r = &mut self.review;
+        let r = &mut self.session;
         let mut previous = r.s.clone();
         if r.location.preview() {
             if !r.preview_complete() {
@@ -461,7 +473,7 @@ impl App {
             self.log = Default::default();
         }
         if self.dialog == Some(Dialog::Content) {
-            let search = &mut self.review.search;
+            let search = &mut self.session.search;
             search.query = std::mem::take(&mut self.query);
             search.hits = std::mem::take(&mut self.hits);
             search.chosen = self.chosen;
@@ -485,7 +497,7 @@ impl App {
         self.tree_nav = Default::default();
         self.lookup = None;
         self.notice = None;
-        self.review.view.hover = None;
+        self.session.view.hover = None;
         self.jobs.cancel();
         self.searching = false;
     }
@@ -497,21 +509,21 @@ impl App {
         self.chosen = 0;
         match d {
             Dialog::Revisions(pick) => self.load_revisions(pick),
-            Dialog::Scopes => self.load_projects(),
+            Dialog::Places => self.load_places(),
             Dialog::Server => self.begin_server(),
             Dialog::Trees => {
                 self.searching = true;
-                if let Some(root) = self.review.location.root() {
+                if let Some(root) = self.session.location.root() {
                     self.jobs.worktrees(root.into());
                 }
             }
             Dialog::Line | Dialog::Symbols => {
-                self.go_base = self.review.active_base();
+                self.go_base = self.session.active_base();
                 if d == Dialog::Symbols {
                     self.load_outline();
-                } else if let Some(Document::Text(t)) = &self.review.doc
+                } else if let Some(Document::Text(t)) = &self.session.doc
                     && !t.book.as_ref().is_some_and(|b| b.hex)
-                    && let Some((_, line, column)) = self.review.view.source_position(t)
+                    && let Some((_, line, column)) = self.session.view.source_position(t)
                 {
                     self.query = format!("{}:{}", line + 1, column + 1);
                 }
@@ -572,6 +584,8 @@ fn short(s: &str, n: usize) -> String {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.save_marks();
+        self.owner.shutdown();
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
@@ -655,10 +669,11 @@ impl eframe::App for App {
         // a queued reload that may have moved the selection.
         self.edit_input(&ctx);
         self.receive(&ctx);
-        if self.review.filter.all && self.follows_changes() {
-            self.review.prepare_changes(&ctx);
+        self.exchange_places(&ctx);
+        if self.session.filter.all && self.follows_changes() {
+            self.session.prepare_changes(&ctx);
         }
-        if self.queued_changes != 0 && self.loading.is_none() && !self.review.filtering_changes() {
+        if self.queued_changes != 0 && self.loading.is_none() && !self.session.filtering_changes() {
             let count = std::mem::take(&mut self.queued_changes);
             self.step_changes(count);
         }
@@ -668,7 +683,7 @@ impl eframe::App for App {
                 std::mem::take(&mut input.raw.dropped_files)
                     .into_iter()
                     .map(|file| file.path().to_owned())
-                    .find(|path| path.is_dir())
+                    .find(|path| path.is_dir() || path.is_file())
             })
         {
             self.close();
@@ -682,17 +697,17 @@ impl eframe::App for App {
         if self.transfer.modal()
             || !matches!(
                 self.dialog,
-                None | Some(Dialog::Viewer | Dialog::Scopes | Dialog::Revisions(_))
+                None | Some(Dialog::Viewer | Dialog::Places | Dialog::Revisions(_))
             )
         {
             ui.disable();
             ui.set_opacity(1.);
         }
         self.status(ui);
-        let welcome = self.review.location.empty();
+        let welcome = self.session.location.empty();
         if welcome {
             if self.dialog.is_none() {
-                self.dialog(Dialog::Scopes);
+                self.dialog(Dialog::Places);
             }
         } else {
             Panel::top("bar")
@@ -703,7 +718,7 @@ impl eframe::App for App {
                         .inner_margin(Margin::symmetric(13, 0)),
                 )
                 .show(ui, |ui| self.toolbar(ui));
-            if !self.sidebar_hidden {
+            if !self.sidebar_hidden && self.session.location.single_file().is_none() {
                 Panel::left("sidebar")
                     .default_size(314.)
                     .size_range(220.0..=(ui.available_width() * 0.5).clamp(220., 560.))
@@ -723,6 +738,7 @@ impl eframe::App for App {
         } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);
         }
+        self.save_marks();
 
         // Text and images apply the wheel before drawing. An egui scroll
         // area consumes it after layout. Show its new offset now and

@@ -46,17 +46,17 @@ pub enum Issue {
 
 pub enum Event {
     Prepared(Result<Option<Arc<Plan>>, String>),
-    CheckedOut(Result<crate::scope::Location, String>),
+    CheckedOut(Result<crate::location::Location, String>),
     CheckoutMatches(bool),
     ServerTip(Result<remote::Resolved, String>),
-    Qualified(crate::scope::Location),
+    Qualified(crate::location::Location),
     DefaultBranch(Option<(String, String)>),
     Remotes(Result<Vec<(String, remote::Link)>, String>),
     Listing(Result<remote::Listing, String>),
     Log(Result<history::Page, String>),
     Revisions(Result<History, String>),
     Range(Result<Choice, String>),
-    Folder(Result<Option<crate::scope::Location>, String>),
+    Folder(Result<Option<Opened>, String>),
     Found(Result<Matches, String>),
     Snapshot {
         snapshot: Arc<Snapshot>,
@@ -83,11 +83,15 @@ pub enum Event {
     Worktrees(Result<git::Checkouts, String>),
     Summary(PathBuf, String),
 }
+type Opened = (crate::location::Location, Option<crate::claim::Position>);
 pub enum Folder {
     Choose(PathBuf),
+    ChooseFile(PathBuf),
     Open(PathBuf),
     Exact(PathBuf),
     Worktree(PathBuf),
+    // The project of a single file, at the same line.
+    Around(PathBuf, Option<usize>, usize),
 }
 pub enum Query {
     Paths(String, bool, Vec<String>, search::paths::DiskPaths),
@@ -260,7 +264,7 @@ impl Jobs {
     }
     pub fn scan(
         &mut self,
-        location: crate::scope::Location,
+        location: crate::location::Location,
         previous: Option<Arc<Snapshot>>,
         preview: Option<remote::Preview>,
     ) {
@@ -512,20 +516,40 @@ impl Jobs {
     pub fn folder(&self, request: Folder) {
         self.lookup(move |_| {
             let exact = matches!(request, Folder::Exact(_));
+            let mut file = None;
             let dir = match request {
                 Folder::Choose(start) => rfd::FileDialog::new()
                     .set_title("Open folder")
                     .set_directory(start)
                     .pick_folder(),
+                Folder::ChooseFile(start) => rfd::FileDialog::new()
+                    .set_title("Open file")
+                    .set_directory(start)
+                    .pick_file(),
                 Folder::Open(path) | Folder::Exact(path) => Some(path),
                 Folder::Worktree(root) => {
-                    return Event::Folder(Ok(Some(crate::scope::Location::worktree(root))));
+                    let location = crate::location::Location::worktree(root);
+                    return Event::Folder(Ok(Some((location, None))));
+                }
+                Folder::Around(path, line, column) => {
+                    let parent = path.parent().map(Into::into);
+                    file = Some((path, line, column));
+                    parent
                 }
             };
-            let result = dir
-                .map(|dir| crate::project(&dir, exact))
-                .transpose()
-                .map_err(|e| e.to_string());
+            let open = |dir: PathBuf| {
+                let location = crate::project(&dir, exact)?;
+                let position = file.and_then(|(path, line, column)| {
+                    let relative = path.strip_prefix(location.root()?).ok()?;
+                    Some(crate::claim::Position {
+                        path: crate::files::display(relative)?.into_owned(),
+                        line,
+                        column,
+                    })
+                });
+                anyhow::Ok((location, position))
+            };
+            let result = dir.map(open).transpose().map_err(|e| e.to_string());
             Event::Folder(result)
         });
     }

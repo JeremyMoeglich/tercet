@@ -13,7 +13,7 @@ pub(super) fn fit_pair(ui: &Ui, left: &str, join: &str, right: &str, width: f32)
     format!("{a}{join}{b}")
 }
 
-impl Review {
+impl Session {
     pub(super) fn viewed_branch(&self) -> Option<&str> {
         let view = self.location.comparison().filter(|c| c.automatic())?;
         view.target.strip_prefix("refs/heads/")
@@ -44,10 +44,66 @@ impl Review {
 }
 
 impl App {
+    // The header below names the file. Say where it is and offer the
+    // project around it, which brings search, definitions and changes.
+    fn single_file_bar(&mut self, ui: &mut Ui) -> Option<commands::Action> {
+        use commands::Action::*;
+        let mut action = None;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if self
+                .icons
+                .button(ui, Icon::Keyboard, "", false)
+                .on_hover_text(hint(ui, "Commands and shortcuts", keys::COMMANDS))
+                .clicked()
+            {
+                action = Some(Open(Dialog::Commands));
+            }
+            let (icon, title) = if self.session.in_worktree {
+                (Icon::GitBranch, "Open worktree")
+            } else {
+                (Icon::FolderOpen, "Open folder")
+            };
+            if self
+                .icons
+                .button(ui, icon, title, false)
+                .on_hover_text("Continue here with the file list, search and definitions")
+                .clicked()
+            {
+                action = Some(OpenAround);
+            }
+            self.history_button(ui, true);
+            self.history_button(ui, false);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let folder = self.session.location.root().unwrap_or(Path::new(""));
+                let path = folder.to_string_lossy();
+                let short = dirs::home_dir()
+                    .and_then(|home| folder.strip_prefix(home).ok())
+                    .map_or_else(
+                        || path.to_string(),
+                        |rest| Path::new("~").join(rest).display().to_string(),
+                    );
+                let title = fit(ui, &short, ui.available_width() - 60.);
+                let open = self.dialog == Some(Dialog::Places);
+                let button = self
+                    .icons
+                    .dropdown(ui, Icon::File, &title, open)
+                    .on_hover_ui(|ui| {
+                        ui.label(path);
+                        ui.label(hint(ui, "Open another place", keys::PLACES));
+                    });
+                self.place_button = button.rect;
+                if button.clicked() {
+                    action = Some(Open(Dialog::Places));
+                }
+            });
+        });
+        action
+    }
+
     fn location_bar(&mut self, ui: &mut Ui, compact: bool) -> Option<Dialog> {
-        let location = &self.review.location;
+        let location = &self.session.location;
         let hosted = location.remote().is_some();
-        let cmp = self.review.comparison();
+        let cmp = self.session.comparison();
         let comparison = cmp
             .filter(|_| !hosted)
             .map(Compare::label)
@@ -58,9 +114,9 @@ impl App {
         // Icon, chevron and their spacing share room with the two labels.
         let spacing = ui.spacing();
         let dropdown = 46. + 2. * spacing.button_padding.x + spacing.item_spacing.x;
-        let branch = self.review.worktree_label();
+        let branch = self.session.worktree_label();
         let labels = room - 2. * dropdown;
-        let width = if self.review.inspection.is_some() {
+        let width = if self.session.inspection.is_some() {
             room * 0.25
         } else if location.folder() {
             room * 0.72
@@ -70,19 +126,19 @@ impl App {
             // A short comparison leaves more space for the project and branch.
             (labels * 0.54).max(labels - comparison_width)
         };
-        let icon = if self.scopes.pinned(&self.review) {
+        let icon = if self.places.pinned(&self.session) {
             Icon::Pin
         } else {
             Icon::FolderOpen
         };
-        let projects = self.dialog == Some(Dialog::Scopes);
+        let projects = self.dialog == Some(Dialog::Places);
         let mut open = None;
         let project = if let Some(branch) = branch {
             let active;
-            let branch = if self.review.viewed_branch().is_some() {
+            let branch = if self.session.viewed_branch().is_some() {
                 active = format!("On disk · {branch}");
                 &active
-            } else if let Some(s) = self.review.s.as_ref().filter(|s| !s.operation.is_empty()) {
+            } else if let Some(s) = self.session.s.as_ref().filter(|s| !s.operation.is_empty()) {
                 active = format!("{branch} · {}", s.operation);
                 &active
             } else {
@@ -109,7 +165,7 @@ impl App {
             }
             project
         } else {
-            let repo = if location.preview() && self.review.inspection.is_none() {
+            let repo = if location.preview() && self.session.inspection.is_none() {
                 fit_pair(ui, &name, "   ·   ", "Preview", width)
             } else {
                 fit(ui, &name, width)
@@ -118,13 +174,13 @@ impl App {
         }
         .on_hover_ui(|ui| {
             ui.label(location.address().as_ref());
-            ui.label(hint(ui, "Open project", keys::SCOPES));
+            ui.label(hint(ui, "Open another place", keys::PLACES));
         });
-        self.scope_button = project.rect;
+        self.place_button = project.rect;
         if project.clicked() {
-            open = Some(Dialog::Scopes);
+            open = Some(Dialog::Places);
         }
-        if self.review.inspection.is_some() {
+        if self.session.inspection.is_some() {
             self.inspection_controls(ui, compact);
             return open;
         }
@@ -189,7 +245,7 @@ impl App {
             )
             .on_hover_ui(|ui| {
                 ui.label(&comparison);
-                self.review.endpoints(ui, Mode::Compare);
+                self.session.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Change start", keys::BASE));
                 ui.label(hint(ui, "Change end", keys::TARGET));
             });
@@ -212,6 +268,14 @@ impl App {
             if ui.available_width() < 780. {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().button_padding.x = 4.;
+            }
+            if self.session.location.single_file().is_some() {
+                match self.single_file_bar(ui) {
+                    Some(commands::Action::Open(d)) if self.dialog == Some(d) => self.close(),
+                    Some(action) => self.run(ui.ctx(), action),
+                    None => {}
+                }
+                return;
             }
             if self
                 .icons
@@ -274,11 +338,11 @@ impl App {
         ui.spacing_mut().interact_size.y = 28.;
         ui.spacing_mut().button_padding = vec2(9., 4.);
         let mut picked = None;
-        let location = &self.review.location;
-        if let Some(id) = self.review.toolbar_commit() {
+        let location = &self.session.location;
+        if let Some(id) = self.session.toolbar_commit() {
             if ui
                 .add(
-                    Button::new(if self.review.single_commit().is_some() {
+                    Button::new(if self.session.single_commit().is_some() {
                         "Commit details…"
                     } else {
                         "Head commit…"
@@ -288,9 +352,6 @@ impl App {
                 .clicked()
             {
                 picked = Some(CommitDetails);
-            }
-            if self.review.inspection.is_some() && ui.button("Pin this commit").clicked() {
-                picked = Some(PinScope);
             }
             ui.separator();
         }
@@ -308,25 +369,28 @@ impl App {
             if location.comparison().is_some() {
                 ui.separator();
             }
-        } else if self.review.inspection.is_none()
-            && let Some(remote) = self.previous_checkout()
-        {
-            let title = format!("Back to {} · {}", remote.project.name(), remote.label());
-            if ui
-                .add(
-                    Button::new(fit(ui, &title, 246.))
-                        .shortcut_text(ui.ctx().format_shortcut(&keys::PREVIOUS_SCOPE)),
-                )
-                .clicked()
-            {
-                picked = Some(PreviousScope);
+        }
+        let mut separate = false;
+        for (i, view) in self.places.saved(&self.session).iter().enumerate() {
+            let current = view.same_view(location);
+            let title = match view.remote() {
+                Some(_) if current => continue,
+                Some(remote) => format!("Back to {} · {}", remote.project.name(), remote.label()),
+                None => view.label(),
+            };
+            let button = Button::new(fit(ui, &title, 326.)).selected(current);
+            if ui.add(button).on_hover_text(title).clicked() {
+                picked = Some(Saved(i));
             }
+            separate = true;
+        }
+        if separate {
             ui.separator();
         }
-        if let Some(cmp) = self.review.comparison() {
+        if let Some(cmp) = self.session.comparison() {
             picked = self.local_options(ui, cmp).or(picked);
         }
-        if self.review.s.is_some() {
+        if self.session.s.is_some() {
             ui.separator();
             if ui
                 .add(
@@ -338,6 +402,9 @@ impl App {
                 picked = Some(Commits);
             }
         }
+        if self.command_item(ui, SaveComparison, None) {
+            picked = Some(SaveComparison);
+        }
         picked
     }
 
@@ -345,9 +412,9 @@ impl App {
         use commands::Action::*;
         let mut picked = None;
         let mut local = false;
-        if let Some((base, _)) = &self.review.default_branch {
+        if let Some((base, _)) = &self.session.default_branch {
             local = self
-                .review
+                .session
                 .location
                 .comparison()
                 .is_some_and(Compare::auto_worktree);
@@ -394,7 +461,7 @@ impl App {
                 .add(
                     Button::new(title)
                         .right_text(label(detail, DIM))
-                        .selected(selected && self.review.location.remote().is_none()),
+                        .selected(selected && self.session.location.remote().is_none()),
                 )
                 .on_hover_text(help)
                 .clicked()
@@ -429,7 +496,7 @@ impl App {
                 .add(
                     Button::new(title)
                         .right_text(label(detail, DIM))
-                        .selected(selected && self.review.location.remote().is_none()),
+                        .selected(selected && self.session.location.remote().is_none()),
                 )
                 .clicked()
             {
