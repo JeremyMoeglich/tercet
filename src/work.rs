@@ -3,9 +3,55 @@
 //! blocking I/O off these workers. Dropping the result cancels the job.
 use eframe::egui::Context;
 use std::{
-    sync::{Arc, LazyLock, Mutex, OnceLock, mpsc},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
+
+// Long-lived I/O workers also use these tickets. A generation belongs to
+// one stream (file, search, etc.). Replacing work invalidates all its tickets.
+#[derive(Clone, Default)]
+pub struct Generation(Arc<AtomicU64>);
+
+#[derive(Clone)]
+pub struct Ticket {
+    current: Arc<AtomicU64>,
+    id: u64,
+}
+
+impl Generation {
+    pub fn current(&self) -> Ticket {
+        Ticket {
+            current: self.0.clone(),
+            id: self.0.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn start(&self) -> Ticket {
+        let id = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+        Ticket {
+            current: self.0.clone(),
+            id,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Ticket {
+    pub fn stale(&self) -> bool {
+        self.current.load(Ordering::Relaxed) != self.id
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 static POOL: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {

@@ -42,7 +42,7 @@ use scopes::Switch;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -522,15 +522,15 @@ impl App {
         }
     }
     fn receive(&mut self, ctx: &Context) {
-        while let Ok(event) = self.jobs.events.try_recv() {
+        while let Some(event) = self.jobs.next_event() {
             match event {
-                Event::Found(id, result) if id == self.jobs.find_id.load(Ordering::Relaxed) => {
+                Event::Found(result) => {
                     if let Some(Document::Text(t)) = &self.review.doc {
                         let view = &mut self.review.view;
                         view.find.receive(result, t, view.rows(t), view.top());
                     }
                 }
-                Event::Folder(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Folder(result) => {
                     self.searching = false;
                     match result {
                         Ok(Some(location)) => self.switch(ctx, location, Switch::Recent),
@@ -542,7 +542,7 @@ impl App {
                         Err(e) => self.warn(e),
                     }
                 }
-                Event::Log(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Log(result) => {
                     self.searching = false;
                     match result {
                         Ok(commits) => {
@@ -552,16 +552,16 @@ impl App {
                         Err(error) => self.search_error = error,
                     }
                 }
-                Event::Revisions(id, rows) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Revisions(rows) => {
                     self.revisions_loaded(rows);
                 }
-                Event::Range(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Range(result) => {
                     self.range_ready(ctx, result);
                 }
-                Event::DefaultBranch(id, branch) if id == self.jobs.generation() => {
+                Event::DefaultBranch(branch) => {
                     self.review.default_branch = branch;
                 }
-                Event::Qualified(id, location) if id == self.jobs.generation() => {
+                Event::Qualified(location) => {
                     if self.review.location == location {
                         continue;
                     }
@@ -570,9 +570,7 @@ impl App {
                         self.load_revisions(pick);
                     }
                 }
-                Event::DiskWatch(id, error)
-                    if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
-                {
+                Event::DiskWatch(error) => {
                     self.review.disk_warning = error;
                 }
                 Event::Disk(changes) => {
@@ -595,7 +593,7 @@ impl App {
                         self.load(None);
                     }
                 }
-                Event::Ignored(id, paths) if id == self.jobs.filter_id.load(Ordering::Relaxed) => {
+                Event::Ignored(paths) => {
                     for (i, path) in paths {
                         if let Some(row) = self.review.rows.get_mut(i)
                             && row.path == path
@@ -604,9 +602,7 @@ impl App {
                         }
                     }
                 }
-                Event::Filtered(id, tree, rows)
-                    if id == self.jobs.filter_id.load(Ordering::Relaxed) =>
-                {
+                Event::Filtered(tree, rows) => {
                     if self.review.location.folder() && (tree.warning.is_none() || !rows.is_empty())
                     {
                         self.activate_scope();
@@ -621,11 +617,10 @@ impl App {
                     }
                 }
                 Event::Snapshot {
-                    id,
                     snapshot: s,
                     changes,
                     tree_changed,
-                } if id == self.jobs.generation() => {
+                } => {
                     if self.review.location.preview() {
                         self.review.tracking.next = None;
                     }
@@ -640,12 +635,12 @@ impl App {
                 {
                     self.review.moves = Some(links);
                 }
-                Event::Marks(id, check) if id == self.jobs.generation() => {
+                Event::Marks(check) => {
                     if self.review.marks.checked(check) && self.review.filter.hides_reviewed() {
                         self.filter();
                     }
                 }
-                Event::Stats(id, stats) if id == self.jobs.generation() => {
+                Event::Stats(stats) => {
                     let reorder = self.review.filter.order == tree::Order::Size
                         && *self.review.stats != stats;
                     self.review.stats = Arc::new(stats);
@@ -657,9 +652,9 @@ impl App {
                         }
                     }
                 }
-                Event::Error(id, msg) if id == self.jobs.generation() => self.warn(msg),
-                Event::Current(id) if id == self.jobs.generation() => self.preview_ready(),
-                Event::Done(id, issue) if id == self.jobs.generation() => {
+                Event::Error(msg) => self.warn(msg),
+                Event::Current => self.preview_ready(),
+                Event::Done(issue) => {
                     if matches!(issue, Some((crate::jobs::Issue::Git, _)))
                         && self.review.s.is_none()
                         && !self.review.filter.all
@@ -673,7 +668,7 @@ impl App {
                         self.review.tracking.defer();
                     }
                 }
-                Event::Neighbor(id, text) if id == self.jobs.file => self.neighbor(text),
+                Event::Neighbor(text) => self.neighbor(text),
                 Event::Progress(name, Some(status)) => {
                     self.progress
                         .entry(name)
@@ -683,25 +678,15 @@ impl App {
                 Event::Progress(name, None) => {
                     self.progress.remove(&name);
                 }
-                Event::Hover(id, text) if id == self.jobs.hover_id.load(Ordering::Relaxed) => {
+                Event::Hover(text) => {
                     if let Some(hover) = &mut self.review.view.hover
                         && hover.requested
                     {
                         hover.text = Some(text);
                     }
                 }
-                Event::File(id, mut doc, remap, jump, archives, bookmark)
-                    if id == self.jobs.file =>
-                {
-                    // A live refresh may have started before the last move.
-                    if bookmark != self.review.bookmark {
-                        doc.restore(jump, self.review.bookmark.as_deref());
-                    }
-                    self.review.archive.follow(&archives);
-                    self.review.archives = archives;
-                    self.loaded(ctx, doc, remap.map(|m| *m), jump);
-                }
-                Event::Outline(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::File(file) => self.loaded(ctx, file),
+                Event::Outline(result) => {
                     self.searching = false;
                     match result {
                         Ok(mut outline) => {
@@ -711,42 +696,32 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Results(id, hits, origin)
-                    if id == self.jobs.query.load(Ordering::Relaxed) =>
-                {
+                Event::Results(hits, origin) => {
                     self.search_results(ctx, origin, hits);
                 }
-                Event::Prepared(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
-                    self.checkout_ready(ctx, result)
-                }
+                Event::Prepared(result) => self.checkout_ready(ctx, result),
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),
-                Event::CheckoutMatches(id, matches) if id == self.jobs.generation() => {
-                    self.review.tracking.matches = Some(matches)
-                }
-                Event::ServerTip(id, tip) if id == self.jobs.generation() => {
-                    self.review.tracking.checked(tip)
-                }
-                Event::Remotes(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::CheckoutMatches(matches) => self.review.tracking.matches = Some(matches),
+                Event::ServerTip(tip) => self.review.tracking.checked(tip),
+                Event::Remotes(result) => {
                     self.searching = false;
                     match result {
                         Ok(list) => self.set_remotes(list),
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Listing(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Listing(result) => {
                     self.searching = false;
                     match result {
                         Ok(list) => self.server.received(list, &self.query),
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::ProjectBranches(id, names)
-                    if id == self.jobs.query.load(Ordering::Relaxed) =>
-                {
+                Event::ProjectBranches(names) => {
                     self.project_branches = Some(names);
                     self.picker_keys.reveal = !self.query.is_empty();
                 }
-                Event::Worktrees(id, result) if id == self.jobs.query.load(Ordering::Relaxed) => {
+                Event::Worktrees(result) => {
                     self.searching = false;
                     match result {
                         Ok(list) => {
@@ -756,14 +731,12 @@ impl App {
                         Err(e) => self.search_error = e,
                     }
                 }
-                Event::Summary(id, root, status)
-                    if id == self.jobs.query.load(Ordering::Relaxed) =>
-                {
+                Event::Summary(root, status) => {
                     if let Some(w) = self.checkouts.trees.iter_mut().find(|w| w.root == root) {
                         w.summary = status
                     }
                 }
-                _ => {}
+                Event::Moves(..) => {}
             }
         }
     }

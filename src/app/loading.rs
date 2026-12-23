@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     document::{Request, Text},
-    track::Remap,
+    jobs::Loaded,
 };
 
 impl Review {
@@ -287,13 +287,20 @@ impl App {
         }
     }
 
-    pub(super) fn loaded(
-        &mut self,
-        ctx: &Context,
-        doc: Document,
-        remap: Option<Remap>,
-        jump: Option<Jump>,
-    ) {
+    pub(super) fn loaded(&mut self, ctx: &Context, file: Loaded) {
+        let Loaded {
+            mut doc,
+            remap,
+            jump,
+            archives,
+            bookmark,
+        } = file;
+        // A live refresh may have started before the last move.
+        if bookmark != self.review.bookmark {
+            doc.restore(jump, self.review.bookmark.as_deref());
+        }
+        self.review.archive.follow(&archives);
+        self.review.archives = archives;
         let loading = self.loading.take();
         let arrival = self.review.pending.take();
         // A new query, Escape or reversing direction can leave the

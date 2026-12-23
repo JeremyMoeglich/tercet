@@ -34,10 +34,7 @@ fn subscribe(
 
 // Watch the open file's parent even if the user collapsed its folder or
 // switched back to Changes. Keep subscriptions and traversal off the UI.
-pub(super) fn start(
-    current: Arc<AtomicU64>,
-    emit: Arc<dyn Fn(Event) + Send + Sync>,
-) -> Sender<Task> {
+pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
     let (send, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut observer: Option<Observer> = None;
@@ -47,7 +44,7 @@ pub(super) fn start(
         loop {
             let task = if let Some(watch) = &mut observer {
                 if let Some(changes) = watch.due() {
-                    emit(Event::Disk(changes));
+                    emit(None, Event::Disk(changes));
                 }
                 match rx.recv_timeout(Duration::from_millis(120)) {
                     Ok(task) => task,
@@ -59,7 +56,7 @@ pub(super) fn start(
                 task
             };
             let mut listed = None;
-            let id = current.load(Ordering::Relaxed);
+            let id = current.current();
             match task {
                 Task::Clear => {
                     dirs.clear();
@@ -77,7 +74,7 @@ pub(super) fn start(
                     }
                 }
                 Task::List(f) => {
-                    let cancel = || current.load(Ordering::Relaxed) != f.id;
+                    let cancel = || f.id.stale();
                     if cancel() {
                         continue;
                     }
@@ -120,21 +117,21 @@ pub(super) fn start(
                 .err()
                 .map(|e| e.to_string())
                 .or_else(|| limited.then(|| format!("Watching up to {MAX_DIRS} folders")));
-            emit(Event::DiskWatch(id, error));
+            emit(Some(&id), Event::DiskWatch(error));
             if let Some((id, tree, rows, groups)) = listed {
                 // Files and live updates should work even if Git stalls.
-                emit(Event::Filtered(id, tree, rows));
+                emit(Some(&id), Event::Filtered(tree, rows));
                 if !groups.is_empty() {
-                    let (current, emit) = (current.clone(), emit.clone());
+                    let emit = emit.clone();
                     thread::spawn(move || {
-                        let cancel = || current.load(Ordering::Relaxed) != id;
+                        let cancel = || id.stale();
                         for group in groups {
                             if cancel() {
                                 return;
                             }
                             let dim = group.ignored(cancel);
                             if !dim.is_empty() {
-                                emit(Event::Ignored(id, dim));
+                                emit(Some(&id), Event::Ignored(dim));
                             }
                         }
                     });

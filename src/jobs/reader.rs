@@ -1,0 +1,260 @@
+//! One worker owns the decoder and all file reuse. A request returns a
+//! positioned document first. Adjacent pages are strictly opportunistic.
+use super::{Emit, Event, Ticket};
+use crate::{
+    document::{Bookmark, Document, Jump, Loader, Mode, Page, Request, Text},
+    git::Snapshot,
+    pages::{Book, Format, archive::Stack},
+    track::Remap,
+};
+use anyhow::Result;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak, mpsc::Receiver},
+};
+
+pub struct Loaded {
+    pub doc: Document,
+    pub remap: Option<Box<Remap>>,
+    pub jump: Option<Jump>,
+    pub archives: Stack,
+    pub bookmark: Option<Arc<Bookmark>>,
+}
+
+pub(super) fn run(mut loader: Loader, rx: Receiver<(Ticket, Option<Request>)>, emit: Emit) {
+    let mut cache = Cache::default();
+    while let Ok(job) = rx.recv() {
+        let (ticket, request) = std::iter::once(job)
+            .chain(rx.try_iter())
+            .inspect(|(_, request)| {
+                // Invalidation still applies if the next open is already queued.
+                if request.is_none() {
+                    cache = Cache::default();
+                }
+            })
+            .last()
+            .unwrap();
+        if ticket.stale() {
+            continue;
+        }
+        let Some(request) = request else {
+            loader.clear();
+            continue;
+        };
+        let file = cache.load(&mut loader, request, &ticket);
+        let center = match &file.doc {
+            Document::Text(text) => text
+                .book
+                .as_ref()
+                .map(|book| (book.clone(), Arc::downgrade(text), text.page)),
+            _ => None,
+        };
+        emit(Some(&ticket), Event::File(file));
+        cache.prefetch(center, &ticket, &emit);
+    }
+}
+
+#[derive(PartialEq)]
+struct Key {
+    path: String,
+    mode: Mode,
+    format: Format,
+    encoding: usize,
+    ignore_space: bool,
+}
+
+#[derive(Default)]
+struct Cache {
+    snapshot: Option<Weak<Snapshot>>,
+    texts: VecDeque<(Key, Arc<Text>)>,
+    // The UI owns the window. Reuse its pages without keeping an inactive
+    // book or its backing files alive.
+    window: Vec<Weak<Text>>,
+}
+
+impl Cache {
+    fn key(&mut self, request: &Request) -> Option<Key> {
+        let next = request.files.comparison().map(Arc::downgrade);
+        if !matches!((&self.snapshot, &next), (Some(old), Some(new)) if old.ptr_eq(new)) {
+            self.texts.clear();
+            self.snapshot = next;
+        }
+        (self.snapshot.is_some() && request.members.is_empty() && request.page.is_none()).then(
+            || Key {
+                path: request.path.clone(),
+                mode: request.mode,
+                format: request.options.format,
+                encoding: request.options.encoding,
+                ignore_space: request.ignore_space,
+            },
+        )
+    }
+
+    fn load(&mut self, loader: &mut Loader, mut request: Request, ticket: &Ticket) -> Loaded {
+        let key = self.key(&request);
+        let cancel = || ticket.stale();
+        let result = match &request.page {
+            Some(Page::Text(book, page)) => seek(book, *page, request.jump, false, ticket)
+                .and_then(|page| self.page(book, page, ticket))
+                .map(Document::Text),
+            Some(Page::Pdf(pdf)) => loader.pdf_page(pdf, request.block),
+            None if let Some(key) = &key
+                && !matches!(request.jump, Some(Jump::JsonField { .. }))
+                && let Some(i) = self.texts.iter().position(|(k, _)| k == key) =>
+            {
+                Ok(Document::Text(self.texts.remove(i).unwrap().1))
+            }
+            None => loader.load(&mut request, cancel),
+        };
+        let mut remap = None;
+        let result = result.and_then(|mut doc| {
+            if let Document::Text(text) = &mut doc {
+                remap = self.position(text, &mut request, ticket)?.map(Box::new);
+                if let Some(key) = key
+                    && text.cacheable()
+                {
+                    self.texts.push_front((key, text.clone()));
+                    self.texts.truncate(8);
+                }
+            }
+            Ok(doc)
+        });
+        let mut doc = match result {
+            Ok(doc) => doc,
+            Err(_) if request.files.missing(&request.path) => Document::Missing,
+            Err(e) => Document::Error(e),
+        };
+        doc.restore(request.jump, request.bookmark.as_deref());
+        Loaded {
+            doc,
+            remap,
+            jump: request.jump,
+            archives: request.archives,
+            bookmark: request.bookmark,
+        }
+    }
+
+    fn position(
+        &self,
+        text: &mut Arc<Text>,
+        request: &mut Request,
+        ticket: &Ticket,
+    ) -> Result<Option<Remap>> {
+        let cancel = || ticket.stale();
+        let jump = &mut request.jump;
+        if let Some(reading) = &request.reading
+            && jump.is_none()
+            && !Arc::ptr_eq(&reading.text, text)
+        {
+            let (new, map) = reading.reload(text, cancel)?;
+            *text = new;
+            return Ok(Some(map));
+        }
+        if request.page.is_none() && (jump.is_some() || request.block != 0)
+            && let Some(book) = &text.book
+            // A step within this file would skip a change on the first page.
+            && !(matches!(jump, Some(Jump::Change { back: false })) && text.unified.iter().any(|row| row.changed))
+        {
+            let page = seek(book, request.block, *jump, true, ticket)?;
+            if page != text.page {
+                *text = self.page(book, page, ticket)?;
+            }
+        }
+        if let Some(target) = jump {
+            target.follow(text, cancel);
+        }
+        match jump {
+            Some(Jump::Line {
+                side: 1,
+                line,
+                column,
+            }) => {
+                if let Some(from) = &request.reading
+                    && let Some(point) = from.on_disk(text)
+                {
+                    (*line, *column) = point;
+                }
+            }
+            Some(Jump::Lines { side, first, last }) => {
+                let end = text.book.as_ref().and_then(|book| {
+                    let page = book.page_for(*side, (*last, usize::MAX), cancel).ok()?;
+                    (page != text.page)
+                        .then(|| self.page(book, page, ticket).ok())
+                        .flatten()
+                });
+                if let Some(selection) = crate::selection::Selection::lines(
+                    text,
+                    end.as_deref().unwrap_or(text),
+                    *side,
+                    *first,
+                    *last,
+                ) {
+                    *jump = Some(Jump::Selection(selection));
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn page(&self, book: &Arc<Book>, page: usize, ticket: &Ticket) -> Result<Arc<Text>> {
+        if let Some(text) = self
+            .window
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|t| t.page == page && t.book.as_ref().is_some_and(|b| Arc::ptr_eq(b, book)))
+        {
+            return Ok(text);
+        }
+        book.page(page, || ticket.stale()).map(Arc::new)
+    }
+
+    fn prefetch(
+        &mut self,
+        center: Option<(Arc<Book>, Weak<Text>, usize)>,
+        ticket: &Ticket,
+        emit: &Emit,
+    ) {
+        let Some((book, text, page)) = center else {
+            self.window.clear();
+            return;
+        };
+        let mut next = vec![text];
+        for page in [page.checked_add(1), page.checked_sub(1)]
+            .into_iter()
+            .flatten()
+        {
+            if ticket.stale() {
+                break;
+            }
+            if let Ok(t) = self.page(&book, page, ticket) {
+                next.push(Arc::downgrade(&t));
+                emit(Some(ticket), Event::Neighbor(t));
+            }
+        }
+        self.window = next;
+    }
+}
+
+fn seek(
+    book: &Book,
+    page: usize,
+    jump: Option<Jump>,
+    opening: bool,
+    ticket: &Ticket,
+) -> Result<usize> {
+    let cancel = || ticket.stale();
+    match jump {
+        Some(
+            Jump::Line { side, line, column }
+            | Jump::Restore {
+                side, line, column, ..
+            },
+        ) => book.page_for(side, (line, column), cancel),
+        Some(Jump::Gutter(first)) => book.page_for(1, (first, 0), cancel),
+        Some(Jump::Lines { side, first, .. }) => book.page_for(side, (first, 0), cancel),
+        Some(Jump::Change { back }) => book.change_page(page, back, cancel),
+        None if opening => book.available_page(page, cancel),
+        _ => Ok(page),
+    }
+}

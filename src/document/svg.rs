@@ -1,11 +1,12 @@
 use super::{Picture, Pixels, RenderState, Texture, Textures, egui, rgba, texture};
+use crate::work::{Generation, Ticket};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::{
     collections::VecDeque,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc,
     },
     thread,
@@ -108,21 +109,20 @@ type Batch = [Option<(Weak<Picture>, u32)>; 2];
 // The file loader stays available for navigation during expensive renders.
 // Queue both sides together so coalescing a resize never drops one revision.
 pub struct Refiner {
-    current: Arc<AtomicU64>,
+    current: Generation,
     last: (u64, [Option<(egui::TextureId, u32)>; 2]),
-    send: Option<mpsc::Sender<(u64, Batch)>>,
+    send: Option<mpsc::Sender<(Ticket, Batch)>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Refiner {
-    pub fn new(ctx: egui::Context, current: Arc<AtomicU64>) -> Self {
-        let (send, rx) = mpsc::channel::<(u64, Batch)>();
-        let active = current.clone();
+    pub fn new(ctx: egui::Context, current: Generation) -> Self {
+        let (send, rx) = mpsc::channel::<(Ticket, Batch)>();
         let worker = thread::spawn(move || {
             while let Ok(job) = rx.recv() {
                 let (id, batch) = rx.try_iter().last().unwrap_or(job);
                 for (weak, edge) in batch.into_iter().flatten() {
-                    if active.load(Ordering::Relaxed) != id {
+                    if id.stale() {
                         break;
                     }
                     let Some(pic) = weak.upgrade() else { continue };
@@ -158,7 +158,7 @@ impl Refiner {
     }
 
     pub fn request(&mut self, pics: &[Option<Arc<Picture>>; 2], scale: f32) {
-        let id = self.current.load(Ordering::Relaxed);
+        let id = self.current.current();
         let targets = pics.each_ref().map(|pic| {
             let p = pic.as_ref()?;
             let Pixels::Preview(src) = &p.pixels else {
@@ -168,10 +168,10 @@ impl Refiner {
             let edge = extent.round().min(MAX_EDGE as f32) as u32;
             (edge > src.rendered.load(Ordering::Relaxed)).then_some((src.texture.id, edge))
         });
-        if self.last == (id, targets) {
+        if self.last == (id.id(), targets) {
             return;
         }
-        self.last = (id, targets);
+        self.last = (id.id(), targets);
         if targets != [None; 2]
             && let Some(send) = &self.send
         {

@@ -3,14 +3,14 @@ use crate::{remote, scope::Location};
 use std::sync::Mutex;
 
 struct Scan {
-    id: u64,
+    id: Ticket,
     location: Location,
     previous: Option<Arc<Snapshot>>,
     preview: Option<remote::Preview>,
 }
 
 pub(super) struct Scanner {
-    pub generation: Arc<AtomicU64>,
+    pub generation: Generation,
     queue: Sender<(Scan, Receiver<()>)>,
     cancel: Option<Sender<()>>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
@@ -19,15 +19,14 @@ pub(super) struct Scanner {
 
 #[derive(Clone)]
 struct Worker {
-    generation: Arc<AtomicU64>,
-    emit: Arc<dyn Fn(Event) + Send + Sync>,
+    emit: Emit,
     analyze: Sender<(Arc<Snapshot>, Receiver<()>)>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
     session: Arc<remote::Session>,
 }
 
 impl Scanner {
-    pub fn new(emit: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
+    pub fn new(emit: Emit) -> Self {
         let (queue, rx) = mpsc::channel::<(Scan, Receiver<()>)>();
         let rx = Arc::new(Mutex::new(rx));
         let (analyze, work) = mpsc::channel::<(Arc<Snapshot>, Receiver<()>)>();
@@ -38,13 +37,12 @@ impl Scanner {
                 let stale = || cancelled(&cancel);
                 let links = crate::moves::detect(&snapshot, stale);
                 if !stale() {
-                    send(Event::Moves(Arc::downgrade(&snapshot), links));
+                    send(None, Event::Moves(Arc::downgrade(&snapshot), links));
                 }
             }
         });
 
         let worker = Worker {
-            generation: Default::default(),
             emit,
             analyze,
             analysis: Default::default(),
@@ -67,7 +65,7 @@ impl Scanner {
             });
         }
         Self {
-            generation: worker.generation,
+            generation: Generation::default(),
             queue,
             cancel: None,
             analysis: worker.analysis,
@@ -81,7 +79,7 @@ impl Scanner {
     }
 
     pub fn stop(&mut self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.cancel();
         self.cancel = None;
         *self.analysis.lock().unwrap() = None;
     }
@@ -94,7 +92,7 @@ impl Scanner {
     ) {
         // Parallel Git readers share the same generation as the UI. Closing
         // the channel also wakes a sleeping watcher immediately.
-        let id = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = self.generation.start();
         let scan = Scan {
             id,
             location,
@@ -121,14 +119,14 @@ impl Worker {
             mut previous,
             mut preview,
         } = scan;
-        let stale = || self.generation.load(Ordering::Relaxed) != id;
+        let stale = || id.stale();
         if stale() {
             return;
         }
-        let emit = &self.emit;
+        let emit = |event| (self.emit)(Some(&id), event);
         if previous.is_none() && matches!(location, Location::Local { .. }) {
             location.qualify();
-            emit(Event::Qualified(id, location.clone()));
+            emit(Event::Qualified(location.clone()));
         }
         let mut watch: Option<Watch> = None;
         let mut missed_edits = false;
@@ -159,7 +157,7 @@ impl Worker {
             let refresh_refs = watch.as_ref().is_none_or(Watch::needs_update);
             let mut issue = None;
             match result {
-                Ok(None) => emit(Event::Current(id)),
+                Ok(None) => emit(Event::Current),
                 Ok(Some(s)) => {
                     let tree_changed = previous
                         .as_ref()
@@ -171,7 +169,6 @@ impl Worker {
                         start.elapsed()
                     );
                     emit(Event::Snapshot {
-                        id,
                         snapshot: s.snapshot.clone(),
                         changes: if missed_edits { Changes::All } else { changes },
                         tree_changed,
@@ -181,7 +178,6 @@ impl Worker {
                     let head = Compare::snapshot("HEAD".into());
                     let watched = if let Location::Checkout { comparison, .. } = &location {
                         emit(Event::CheckoutMatches(
-                            id,
                             git::detached_head(&s.root).as_ref() == Some(&comparison.target),
                         ));
                         Some(&head)
@@ -201,10 +197,10 @@ impl Worker {
                     // particular, slow ignore rules must not stall the diff.
                     thread::scope(|scope| {
                         scope.spawn(|| match git::scan_stats(&s, &stale) {
-                            Ok(stats) => emit(Event::Stats(id, stats)),
+                            Ok(stats) => emit(Event::Stats(stats)),
                             Err(e) => {
-                                emit(Event::Stats(id, Default::default()));
-                                emit(Event::Error(id, format!("Line counts unavailable · {e:#}")))
+                                emit(Event::Stats(Default::default()));
+                                emit(Event::Error(format!("Line counts unavailable · {e:#}")))
                             }
                         });
                         if let Some(cmp) = watched
@@ -234,7 +230,7 @@ impl Worker {
                     issue = Some((cause, format!("{e:#}")));
                 }
             }
-            emit(Event::Done(id, issue));
+            emit(Event::Done(issue));
             // Other comparisons use the default branch only as a menu
             // shortcut. Refresh it after the diff, on Git metadata updates.
             if refresh_refs
@@ -245,7 +241,7 @@ impl Worker {
                 && !cmp.auto_worktree()
                 && !stale()
             {
-                emit(Event::DefaultBranch(id, git::working_base(root, &stale)));
+                emit(Event::DefaultBranch(git::working_base(root, &stale)));
             }
             let (Some(watch), Some(s)) = (&mut watch, &previous) else {
                 return;
@@ -277,15 +273,15 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     let (events, rx) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let gate = Mutex::new(gate);
-    let mut scanner = Scanner::new(Arc::new(move |event| {
+    let mut scanner = Scanner::new(Arc::new(move |ticket, event| {
         if let Event::Snapshot {
-            id,
             snapshot,
             changes,
             tree_changed,
             ..
         } = event
         {
+            let id = ticket.unwrap().id();
             let _ = events.send((id, snapshot, changes, tree_changed));
             if id == 1 {
                 // Hold the first worker until the second returns a usable snapshot.
