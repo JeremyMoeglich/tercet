@@ -745,7 +745,7 @@ impl App {
             Layout::left_to_right(Align::Center),
             |ui| self.tree_header(ui),
         );
-        if self.review.location.has_comparison() {
+        if self.review.has_comparison() {
             self.filter_field(ui);
         }
         self.file_list(ui);
@@ -756,7 +756,7 @@ impl App {
         ui.add_space(6.);
         let snapshot = self.review.snapshot();
         let full = if snapshot { "Snapshot" } else { "All files" };
-        let tabs = self.review.location.has_comparison();
+        let tabs = self.review.has_comparison();
         if tabs {
             for (all, name) in [(false, "Changes"), (true, full)] {
                 let tab = self.foil.tab(ui, name, self.review.filter.all == all);
@@ -788,7 +788,19 @@ impl App {
             && self
                 .icons
                 .button(ui, Icon::FolderOpen, "", false)
-                .on_hover_text(format!("Open working copy on disk · {}", root.display()))
+                .on_hover_ui(|ui| {
+                    let branch = self
+                        .review
+                        .s
+                        .as_ref()
+                        .map(|s| s.branch.as_str())
+                        .filter(|b| !b.is_empty());
+                    ui.label(branch.map_or_else(
+                        || "Open working copy on disk".to_owned(),
+                        |b| format!("Open on disk · {b}"),
+                    ));
+                    ui.weak(root.display().to_string());
+                })
                 .clicked()
         {
             self.on_disk(ui.ctx());

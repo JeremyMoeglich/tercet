@@ -112,7 +112,7 @@ const COMMANDS: &[Command] = &[
     ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
     ("Copy JSON value or unquoted text", None, JsonValue),
     (
-        "Switch worktree or local branch",
+        "Open worktree, view or switch local branch",
         Some(keys::WORKTREES),
         Open(Trees),
     ),
@@ -296,7 +296,7 @@ impl App {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
             }
             FileHistory => r.in_comparison(),
-            List(all) => r.location.has_comparison() && all != r.filter.all,
+            List(all) => r.has_comparison() && all != r.filter.all,
             Sort(order) => !r.filter.all && r.filter.order != order && !r.tree.files.is_empty(),
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
@@ -392,7 +392,7 @@ impl App {
             Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Document::Text(_))),
             BranchChanges => {
                 r.default_branch.is_some()
-                    && r.location.comparison().is_some_and(|c| !c.automatic())
+                    && r.location.comparison().is_some_and(|c| !c.auto_worktree())
             }
             Working(layer) => r
                 .location

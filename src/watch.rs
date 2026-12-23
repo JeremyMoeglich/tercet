@@ -287,7 +287,7 @@ impl<'a> Watch<'a> {
             .automatic
             .iter()
             .flat_map(|a| a.refs.iter().filter_map(Option::as_deref));
-        if s.right.is_none() || s.indexed() {
+        if s.right.is_none() || s.indexed() || s.automatic.is_some() {
             for name in [
                 "refs/remotes/origin/HEAD",
                 "refs/remotes/origin/main",
@@ -298,7 +298,8 @@ impl<'a> Watch<'a> {
                 self.metadata.insert(self.common.join(name));
             }
         }
-        for name in refs.into_iter().flatten().chain(automatic) {
+        let checkout = (s.right.is_some() && s.automatic.is_some()).then_some("HEAD");
+        for name in refs.into_iter().flatten().chain(automatic).chain(checkout) {
             let path = if name == "HEAD" {
                 self.git_dir.join(name)
             } else {

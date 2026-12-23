@@ -236,7 +236,7 @@ impl App {
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.review;
         let disk = r.disk_list();
-        let base = r.active_base() && !disk && !r.location.snapshot_only();
+        let base = r.active_base() && !disk && !r.snapshot_only();
         let seed = match (&r.doc, &r.view.selection) {
             (Some(Document::Text(t)), Some(s))
                 if s.head_page == t.page

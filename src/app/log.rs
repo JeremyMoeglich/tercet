@@ -88,7 +88,7 @@ impl Review {
     // traverse. Start the list at the selected commit or worktree HEAD.
     pub(super) fn commit_list(&self) -> (&'static str, Request) {
         use crate::git::{INDEX, PARENT};
-        if self.location.snapshot_only() {
+        if self.snapshot_only() {
             return ("Snapshot history", Request::History);
         }
         let range = if let Some(remote) = self.location.remote() {

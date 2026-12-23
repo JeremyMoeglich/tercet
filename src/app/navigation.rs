@@ -18,7 +18,7 @@ impl Review {
     // currently checked-out branch.
     pub(super) fn worktree_label(&self) -> Option<&str> {
         self.location.comparison()?;
-        if self.inspection.is_some() {
+        if self.inspection.is_some() || self.snapshot() && self.location.remote().is_none() {
             return None;
         }
         if matches!(self.location, Location::Checkout { .. }) {
@@ -141,6 +141,14 @@ impl App {
             || cmp.base == crate::git::PARENT
         {
             fit(ui, &comparison, space)
+        } else if crate::git::branch_ref(&cmp.target) && crate::git::branch_ref(&cmp.base) {
+            fit_pair(
+                ui,
+                &cmp.branch_label(),
+                " since ",
+                crate::git::ref_label(&cmp.base),
+                space,
+            )
         } else if let Some(layer) = comparison.strip_suffix(" changes") {
             fit(ui, layer, space)
         } else if cmp.live() && crate::git::branch_ref(&cmp.base) {
@@ -332,7 +340,7 @@ impl App {
                 .review
                 .location
                 .comparison()
-                .is_some_and(Compare::automatic);
+                .is_some_and(Compare::auto_worktree);
             let branch = crate::git::ref_label(base);
             let info = format!("Since {} · includes edits", fit(ui, branch, 94.));
             if ui

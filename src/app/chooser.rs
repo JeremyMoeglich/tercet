@@ -1,10 +1,18 @@
 use super::*;
 use crate::search::{self, Area, Kind};
 
+enum Choice {
+    Result(usize),
+    Command(commands::Action),
+    Worktree(PathBuf),
+    Branch(String),
+    Switch(String),
+}
+
 impl App {
     fn search_scope(&mut self, ui: &mut Ui) -> bool {
         let [before, after] = self.review.location.side_labels(self.review.s.as_deref());
-        let snapshot = self.review.location.snapshot_only();
+        let snapshot = self.review.snapshot_only();
         let live = !self.review.snapshot();
         let state = &mut self.review.search;
         if state.origin == Origin::References {
@@ -257,9 +265,9 @@ impl App {
             Dialog::Symbols => "Go to symbol",
         };
         let mut pick = None;
-        let mut switch = None;
-        let mut branch = None;
-        let mut command = None;
+        let switch_key = d == Dialog::Trees
+            && !self.searching
+            && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let id = Id::unique("chooser").with(d);
         let palette = d == Dialog::Commands;
         let definitions = d == Dialog::Definition;
@@ -403,7 +411,7 @@ impl App {
                 height,
                 count,
                 &mut self.chosen,
-                reset || keys.enter || keys.reveal,
+                reset || keys.enter || switch_key || keys.reveal,
                 keys.step,
             )
             .auto_shrink([false, false]);
@@ -425,7 +433,7 @@ impl App {
                     if palette {
                         let (ref name, shortcut, action) = commands[i];
                         if chosen {
-                            command = Some(action);
+                            pick = Some(Choice::Command(action));
                         }
                         painter.text(
                             rect.left_center() + vec2(10., 0.),
@@ -448,25 +456,23 @@ impl App {
                     let (top, bottom) = if symbols {
                         let sym = self.outline.get(i);
                         if chosen {
-                            pick = Some(i);
+                            pick = Some(Choice::Result(i));
                         }
                         (
                             sym.name.clone(),
                             format!("Line {}    ·    {}", sym.line + 1, sym.detail),
                         )
                     } else if d == Dialog::Trees {
+                        let mut row = rect;
                         let (icon, verb, top, detail) = if let Some(w) = matching.get(i) {
                             if chosen {
-                                switch = Some(w.root.clone());
+                                pick = Some(Choice::Worktree(w.root.clone()));
                             }
-                            let current = if Some(w.root.as_path()) == self.review.location.root() {
-                                if self.review.snapshot() {
-                                    "On disk"
-                                } else {
-                                    "Current"
-                                }
-                            } else {
-                                "Open"
+                            let same = Some(w.root.as_path()) == self.review.location.root();
+                            let verb = match (same, self.review.snapshot()) {
+                                (false, _) => "Open",
+                                (true, false) => "Current",
+                                (true, true) => "On disk",
                             };
                             let name = self
                                 .scopes
@@ -474,16 +480,27 @@ impl App {
                                 .map_or_else(|| w.branch.clone(), Location::label);
                             (
                                 Icon::FolderOpen,
-                                current,
+                                verb,
                                 format!("{name}    {}", w.summary),
                                 w.root.display().to_string(),
                             )
                         } else {
                             let (name, subject) = branches[i - matching.len()];
-                            if chosen {
-                                branch = Some(name.clone());
+                            // Reserve the secondary action's space even when hidden.
+                            // "View" must never turn into "Switch" under the cursor.
+                            let area = Rect::from_center_size(
+                                rect.right_center() - vec2(46., 0.),
+                                vec2(80., 30.),
+                            );
+                            row = rect.with_max_x(area.left());
+                            let active = self.chosen == i;
+                            let show = active || self.hover_rows && ui.rect_contains_pointer(rect);
+                            if show && switch_button(ui, area, ink.dim) || active && switch_key {
+                                pick = Some(Choice::Switch(name.clone()));
+                            } else if chosen {
+                                pick = Some(Choice::Branch(name.clone()));
                             }
-                            (Icon::GitBranch, "Switch…", name.clone(), subject.clone())
+                            (Icon::GitBranch, "View", name.clone(), subject.clone())
                         };
                         self.icons.paint(
                             &painter,
@@ -493,7 +510,7 @@ impl App {
                             ink.dim,
                         );
                         painter.text(
-                            rect.right_center() - vec2(12., 0.),
+                            row.right_center() - vec2(12., 0.),
                             Align2::RIGHT_CENTER,
                             verb,
                             FontId::proportional(12.),
@@ -501,7 +518,7 @@ impl App {
                         );
                         let text = rect
                             .with_min_x(rect.left() + 40.)
-                            .with_max_x(rect.right() - 76.);
+                            .with_max_x(row.right() - 76.);
                         picker_details(
                             ui,
                             self.hover_rows.then_some(response),
@@ -514,7 +531,7 @@ impl App {
                     } else {
                         let h = &self.hits[i];
                         if chosen {
-                            pick = Some(i);
+                            pick = Some(Choice::Result(i));
                         }
                         // Search hits still carry their revision's original path.
                         let name = h.location(None);
@@ -599,7 +616,7 @@ impl App {
                         Dialog::Trees if self.chosen < matching.len() => {
                             "Enter   Open existing worktree"
                         }
-                        Dialog::Trees => "Enter   Choose where to switch branches",
+                        Dialog::Trees => "Enter   View read-only      Shift+Enter   Switch…",
                         Dialog::Commands => "Enter   Run",
                         _ => "Enter   Open",
                     };
@@ -614,27 +631,47 @@ impl App {
         } else {
             list_modal(ctx, id)
         };
-        let close = modal.show(ctx, contents).should_close();
-        if close {
+        if modal.show(ctx, contents).should_close() {
             self.close();
-        } else if let Some(action) = command {
-            self.close();
-            self.run(ctx, action);
-        } else if let Some(name) = branch {
-            self.start_checkout(crate::checkout::Goal::Branch(name), None);
-        } else if let Some(path) = switch {
-            self.open_worktree(ctx, path);
-            // The picker runs after the viewer. Present the selected review
-            // in this frame instead of submitting another frame of the old one.
-            ctx.request_discard("Switched project");
-        } else if let Some(i) = pick {
-            if symbols {
+            return;
+        }
+        match pick {
+            None => (),
+            Some(Choice::Result(i)) if symbols => {
                 let sym = self.outline.get(i);
                 self.seek(self.go_base, sym.line, sym.column);
                 self.review.leave_text();
-            } else {
-                self.open_result(i)
+            }
+            Some(Choice::Result(i)) => self.open_result(i),
+            Some(Choice::Command(action)) => {
+                self.close();
+                self.run(ctx, action);
+            }
+            Some(Choice::Switch(name)) => {
+                self.start_checkout(crate::checkout::Goal::Branch(name), None);
+            }
+            Some(Choice::Branch(name)) => {
+                if let Some(root) = self.review.location.root() {
+                    let cmp = Compare::branch_at(format!("refs/heads/{name}"));
+                    self.compare_to(
+                        ctx,
+                        Location::local(root.to_owned(), Some(cmp)),
+                        Switch::Compare,
+                    );
+                    ctx.request_discard("Viewing local branch");
+                }
+            }
+            Some(Choice::Worktree(path)) => {
+                self.open_worktree(ctx, path);
+                ctx.request_discard("Switched project");
             }
         }
     }
+}
+
+fn switch_button(ui: &mut Ui, area: Rect, color: Color32) -> bool {
+    let switch = Button::new(label("Switch…", color)).frame_when_inactive(false);
+    ui.place(area, switch)
+        .on_hover_text("Choose a worktree to check out this branch  ·  Shift+Enter")
+        .clicked()
 }

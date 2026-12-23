@@ -694,6 +694,10 @@ fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> 
     let before = git::index(root, &branch)?.left.clone();
     run(root, &["merge", "--no-commit", remote]);
     let pending = git::index(root, &branch)?;
+    // Viewing a named branch ignores the worktree's pending merge.
+    let preview = git::index(root, &Compare::branch_at("refs/heads/feature".into()))?;
+    assert_eq!(preview.left, before);
+    assert_eq!(preview.right, Some(git::resolve(root, "feature")?));
     assert_eq!(pending.left, git::resolve(root, remote)?);
     assert_eq!(pending.changes.keys().collect::<Vec<_>>(), ["topic"]);
     assert_eq!(

@@ -172,15 +172,16 @@ impl Mainline {
 
     // Pick by ancestry, not by author or fetch time. A rebase
     // temporarily detaches HEAD while retaining the original branch.
-    fn for_tree<'a>(
+    fn closest_fork<'a>(
         &'a self,
         root: &Path,
         here: bool,
+        target: &str,
         op: &Operation,
         cancel: &dyn Fn() -> bool,
     ) -> Option<(&'a str, String)> {
         let point = |name: &'a str| {
-            op.fork(root, name, "HEAD", cancel)
+            op.fork(root, name, target, cancel)
                 .ok()
                 .map(|id| (name, id))
         };
@@ -216,13 +217,25 @@ pub struct Automatic {
 }
 impl Mainline {
     pub(super) fn resolve(
-        self,
+        mut self,
         root: &Path,
         op: &Operation,
+        target: Option<(&str, &str)>,
         cancel: &dyn Fn() -> bool,
     ) -> (Automatic, Option<String>) {
-        let fork = self.for_tree(root, self.here, op, cancel);
-        let view = super::Compare::since(fork.as_ref().map_or("HEAD", |p| p.0));
+        // An explicitly selected branch is independent of the branch
+        // checked out here. Never choose the target itself as its base.
+        let (branch, commit, here, fallback) = if let Some((name, id)) = target {
+            self.tracking = self.tracking.filter(|r| r != name);
+            (name, id, self.local.as_deref() == Some(name), "")
+        } else {
+            ("", "HEAD", self.here, "HEAD")
+        };
+        let fork = self.closest_fork(root, here, commit, op, cancel);
+        let view = super::Compare {
+            base: fork.as_ref().map_or(fallback, |p| p.0).into(),
+            target: branch.into(),
+        };
         let id = fork.map(|p| p.1);
         (
             Automatic {
@@ -235,9 +248,11 @@ impl Mainline {
 }
 
 pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<(String, String)> {
-    let (a, id) =
-        Mainline::read(root, cancel).resolve(root, &Operation::read(root, cancel), cancel);
-    id.map(|id| (a.view.base, id))
+    let op = Operation::read(root, cancel);
+    let bases = Mainline::read(root, cancel);
+    bases
+        .closest_fork(root, bases.here, "HEAD", &op, cancel)
+        .map(|(name, id)| (name.to_owned(), id))
 }
 
 #[derive(Debug, Clone)]
@@ -330,8 +345,8 @@ pub struct Checkouts {
     pub branches: Vec<(String, String)>,
 }
 
-// A checked-out branch has one destination. Only the remaining local
-// branches need a switch, and listing them doesn't need a history graph.
+// Checked-out branches appear once, with their worktrees. Listing the
+// remaining branches needs only their tips, not a history graph.
 pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
     let mut trees = worktrees(root, cancel)?;
     for w in trees.iter_mut().filter(|w| !w.attached) {
@@ -489,7 +504,7 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
             .as_deref()
             .is_some_and(|s| ref_label(s) == w.branch);
     let op = Operation::read(root, cancel);
-    let base = choices.for_tree(root, on_mainline, &op, cancel);
+    let base = choices.closest_fork(root, on_mainline, "HEAD", &op, cancel);
     let changes = status(root, cancel)?.count;
     let mut parts = vec![];
     if !op.label.is_empty() {

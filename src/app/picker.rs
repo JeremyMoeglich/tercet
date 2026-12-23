@@ -511,8 +511,9 @@ impl App {
             return Some(Compare::since(name));
         }
         let mut cmp = self.review.comparison()?.clone();
+        // Before the first successful scan the automatic fork is unknown.
         if cmp.automatic() {
-            cmp = Local::All.comparison();
+            cmp.base = "HEAD".into();
         }
         if cmp.base == crate::git::PARENT || cmp.snapshot_only() {
             cmp.base = self

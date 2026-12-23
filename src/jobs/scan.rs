@@ -242,7 +242,7 @@ impl Worker {
                     root,
                     comparison: Some(cmp),
                 } = &location
-                && !cmp.automatic()
+                && !cmp.auto_worktree()
                 && !stale()
             {
                 emit(Event::DefaultBranch(id, git::working_base(root, &stale)));

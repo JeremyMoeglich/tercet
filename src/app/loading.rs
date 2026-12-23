@@ -31,7 +31,9 @@ impl App {
     ) {
         self.activate_scope();
         let r = &mut self.review;
-        if let Some(resolved) = &s.automatic {
+        if let Some(resolved) = &s.automatic
+            && resolved.view.live()
+        {
             r.default_branch = (resolved.view.base != "HEAD")
                 .then(|| (resolved.view.base.clone(), s.left.clone()));
         }
@@ -74,7 +76,9 @@ impl App {
             self.review.moves = None;
         }
         self.review.s = Some(s.clone());
-        if tree_changed || (marks_changed && self.review.filter.hides_reviewed()) {
+        if self.review.snapshot_only() && !self.review.filter.all {
+            self.show_all(true);
+        } else if tree_changed || (marks_changed && self.review.filter.hides_reviewed()) {
             self.filter();
         }
         self.refresh_results(tree_changed && !self.review.disk_list(), text_changed);
@@ -92,7 +96,7 @@ impl App {
             && (s.changes.contains_key(&hit.path)
                 || (s.right.is_none()
                     || self.review.inspection.is_some()
-                    || self.review.location.snapshot_only())
+                    || self.review.snapshot_only())
                     && s.files.binary_search(&hit.path).is_ok())
         {
             let mode = if s.changes.contains_key(&hit.path) {

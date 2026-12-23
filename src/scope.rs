@@ -106,9 +106,6 @@ impl Location {
             }
         )
     }
-    pub fn has_comparison(&self) -> bool {
-        !self.folder() && !self.snapshot_only()
-    }
     pub fn snapshot_only(&self) -> bool {
         self.comparison().is_some_and(Compare::snapshot_only)
             || self

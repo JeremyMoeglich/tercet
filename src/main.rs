@@ -214,11 +214,16 @@ fn main() -> Result<()> {
                 cmp.base = base;
             }
             cmp
+        } else if let Some(base) = base {
+            git::Compare { base, target }
         } else {
-            // An explicit target need not share the worktree's history.
-            git::Compare {
-                base: base.unwrap_or_else(|| git::Mainline::read(&root, &|| false).default_ref()),
-                target,
+            let mut cmp = git::Compare::snapshot(target);
+            cmp.qualify(&root);
+            if !direct && git::branch_ref(&cmp.target) {
+                git::Compare::branch_at(cmp.target)
+            } else {
+                cmp.base = git::Mainline::read(&root, &|| false).default_ref();
+                cmp
             }
         };
         if direct {

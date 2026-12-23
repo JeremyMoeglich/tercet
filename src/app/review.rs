@@ -123,7 +123,7 @@ impl Location {
 
 impl Review {
     pub fn new(location: Location) -> Self {
-        let all = !location.empty() && !location.has_comparison();
+        let all = !location.empty() && (location.folder() || location.snapshot_only());
         Self {
             location,
             inspection: None,
@@ -190,6 +190,14 @@ impl Review {
         self.location.remote().is_some() || self.location.comparison().is_some_and(|c| !c.live())
     }
 
+    pub fn snapshot_only(&self) -> bool {
+        self.location.snapshot_only() || self.comparison().is_some_and(Compare::snapshot_only)
+    }
+
+    pub fn has_comparison(&self) -> bool {
+        !self.location.folder() && !self.snapshot_only()
+    }
+
     pub fn disk_list(&self) -> bool {
         self.filter.all && !self.snapshot()
     }
@@ -251,7 +259,7 @@ impl Review {
 
     pub fn only_for(&self, hit: &Hit) -> Option<Mode> {
         let change = hit.change(self.s.as_deref());
-        if self.location.snapshot_only() || (hit.disk && change.is_none()) {
+        if self.snapshot_only() || (hit.disk && change.is_none()) {
             Some(Mode::Current)
         } else {
             change.and_then(|c| Mode::only(c.kind))

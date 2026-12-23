@@ -189,8 +189,20 @@ impl Compare {
     pub fn branch() -> Self {
         Self::since(BRANCH)
     }
+
+    pub fn branch_at(target: String) -> Self {
+        Self {
+            target,
+            ..Self::branch()
+        }
+    }
+
     pub fn automatic(&self) -> bool {
-        self.base == BRANCH && self.live()
+        self.base == BRANCH
+    }
+
+    pub fn auto_worktree(&self) -> bool {
+        self.automatic() && self.live()
     }
 
     pub fn since(base: &str) -> Self {
@@ -223,20 +235,27 @@ impl Compare {
             ("HEAD", INDEX) => "Staged changes".into(),
             (INDEX, "") => "Unstaged changes".into(),
             ("HEAD", "") => "Uncommitted changes".into(),
-            ("", target) if target.starts_with("refs/remotes/") => {
-                format!("Last fetched · {}", ref_label(target))
-            }
-            ("", target) if target.starts_with("refs/heads/") => {
-                format!("Local · {}", ref_label(target))
-            }
+            (BRANCH | "", target) if branch_ref(target) => self.branch_label(),
             ("", target) => format!("Snapshot · {}", ref_label(target)),
             (PARENT, target) => format!("Commit {}", ref_label(target)),
             (base, "") if branch_ref(base) => format!("Branch changes since {}", ref_label(base)),
+            (base, target) if branch_ref(base) && branch_ref(target) => {
+                format!("{} since {}", self.branch_label(), ref_label(base))
+            }
             (base, target) if branch_ref(base) => {
                 format!("{} branch point → {}", ref_label(base), ref_label(target))
             }
             (base, target) => format!("{} → {}", ref_label(base), ref_label(target)),
         }
+    }
+
+    pub fn branch_label(&self) -> String {
+        let kind = if self.target.starts_with("refs/remotes/") {
+            "Last fetched"
+        } else {
+            "Local"
+        };
+        format!("{kind} · {}", ref_label(&self.target))
     }
 
     pub fn live(&self) -> bool {
@@ -247,7 +266,10 @@ impl Compare {
     // checkout-specific refs with the worktree that can resolve them.
     pub fn shared(&self) -> bool {
         let shared = |r: &str| oid(r) || branch_ref(r) || r.starts_with("refs/tags/");
-        shared(&self.target) && (self.snapshot_only() || self.base == PARENT || shared(&self.base))
+        shared(&self.target)
+            && (self.snapshot_only()
+                || matches!(self.base.as_str(), PARENT | BRANCH)
+                || shared(&self.base))
     }
 
     // Keep a branch distinct from a commit at its tip, including when a
@@ -395,6 +417,7 @@ pub fn ref_label(name: &str) -> &str {
     match name {
         INDEX => return "Staged",
         PARENT => return "First parent",
+        BRANCH => return "Branch point",
         "" => return "Working tree",
         _ => {}
     }
@@ -864,7 +887,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         } else {
             Operation::default()
         };
-        let (head, branch) = if compare.shared() {
+        let (head, branch) = if compare.shared() && !compare.automatic() {
             Default::default()
         } else {
             // A new repository has a branch name but no commit yet.
@@ -878,9 +901,20 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             (id, name.as_deref().map_or("detached", ref_label).to_owned())
         };
         let (automatic, left, right) = if compare.automatic() {
-            let (base, id) = Mainline::read(root, cancel).resolve(root, &operation, cancel);
-            // Reuse the merge base instead of resolving a moving ref twice.
-            let left = match id.or_else(|| head.clone()) {
+            // Resolve the branch once. The fork, diff and list of files all
+            // refer to this commit even if the ref moves during the scan.
+            let right = (!compare.live())
+                .then(|| resolve(root, &compare.target))
+                .transpose()?;
+            let (base, id) = Mainline::read(root, cancel).resolve(
+                root,
+                &operation,
+                right.as_deref().map(|id| (compare.target.as_str(), id)),
+                cancel,
+            );
+            // With no usable fork, show the selected branch as a snapshot.
+            // A live worktree falls back to Uncommitted changes instead.
+            let left = match id.or_else(|| right.clone()).or_else(|| head.clone()) {
                 Some(id) => id,
                 None => {
                     base.view
@@ -888,7 +922,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                         .0
                 }
             };
-            (Some(base), left, None)
+            (Some(base), left, right)
         } else {
             let (left, right) =
                 compare.endpoints(root, false, head.as_deref(), &operation, cancel)?;

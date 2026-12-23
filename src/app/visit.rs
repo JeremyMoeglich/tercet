@@ -217,7 +217,7 @@ impl Review {
             _ if matches!(visit.bookmark.as_deref(), Some(Bookmark::Table(_))) => "Table",
             _ if visit.options.format == Format::JsonExplorer => "Explorer",
             _ if visit.hit.external => "Read-only",
-            _ if !self.location.has_comparison() => "",
+            _ if !self.has_comparison() => "",
             _ if !visit.hit.in_comparison(self.s.as_deref()) => "On disk",
             Mode::Previous => before,
             Mode::Current => after,

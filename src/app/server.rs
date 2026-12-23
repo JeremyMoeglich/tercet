@@ -130,7 +130,7 @@ impl App {
     pub(super) fn begin_server(&mut self) {
         if let Some(remote) = self.review.location.remote() {
             self.server.project = Some(remote.project.clone());
-            self.server.page = if self.review.location.snapshot_only() {
+            self.server.page = if self.review.snapshot_only() {
                 Page::Branches
             } else {
                 Page::Reviews

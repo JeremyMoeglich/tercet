@@ -17,7 +17,7 @@ impl Review {
             };
             ui.label(label(format!("{name}    {value}"), DIM));
         };
-        if mode != Mode::Current && !self.location.snapshot_only() {
+        if mode != Mode::Current && !self.snapshot_only() {
             show(before, Some(&s.left));
         }
         if mode != Mode::Previous {
@@ -371,7 +371,7 @@ impl App {
             _ if entry == Some(Mode::Previous) => "Deleted entry",
             _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
             _ if unchanged => "No changes",
-            Some('A') if !r.location.snapshot_only() => "New file",
+            Some('A') if !r.snapshot_only() => "New file",
             Some('D') => "Deleted file",
             _ if mode == Mode::Previous => before,
             _ if mode == Mode::Current => after,
