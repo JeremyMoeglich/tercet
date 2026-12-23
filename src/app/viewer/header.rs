@@ -1,12 +1,11 @@
 //! Keep the current file, version and change navigation visible. Display
 //! preferences and overrides share one menu, even at narrow widths.
 use super::{commands::Action, *};
-use crate::language::Language;
 
 impl Review {
     // Identify the revisions actually displayed, even for moving branches
     // and saved checkouts whose server review has since advanced.
-    pub(super) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
+    pub(in crate::app) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
         let Some(s) = &self.s else { return };
         let [before, after] = self.side_labels();
         let mut show = |name, id: Option<&str>| {
@@ -33,10 +32,14 @@ impl App {
             self.review.view.mode == Mode::Previous,
         );
         let mut options = self.review.view.options;
-        let info = self.review.file_info(path);
+        let info = self.review.display_info(path);
         let missing = matches!(self.review.doc, Some(Document::Missing));
-        let (file, format, encoding) = info;
-        let links = viewer::links(
+        let DisplayInfo {
+            file,
+            format,
+            encoding,
+        } = info;
+        let links = super::links(
             self.review.moves.as_ref().filter(|_| file.source_lines()),
             hit,
             format,
@@ -61,7 +64,7 @@ impl App {
             if !missing
                 && ui.available_width() > 125.
                 && let Some((icon, title, new_format, language)) =
-                    viewer::alternative(&self.review, file, format, options)
+                    super::alternative(&self.review, file, format, options)
                 && self
                     .icons
                     .button(
@@ -140,7 +143,7 @@ impl App {
                     {
                         ui.weak(sizes);
                     }
-                    viewer::file_details(ui, &self.review, format);
+                    super::file_details(ui, &self.review, format);
                     ui.weak(if member.is_some() {
                         "Click to copy entry path · Right-click for archive actions"
                     } else {
@@ -350,14 +353,14 @@ impl App {
     fn display_controls(
         &self,
         ui: &mut Ui,
-        info: (FileInfo, Format, &str),
+        info: DisplayInfo,
         options: &mut Options,
         action: &mut Option<Action>,
     ) -> (Rect, Option<(Mode, bool)>) {
         let r = &self.review;
         let mode = r.view.mode;
         let [before, after] = r.file_labels();
-        let (first, second, paired) = match info.1 {
+        let (first, second, paired) = match info.format {
             Format::Text | Format::JsonFormatted | Format::Hex => {
                 ("Unified", "Split", r.view.split)
             }
@@ -383,7 +386,7 @@ impl App {
             _ if paired => second,
             _ => first,
         };
-        let format = match info.1 {
+        let format = match info.format {
             Format::JsonFormatted => Some("Formatted"),
             Format::JsonExplorer => Some("Explorer"),
             Format::Hex => Some("Hex"),
@@ -409,7 +412,7 @@ impl App {
             )
             .on_hover_ui(|ui| {
                 ui.label(format!("{title} · View options"));
-                if info.1 == Format::JsonFormatted {
+                if info.format == Format::JsonFormatted {
                     ui.weak("Choose JSON source for original line numbers");
                 }
                 if r.current.as_ref().is_some_and(|hit| hit.external) {
@@ -454,12 +457,16 @@ impl App {
     fn display_menu(
         &self,
         ui: &mut Ui,
-        (file, format, encoding): (FileInfo, Format, &str),
+        DisplayInfo {
+            file,
+            format,
+            encoding,
+        }: DisplayInfo,
         options: &mut Options,
         action: &mut Option<Action>,
     ) {
         let language = options.language.unwrap_or(file.language);
-        let title = viewer::name(
+        let title = super::name(
             format,
             language,
             file.format == Format::Image && file.language == Language::XML,
@@ -506,7 +513,7 @@ impl App {
                 }
             }
         } else if let Some((_, title, kind, language)) =
-            viewer::alternative(&self.review, file, format, *options)
+            super::alternative(&self.review, file, format, *options)
             && ui.button(title).clicked()
         {
             options.format = kind;

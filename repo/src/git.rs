@@ -1207,7 +1207,7 @@ pub struct LargeBlob {
 impl LargeBlob {
     // Defer opening the stream so bounded readers can reject a large
     // object without spawning a second process.
-    pub fn open(self, root: &Path) -> Result<impl Read + Send + use<>> {
+    pub fn open(self, root: &Path) -> Result<BlobReader> {
         let child = git(root)
             .args(["cat-file", "blob", &self.id])
             .stdout(Stdio::piped())
@@ -1216,7 +1216,7 @@ impl LargeBlob {
     }
 }
 
-struct BlobReader(Child);
+pub struct BlobReader(Child);
 impl Read for BlobReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if buf.is_empty() {

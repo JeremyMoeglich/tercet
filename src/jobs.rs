@@ -6,7 +6,7 @@ mod scan;
 
 use crate::{
     checkout::{self, Destination, Goal, Plan},
-    document::{Loader, Request, Text},
+    document::{Request, Text, media::Decoder},
     files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
@@ -104,7 +104,7 @@ struct Filter {
 }
 pub struct Jobs {
     events: Inbox,
-    pub svg: crate::document::svg::Refiner,
+    pub svg: crate::document::media::svg::Refiner,
     filter: Sender<browser::Task>,
     filters: Generation,
     find: Sender<(Ticket, Arc<Text>, bool, Pattern)>,
@@ -125,7 +125,7 @@ pub struct Jobs {
     send: Emit,
 }
 impl Jobs {
-    pub fn new(ctx: egui::Context, loader: Loader) -> Self {
+    pub fn new(ctx: egui::Context, loader: Decoder) -> Self {
         let wake = ctx.clone();
         let (events, send) = Inbox::new(move || wake.request_repaint());
         let (language, language_rx) = mpsc::channel();
@@ -206,7 +206,7 @@ impl Jobs {
             scan,
             load: Some(load),
             loader: Some(loader),
-            svg: crate::document::svg::Refiner::new(ctx, active_file.clone()),
+            svg: crate::document::media::svg::Refiner::new(ctx, active_file.clone()),
             search,
             language,
             source_index: None,

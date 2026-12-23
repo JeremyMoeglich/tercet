@@ -252,14 +252,6 @@ impl Review {
             })
             && crate::desktop::document(&crate::files::relative(key))
     }
-    fn has_matches(&self) -> bool {
-        match &self.doc {
-            Some(Document::Table(t)) => t.has_matches(),
-            Some(Document::Json(e)) => e.has_matches(),
-            _ => self.view.find.has_matches(),
-        }
-    }
-
     pub(super) fn symbol(&self) -> Option<crate::lsp::Position> {
         let Document::Text(t) = self.doc.as_ref()? else {
             return None;
@@ -371,13 +363,8 @@ impl App {
                     }
             }
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
-            Find if matches!(r.doc, Some(Document::Archive(_))) => true,
-            StepMatch(_) | Find => {
-                matches!(
-                    &r.doc,
-                    Some(Document::Text(_) | Document::Json(_) | Document::Table(_))
-                )
-            }
+            Find => r.can_find() || matches!(&r.doc, Some(Document::Archive(_))),
+            StepMatch(_) => r.can_find(),
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex))
@@ -686,13 +673,7 @@ impl App {
                     e.copy_value(ctx, &mut self.transfer);
                 }
             }
-            Find => match &mut self.review.doc {
-                Some(Document::Table(t)) => t.find(),
-                Some(Document::Archive(dir)) => dir.focus_search = true,
-                Some(Document::Json(explorer)) => explorer.focus_search = true,
-                Some(Document::Text(t)) => self.review.view.open_find(t),
-                _ => {}
-            },
+            Find => self.review.find(),
             Whitespace => self.review.view.whitespace ^= true,
             IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.review.view.minimap ^= true,
@@ -800,11 +781,10 @@ impl App {
         {
             self.navigate(ctx, true, 1);
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
-            && match &self.review.doc {
-                Some(Document::Json(e)) => e.handles_escape(),
-                Some(Document::Table(t)) => t.search_open(),
-                _ => false,
-            }
+            && self
+                .review
+                .navigation()
+                .is_some_and(|viewer| viewer.handles_escape())
         {
             // The active viewer clears its selection or search.
         } else if pressed(keys::ESCAPE) {

@@ -1,5 +1,5 @@
 use crate::{
-    document::{Texture, svg::Vectors},
+    document::media::{Texture, svg::Vectors},
     theme::{ACCENT, FG, label},
 };
 use eframe::egui::*;

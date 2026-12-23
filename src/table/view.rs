@@ -96,23 +96,6 @@ impl Sheet {
 }
 
 impl Table {
-    pub fn search_open(&self) -> bool {
-        self.find.open
-    }
-    pub fn find(&mut self) {
-        self.find.open = true;
-        self.find.focus = true;
-    }
-    pub fn has_matches(&self) -> bool {
-        !self.find.lookup.hits().is_empty()
-    }
-    pub fn step_match(&mut self, back: bool) {
-        self.find.open = true;
-        if !self.find.lookup.step(back) {
-            self.find();
-        }
-    }
-
     fn search(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
         let f = &mut self.find;
         if !f.open {

@@ -145,13 +145,33 @@ impl Review {
         here.then_some(i)
     }
 
-    pub(super) fn step_match(&mut self, back: bool) {
-        if let Some(Document::Table(t)) = &mut self.doc {
-            t.step_match(back);
+    pub(super) fn can_find(&self) -> bool {
+        matches!(self.doc, Some(Document::Text(_))) || self.navigation().is_some()
+    }
+
+    pub(super) fn has_matches(&self) -> bool {
+        if let Some(viewer) = self.navigation() {
+            viewer.has_matches()
+        } else {
+            matches!(self.doc, Some(Document::Text(_))) && self.view.find.has_matches()
+        }
+    }
+
+    pub(super) fn find(&mut self) {
+        if let Some(viewer) = self.navigation_mut() {
+            viewer.find();
             return;
         }
-        if let Some(Document::Json(e)) = &mut self.doc {
-            e.step_match(back);
+        match &mut self.doc {
+            Some(Document::Text(t)) => self.view.open_find(t),
+            Some(Document::Archive(dir)) => dir.focus_search = true,
+            _ => {}
+        }
+    }
+
+    pub(super) fn step_match(&mut self, back: bool) {
+        if let Some(viewer) = self.navigation_mut() {
+            viewer.step_match(back);
             return;
         }
         let result = self.current_result();

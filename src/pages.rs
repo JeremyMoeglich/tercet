@@ -192,7 +192,8 @@ impl From<&str> for FileInfo {
 
 pub enum Input {
     File(File, u64),
-    Stream(Box<dyn Read + Send>),
+    Git(git::BlobReader),
+    Expanded(Box<dyn Read + Send>),
     Empty,
 }
 impl Read for Input {
@@ -205,7 +206,8 @@ impl Read for Input {
                 *offset += n as u64;
                 Ok(n)
             }
-            Self::Stream(reader) => reader.read(buf),
+            Self::Git(reader) => reader.read(buf),
+            Self::Expanded(reader) => reader.read(buf),
             Self::Empty => Ok(0),
         }
     }
@@ -252,7 +254,7 @@ impl Source {
                 git::Blob::Bytes(data) => Ok(Self::bytes(data)),
                 git::Blob::Large(blob) => {
                     let size = blob.size;
-                    Self::from_input(Input::Stream(Box::new(blob.open(root)?)), size)
+                    Self::from_input(Input::Git(blob.open(root)?), size)
                 }
             }
         };
@@ -370,7 +372,7 @@ impl Source {
         if b.starts_with(b"%PDF-") {
             return Format::Pdf;
         }
-        if crate::document::video::detect(b) {
+        if crate::document::media::video::detect(b) {
             return Format::Video;
         }
         if image::guess_format(b).is_ok() || is_svg(b) {

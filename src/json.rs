@@ -50,7 +50,7 @@ pub struct Explorer {
     columns: Vec<Column>,
     changes_only: bool,
     reveal: bool,
-    pub focus_search: bool,
+    focus_search: bool,
     search: Option<Search>,
     preview: preview::Preview,
     hint: schema::Hint,
@@ -131,6 +131,48 @@ fn short(s: &str, n: usize) -> String {
     text
 }
 
+impl crate::document::Navigation for Explorer {
+    fn has_changes(&self) -> bool {
+        self.changes() != 0
+    }
+    fn find(&mut self) {
+        self.focus_search = true;
+    }
+    fn handles_escape(&self) -> bool {
+        self.search.is_some() || self.preview.has_selection()
+    }
+
+    fn step_change(&mut self, back: bool, wrap: bool) -> bool {
+        let node = &self.data.nodes[self.selected];
+        let first = node.changes.start;
+        let next = if back {
+            first.checked_sub(1)
+        } else {
+            // Enter a changed container before passing its first field.
+            let here = node.changed() && !self.data.shared_container(self.selected);
+            Some(first + u32::from(here)).filter(|&i| i < self.changes())
+        };
+        if let Some(i) = next {
+            self.select(self.data.change_at(i));
+            true
+        } else if wrap && self.changes() > 0 {
+            self.edge(back);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn has_matches(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| !s.hits().is_empty())
+    }
+
+    fn step_match(&mut self, back: bool) {
+        if !self.search.as_mut().is_some_and(|s| s.step(back)) {
+            self.find();
+        }
+    }
+}
 impl Explorer {
     pub fn parse(
         data: [Option<String>; 2],
@@ -167,10 +209,6 @@ impl Explorer {
 
     pub fn info(&self) -> (FileInfo, &'static str) {
         (self.data.file_info, self.data.encoding)
-    }
-
-    pub fn handles_escape(&self) -> bool {
-        self.search.is_some() || self.preview.has_selection()
     }
 
     pub fn take_location(&mut self) -> Option<Location> {
@@ -249,7 +287,7 @@ impl Explorer {
         (side, line, col)
     }
 
-    pub fn changes(&self) -> u32 {
+    fn changes(&self) -> u32 {
         self.data.nodes[0].changes.end
     }
 
@@ -257,37 +295,6 @@ impl Explorer {
         let n = self.changes();
         if n > 0 {
             self.select(self.data.change_at(if back { n - 1 } else { 0 }));
-        }
-    }
-
-    pub fn step(&mut self, back: bool, wrap: bool) -> bool {
-        let node = &self.data.nodes[self.selected];
-        let first = node.changes.start;
-        let next = if back {
-            first.checked_sub(1)
-        } else {
-            // Enter a changed container before passing its first field.
-            let here = node.changed() && !self.data.shared_container(self.selected);
-            Some(first + u32::from(here)).filter(|&i| i < self.changes())
-        };
-        if let Some(i) = next {
-            self.select(self.data.change_at(i));
-            true
-        } else if wrap && self.changes() > 0 {
-            self.edge(back);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn has_matches(&self) -> bool {
-        self.search.as_ref().is_some_and(|s| !s.hits().is_empty())
-    }
-
-    pub fn step_match(&mut self, back: bool) {
-        if !self.search.as_mut().is_some_and(|s| s.step(back)) {
-            self.focus_search = true;
         }
     }
 
@@ -911,6 +918,7 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Navigation;
     #[test]
     fn column_scroll_follows_both_edges_and_respects_manual_scroll() {
         let ctx = Context::default();
@@ -1021,10 +1029,10 @@ mod tests {
         )?;
         disk.restore(&saved);
         assert_eq!(disk.pointer(), "/0/value");
-        assert!(e.step(false, true));
+        assert!(e.step_change(false, true));
         assert_eq!(e.pointer(), "/0/gone");
         let visit = e.take_location().unwrap();
-        assert!(e.step(false, true));
+        assert!(e.step_change(false, true));
         assert_eq!(e.pointer(), "/2/value");
         e.restore(&visit);
         assert_eq!(e.pointer(), "/0/gone");
@@ -1046,11 +1054,11 @@ mod tests {
         )?;
         assert_eq!(e.changes(), 4);
         for at in ["/a/0", "/x", "/gone", "/add", "/a/0"] {
-            assert!(e.step(false, true));
+            assert!(e.step_change(false, true));
             assert_eq!(e.pointer(), at);
         }
-        assert!(!e.step(true, false));
-        assert!(e.step(true, true));
+        assert!(!e.step_change(true, false));
+        assert!(e.step_change(true, true));
         assert_eq!(e.pointer(), "/add");
         e.select(e.data.change_at(1));
         assert_eq!(e.data.summary(e.selected), "2 items");

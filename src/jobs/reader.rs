@@ -2,7 +2,7 @@
 //! positioned document first. Adjacent pages are strictly opportunistic.
 use super::{Emit, Event, Ticket};
 use crate::{
-    document::{Bookmark, Document, Jump, Loader, Mode, Page, Request, Text},
+    document::{Bookmark, Document, Jump, Mode, Page, Request, Text, media::Decoder},
     git::Snapshot,
     pages::{Book, Format, archive::Stack},
     track::Remap,
@@ -21,7 +21,7 @@ pub struct Loaded {
     pub bookmark: Option<Arc<Bookmark>>,
 }
 
-pub(super) fn run(mut loader: Loader, rx: Receiver<(Ticket, Option<Request>)>, emit: Emit) {
+pub(super) fn run(mut loader: Decoder, rx: Receiver<(Ticket, Option<Request>)>, emit: Emit) {
     let mut cache = Cache::default();
     while let Ok(job) = rx.recv() {
         let (ticket, request) = std::iter::once(job)
@@ -90,7 +90,7 @@ impl Cache {
         )
     }
 
-    fn load(&mut self, loader: &mut Loader, mut request: Request, ticket: &Ticket) -> Loaded {
+    fn load(&mut self, loader: &mut Decoder, mut request: Request, ticket: &Ticket) -> Loaded {
         let key = self.key(&request);
         let cancel = || ticket.stale();
         let result = match &request.page {
@@ -104,7 +104,7 @@ impl Cache {
             {
                 Ok(Document::Text(self.texts.remove(i).unwrap().1))
             }
-            None => loader.load(&mut request, cancel),
+            None => crate::document::open(&mut request, loader, cancel),
         };
         let mut remap = None;
         let result = result.and_then(|mut doc| {

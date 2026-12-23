@@ -170,9 +170,7 @@ impl App {
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.review;
-        if matches!(&r.doc,Some(Document::Table(t)) if t.has_changes())
-            || matches!(&r.doc,Some(Document::Json(e)) if e.changes()>0)
-        {
+        if r.navigation().is_some_and(|viewer| viewer.has_changes()) {
             return true;
         }
         if r.interrupted().is_some() {
@@ -222,14 +220,12 @@ impl App {
 
     fn step_change(&mut self, back: bool) {
         let r = &mut self.review;
-        if matches!(r.doc, Some(Document::Json(_) | Document::Table(_))) {
-            let step = |r: &mut Review, wrap| match &mut r.doc {
-                Some(Document::Json(e)) => e.step(back, wrap),
-                Some(Document::Table(t)) => t.step(back, wrap),
-                _ => false,
-            };
-            if !step(r, false) && !self.cross_file(back) {
-                step(&mut self.review, true);
+        if let Some(viewer) = r.navigation_mut() {
+            if !viewer.step_change(back, false)
+                && !self.cross_file(back)
+                && let Some(viewer) = self.review.navigation_mut()
+            {
+                viewer.step_change(back, true);
             }
             return;
         }

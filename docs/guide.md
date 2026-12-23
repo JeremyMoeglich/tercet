@@ -208,12 +208,14 @@ Install rustup and your platform's build tools. The repository pins Rust. On Deb
 
 ```sh
 cargo run --locked --release -- /path/to/project
-cargo fmt --check
-cargo clippy --locked --release --all-targets -- -D warnings
-cargo test --locked --release
+cargo fmt --all --check
+cargo clippy --locked --workspace --release --all-targets -- -D warnings
+cargo test --locked --workspace --release
 # Also exercise local clangd, rust-analyzer and TypeScript servers
-cargo test --locked --release -- --include-ignored
+cargo test --locked --workspace --release -- --include-ignored
 ```
+
+See the [architecture guide](architecture.md) for module boundaries. Run `cargo test --locked -p tercet-repo` to test repository access independently of the desktop app.
 
 On Linux, `./tools/install-desktop` builds and registers the release binary with `desktop-file-utils`. Rebuild after source changes. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
 

@@ -286,6 +286,37 @@ pub struct Table {
     offset: eframe::egui::Vec2,
 }
 
+impl crate::document::Navigation for Table {
+    fn has_changes(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    fn step_change(&mut self, back: bool, wrap: bool) -> bool {
+        if let Some(next) = crate::diff::next_change(&self.edits, Some(self.edit_key()), back) {
+            self.go(next);
+            true
+        } else {
+            wrap && self.edge(back)
+        }
+    }
+
+    fn handles_escape(&self) -> bool {
+        self.find.open
+    }
+    fn find(&mut self) {
+        self.find.open = true;
+        self.find.focus = true;
+    }
+    fn has_matches(&self) -> bool {
+        !self.find.lookup.hits().is_empty()
+    }
+    fn step_match(&mut self, back: bool) {
+        self.find.open = true;
+        if !self.find.lookup.step(back) {
+            self.find();
+        }
+    }
+}
 impl Table {
     pub fn load(
         inputs: &mut [Option<Source>; 2],
@@ -363,10 +394,6 @@ impl Table {
         Ok(table)
     }
 
-    pub fn has_changes(&self) -> bool {
-        !self.edits.is_empty()
-    }
-
     fn sheet_edits(&self, sheet: usize) -> &[Point] {
         let from = self.edits.partition_point(|p| p.sheet < sheet);
         &self.edits[from..self.edits.partition_point(|p| p.sheet <= sheet)]
@@ -406,15 +433,6 @@ impl Table {
         };
         self.go(next);
         true
-    }
-
-    pub fn step(&mut self, back: bool, wrap: bool) -> bool {
-        if let Some(next) = crate::diff::next_change(&self.edits, Some(self.edit_key()), back) {
-            self.go(next);
-            true
-        } else {
-            wrap && self.edge(back)
-        }
     }
 
     fn select(&mut self, p: Point, extend: bool) {
@@ -602,6 +620,7 @@ fn search(
 
 #[test]
 fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
+    use crate::document::Navigation;
     // The edit follows a quoted separator, line break and a non-BMP character.
     let mut inputs = [
         "sep=;\r\nId;Name;Units\r\n1;\"Crème;\r\n🦀\";9\r\n2;Tea;5\r\n",
@@ -612,7 +631,7 @@ fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
     let mut grid = Table::load(&mut inputs, info, 0, &|| false)?;
     assert_eq!(grid.edits.len(), 2);
     assert_eq!(grid.source(), Some((1, 1, 3)));
-    assert!(grid.step(false, false));
+    assert!(grid.step_change(false, false));
     assert_eq!(grid.source(), Some((0, 3, 4)));
     grid.restore(
         Some(Jump::Line {
@@ -623,8 +642,8 @@ fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
         None,
     );
     assert_eq!(grid.source(), Some((1, 3, 4)));
-    assert!(!grid.step(false, false));
-    assert!(grid.step(true, false));
+    assert!(!grid.step_change(false, false));
+    assert!(grid.step_change(true, false));
     assert_eq!(grid.source(), Some((1, 1, 3)));
     Ok(())
 }

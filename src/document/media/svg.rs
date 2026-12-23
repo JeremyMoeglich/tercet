@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn icon_keeps_its_clips_without_isolating_coordinate_changes() {
-        let tree = parse(include_bytes!("../../assets/icon/tercet.svg")).unwrap();
+        let tree = parse(include_bytes!("../../../assets/icon/tercet.svg")).unwrap();
         let scene = vector_scene(&tree).expect("the application icon should take the GPU path");
         assert!(scene.encoding().n_clips > 0);
         assert_eq!(scene.encoding().n_open_clips, 0);

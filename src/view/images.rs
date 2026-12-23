@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    document::{Pagination, Pictures},
+    document::media::{Pagination, Pictures},
     icons::{Icon, Icons},
 };
 
@@ -271,11 +271,11 @@ impl ImageView<'_> {
         self,
         ui: &mut Ui,
         view: &mut View,
-        svg: &mut crate::document::svg::Refiner,
-        vectors: &mut crate::document::svg::Vectors,
+        svg: &mut crate::document::media::svg::Refiner,
+        vectors: &mut crate::document::media::svg::Vectors,
         icons: &Icons,
     ) -> anyhow::Result<Option<usize>> {
-        use crate::document::Pixels;
+        use crate::document::media::Pixels;
         use emath::GuiRounding;
         let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -317,7 +317,7 @@ impl ImageView<'_> {
         } else if response.dragged() {
             zoom.pan += response.drag_delta();
         }
-        let page = if let crate::document::Media::Video(player) = &mut self.images.media {
+        let page = if let crate::document::media::Media::Video(player) = &mut self.images.media {
             video_bar(ui, icons, player, bar, self.names, self.active)?;
             None
         } else {
@@ -352,7 +352,7 @@ impl ImageView<'_> {
             let clip = if wipe { pane(cell, x, i) } else { cell };
             let layer = p.with_clip_rect(clip);
             if crop.is_positive() {
-                if matches!(images.media, crate::document::Media::Image) {
+                if matches!(images.media, crate::document::media::Media::Image) {
                     view.background.paint(&layer, icons, crop, 20.);
                 }
                 let (id, rect) = match &pic.pixels {
@@ -410,7 +410,7 @@ impl ImageView<'_> {
 fn video_bar(
     ui: &mut Ui,
     icons: &Icons,
-    player: &mut crate::document::video::Player,
+    player: &mut crate::document::media::video::Player,
     bar: Rect,
     names: [&str; 2],
     active: bool,

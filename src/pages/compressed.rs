@@ -114,7 +114,7 @@ impl Source {
             return Ok(Self::bytes(prefix));
         }
         Ok(Self {
-            input: Input::Stream(Box::new(reader)),
+            input: Input::Expanded(Box::new(reader)),
             size: prefix.len() as u64,
             prefix,
             original_encoding: None,
@@ -132,7 +132,7 @@ impl Source {
     }
 
     pub fn buffer(&mut self) -> Result<()> {
-        if matches!(self.input, Input::Stream(_)) {
+        if matches!(self.input, Input::Expanded(_)) {
             const MAX: u64 = 64 << 20;
             self.buffer_up_to(MAX)?;
             ensure!(
