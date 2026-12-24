@@ -4189,6 +4189,7 @@ dependencies = [
  "image",
  "imara-diff",
  "indexmap",
+ "libm",
  "lucide-static-svg",
  "nucleo-matcher",
  "oxc_allocator",

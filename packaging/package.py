@@ -79,6 +79,16 @@ def macos(app):
     return resources, exe
 
 
+def self_contained(exe):
+    """Stop if the program needs something a clean machine doesn't have."""
+    content = exe.read_bytes()
+    if b"VCRUNTIME140" in content:
+        sys.exit("The Windows build needs the Visual C++ redistributable")
+    glibc = max(map(int, re.findall(rb"\0GLIBC_2\.(\d+)(?=[.\0])", content)), default=0)
+    if glibc > 34:
+        sys.exit(f"The Linux build needs glibc 2.{glibc}. README.md promises 2.34")
+
+
 def package(tag):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or tag != f"v{version}":
         sys.exit(f"Expected tag v{version}, got {tag}")
@@ -97,6 +107,7 @@ def package(tag):
         destination = stage
         exe = stage / ("tercet.exe" if system == "Windows" else "tercet")
         shutil.copy2(Path("target/release") / exe.name, exe)
+    self_contained(exe)
     if output(exe.resolve(), "--version") != f"tercet {version}":
         sys.exit("Wrong version in packaged executable")
     summary = output(exe.resolve(), ".", "--base", "HEAD", "--target", "HEAD", "--inspect")

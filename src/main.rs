@@ -7,6 +7,8 @@ mod diff;
 mod document;
 mod drops;
 mod find;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod glibc;
 mod gutter;
 mod icons;
 mod jobs;
