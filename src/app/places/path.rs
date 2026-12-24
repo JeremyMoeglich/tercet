@@ -115,31 +115,37 @@ pub(in crate::app) struct Entered {
     listing: Work<io::Result<Vec<Found>>>,
     // Missing until the folder has been read.
     found: Option<Vec<Found>>,
+    stale: bool,
     tab: bool,
 }
 
 impl Entered {
     fn follow(&mut self, ctx: &Context, typed: &Typed) {
-        // Coming back from a terminal, the folder may have changed.
+        // Coming back from a terminal, the folder may have changed. Keep the
+        // rows meanwhile, since the click that came back may be on one.
         let returned = ctx.input(|i| i.events.contains(&eframe::egui::Event::WindowFocused(true)));
-        if self.dir != typed.dir || returned || matches!(self.listing, Work::Empty) {
+        let moved = self.dir != typed.dir || matches!(self.listing, Work::Empty);
+        if moved || returned {
+            if moved {
+                *self = Self::default();
+                self.dir = typed.dir.clone();
+            }
             let dir = typed.dir.clone();
-            *self = Self {
-                dir: dir.clone(),
-                name: typed.name.clone(),
-                listing: Work::thread(ctx, move |cancel| list(&dir, cancel)),
-                ..Default::default()
-            };
-        } else if self.name != typed.name {
+            self.listing = Work::thread(ctx, move |cancel| list(&dir, cancel));
+            self.stale = true;
+        }
+        if self.name != typed.name {
             self.name = typed.name.clone();
             self.found = None;
+            self.stale = true;
             self.tab = false;
         }
-        if self.found.is_none()
+        if self.stale
             && let Some(listing) = self.listing.get()
         {
             let all = listing.as_deref().unwrap_or_default();
             self.found = Some(matching(all, &typed.name));
+            self.stale = false;
         }
     }
 
@@ -148,7 +154,7 @@ impl Entered {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Some(format!("No folder {}", typed.text))
             }
-            Err(e) => Some(format!("Could not list {} · {e}", typed.text)),
+            Err(e) => Some(format!("Could not list this folder · {e}")),
             Ok(_) if !typed.name.is_empty() && self.found.as_ref()?.is_empty() => {
                 Some(format!("Nothing here starts with {}", typed.name))
             }
