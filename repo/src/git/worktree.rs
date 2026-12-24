@@ -1,5 +1,5 @@
 //! Branch comparisons and worktree listings only read local Git state.
-use super::{Local, fields, git, ref_label, scan_output};
+use super::{Local, fields, git, is_ancestor, ref_label, run};
 use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -82,7 +82,7 @@ impl Operation {
         if target == "HEAD" {
             command.args(&self.merging);
         }
-        let out = scan_output(cancel, &mut command, None)?;
+        let out = run(&mut command, cancel)?;
         Ok(String::from_utf8(out)?.trim_end().into())
     }
 }
@@ -96,8 +96,7 @@ pub struct Mainline {
 
 impl Mainline {
     pub fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Self {
-        let Ok(list) = scan_output(
-            cancel,
+        let Ok(list) = run(
             git(root).args([
                 "for-each-ref",
                 "--format=%(refname)%09%(HEAD)%09%(symref)%09%(upstream)",
@@ -106,7 +105,7 @@ impl Mainline {
                 "refs/remotes/origin/main",
                 "refs/remotes/origin/master",
             ]),
-            None,
+            cancel,
         ) else {
             return Self::default();
         };
@@ -196,12 +195,7 @@ impl Mainline {
         match (local, remote) {
             (Some(local), Some(remote))
                 if local.1 != remote.1
-                    && scan_output(
-                        cancel,
-                        git(root).args(["merge-base", "--is-ancestor", &local.1, &remote.1]),
-                        None,
-                    )
-                    .is_ok() =>
+                    && is_ancestor(root, &local.1, &remote.1, cancel).is_ok_and(|yes| yes) =>
             {
                 Some(remote)
             }
@@ -277,10 +271,9 @@ pub struct Worktree {
 }
 
 pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>> {
-    let raw = scan_output(
-        cancel,
+    let raw = run(
         git(root).args(["worktree", "list", "--porcelain", "-z"]),
-        None,
+        cancel,
     )?;
     let mut result = Vec::<Worktree>::new();
     for field in fields(&raw) {
@@ -374,15 +367,14 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
         .filter(|w| w.attached)
         .map(|w| w.branch.as_str())
         .collect();
-    let refs = scan_output(
-        cancel,
+    let refs = run(
         git(root).args([
             "for-each-ref",
             "--sort=-committerdate",
             "--format=%(refname:lstrip=2)%09%(subject)",
             "refs/heads",
         ]),
-        None,
+        cancel,
     )?;
     let branches = refs
         .split(|b| *b == b'\n')
@@ -453,8 +445,7 @@ pub(super) struct Status {
 }
 
 pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
-    let out = scan_output(
-        cancel,
+    let out = run(
         git(root).args([
             "status",
             "--porcelain=v1",
@@ -462,7 +453,7 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
             "--untracked-files=all",
             "-z",
         ]),
-        None,
+        cancel,
     )?;
     let listing = crate::files::git_paths(&out)?;
     let mut state = Status::default();
@@ -532,15 +523,14 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
         parts.push(op.label);
     }
     if let Some((base, _)) = base
-        && let Ok(count) = scan_output(
-            cancel,
+        && let Ok(count) = run(
             git(root).args([
                 "rev-list",
                 "--count",
                 "--max-count=101",
                 &format!("{base}..HEAD"),
             ]),
-            None,
+            cancel,
         )
         && let Ok(n) = std::str::from_utf8(&count)?.trim().parse::<usize>()
         && n > 0

@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
-    process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -103,11 +102,6 @@ pub struct Commit {
     pub line: Option<usize>,
 }
 
-fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> {
-    let bytes = git::read(command, 16 << 20, cancel)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 fn blame(
     s: &Snapshot,
     path: &str,
@@ -124,13 +118,10 @@ fn blame(
         .history_path(path, base, cancel)?
         .context("This file has no committed version yet")?;
     c.args(["-c", "core.quotePath=true", "blame"]);
-    let mut blob = None;
+    let mut staged = None;
     if source == Some(git::INDEX) {
-        let mut reader = git::cat_file(&s.root, "blob", git::INDEX, current)
-            .stdout(Stdio::piped())
-            .spawn()?;
-        c.arg("--contents=-").stdin(reader.stdout.take().unwrap());
-        blob = Some(reader);
+        c.arg("--contents=-");
+        staged = Some(git::contents(&s.root, source, current)?);
     } else if rev.is_none() && path != current {
         c.arg(native(&format!("--contents=./{current}")));
     }
@@ -138,12 +129,11 @@ fn blame(
         .args(rev)
         .arg("--")
         .arg(native(&path));
-    let result = capture(&mut c, cancel);
-    drop(c);
-    if let Some(mut blob) = blob {
-        let _ = blob.wait();
-    }
-    let data = result?;
+    let data = match staged {
+        Some(text) => git::feed(&mut c, text, cancel)?,
+        None => git::run(&mut c, cancel)?,
+    };
+    let data = String::from_utf8_lossy(&data);
     let mut fields = data.split_ascii_whitespace();
     let id = fields.next().context("No commit for this line")?;
     ensure!(
@@ -221,7 +211,7 @@ fn read(
     }
     // One extra entry distinguishes a full page from the end of history.
     // Re-read from the tip on expansion so --follow carries renames across
-    // the boundary. The log still has a single 16 MiB response limit.
+    // the boundary.
     let count = format!("-{}", limit + 1);
     let mut origin = None;
     let mut file = None;
@@ -261,7 +251,7 @@ fn read(
             file = Some(name);
         }
     }
-    let log = git::read(&mut command, 16 << 20, &cancel)?;
+    let log = git::run(&mut command, &cancel)?;
     // Commit metadata can be presented lossily. A path must be reversible.
     let mut fields = log
         .split_inclusive(|&b| b == 0)

@@ -107,7 +107,9 @@ impl App {
             && let Some(problem) = self.warning()
         {
             let title = ui.label(RichText::new(problem.title.as_ref()).size(20.));
-            if matches!(problem.action, commands::Action::Refresh) {
+            if problem.title == problem.detail {
+                // The title says it all.
+            } else if matches!(problem.action, commands::Action::Refresh) {
                 ui.add(Label::new(label(problem.detail, DIM)).wrap());
             } else {
                 title.on_hover_text(problem.detail);

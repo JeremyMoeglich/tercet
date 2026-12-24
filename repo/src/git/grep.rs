@@ -1,6 +1,6 @@
 //! Streaming search of a revision, index, or worktree. Keep command flags,
 //! path limits, record framing and Git's no-match exit code together.
-use super::{INDEX, git, stream};
+use super::{INDEX, found, git, stream};
 use crate::files::{git_paths, native};
 use anyhow::Result;
 use std::{
@@ -73,7 +73,7 @@ impl Grep<'_> {
             c.arg(native(self.folder));
         }
 
-        stream(&mut c, cancel, true, |out| {
+        found(stream(&mut c, None, cancel, |out| {
             let mut reader = BufReader::with_capacity(1 << 16, out);
             let mut name = Vec::new();
             let mut bytes = Vec::new();
@@ -97,7 +97,8 @@ impl Grep<'_> {
                     return Ok(((), true));
                 }
             }
-        })
+        }))
+        .map(drop)
     }
 }
 

@@ -165,7 +165,7 @@ impl History {
             .args(base.iter())
             .args(target.iter())
             .arg("--");
-        let log = git::read(&mut command, u64::MAX, cancel)?;
+        let log = git::run(&mut command, cancel)?;
         let mut rows = vec![];
         let mut parents: Vec<Vec<&str>> = vec![];
         if range {
@@ -195,11 +195,11 @@ impl History {
             parents.push(links.split_ascii_whitespace().collect());
         }
         let lanes = layout(&mut rows, &parents);
-        let refs = git::read(git::git(root).args([
+        let refs = git::run(git::git(root).args([
             "for-each-ref", "--sort=-committerdate", "--sort=-HEAD",
             "--format=%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)",
             "refs/heads", "refs/remotes", "refs/tags",
-        ]), u64::MAX, cancel)?;
+        ]), cancel)?;
         let mut add = |kind, name: &str, oid: &str| {
             let index = rows.len();
             let mut item = Row::new(kind, name, oid);

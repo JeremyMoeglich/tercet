@@ -1,9 +1,9 @@
 //! Process handling shared by Git, hosted requests and media previews.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::PathBuf,
-    process::{ChildStdout, Command, ExitStatus, Output, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::mpsc,
     time::Duration,
 };
@@ -88,38 +88,64 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
         .find_map(|dir| launcher(dir.join(name)))
 }
 
-/// Capture bounded output and interrupt even when waiting for the first byte.
-pub fn capture(
-    command: &mut Command,
-    input: Option<Vec<u8>>,
-    limit: u64,
-    cancel: impl Fn() -> bool,
-) -> Result<Output> {
-    command.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    collect(command, input, limit, cancel)
+#[derive(Debug)]
+pub struct NotStarted(String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NotStarted {}
+
+/// Start a program, or name the one that is missing. Git, curl and the media
+/// tools all start here, so every view explains that the same way.
+pub fn spawn(command: &mut Command) -> Result<Child> {
+    command.spawn().map_err(|e| {
+        if let Some(dir) = command.get_current_dir().filter(|dir| !dir.is_dir()) {
+            return anyhow!("Not a folder · {}", dir.display());
+        }
+        let program = command.get_program().display();
+        anyhow!(NotStarted(match e.kind() {
+            ErrorKind::NotFound =>
+                format!("Could not start {program}. Check that it is installed and on PATH"),
+            _ => format!("Could not start {program} · {e}"),
+        }))
+    })
 }
 
+#[test]
+fn a_missing_program_is_named_unless_the_folder_is_gone() {
+    let mut missing = command("tercet-no-such-program");
+    let error = spawn(&mut missing).unwrap_err();
+    assert!(error.is::<NotStarted>() && error.to_string().contains("tercet-no-such-program"));
+    let error = spawn(missing.current_dir("no such folder")).unwrap_err();
+    assert_eq!(error.to_string(), "Not a folder · no such folder");
+}
+
+/// Collect bounded output and interrupt even when waiting for the first byte.
 pub fn collect(
     command: &mut Command,
     input: Option<Vec<u8>>,
     limit: u64,
     cancel: impl Fn() -> bool,
 ) -> Result<Output> {
-    let (stdout, _, status, stderr) = pipe(command, input, cancel, |out| {
-        let mut bytes = vec![];
-        out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= limit, "Response too large");
-        Ok((bytes, false))
-    })?;
+    let (stdout, _, status, stderr) = pipe(command, input, cancel, all(limit))?;
     Ok(Output {
         status,
         stdout,
         stderr,
     })
+}
+
+/// A reader for [`pipe`] that keeps everything.
+pub fn all(limit: u64) -> impl FnOnce(ChildStdout) -> Result<(Vec<u8>, bool)> {
+    move |out| {
+        let mut bytes = vec![];
+        out.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= limit, "Response too large");
+        Ok((bytes, false))
+    }
 }
 
 pub fn pipe<T: Send>(
@@ -133,10 +159,10 @@ pub fn pipe<T: Send>(
     // them with the parent so readers can finish even during a stalled fetch.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     std::thread::scope(|scope| {
@@ -166,7 +192,7 @@ pub fn pipe<T: Send>(
         let mut delay = Duration::from_micros(25);
         let result = loop {
             if cancel() {
-                break Err(anyhow::anyhow!("Cancelled"));
+                break Err(anyhow!("Cancelled"));
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok((value, false))) => complete = Some(value),

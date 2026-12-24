@@ -1,6 +1,6 @@
 //! Copy a file or one Git hunk. Let Git quote names and preserve original
 //! encodings, line endings, mode bits and missing-newline markers.
-use super::{Change, Snapshot, git, raw, stream, worktree_index};
+use super::{Change, Snapshot, found, git, raw, stream, worktree_index};
 use crate::scratch::Scratch;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -63,7 +63,7 @@ pub fn write(
         None
     };
     // Outside a repository Git exits with 1 if the files differ.
-    stream(&mut cmd, cancel, !s.in_git(), |input| {
+    found(stream(&mut cmd, None, cancel, |input| {
         let mut reader = BufReader::new(input);
         // A pathspec can also match a directory replacing the file. Verify
         // the NUL-delimited raw record before copying any patch bytes.
@@ -92,7 +92,8 @@ pub fn write(
             io::copy(&mut reader, out)?;
             Ok(((), false))
         }
-    })
+    }))
+    .map(drop)
 }
 
 // Git writes the names it was given. Give both folders the names a and b, so

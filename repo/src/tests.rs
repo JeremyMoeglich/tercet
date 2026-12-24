@@ -111,9 +111,10 @@ fn copied_patches_apply_in_isolation_and_leave_the_index_alone() -> Result<()> {
     let patch = |path, hunk| -> Result<_> {
         let mut data = vec![];
         git::patch::write(&s, path, hunk, &mut data, || false)?;
-        git::run(
+        git::feed(
             git::git(root).args(["apply", "--cached", "--check", "-"]),
-            Some(data.clone()),
+            data.clone(),
+            || false,
         )?;
         Ok(String::from_utf8(data)?)
     };
@@ -692,17 +693,19 @@ fn batch_reader_skips_oversize_and_handles_unusual_names() -> Result<()> {
     let root = dir.path();
     let path = "a: space\nline";
     // A Git tree can contain names the host filesystem cannot check out.
-    let blob = git::run(
+    let blob = git::feed(
         git::git(root).args(["hash-object", "-w", "--stdin"]),
-        Some(b"x\0y".to_vec()),
+        b"x\0y".to_vec(),
+        || false,
     )?;
     let entry = format!(
         "100644 blob {}\t{path}\0",
         std::str::from_utf8(&blob)?.trim()
     );
-    let tree = git::run(
+    let tree = git::feed(
         git::git(root).args(["mktree", "-z"]),
-        Some(entry.into_bytes()),
+        entry.into_bytes(),
+        || false,
     )?;
     let rev = std::str::from_utf8(&tree)?.trim();
     let mut blobs = git::Objects::new(root)?;

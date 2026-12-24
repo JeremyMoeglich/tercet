@@ -2,6 +2,7 @@
 //! while standalone previews use a shallow, temporary object store.
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
+use crate::process;
 use crate::scratch::Scratch;
 use std::{
     fs,
@@ -94,7 +95,7 @@ impl Session {
                 "--template=",
                 &format!("--object-format={format}"),
             ]),
-            None,
+            || false,
         )?;
         let repo = Arc::new(Repository {
             project: project.clone(),
@@ -139,11 +140,10 @@ impl Project {
             cmd.args(["HEAD", "refs/heads/*"]);
         }
         let start = Instant::now();
-        let data = git::read(&mut cmd, 32 << 20, || {
-            cancel() || start.elapsed() > Duration::from_secs(30)
-        })
-        .and_then(|bytes| Ok(String::from_utf8(bytes)?))
-        .map_err(|e| self.failure("Could not read branches", &e))?;
+        let cancel = || cancel() || start.elapsed() > Duration::from_secs(30);
+        let data = git::stream(&mut cmd, None, cancel, process::all(32 << 20))
+            .and_then(|bytes| Ok(String::from_utf8(bytes)?))
+            .map_err(|e| self.failure("Could not read branches", &e))?;
         let mut default = "";
         let mut refs = vec![];
         for line in data.lines() {
@@ -284,7 +284,7 @@ impl Project {
             .arg(DEPTH)
             .arg(source)
             .args(local.iter().map(|id| preview_ref(id)));
-        if git::read(&mut cmd, 1024, cancel).is_ok() {
+        if git::run(&mut cmd, cancel).is_ok() {
             missing.retain(|id| !local.contains(id));
         }
     }
@@ -316,7 +316,7 @@ impl Project {
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
         cmd.arg(format!("{}.git", self.url())).args(specs);
-        git::read(&mut cmd, 1024, cancel)
+        git::run(&mut cmd, cancel)
             .map_err(|e| self.failure("Could not fetch the selected commits", &e))?;
         Ok(())
     }

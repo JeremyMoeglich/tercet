@@ -134,7 +134,7 @@ impl Name {
         let root = match git::repository(&folder) {
             Ok(root) => root,
             Err(_) if let Err(e) = path.metadata() => return Err(unreadable(&path, &e)),
-            Err(e) => bail!("Git revisions require a repository · {e}"),
+            Err(e) => bail!("Git revisions unavailable · {e}"),
         };
         let inside = path.strip_prefix(near).ok();
         let position = inside

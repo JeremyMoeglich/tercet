@@ -172,7 +172,7 @@ impl App {
             Event::Message(msg) => self.message(msg),
             Event::Current => self.preview_ready(),
             Event::Done(issue) => {
-                if matches!(issue, Some((crate::jobs::Issue::Git, _)))
+                if matches!(issue, Some((crate::jobs::Issue::Program, _)))
                     && self.session.s.is_none()
                     && !self.session.filter.all
                     && self.session.comparison().is_some_and(Compare::live)

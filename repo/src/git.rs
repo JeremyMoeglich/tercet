@@ -5,7 +5,7 @@ mod worktree;
 pub use worktree::*;
 
 use crate::files::{git_paths, native};
-use crate::process::{capture, collect, pipe};
+use crate::process;
 use crate::scratch::Scratch;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::Arc,
 };
 
@@ -55,93 +55,58 @@ pub(crate) fn git(root: &Path) -> Command {
 }
 
 #[derive(Debug)]
-pub struct Unavailable;
+struct Failed(ExitStatus, String);
 
-impl std::fmt::Display for Unavailable {
+impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Could not start Git. Check that git is installed and on PATH")
+        match self.1.trim() {
+            "" => write!(f, "Git failed ({})", self.0),
+            reason => f.write_str(reason),
+        }
     }
 }
 
-pub(crate) fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
-    c.stdin(if stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    let mut child = c
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| match c.get_current_dir() {
-            Some(dir) if !dir.is_dir() => anyhow!("Not a folder · {}", dir.display()),
-            _ => anyhow::Error::new(e).context(Unavailable),
-        })?;
-    let writer = stdin.map(|data| {
-        let mut input = child.stdin.take().unwrap();
-        std::thread::spawn(move || input.write_all(&data))
-    });
-    let out = child.wait_with_output()?;
-    if let Some(w) = writer {
-        let _ = w.join();
+/// Run Git and report a failure in its own words. The reader returns true to
+/// stop before Git is done, for example at a result limit or hunk boundary.
+pub(crate) fn stream<T: Send>(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    cancel: impl Fn() -> bool,
+    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
+) -> Result<T> {
+    let (value, stopped, status, stderr) = process::pipe(command, input, cancel, read)?;
+    if stopped || status.success() {
+        return Ok(value);
     }
-    checked(out)
-}
-
-fn check_status(status: ExitStatus, stderr: &[u8]) -> Result<()> {
-    if !status.success() {
-        let message = String::from_utf8_lossy(stderr);
-        let message = message.trim();
-        ensure!(!message.is_empty(), "Git failed ({status})");
-        bail!("{message}");
-    }
-    Ok(())
-}
-
-fn checked(out: Output) -> Result<Vec<u8>> {
-    check_status(out.status, &out.stderr)?;
-    Ok(out.stdout)
+    let reason = String::from_utf8_lossy(&stderr).into_owned();
+    Err(anyhow!(Failed(status, reason)))
 }
 
 // These are local Git records, not a size-limited server response.
-fn scan_output(
-    cancel: &dyn Fn() -> bool,
-    command: &mut Command,
-    stdin: Option<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    checked(capture(command, stdin, u64::MAX, cancel)?)
+pub(crate) fn run(command: &mut Command, cancel: impl Fn() -> bool) -> Result<Vec<u8>> {
+    stream(command, None, cancel, process::all(u64::MAX))
 }
 
-// A result limit or hunk boundary can stop the reader before Git exits.
-// Only grep treats a silent exit with status 1 as an empty result.
-fn stream<T: Send>(
+pub(crate) fn feed(
     command: &mut Command,
+    input: Vec<u8>,
     cancel: impl Fn() -> bool,
-    allow_no_match: bool,
-    read: impl FnOnce(ChildStdout) -> Result<(T, bool)> + Send,
-) -> Result<T> {
-    let (value, stopped, status, stderr) = pipe(command, None, cancel, read)?;
-    if !(stopped || (allow_no_match && status.code() == Some(1) && stderr.is_empty())) {
-        check_status(status, &stderr)?;
+) -> Result<Vec<u8>> {
+    stream(command, Some(input), cancel, process::all(u64::MAX))
+}
+
+/// Some commands exit with 1 to say no, or that they found nothing. They may
+/// still warn about a folder they could not open.
+fn found<T>(result: Result<T>) -> Result<Option<T>> {
+    let no = |f: &Failed| f.0.code() == Some(1);
+    match result {
+        Err(e) if e.downcast_ref().is_some_and(no) => Ok(None),
+        result => result.map(Some),
     }
-    Ok(value)
-}
-
-// Preserve the input pipe for git blame --contents=-.
-pub(crate) fn read(
-    command: &mut Command,
-    limit: u64,
-    cancel: impl Fn() -> bool,
-) -> Result<Vec<u8>> {
-    checked(collect(command, None, limit, cancel)?)
 }
 
 pub(crate) fn empty_tree(root: &Path) -> Result<String> {
-    let out = run(
-        git(root).args(["hash-object", "-t", "tree", "--stdin"]),
-        Some(vec![]),
-    )?;
-    Ok(String::from_utf8(out)?.trim().to_owned())
+    line(root, &["hash-object", "-t", "tree", "--stdin"])
 }
 
 pub fn repository(path: &Path) -> Result<PathBuf> {
@@ -179,7 +144,7 @@ pub(crate) fn line(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn output_line(cmd: &mut Command) -> Result<String> {
-    Ok(String::from_utf8(run(cmd, None)?)?
+    Ok(String::from_utf8(run(cmd, || false)?)?
         .trim_end_matches('\n')
         .to_owned())
 }
@@ -416,11 +381,7 @@ impl Compare {
                 .context("No shared history with this branch")?;
         } else if check {
             ensure!(
-                git(root)
-                    .args(["merge-base", "--is-ancestor", &left, target])
-                    .output()?
-                    .status
-                    .success(),
+                is_ancestor(root, &left, target, cancel)?,
                 "The start must be an ancestor of the end commit"
             );
         }
@@ -434,10 +395,15 @@ impl Compare {
     }
 }
 
+fn is_ancestor(root: &Path, old: &str, new: &str, cancel: &dyn Fn() -> bool) -> Result<bool> {
+    let args = ["merge-base", "--is-ancestor", old, new];
+    Ok(found(run(git(root).args(args), cancel))?.is_some())
+}
+
 // A shallow boundary looks like a root to rev-list and log. The object
 // header still records its actual parents, even if they aren't on disk.
 pub(crate) fn parents(root: &Path, commit: &str) -> Result<String> {
-    let bytes = run(git(root).args(["cat-file", "commit", commit]), None)?;
+    let bytes = run(git(root).args(["cat-file", "commit", commit]), || false)?;
     parent_ids(&bytes)
 }
 
@@ -510,7 +476,10 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
             &format!("{rev}{peel}"),
         ],
     )
-    .with_context(|| Unresolved(rev.to_owned()))
+    .map_err(|e| match e.is::<process::NotStarted>() {
+        true => e,
+        false => e.context(Unresolved(rev.to_owned())),
+    })
 }
 
 // Read both from one Git process. A named branch at the same commit
@@ -518,7 +487,7 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
 fn head_ref(root: &Path) -> Option<(String, String)> {
     let raw = run(
         git(root).args(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]),
-        None,
+        || false,
     )
     .ok()?;
     let info = String::from_utf8_lossy(&raw);
@@ -704,7 +673,7 @@ impl Snapshot {
             use_index(&mut cmd, &dir);
             Some(dir)
         };
-        let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, indexed)?;
+        let mut renamed = raw(&run(&mut cmd, cancel)?, indexed)?;
         Ok(renamed.remove(name).and_then(|c| c.old))
     }
 
@@ -746,9 +715,7 @@ impl Snapshot {
         let mut cmd = diff(&self.root, right, None, true, &format);
         let (index, _) = worktree_index(&self.root, &[], cancel)?;
         use_index(&mut cmd, &index);
-        Ok(paths(scan_output(cancel, &mut cmd, None)?)?
-            .into_iter()
-            .collect())
+        Ok(paths(run(&mut cmd, cancel)?)?.into_iter().collect())
     }
 
     pub fn indexed(&self) -> bool {
@@ -891,19 +858,10 @@ pub fn ignored<'a>(
     if names.is_empty() {
         return Ok(HashSet::new());
     }
-    let limit = names.len() as u64;
-    let out = capture(
-        git(root).args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]),
-        Some(names),
-        limit,
-        cancel,
-    )?;
-    ensure!(
-        out.status.success() || out.status.code() == Some(1),
-        "Could not check Git ignore rules"
-    );
-    Ok(out
-        .stdout
+    let mut command = git(root);
+    command.args(["--no-literal-pathspecs", "check-ignore", "--stdin", "-z"]);
+    Ok(found(feed(&mut command, names, cancel))?
+        .unwrap_or_default()
         .split(|&b| b == 0)
         .filter_map(|s| s.strip_prefix(b"./").map(<[u8]>::to_vec))
         .collect())
@@ -929,10 +887,10 @@ fn generated(
     } else if let Some(hash) = right {
         c.arg(format!("--source={hash}"));
     }
-    let data = scan_output(
-        cancel,
+    let data = feed(
         c.args(["--stdin", "-z", "linguist-generated", "generated"]),
-        Some(paths),
+        paths,
+        cancel,
     )?;
     let names = git_paths(&data)?;
     let mut it = names.split_terminator('\0');
@@ -967,7 +925,7 @@ pub fn listed(root: &Path, cancel: impl Fn() -> bool) -> Result<Vec<String>> {
         "--others",
         "--exclude-standard",
     ]);
-    let mut files = paths(read(&mut command, u64::MAX, cancel)?)?;
+    let mut files = paths(run(&mut command, cancel)?)?;
     files.sort();
     files.dedup();
     Ok(files)
@@ -978,7 +936,7 @@ pub(crate) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf>
     if dir.is_dir() {
         return Ok(dir);
     }
-    let path = scan_output(cancel, git(root).args(["rev-parse", "--git-dir"]), None)?;
+    let path = run(git(root).args(["rev-parse", "--git-dir"]), cancel)?;
     Ok(root.join(native(git_paths(&path)?.trim_end_matches('\n'))))
 }
 
@@ -1037,7 +995,7 @@ fn worktree_index(
         "--pathspec-file-nul",
     ]);
     let paths = nul(new.iter().map(|p| p.as_str()));
-    let added = scan_output(cancel, &mut add, Some(paths)).is_ok();
+    let added = feed(&mut add, paths, cancel).is_ok();
     Ok((dir, added))
 }
 
@@ -1086,7 +1044,7 @@ fn changes(
         if let Some(dir) = &temp {
             use_index(&mut cmd, dir);
         }
-        raw(&scan_output(cancel, &mut cmd, None)?, right.is_some())
+        raw(&run(&mut cmd, cancel)?, right.is_some())
     };
     // Similar files are found by reading them. A partial clone may lack
     // old contents, but it always has their IDs.
@@ -1140,11 +1098,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
     std::thread::scope(|scope| {
         let tracked = compare.live().then(|| {
             scope.spawn(|| {
-                let listing = scan_output(
-                    cancel,
-                    git(root).args(["ls-files", "-z", "-t", "--cached"]),
-                    None,
-                )?;
+                let listing = run(git(root).args(["ls-files", "-z", "-t", "--cached"]), cancel)?;
                 // A sparse checkout keeps index entries for the files it
                 // leaves out. Git tags them S.
                 let present = |path| root.join(native(path)).symlink_metadata().is_ok();
@@ -1219,8 +1173,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
         let mut files = if right.as_deref() == Some(INDEX) {
             // Stage zero, excluding intent-to-add placeholders and unresolved
             // paths. ls-files lists both even though neither has staged content.
-            paths(scan_output(
-                cancel,
+            paths(run(
                 git(root).args([
                     "diff",
                     "--cached",
@@ -1232,13 +1185,12 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                     &empty_tree(root)?,
                     "--",
                 ]),
-                None,
+                cancel,
             )?)?
         } else if let Some(r) = &right {
-            paths(scan_output(
-                cancel,
+            paths(run(
                 git(root).args(["ls-tree", "-r", "--name-only", "-z", r]),
-                None,
+                cancel,
             )?)?
         } else {
             [state.new.as_slice(), &state.nested].concat()
@@ -1329,11 +1281,12 @@ pub struct Objects {
 }
 impl Objects {
     pub fn new(root: &Path) -> Result<Self> {
-        let mut process = git(root)
-            .args(["cat-file", "-Z", "--batch-command"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut process = process::spawn(
+            git(root)
+                .args(["cat-file", "-Z", "--batch-command"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        )?;
         let output = BufReader::new(process.stdout.take().unwrap());
         Ok(Self { process, output })
     }
@@ -1401,7 +1354,7 @@ fn record(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
 pub fn link(root: &Path, rev: &str, path: &str) -> Option<String> {
     let record = record(root, Some(rev), path).ok()?;
     let id = record.strip_prefix("120000 ")?;
-    let text = run(git(root).args(["cat-file", "blob", id]), None).ok()?;
+    let text = run(git(root).args(["cat-file", "blob", id]), || false).ok()?;
     Some(String::from_utf8_lossy(&text).into_owned())
 }
 
@@ -1467,11 +1420,9 @@ impl LargeBlob {
     // Defer opening the stream so bounded readers can reject a large
     // object without spawning a second process.
     pub fn open(self, root: &Path) -> Result<BlobReader> {
-        let child = git(root)
-            .args(["cat-file", "blob", &self.id])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        Ok(BlobReader(child))
+        let mut command = git(root);
+        command.args(["cat-file", "blob", &self.id]);
+        process::spawn(command.stdout(Stdio::piped())).map(BlobReader)
     }
 }
 
@@ -1533,13 +1484,14 @@ pub fn blob(
     limit: u64,
     cancel: impl Fn() -> bool,
 ) -> Result<Blob> {
-    let mut command = git(root);
-    command
-        .args(["cat-file", "-Z", "--batch"])
-        .stdin(Stdio::piped());
     let request = nul(std::iter::once(format!("{rev}:{path}").as_str()));
-    let (result, stopped, status, stderr) = pipe(&mut command, Some(request), cancel, |out| {
+    let mut command = git(root);
+    command.args(["cat-file", "-Z", "--batch"]);
+    let blob = stream(&mut command, Some(request), cancel, |out| {
         let mut reader = BufReader::new(out);
+        if reader.fill_buf()?.is_empty() {
+            return Ok((None, false));
+        }
         let header = batch_header(&mut reader)?;
         let (id, size) = std::str::from_utf8(&header)?
             .split_once(" blob ")
@@ -1547,23 +1499,16 @@ pub fn blob(
             .ok_or_else(|| absent(root, rev, path))?;
         let size: u64 = size.parse()?;
         if size > limit {
-            return Ok((
-                Blob::Large(LargeBlob {
-                    id: id.into(),
-                    size,
-                }),
-                true,
-            ));
+            let id = id.into();
+            return Ok((Some(Blob::Large(LargeBlob { id, size })), true));
         }
-        Ok((Blob::Bytes(batch_bytes(&mut reader, size)?), false))
+        let bytes = batch_bytes(&mut reader, size)?;
+        Ok((Some(Blob::Bytes(bytes)), false))
     })?;
-    if !stopped {
-        check_status(status, &stderr)?;
-    }
-    Ok(result)
+    blob.context("Git returned no contents")
 }
 
-pub(crate) fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {
+fn cat_file(root: &Path, mode: &str, rev: &str, path: &str) -> Command {
     let mut cmd = git(root);
     cmd.args(["cat-file", mode])
         .arg(native(&format!("{rev}:{path}")));
@@ -1580,7 +1525,7 @@ fn size(root: &Path, rev: Option<&str>, path: &str) -> Result<u64> {
 
 pub fn contents(root: &Path, rev: Option<&str>, path: &str) -> Result<Vec<u8>> {
     if let Some(hash) = rev {
-        return run(&mut cat_file(root, "blob", hash, path), None);
+        return run(&mut cat_file(root, "blob", hash, path), || false);
     }
     let file = root.join(native(path));
     let meta = fs::symlink_metadata(&file)?;
@@ -1633,10 +1578,10 @@ fn bounded<'a>(
         }
     }
     if !names.is_empty() {
-        let data = scan_output(
-            cancel,
+        let data = feed(
             git(&s.root).args(["cat-file", "-Z", "--buffer", "--batch-check=%(objectsize)"]),
-            Some(queries),
+            queries,
+            cancel,
         )?;
         for (p, n) in names.into_iter().zip(fields(&data)) {
             if n.parse::<u64>().is_ok_and(|n| n <= 4 * 1024 * 1024) {
@@ -1701,7 +1646,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         };
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
-        for (path, counts) in numstat(&scan_output(cancel, &mut c, None)?)? {
+        for (path, counts) in numstat(&run(&mut c, cancel)?)? {
             // The checkout might have gained new changes since the scan.
             if let Some(counts) = counts
                 && paths.binary_search(&path.as_str()).is_ok()
@@ -1756,5 +1701,5 @@ pub fn touched(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<(String, Option<Counts>)>> {
     let mut c = diff(root, left, Some(right), false, &["--numstat"]);
-    numstat(&scan_output(cancel, &mut c, None)?)
+    numstat(&run(&mut c, cancel)?)
 }

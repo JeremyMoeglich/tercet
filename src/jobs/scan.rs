@@ -1,5 +1,5 @@
 use super::*;
-use crate::{location::Location, pair, remote};
+use crate::{location::Location, pair, process, remote};
 use std::sync::{Mutex, mpsc::SyncSender};
 
 struct Scan {
@@ -293,8 +293,8 @@ impl Worker {
                         || location.pair().is_some_and(|p| p.missing().is_some())
                     {
                         Issue::Removed
-                    } else if e.is::<git::Unavailable>() {
-                        Issue::Git
+                    } else if e.is::<process::NotStarted>() {
+                        Issue::Program
                     } else if location.remote().is_none()
                         && let Some(rev) = e.downcast_ref::<git::Unresolved>()
                     {

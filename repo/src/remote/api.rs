@@ -1,10 +1,24 @@
 //! Provider-specific endpoint names and wire fields end here.
 use super::*;
+use crate::process::{self, NotStarted};
 use serde_json::Value;
 use std::{
     process::{Command, Output},
     time::{Duration, Instant},
 };
+
+// None if the command failed or took too long.
+fn answer(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    cancel: &impl Fn() -> bool,
+) -> Result<Option<Vec<u8>>> {
+    match request(command, input, cancel) {
+        Ok(out) => Ok(out.status.success().then_some(out.stdout)),
+        Err(e) if e.is::<NotStarted>() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
 
 fn request(
     command: &mut Command,
@@ -12,7 +26,7 @@ fn request(
     cancel: &impl Fn() -> bool,
 ) -> Result<Output> {
     let start = Instant::now();
-    crate::process::capture(command, input, (16 << 20) + 3, || {
+    process::collect(command, input, (16 << 20) + 3, || {
         cancel() || start.elapsed() > Duration::from_secs(25)
     })
 }
@@ -255,11 +269,7 @@ impl Project {
             self.isolate(&mut cmd);
             match request(&mut cmd, None, cancel) {
                 Ok(out) if out.status.success() => return decode(&out.stdout),
-                Err(e)
-                    if !main
-                        && e.downcast_ref::<std::io::Error>()
-                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                {
+                Err(e) if !main && e.is::<NotStarted>() => {
                     bail!("Install {cli} and run {cli} auth login --hostname {host}")
                 }
                 Ok(out) => {
@@ -310,15 +320,8 @@ impl Project {
             } else {
                 None
             };
-            let bytes = request(&mut cmd, input, cancel)
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| out.stdout)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Could not reach {host} · Check the connection and that curl is installed"
-                    )
-                })?;
+            let bytes = answer(&mut cmd, input, cancel)?
+                .with_context(|| format!("Could not reach {host} · Check the connection"))?;
             let (body, status) = bytes.split_at(bytes.len().saturating_sub(3));
             let code = std::str::from_utf8(status)?.parse()?;
             match code {
@@ -335,11 +338,8 @@ impl Project {
         let mut helper = self.git(&std::env::temp_dir());
         helper.args(["-c", "credential.interactive=false", "credential", "fill"]);
         let input = format!("url={}.git\n\n", self.url());
-        let credentials = request(&mut helper, Some(input.into_bytes()), cancel)
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| out.stdout)
-            .unwrap_or_default();
+        let credentials =
+            answer(&mut helper, Some(input.into_bytes()), cancel)?.unwrap_or_default();
         let password = std::str::from_utf8(&credentials)
             .ok()
             .and_then(|s| s.lines().find_map(|s| s.strip_prefix("password=")))

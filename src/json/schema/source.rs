@@ -196,8 +196,7 @@ impl Location {
                     "--url",
                     url,
                 ]);
-                let result = crate::process::capture(&mut cmd, None, LIMIT, cancel)
-                    .context("Could not run curl")?;
+                let result = crate::process::collect(&mut cmd, None, LIMIT, cancel)?;
                 match result.status.code() {
                     Some(0) => (),
                     Some(22) => bail!("Schema not available at this address"),

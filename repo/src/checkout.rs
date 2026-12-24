@@ -23,7 +23,7 @@ impl Goal {
                 );
                 git::run(
                     git::git(repo).args(["check-ref-format", &format!("refs/heads/{name}")]),
-                    None,
+                    || false,
                 )?;
             }
             Self::Hosted(r) => {
@@ -116,7 +116,7 @@ fn can_switch(tree: &Worktree, known: bool) -> Result<()> {
             "--untracked-files=no",
             "--ignore-submodules=none",
         ]),
-        None,
+        || false,
     )?;
     ensure!(status.is_empty(), "Staged or modified files");
     if !tree.attached && !known {
@@ -301,7 +301,7 @@ impl Plan {
                     } else {
                         cmd.arg("--detach").arg(head);
                     }
-                    git::run(&mut cmd, None)?;
+                    git::run(&mut cmd, || false)?;
                 }
                 tree.root.clone()
             }
@@ -329,7 +329,7 @@ impl Plan {
                     cmd.arg("--detach");
                 }
                 cmd.arg("--").arg(path).arg(branch.unwrap_or(head));
-                git::run(&mut cmd, None)?;
+                git::run(&mut cmd, || false)?;
                 PathBuf::from(git::line(path, &["rev-parse", "--show-toplevel"])?)
             }
         };
