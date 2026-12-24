@@ -47,8 +47,11 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // Windows keeps open files in their folder.
-        self.lock = None;
+        // Closing isn't enough while a program that is just starting still has
+        // a copy of the file. Windows keeps open files in their folder.
+        if let Some(lock) = self.lock.take() {
+            let _ = lock.unlock();
+        }
         remove(&self.dir);
     }
 }
