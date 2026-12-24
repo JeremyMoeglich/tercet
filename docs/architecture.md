@@ -119,6 +119,16 @@ checks again at delivery because handling one event can invalidate another
 already queued. A confirmed checkout must deliver its result even if the
 user starts a new search.
 
+A result never undoes what the reader did while it was on its way. Every
+request belongs either to the open picker or to a lookup, never to both, and
+is cancelled together with it. [Picker](../src/app.rs) holds everything a
+picker needs, so closing one is a single assignment. Only the reader's own
+choices call `close`. Opening a file or changing its mode calls `interrupt`,
+which leaves pickers and messages alone. Messages go away with time, Esc or
+the next command. Rows stay on screen until the reply that replaces them.
+The [content search](../src/app/results.rs) is the only list kept after its
+picker closes. The session owns it, and the dialog and F4 work on that one copy.
+
 Keep blocking I/O off the UI thread and the small CPU pool. Use
 [Work](../src/work.rs) for bounded calculations that can finish in the
 current frame or continue in the pool. Keep caches in memory, scoped to

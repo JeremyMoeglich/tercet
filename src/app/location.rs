@@ -73,13 +73,14 @@ impl App {
 
     pub(super) fn load_outline(&mut self) {
         let r = &self.session;
-        self.chosen = 0;
-        if let Some(Document::Markdown(page)) = &r.doc {
-            self.outline = crate::lsp::Outline::new(page.headings(), &self.query);
-            return;
-        }
         let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current) else {
-            self.close();
+            let headings = match &r.doc {
+                Some(Document::Markdown(page)) => page.headings(),
+                _ => vec![],
+            };
+            self.jobs.cancel();
+            self.picker.searching = false;
+            self.outline_received(crate::lsp::Outline::new(headings));
             return;
         };
         let language = r.view.options.language_of(t.file_info);
@@ -87,19 +88,37 @@ impl App {
             .project()
             .filter(|_| t.file_info.source_lines())
             .map(|files| (files, hit.relative().into_owned()));
-        self.jobs.outline(source, language, t.clone(), self.go_base);
-        self.outline = Default::default();
-        self.searching = true;
-        self.search_error.clear();
+        self.jobs
+            .outline(source, language, t.clone(), self.picker.base);
+        self.picker.searching = true;
+        self.picker.error.clear();
+    }
+
+    // Editing the file must not move the cursor to another symbol.
+    pub(super) fn outline_received(&mut self, mut next: crate::lsp::Outline) {
+        let picker = &mut self.picker;
+        next.filter(&picker.list.query);
+        if !std::mem::take(&mut picker.list.new_query) && picker.list.chosen < picker.outline.len()
+        {
+            if let Some(i) = next.locate(picker.outline.get(picker.list.chosen)) {
+                picker.keys.reveal |= i != picker.list.chosen;
+                picker.list.chosen = i;
+            } else {
+                picker.keys.enter = false;
+            }
+        }
+        picker.outline = next;
     }
 
     pub(super) fn line_picker(&mut self, ctx: &Context) {
         let r = &self.session;
-        let Some(Document::Text(t)) = &r.doc else {
-            self.close();
-            return;
+        // The file can be gone until the next reload.
+        let gone = Default::default();
+        let t = match &r.doc {
+            Some(Document::Text(t)) => t,
+            _ => &gone,
         };
-        let was = self.go_base;
+        let was = self.picker.base;
         let hex = t.book.as_ref().filter(|b| b.hex);
         let mut jump = None;
         let modal = picker_modal(Id::unique("location")).show(ctx, |ui| {
@@ -115,26 +134,26 @@ impl App {
                 ui.label(RichText::new(title).size(17.).strong());
                 if r.view.mode == Mode::Compare {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.selectable_value(&mut self.go_base, false, r.side_labels()[1]);
-                        ui.selectable_value(&mut self.go_base, true, r.side_labels()[0]);
+                        ui.selectable_value(&mut self.picker.base, false, r.side_labels()[1]);
+                        ui.selectable_value(&mut self.picker.base, true, r.side_labels()[0]);
                     });
                 }
             });
             ui.add_space(6.);
-            if was != self.go_base && self.query == r.line_query(was) {
-                self.query = r.line_query(self.go_base);
-                self.focus = true;
+            if was != self.picker.base && self.picker.list.query == r.line_query(was) {
+                self.picker.list.query = r.line_query(self.picker.base);
+                self.picker.focus = true;
             }
-            let edit = query_field(&mut self.query).hint_text(if hex.is_some() {
+            let edit = query_field(&mut self.picker.list.query).hint_text(if hex.is_some() {
                 "Byte offset, e.g. 512 or 0x200"
             } else {
                 "Line, line:column or relative distance (+10, -5)"
             });
-            let field = search_field(ui, edit, std::mem::take(&mut self.focus));
+            let field = search_field(ui, edit, std::mem::take(&mut self.picker.focus));
             if field.changed() {
                 field.request_focus();
             }
-            let side = usize::from(!self.go_base);
+            let side = usize::from(!self.picker.base);
             let here = r.view.line_on(t, side).map_or(0, |(n, _)| n);
             let bytes = hex.map(|book| {
                 if t.file_info.packed[side].is_some() {
@@ -143,7 +162,7 @@ impl App {
                 let sizes = t.file_info.bytes;
                 sizes[side].or(sizes[1]).unwrap_or_default()
             });
-            let dest = target(&self.query, here, bytes);
+            let dest = target(&self.picker.list.query, here, bytes);
             let info = if let Some(n) = bytes {
                 format!("{n} bytes   ·   offsets start at 0")
             } else if t.book.is_none() {
@@ -157,7 +176,7 @@ impl App {
             };
             let valid = dest.filter(|(n, _)| t.book.is_some() || *n < t.lines[side].len());
             ui.horizontal(|ui| {
-                let bad = !self.query.is_empty() && valid.is_none();
+                let bad = !self.picker.list.query.is_empty() && valid.is_none();
                 ui.label(label(info, if bad { MINUS } else { DIM }));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
@@ -172,7 +191,7 @@ impl App {
             });
         });
         if let Some((line, column)) = jump {
-            self.seek(self.go_base, line, column);
+            self.seek(self.picker.base, line, column);
         } else if modal.should_close() {
             self.close();
         }
@@ -301,7 +320,7 @@ impl App {
 
     pub(super) fn go_to_symbol(&mut self, chosen: usize) {
         if let Some(Document::Markdown(_)) = &self.session.doc {
-            let heading = self.outline.index(chosen);
+            let heading = self.picker.outline.index(chosen);
             self.close();
             if let Some(previous) = self.session.visit() {
                 self.session.remember(previous);
@@ -310,8 +329,8 @@ impl App {
                 page.go_to_heading(heading);
             }
         } else {
-            let symbol = self.outline.get(chosen);
-            self.seek(self.go_base, symbol.line, symbol.column);
+            let symbol = self.picker.outline.get(chosen);
+            self.seek(self.picker.base, symbol.line, symbol.column);
             self.session.leave_text();
         }
     }

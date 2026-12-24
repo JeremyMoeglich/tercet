@@ -287,7 +287,7 @@ impl App {
             self.return_to_comparison(ctx, Location::local(root, Some(cmp.clone())));
             return;
         }
-        if let Some(w) = self.checkouts.trees.iter().find(|w| w.root == root)
+        if let Some(w) = self.picker.checkouts.trees.iter().find(|w| w.root == root)
             && let Some(location) = self.places.checked_out(w)
             && location != &self.session.location
         {
@@ -309,7 +309,7 @@ impl App {
             self.switch(ctx, location, Switch::Open);
         } else {
             self.close();
-            self.jobs.folder(Folder::Worktree(root));
+            self.open_folder(Folder::Worktree(root));
         }
     }
 
@@ -361,6 +361,7 @@ impl App {
         file: Option<Position>,
     ) -> bool {
         self.close();
+        self.interrupt();
         self.save_marks();
         let leaving = matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_));
         let place = location.place();
@@ -481,7 +482,7 @@ impl App {
             self.select_place(ctx, location);
         } else {
             self.dialog(Dialog::Places);
-            self.search_error = "Earlier folders are no longer available".into();
+            self.picker.error = "Earlier folders are no longer available".into();
         }
     }
 
@@ -494,7 +495,7 @@ impl App {
             if self.dialog != Some(Dialog::Places) {
                 self.dialog(Dialog::Places);
             }
-            self.search_error = "This folder is no longer available".into();
+            self.picker.error = "This folder is no longer available".into();
             return;
         }
         if self.session.inspection.is_some() && location.place() == self.session.place() {
@@ -558,7 +559,7 @@ impl App {
     fn forget(&mut self, ctx: &Context, entry: Entry) {
         let place = entry.location.place();
         if let Err(e) = self.places.update(|list| list.retain(|e| !e.is(&place))) {
-            self.search_error = e.to_string();
+            self.picker.error = e.to_string();
             return;
         }
         self.recent.forget(&place);
@@ -602,6 +603,7 @@ impl App {
 
     pub(super) fn clear_session(&mut self, ctx: &Context) {
         self.close();
+        self.interrupt();
         self.jobs.stop_scan();
         self.edits = Default::default();
         self.jobs.reset_review(true);

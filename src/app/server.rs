@@ -3,7 +3,8 @@
 use super::*;
 use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Source, Target};
 
-struct CachedPage {
+// The most recent first page. It outlives the picker for a quick return.
+pub(super) struct CachedPage {
     at: Instant,
     project: Project,
     page: Page,
@@ -12,7 +13,6 @@ struct CachedPage {
 
 #[derive(Default)]
 pub(super) struct Server {
-    cache: Option<CachedPage>,
     remotes: Vec<(String, Link)>,
     index: usize,
     provider: Option<Provider>,
@@ -27,29 +27,6 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub fn clear(&mut self) {
-        *self = Self {
-            cache: self.cache.take(),
-            ..Default::default()
-        };
-    }
-
-    pub fn received(&mut self, listing: Listing, query: &str) {
-        // Only the most recent first page, never a large ref namespace.
-        if self.loaded == 0
-            && listing.rows.len() <= 1024
-            && let Some(project) = &self.project
-        {
-            self.cache = Some(CachedPage {
-                at: Instant::now(),
-                project: project.clone(),
-                page: self.page,
-                listing: listing.clone(),
-            });
-        }
-        self.extend(listing, query);
-    }
-
     fn extend(&mut self, listing: Listing, query: &str) {
         self.rows.extend(listing.rows);
         self.more = listing.more;
@@ -127,17 +104,34 @@ impl Session {
 }
 
 impl App {
+    pub(super) fn listing_received(&mut self, listing: Listing) {
+        let s = &mut self.picker.server;
+        // Never keep a large ref namespace.
+        if s.loaded == 0
+            && listing.rows.len() <= 1024
+            && let Some(project) = &s.project
+        {
+            self.server_page = Some(CachedPage {
+                at: Instant::now(),
+                project: project.clone(),
+                page: s.page,
+                listing: listing.clone(),
+            });
+        }
+        s.extend(listing, &self.picker.list.query);
+    }
+
     pub(super) fn begin_server(&mut self) {
         if let Some(remote) = self.session.location.remote() {
-            self.server.project = Some(remote.project.clone());
-            self.server.page = if self.session.snapshot_only() {
+            self.picker.server.project = Some(remote.project.clone());
+            self.picker.server.page = if self.session.snapshot_only() {
                 Page::Branches
             } else {
                 Page::Reviews
             };
             self.fetch_listing(true);
         } else if let Some(root) = self.session.location.root() {
-            self.searching = true;
+            self.picker.searching = true;
             self.jobs.remotes(root.into());
         }
     }
@@ -146,8 +140,7 @@ impl App {
     // can serve multiple providers or installations under different paths.
     fn link_project(&self, link: &Link) -> anyhow::Result<Option<Project>> {
         let saved = self
-            .server
-            .cache
+            .server_page
             .iter()
             .map(|page| &page.project)
             .chain(self.places.projects());
@@ -179,20 +172,19 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    self.search_error = e.to_string();
+                    self.picker.error = e.to_string();
                     return;
                 }
                 Ok(None) => {}
             }
         }
-        self.close();
-        self.dialog = Some(Dialog::Server);
+        self.show(Dialog::Server);
         self.set_remotes(vec![("Project".into(), link)]);
     }
 
     fn open_hosted(&mut self, ctx: &Context, remote: Remote, source: Option<Source>) {
         if let Err(e) = remote.validate() {
-            self.search_error = e.to_string();
+            self.picker.error = e.to_string();
         } else if let Some(source) = source {
             self.open_source(ctx, remote, source);
         } else if self.session.location.comparison().is_some() {
@@ -262,10 +254,10 @@ impl App {
     }
 
     pub(super) fn set_remotes(&mut self, list: Vec<(String, Link)>) {
-        self.server.remotes = list;
-        if self.server.remotes.is_empty() {
+        self.picker.server.remotes = list;
+        if self.picker.server.remotes.is_empty() {
             self.dialog(Dialog::Places);
-            self.search_error =
+            self.picker.error =
                 "No supported remote in this checkout. Paste a project or review URL.".into();
         } else {
             self.choose_remote(0);
@@ -274,52 +266,52 @@ impl App {
 
     fn choose_remote(&mut self, index: usize) {
         self.jobs.cancel();
-        self.searching = false;
-        self.search_error.clear();
-        self.query.clear();
-        let link = &self.server.remotes[index].1;
-        self.server.index = index;
-        self.server.prefix.clear();
-        self.focus = true;
-        self.server.provider = link.provider;
-        self.server.project = None;
+        self.picker.searching = false;
+        self.picker.error.clear();
+        self.picker.list.query.clear();
+        let link = &self.picker.server.remotes[index].1;
+        self.picker.server.index = index;
+        self.picker.server.prefix.clear();
+        self.picker.focus = true;
+        self.picker.server.provider = link.provider;
+        self.picker.server.project = None;
         match self.link_project(link) {
             Ok(Some(project)) => {
-                self.server.project = Some(project);
+                self.picker.server.project = Some(project);
                 self.fetch_listing(true);
             }
-            Err(e) => self.search_error = e.to_string(),
+            Err(e) => self.picker.error = e.to_string(),
             _ => {}
         }
     }
 
     fn fetch_listing(&mut self, reset: bool) {
-        let s = &mut self.server;
+        let s = &mut self.picker.server;
         let Some(project) = s.project.clone() else {
             return;
         };
         if reset {
-            self.chosen = 0;
-            self.picker_keys = ListKeys::default();
-            self.focus = true;
+            self.picker.list.chosen = 0;
+            self.picker.keys = ListKeys::default();
+            self.picker.focus = true;
             s.rows.clear();
-            s.filter(&self.query);
+            s.filter(&self.picker.list.query);
             s.more = false;
             s.loaded = 0;
         }
-        self.search_error.clear();
+        self.picker.error.clear();
         if reset
-            && let Some(page) = &s.cache
+            && let Some(page) = &self.server_page
             && page.page == s.page
             && page.project == project
             && page.at.elapsed() < Duration::from_secs(30)
         {
             self.jobs.cancel();
-            self.searching = false;
-            s.extend(page.listing.clone(), &self.query);
+            self.picker.searching = false;
+            s.extend(page.listing.clone(), &self.picker.list.query);
             return;
         }
-        self.searching = true;
+        self.picker.searching = true;
         self.jobs.listing(project, s.page, s.loaded + 1);
     }
 
@@ -380,7 +372,7 @@ impl App {
         let modal = list_modal(ctx, Id::unique("server")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 90.).min(690.));
             ui.horizontal(|ui| {
-                let title = self.server.project.as_ref().map_or_else(
+                let title = self.picker.server.project.as_ref().map_or_else(
                     || "Choose a server".into(),
                     |project| project.url().trim_start_matches("https://").to_owned(),
                 );
@@ -392,7 +384,7 @@ impl App {
                         .button(ui, Icon::X, "", false)
                         .on_hover_text("Close   Esc")
                         .clicked();
-                    if self.server.project.is_some()
+                    if self.picker.server.project.is_some()
                         && (self
                             .icons
                             .button(ui, Icon::RefreshCw, "", false)
@@ -400,18 +392,18 @@ impl App {
                             .clicked()
                             || ui.input_mut(|i| keys::consume(i, keys::REFRESH)))
                     {
-                        self.server.cache = None;
+                        self.server_page = None;
                         self.fetch_listing(true);
                     }
-                    if self.searching {
+                    if self.picker.searching {
                         ui.spinner();
                     }
                 });
             });
-            if self.server.remotes.len() > 1 {
-                let mut index = self.server.index;
+            if self.picker.server.remotes.len() > 1 {
+                let mut index = self.picker.server.index;
                 ui.horizontal_wrapped(|ui| {
-                    for (i, (name, link)) in self.server.remotes.iter().enumerate() {
+                    for (i, (name, link)) in self.picker.server.remotes.iter().enumerate() {
                         if button(ui, name, i == index)
                             .on_hover_text(&link.url)
                             .clicked()
@@ -420,17 +412,17 @@ impl App {
                         }
                     }
                 });
-                if index != self.server.index {
+                if index != self.picker.server.index {
                     self.choose_remote(index);
                 }
             }
-            let picked = if let Some(project) = self.server.project.clone() {
+            let picked = if let Some(project) = self.picker.server.project.clone() {
                 self.server_list(ui, project)
             } else {
                 self.configure_host(ui)
             };
-            if !self.search_error.is_empty() {
-                ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
+            if !self.picker.error.is_empty() {
+                ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
             }
             picked
         });
@@ -438,16 +430,17 @@ impl App {
             self.close();
         } else if let Some(remote) = modal.inner {
             let source = self
+                .picker
                 .server
                 .remotes
-                .get_mut(self.server.index)
+                .get_mut(self.picker.server.index)
                 .and_then(|(_, link)| link.source.take());
             self.open_hosted(ctx, remote, source);
         }
     }
 
     fn configure_host(&mut self, ui: &mut Ui) -> Option<Remote> {
-        let s = &mut self.server;
+        let s = &mut self.picker.server;
         let (_, link) = s.remotes.get(s.index)?;
         ui.add(Label::new(label(&link.url, FG)).wrap());
         if link.provider.is_none() {
@@ -456,7 +449,7 @@ impl App {
                 for provider in [Provider::GitHub, Provider::GitLab, Provider::Forgejo] {
                     if button(ui, provider.name(), s.provider == Some(provider)).clicked() {
                         s.provider = Some(provider);
-                        self.focus = true;
+                        self.picker.focus = true;
                     }
                 }
             });
@@ -470,7 +463,7 @@ impl App {
                 let edit = query_field(&mut s.prefix)
                     .hint_text("Leave blank for the server root")
                     .desired_width(245.);
-                search_field(ui, edit, std::mem::take(&mut self.focus));
+                search_field(ui, edit, std::mem::take(&mut self.picker.focus));
             });
             project = link.project(provider, &s.prefix);
         }
@@ -503,7 +496,7 @@ impl App {
     }
 
     fn server_list(&mut self, ui: &mut Ui, project: Project) -> Option<Remote> {
-        let mut page = self.server.page;
+        let mut page = self.picker.server.page;
         let provider = project.provider;
         let mut configure = false;
         ui.horizontal(|ui| {
@@ -516,9 +509,10 @@ impl App {
                 }
             }
             if self
+                .picker
                 .server
                 .remotes
-                .get(self.server.index)
+                .get(self.picker.server.index)
                 .is_some_and(|(_, l)| l.provider.is_none())
             {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -530,39 +524,43 @@ impl App {
         });
         if configure {
             self.jobs.cancel();
-            self.searching = false;
-            self.search_error.clear();
-            self.server.project = None;
-            self.server.provider = Some(provider);
-            self.focus = true;
-            self.server.prefix = url::Url::parse(&project.instance)
+            self.picker.searching = false;
+            self.picker.error.clear();
+            self.picker.server.project = None;
+            self.picker.server.provider = Some(provider);
+            self.picker.focus = true;
+            self.picker.server.prefix = url::Url::parse(&project.instance)
                 .map(|url| url.path().trim_end_matches('/').to_owned())
                 .unwrap_or_default();
-            self.query.clear();
+            self.picker.list.query.clear();
             return None;
         }
-        if page != self.server.page {
-            self.server.page = page;
-            self.query.clear();
+        if page != self.picker.server.page {
+            self.picker.server.page = page;
+            self.picker.list.query.clear();
             self.fetch_listing(true);
         }
-        let s = &mut self.server;
+        let s = &mut self.picker.server;
         let reviews = page == Page::Reviews;
         let hint = if reviews {
             "Filter loaded reviews, enter a number or paste a commit ID"
         } else {
             "Filter live branches or paste a commit ID"
         };
-        let reset = std::mem::take(&mut self.focus);
-        let field = search_field(ui, query_field(&mut self.query).hint_text(hint), reset);
+        let reset = std::mem::take(&mut self.picker.focus);
+        let field = search_field(
+            ui,
+            query_field(&mut self.picker.list.query).hint_text(hint),
+            reset,
+        );
         if field.changed() {
-            s.filter(&self.query);
-            self.chosen = 0;
-            self.picker_keys = ListKeys::default();
+            s.filter(&self.picker.list.query);
+            self.picker.list.chosen = 0;
+            self.picker.keys = ListKeys::default();
         }
         let count = s.matches.len() + usize::from(s.direct.is_some());
-        if count == 0 && !self.searching && self.search_error.is_empty() {
-            let message = if !self.query.is_empty() {
+        if count == 0 && !self.picker.searching && self.picker.error.is_empty() {
+            let message = if !self.picker.list.query.is_empty() {
                 "No matches in loaded results"
             } else if reviews {
                 "No open reviews"
@@ -574,8 +572,8 @@ impl App {
         ui.add_space(6.);
         const ROW: f32 = 48.;
         let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 78.).clamp(ROW, 480.);
-        let keys = self.picker_keys.read(
-            self.searching && count == 0,
+        let keys = self.picker.keys.read(
+            self.picker.searching && count == 0,
             list_step(ui, (room / ROW) as usize),
             ui.input(keys::enter),
         );
@@ -585,7 +583,7 @@ impl App {
             room,
             ROW,
             count,
-            &mut self.chosen,
+            &mut self.picker.list.chosen,
             reset || field.changed() || keys.enter,
             keys.step,
         )
@@ -595,14 +593,14 @@ impl App {
                 let row = s.row(i);
                 let (rect, hit) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                if hit.clicked() || (keys.enter && i == self.chosen) {
+                if hit.clicked() || (keys.enter && i == self.picker.list.chosen) {
                     target = Some(row.target.clone());
                 }
                 let ink = self.foil.row(
                     ui.painter(),
                     Surface::Picker,
                     rect,
-                    (self.chosen == i).then_some(hit.id),
+                    (self.picker.list.chosen == i).then_some(hit.id),
                     self.hover_rows && hit.hovered(),
                 );
                 let rect = rect.shrink2(vec2(9., 0.));
@@ -626,13 +624,16 @@ impl App {
         if count > 0 || s.more {
             ui.add_space(7.);
             ui.horizontal(|ui| {
-                if s.more && !self.searching {
+                if s.more && !self.picker.searching {
                     more = button(ui, "Load more", false).clicked();
                 }
                 if s.more {
                     ui.label(label(format!("{} loaded", s.rows.len()), DIM));
                 } else if count > 0 {
-                    ui.label(label(format!("{} of {count}", self.chosen + 1), DIM));
+                    ui.label(label(
+                        format!("{} of {count}", self.picker.list.chosen + 1),
+                        DIM,
+                    ));
                 }
                 if count > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

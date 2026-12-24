@@ -181,9 +181,9 @@ impl App {
         state.cursor.set_char_range(Some(end));
         state.store(ctx, id);
         ctx.memory_mut(|m| m.request_focus(id));
-        self.query = text;
-        self.search_error.clear();
-        self.chosen = 0;
+        self.picker.list.query = text;
+        self.picker.error.clear();
+        self.picker.list.chosen = 0;
         ctx.request_discard("Entered a path");
     }
 
@@ -196,15 +196,16 @@ impl App {
     ) -> Option<Choice> {
         let height = ui.ctx().content_rect().height() - 235.;
         let height = (height.clamp(ROW, ROW * 12.) / ROW).floor() * ROW;
-        self.entered.follow(ui.ctx(), typed);
-        self.entered.tab |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
-        let keys = self.picker_keys.read(
-            self.entered.found.is_none(),
+        self.picker.entered.follow(ui.ctx(), typed);
+        self.picker.entered.tab |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        let keys = self.picker.keys.read(
+            self.picker.entered.found.is_none(),
             list_step(ui, (height / ROW) as usize),
             enter,
         );
-        let tab = self.entered.found.is_some() && std::mem::take(&mut self.entered.tab);
-        let found = self.entered.found.as_deref().unwrap_or_default();
+        let tab =
+            self.picker.entered.found.is_some() && std::mem::take(&mut self.picker.entered.tab);
+        let found = self.picker.entered.found.as_deref().unwrap_or_default();
         // A folder typed to its end is the first choice itself.
         let first = usize::from(typed.name.is_empty());
         let top = ui.cursor().top();
@@ -213,11 +214,16 @@ impl App {
             height,
             ROW,
             found.len() + first,
-            &mut self.chosen,
+            &mut self.picker.list.chosen,
             keys.enter,
             keys.step,
         );
-        let chosen = self.chosen.checked_sub(first).and_then(|i| found.get(i));
+        let chosen = self
+            .picker
+            .list
+            .chosen
+            .checked_sub(first)
+            .and_then(|i| found.get(i));
         let mut complete = chosen.filter(|_| tab).map(|f| typed.complete(f));
         let mut pick = (keys.enter || exact).then(|| typed.open(chosen));
         list.show_rows(ui, ROW, found.len() + first, |ui, range| {
@@ -230,7 +236,7 @@ impl App {
                     ui.painter(),
                     Surface::Picker,
                     row,
-                    (self.chosen == i).then_some(hit.id),
+                    (self.picker.list.chosen == i).then_some(hit.id),
                     hover,
                 );
                 let icon = row.left_center() + vec2(16., 0.);
@@ -262,8 +268,8 @@ impl App {
                 }
             }
         });
-        if self.search_error.is_empty()
-            && let Some(message) = self.entered.empty(typed)
+        if self.picker.error.is_empty()
+            && let Some(message) = self.picker.entered.empty(typed)
         {
             ui.add(Label::new(label(message, DIM)).truncate());
         }

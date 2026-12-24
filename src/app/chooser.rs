@@ -1,3 +1,4 @@
+use super::results::List;
 use super::*;
 use crate::search::{self, Area, Kind};
 
@@ -16,21 +17,6 @@ impl App {
         let snapshot = self.session.snapshot_only();
         let live = !self.session.snapshot();
         let state = &mut self.session.search;
-        if state.origin == Origin::References {
-            ui.label(label(
-                if self.searching {
-                    "Looking up symbol…"
-                } else {
-                    "Language server"
-                },
-                DIM,
-            ));
-            let text = button(ui, "Search as text", false).clicked();
-            if text {
-                self.query = state.word().to_owned();
-            }
-            return text;
-        }
         let source = if state.disk {
             "On disk"
         } else if state.base {
@@ -38,9 +24,18 @@ impl App {
         } else {
             after
         };
-        if state.origin == Origin::Words {
-            ui.label(label(format!("{source} · Whole words"), DIM));
-            return button(ui, "Search as text", false).clicked();
+        if state.origin != Origin::Search {
+            let about = match state.origin {
+                Origin::Words => &format!("{source} · Whole words"),
+                _ if self.picker.searching => "Looking up symbol…",
+                _ => "Language server",
+            };
+            ui.label(label(about, DIM));
+            let text = button(ui, "Search as text", false).clicked();
+            if text {
+                state.list.query = state.word().to_owned();
+            }
+            return text;
         }
         if state.disk || snapshot {
             ui.label(label(source, DIM));
@@ -132,12 +127,12 @@ impl App {
             _ => "Search for text",
         };
         let options = d == Dialog::Content && self.session.search.origin == Origin::Search;
-        let mut reset = std::mem::take(&mut self.focus);
+        let mut reset = std::mem::take(&mut self.picker.focus);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             let room = ui.available_width() - if options { 190. } else { 0. };
             // The rows above come and go without taking the focus along.
-            let edit = query_field(&mut self.query)
+            let edit = query_field(&mut self.list_mut().query)
                 .id(Id::unique("query").with(d))
                 .desired_width(room)
                 .hint_text(hint);
@@ -149,9 +144,9 @@ impl App {
                 field.request_focus();
             }
             if field.changed() || changed {
-                self.picker_keys = ListKeys::default();
+                self.picker.keys = ListKeys::default();
                 reset = true;
-                self.chosen = 0;
+                self.list_mut().chosen = 0;
                 match d {
                     Dialog::Content
                         if changed
@@ -167,7 +162,7 @@ impl App {
                         self.filter_uses()
                     }
                     Dialog::Paths | Dialog::Content => self.search(),
-                    Dialog::Symbols => self.outline.filter(&self.query),
+                    Dialog::Symbols => self.picker.outline.filter(&self.picker.list.query),
                     _ => {}
                 }
             }
@@ -282,13 +277,14 @@ impl App {
         };
         let mut pick = None;
         let switch_key = d == Dialog::Trees
-            && !self.searching
+            && !self.picker.searching
             && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let id = Id::unique("chooser").with(d);
         let palette = d == Dialog::Commands;
         let definitions = matches!(d, Dialog::Definition(_));
         let symbols = d == Dialog::Symbols;
         let uses = d == Dialog::Content && self.session.search.origin == Origin::References;
+        let named = d == Dialog::Content && self.session.search.origin != Origin::Search;
         let contents = |ui: &mut Ui| {
             let width = (ctx.content_rect().width() - 90.)
                 .clamp(360., if definitions { 480. } else { 700. });
@@ -297,18 +293,18 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
                 ui.label(RichText::new(title).size(17.).strong());
-                if uses || definitions {
-                    let (name, taken) = if uses {
+                if named || definitions {
+                    let (name, taken) = if named {
                         (&self.session.search.symbol, 330.)
                     } else {
-                        (&self.query, 230.)
+                        (&self.picker.list.query, 230.)
                     };
                     let name = fit_font(ui, name, width - taken, FontId::proportional(17.));
                     ui.label(RichText::new(name).size(17.).color(ACCENT));
                 }
                 // Keep widget IDs stable if a reply arrives while a menu is open.
                 let (_, pending) = ui.allocate_space(Vec2::splat(14.));
-                if self.searching {
+                if self.picker.searching {
                     Spinner::new().size(14.).paint_at(ui, pending);
                 }
                 if d == Dialog::Content {
@@ -333,16 +329,18 @@ impl App {
                     if self.session.view.mode == Mode::Compare
                         && matches!(self.session.doc, Some(Document::Text(_)))
                     {
-                        let was = self.go_base;
+                        let was = self.picker.base;
                         let [before, after] = self.session.side_labels();
-                        ui.selectable_value(&mut self.go_base, true, before);
-                        ui.selectable_value(&mut self.go_base, false, after);
-                        if was != self.go_base {
+                        ui.selectable_value(&mut self.picker.base, true, before);
+                        ui.selectable_value(&mut self.picker.base, false, after);
+                        if was != self.picker.base {
+                            self.picker.list.chosen = 0;
+                            self.picker.list.new_query = true;
+                            self.picker.focus = true;
                             self.load_outline();
-                            self.focus = true;
                         }
                     }
-                    if self.outline.local {
+                    if self.picker.outline.local {
                         ui.label(label("From syntax", DIM))
                             .on_hover_text("Inferred from the text of this version");
                     }
@@ -368,8 +366,12 @@ impl App {
             if uses {
                 self.uses_filter(ui);
             }
-            let query = self.query.to_lowercase();
+            let List { query, chosen, .. } = self.list();
+            let mut chosen = *chosen;
+            let blank = query.is_empty();
+            let query = query.to_lowercase();
             let matching: Vec<_> = self
+                .picker
                 .checkouts
                 .trees
                 .iter()
@@ -381,6 +383,7 @@ impl App {
                 })
                 .collect();
             let branches: Vec<_> = self
+                .picker
                 .checkouts
                 .branches
                 .iter()
@@ -390,20 +393,27 @@ impl App {
                 .iter()
                 .position(|w| Some(w.root.as_path()) == self.session.location.root());
             let returning = d == Dialog::Trees && self.session.worktree_return().is_some();
-            if d == Dialog::Trees && (reset || self.picker_keys.reveal) {
-                self.chosen = if query.is_empty() && self.session.snapshot() {
+            if d == Dialog::Trees && (reset || self.picker.keys.reveal) {
+                let query = &self.picker.list.query;
+                chosen = if query.is_empty() && self.session.snapshot() {
                     home
                 } else {
-                    matching.iter().position(|w| w.branch == self.query)
+                    matching.iter().position(|w| w.branch == *query)
                 }
                 .or_else(|| {
                     branches
                         .iter()
-                        .position(|(name, _)| *name == self.query)
+                        .position(|(name, _)| name == query)
                         .map(|i| i + matching.len())
                 })
                 .unwrap_or(0);
             }
+            // The search keeps its rows in the session, next to other state
+            // this list needs.
+            let hits = match d {
+                Dialog::Content => &self.session.search.list.hits,
+                _ => &self.picker.list.hits,
+            };
             let commands = if palette {
                 self.commands(ctx, &query)
             } else {
@@ -412,11 +422,11 @@ impl App {
             let count = if palette {
                 commands.len()
             } else if symbols {
-                self.outline.len()
+                self.picker.outline.len()
             } else if d == Dialog::Trees {
                 matching.len() + branches.len()
             } else {
-                self.hits.len()
+                hits.len()
             };
             let height = if palette || d == Dialog::Paths {
                 30.
@@ -426,22 +436,23 @@ impl App {
             let room = (ctx.content_rect().height() - list_top(ctx) - 186.).clamp(0., 480.);
             // Definitions are listed after the files.
             let files = match d {
-                Dialog::Paths => self.hits.partition_point(|h| h.mark.is_none()),
+                Dialog::Paths => hits.partition_point(|h| h.mark.is_none()),
                 _ => count,
             };
             // The files are final while their list waits for definitions.
-            let keys = self.picker_keys.read(
-                self.searching && (d != Dialog::Paths || count == 0),
+            let waiting = d != Dialog::Paths || count == 0 || self.picker.list.new_query;
+            let keys = self.picker.keys.read(
+                self.picker.searching && waiting,
                 list_step(ui, (room / height) as usize),
                 !Popup::is_any_open(ctx) && ctx.input(keys::enter),
             );
-            let message = if !self.search_error.is_empty() {
-                Some(label(&self.search_error, MINUS))
-            } else if symbols && count == 0 && !self.searching && self.query.is_empty() {
+            let message = if !self.picker.error.is_empty() {
+                Some(label(&self.picker.error, MINUS))
+            } else if symbols && count == 0 && !self.picker.searching && blank {
                 Some(label("No symbols found in this version", DIM))
-            } else if uses && count == 0 && !self.searching && self.query.is_empty() {
+            } else if uses && count == 0 && !self.picker.searching && blank {
                 Some(label("No uses found", DIM))
-            } else if count == 0 && !self.searching && !self.query.is_empty() {
+            } else if count == 0 && !blank && (self.picker.unmatched || !self.picker.searching) {
                 Some(label(
                     if filtered {
                         "No matches in these paths"
@@ -459,12 +470,12 @@ impl App {
                 room,
                 height,
                 count,
-                &mut self.chosen,
+                &mut chosen,
                 reset || keys.enter || switch_key || keys.reveal,
                 keys.step,
             )
             .auto_shrink([false, false]);
-            if keys.reveal && self.chosen == files {
+            if keys.reveal && chosen == files {
                 // Bring up as many definitions as fit, not only the first.
                 let last = count.saturating_sub((room / height) as usize);
                 list = list.vertical_scroll_offset(files.min(last) as f32 * height);
@@ -478,15 +489,15 @@ impl App {
                         &painter,
                         Surface::Picker,
                         rect,
-                        (self.chosen == i).then_some(response.id),
+                        (chosen == i).then_some(response.id),
                         self.hover_rows && response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                    let chosen = response.clicked() || (keys.enter && i == self.chosen);
+                    let picked = response.clicked() || (keys.enter && i == chosen);
                     if palette {
                         let (ref name, shortcut, action) = commands[i];
-                        if chosen {
+                        if picked {
                             pick = Some(Choice::Command(action));
                         }
                         painter.text(
@@ -508,8 +519,8 @@ impl App {
                         continue;
                     }
                     let (top, bottom) = if symbols {
-                        let sym = self.outline.get(i);
-                        if chosen {
+                        let sym = self.picker.outline.get(i);
+                        if picked {
                             pick = Some(Choice::Result(i));
                         }
                         (
@@ -519,7 +530,7 @@ impl App {
                     } else if d == Dialog::Trees {
                         let mut row = rect;
                         let (icon, verb, top, detail) = if let Some(w) = matching.get(i) {
-                            if chosen {
+                            if picked {
                                 pick = Some(Choice::Worktree(w.root.clone()));
                             }
                             let verb = match (home == Some(i), self.session.snapshot()) {
@@ -547,11 +558,11 @@ impl App {
                                 vec2(80., 30.),
                             );
                             row = rect.with_max_x(area.left());
-                            let active = self.chosen == i;
+                            let active = chosen == i;
                             let show = active || self.hover_rows && ui.rect_contains_pointer(rect);
                             if show && switch_button(ui, area, ink.dim) || active && switch_key {
                                 pick = Some(Choice::Switch(name.clone()));
-                            } else if chosen {
+                            } else if picked {
                                 pick = Some(Choice::Branch(name.clone()));
                             }
                             let verb = if self.session.viewed_branch() == Some(name.as_str()) {
@@ -588,8 +599,8 @@ impl App {
                         );
                         continue;
                     } else {
-                        let h = &self.hits[i];
-                        if chosen {
+                        let h = &hits[i];
+                        if picked {
                             pick = Some(Choice::Result(i));
                         }
                         if d == Dialog::Paths && h.mark.is_some() {
@@ -610,23 +621,17 @@ impl App {
                         (h.preview.replace('\t', " "), detail)
                     };
                     let font = FontId::monospace(13.);
-                    let color = if self.hits.get(i).is_some_and(|h| h.ignored) {
+                    let color = if hits.get(i).is_some_and(|h| h.ignored) {
                         ink.dim
                     } else {
                         ink.fg
                     };
                     let pos = rect.left_top() + vec2(10., 14.);
                     if (definitions || d == Dialog::Content)
-                        && self.hits[i].mark.as_ref().is_some_and(|m| !m.is_empty())
+                        && hits[i].mark.as_ref().is_some_and(|m| !m.is_empty())
                     {
                         let line = Rect::from_min_size(rect.min, vec2(rect.width(), 28.));
-                        code_line(
-                            ui,
-                            &painter,
-                            line.shrink2(vec2(10., 0.)),
-                            &self.hits[i],
-                            color,
-                        );
+                        code_line(ui, &painter, line.shrink2(vec2(10., 0.)), &hits[i], color);
                     } else {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, color);
                     }
@@ -635,7 +640,7 @@ impl App {
                         let bounds = painter.text(
                             rect.right_top() + vec2(-10., 34.),
                             Align2::RIGHT_CENTER,
-                            self.result_tag(&self.hits[i], d),
+                            self.result_tag(&hits[i], d),
                             FontId::proportional(12.),
                             ink.dim,
                         );
@@ -659,17 +664,17 @@ impl App {
                 ui.add(Label::new(message).wrap());
             } else if count > 0 {
                 let counter = if d == Dialog::Content {
-                    self.session.search.counter(&self.hits, self.chosen)
+                    self.session.search.counter(chosen)
                 } else {
                     let limited = (d == Dialog::Paths && files >= search::paths::LIMIT)
-                        || (symbols && self.outline.limited());
+                        || (symbols && self.picker.outline.limited());
                     let more = if limited { "+" } else { "" };
-                    format!("{} of {count}{more}", self.chosen + 1)
+                    format!("{} of {count}{more}", chosen + 1)
                 };
                 ui.add_space(7.);
                 ui.horizontal(|ui| {
                     ui.label(label(counter, DIM));
-                    if self.chosen < files && files < count && count as f32 * height > room {
+                    if chosen < files && files < count && count as f32 * height > room {
                         ui.add_space(8.);
                         let text = match count - files {
                             1 => "Definition below".to_owned(),
@@ -680,16 +685,16 @@ impl App {
                             .add(link.sense(Sense::click()))
                             .on_hover_cursor(CursorIcon::PointingHand);
                         if link.clicked() {
-                            self.chosen = files;
-                            self.picker_keys.reveal = true;
-                            self.focus = true;
+                            chosen = files;
+                            self.picker.keys.reveal = true;
+                            self.picker.focus = true;
                         }
                     }
                     let help = match d {
-                        Dialog::Trees if returning && Some(self.chosen) == home => {
+                        Dialog::Trees if returning && Some(chosen) == home => {
                             "Enter   Return to previous comparison"
                         }
-                        Dialog::Trees if self.chosen < matching.len() => {
+                        Dialog::Trees if chosen < matching.len() => {
                             "Enter   Open existing worktree"
                         }
                         Dialog::Trees => "Enter   View read-only      Shift+Enter   Switch…",
@@ -701,6 +706,7 @@ impl App {
                     });
                 });
             }
+            self.list_mut().chosen = chosen;
         };
         let modal = if definitions {
             picker_modal(id).backdrop_color(Color32::from_black_alpha(24))

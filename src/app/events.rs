@@ -13,28 +13,29 @@ impl App {
                     }
                 }
                 Event::Folder(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
+                    self.lookup = None;
                     match result {
                         Ok(Some((location, file))) => {
                             self.opened(ctx, location, file);
                         }
-                        Ok(None) => self.focus = true,
+                        Ok(None) => self.picker.focus = true,
                         Err(e) if self.dialog.is_some() => {
-                            self.search_error = e.to_string();
-                            self.focus = true;
+                            self.picker.error = e.to_string();
+                            self.picker.focus = true;
                         }
                         Err(e) => self.warn(format!("{e:#}")),
                     }
                 }
                 Event::Browse(start) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     self.browse(ctx, &start);
                 }
                 Event::Log(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     match result {
                         Ok((page, reviewed)) => self.log_loaded(ctx, page, reviewed),
-                        Err(error) => self.search_error = error,
+                        Err(error) => self.picker.error = error,
                     }
                 }
                 Event::Revisions(rows) => {
@@ -190,13 +191,13 @@ impl App {
                 Event::Open(link) => self.link_found(link),
                 Event::File(file) => self.loaded(ctx, file),
                 Event::Outline(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     match result {
-                        Ok(mut outline) => {
-                            outline.filter(&self.query);
-                            self.outline = outline;
+                        Ok(outline) => self.outline_received(outline),
+                        Err(e) => {
+                            self.picker.outline = Default::default();
+                            self.picker.error = e;
                         }
-                        Err(e) => self.search_error = e,
                     }
                 }
                 Event::Results(hits, origin) => {
@@ -209,35 +210,41 @@ impl App {
                 Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),
                 Event::ServerTip(tip) => self.session.tracking.checked(tip),
                 Event::Remotes(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     match result {
                         Ok(list) => self.set_remotes(list),
-                        Err(e) => self.search_error = e,
+                        Err(e) => self.picker.error = e,
                     }
                 }
                 Event::Listing(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     match result {
-                        Ok(list) => self.server.received(list, &self.query),
-                        Err(e) => self.search_error = e,
+                        Ok(list) => self.listing_received(list),
+                        Err(e) => self.picker.error = e,
                     }
                 }
                 Event::ProjectBranches(names) => {
-                    self.project_branches = Some(names);
-                    self.picker_keys.reveal = !self.query.is_empty();
+                    self.picker.branches = Some(names);
+                    self.picker.keys.reveal = !self.picker.list.query.is_empty();
                 }
                 Event::Worktrees(result) => {
-                    self.searching = false;
+                    self.picker.searching = false;
                     match result {
                         Ok(list) => {
-                            self.checkouts = list;
-                            self.picker_keys.reveal = true;
+                            self.picker.checkouts = list;
+                            self.picker.keys.reveal = true;
                         }
-                        Err(e) => self.search_error = e,
+                        Err(e) => self.picker.error = e,
                     }
                 }
                 Event::Summary(root, status) => {
-                    if let Some(w) = self.checkouts.trees.iter_mut().find(|w| w.root == root) {
+                    if let Some(w) = self
+                        .picker
+                        .checkouts
+                        .trees
+                        .iter_mut()
+                        .find(|w| w.root == root)
+                    {
                         w.summary = status
                     }
                 }

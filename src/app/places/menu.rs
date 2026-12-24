@@ -101,21 +101,20 @@ impl App {
             .filter_map(|s| Some(s.worktree()?.to_owned()))
             .collect();
         if roots.is_empty() {
-            self.project_branches = Some(Default::default());
+            self.picker.branches = Some(Default::default());
         } else {
             self.jobs.project_branches(roots);
         }
     }
 
     pub(in crate::app) fn open_folder(&mut self, request: Folder) {
-        // A drop on the welcome screen keeps that picker open. Reopening
-        // it in the next UI pass would cancel this folder lookup.
-        if self.session.location.empty() {
-            self.dialog = Some(Dialog::Places);
+        if self.dialog.is_some() {
+            self.picker.error.clear();
+            self.picker.searching = true;
+            self.picker.branches.get_or_insert_default();
+        } else {
+            self.look_up(Lookup::Place);
         }
-        self.search_error.clear();
-        self.searching = true;
-        self.project_branches.get_or_insert_default();
         self.jobs.folder(request);
     }
 
@@ -130,7 +129,7 @@ impl App {
             (home.inner, ctx.input(|i| i.key_pressed(Key::Escape)))
         } else {
             let anchor = self.place_button;
-            let opening = self.focus;
+            let opening = self.picker.focus;
             let menu = anchored(ctx, Id::unique("places"), anchor, false, 532., |ui| {
                 self.place_list(ui)
             });
@@ -197,7 +196,7 @@ impl App {
             {
                 pick = Some(Choice::Browse(Dialog::Server));
             }
-            if self.searching {
+            if self.picker.searching {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -231,26 +230,26 @@ impl App {
         } else {
             "Find a recent folder or branch, type a path or paste a review URL"
         };
-        let reset =
-            std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::PLACES));
+        let reset = std::mem::take(&mut self.picker.focus)
+            || ui.input_mut(|i| keys::consume(i, keys::PLACES));
         // Tab completes a path and otherwise moves on to the buttons.
-        let path = crate::open::is_path(self.query.trim());
+        let path = crate::open::is_path(self.picker.list.query.trim());
         let field = search_field(
             ui,
-            query_field(&mut self.query)
+            query_field(&mut self.picker.list.query)
                 .id(field())
                 .lock_focus(path)
                 .hint_text(placeholder),
             reset,
         );
         if field.changed() {
-            if self.searching {
+            if self.picker.searching {
                 self.jobs.cancel();
-                self.searching = false;
+                self.picker.searching = false;
             }
-            self.chosen = 0;
-            self.picker_keys = ListKeys::default();
-            self.search_error.clear();
+            self.picker.list.chosen = 0;
+            self.picker.keys = ListKeys::default();
+            self.picker.error.clear();
         }
         reset || field.changed()
     }
@@ -260,13 +259,13 @@ impl App {
         let mut pick = self.place_actions(ui, home);
         let reset = self.place_filter(ui);
         let exact =
-            !self.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
-        let enter = !self.searching && ui.input(keys::enter);
-        if !self.search_error.is_empty() {
-            ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
+            !self.picker.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
+        let enter = !self.picker.searching && ui.input(keys::enter);
+        if !self.picker.error.is_empty() {
+            ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
         }
-        if self.query.trim_start().starts_with("https://") {
-            match crate::remote::Link::parse(&self.query) {
+        if self.picker.list.query.trim_start().starts_with("https://") {
+            match crate::remote::Link::parse(&self.picker.list.query) {
                 Ok(link) => {
                     use crate::remote::{Provider, Target};
                     let name = match &link.target {
@@ -295,10 +294,10 @@ impl App {
             return pick;
         }
         let root = self.session.location.root().unwrap_or(Path::new("."));
-        if let Some(typed) = Typed::new(&self.query, root) {
+        if let Some(typed) = Typed::new(&self.picker.list.query, root) {
             return self.path_list(ui, &typed, enter, exact).or(pick);
         }
-        let query = self.query.trim().to_lowercase();
+        let query = self.picker.list.query.trim().to_lowercase();
         let mut items: Vec<_> = self
             .places
             .0
@@ -306,7 +305,7 @@ impl App {
             .map(|s| {
                 let tree = s
                     .worktree()
-                    .and_then(|root| self.project_branches.as_ref()?.get(root));
+                    .and_then(|root| self.picker.branches.as_ref()?.get(root));
                 let session = s.location.remote().and_then(|_| {
                     std::iter::once(&self.session)
                         .chain(self.recent.iter())
@@ -322,21 +321,22 @@ impl App {
         // Never let a comparison containing "since main" intercept Enter
         // while Git is still finding the worktree on main. Paths and URLs
         // open immediately, as do clicks and Ctrl+O followed by Enter.
-        let waiting = !query.is_empty() && self.project_branches.is_none();
+        let waiting = !query.is_empty() && self.picker.branches.is_none();
         let ListKeys {
             step,
             enter,
             reveal,
         } = self
-            .picker_keys
+            .picker
+            .keys
             .read(waiting, list_step(ui, (height / ROW) as usize), enter);
-        if waiting && (items.is_empty() || self.picker_keys.enter) {
+        if waiting && (items.is_empty() || self.picker.keys.enter) {
             ui.label(label("Looking up worktrees…", DIM));
             return pick;
         }
         if reset || reveal {
             let previous = self.previous_places().next();
-            self.chosen = if query.is_empty() && !home {
+            self.picker.list.chosen = if query.is_empty() && !home {
                 previous.and_then(|previous| {
                     let place = previous.place();
                     items.iter().position(|row| row.entry.is(&place))
@@ -353,12 +353,14 @@ impl App {
             }
             .unwrap_or(0);
         }
-        self.chosen = self
+        self.picker.list.chosen = self
+            .picker
+            .list
             .chosen
             .saturating_add_signed(step)
             .min(items.len().saturating_sub(1));
         if items.is_empty() {
-            if self.query.is_empty() {
+            if self.picker.list.query.is_empty() {
                 ui.label(label(
                     "Drop a folder or file here, or press Enter to choose a folder",
                     DIM,
@@ -373,7 +375,9 @@ impl App {
         }
 
         if enter {
-            return Some(Choice::Open(items[self.chosen].entry.location.clone()));
+            return Some(Choice::Open(
+                items[self.picker.list.chosen].entry.location.clone(),
+            ));
         }
         self.place_rows(ui, &items, height, reveal || reset || step != 0)
             .or(pick)
@@ -408,7 +412,7 @@ impl App {
                 }
                 let active = entry.matches(&self.session);
                 let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
-                let selected = self.chosen == i;
+                let selected = self.picker.list.chosen == i;
                 if reveal && selected {
                     ui.scroll_to_rect(row, None);
                 }

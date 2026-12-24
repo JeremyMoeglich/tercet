@@ -594,7 +594,7 @@ impl App {
             }
             // F3 and F4 can start a search. Until it has matches, only
             // list the corresponding Find and Search commands.
-            if (matches!(action, StepResult(_)) && r.search.hits.is_empty())
+            if (matches!(action, StepResult(_)) && r.search.list.hits.is_empty())
                 || (matches!(action, StepMatch(_)) && !r.has_matches())
             {
                 continue;
@@ -665,10 +665,11 @@ impl App {
 
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
         Popup::close_all(ctx);
+        self.notice = None;
         match action {
             Undo(redo) => self.undo(ctx, redo),
             Open(Checkout) => self.update_checkout(),
-            Open(d) if self.dialog == Some(d) => self.focus = true,
+            Open(d) if self.dialog == Some(d) => self.picker.focus = true,
             Open(d) => self.dialog(d),
             Working(which) => self.change_comparison(ctx, which.comparison()),
             BranchChanges => self.change_comparison(ctx, Compare::branch()),
@@ -922,7 +923,7 @@ impl App {
             || self.dialog == Some(Content) && self.session.search.origin == Origin::Search)
             && pressed(keys::REFRESH)
         {
-            self.listing = Default::default();
+            self.picker.listing = Default::default();
             self.refresh_picker(Duration::ZERO);
         } else if self.dialog.is_some() {
             self.dispatch_shortcut(ctx);
@@ -934,7 +935,8 @@ impl App {
                 self.refilter();
             }
         } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {
-            self.close();
+            self.interrupt();
+            self.notice = None;
         } else if pressed(keys::BROWSER_BACK)
             || ctx.input(|i| i.pointer.button_pressed(PointerButton::Extra1))
         {
@@ -971,7 +973,9 @@ impl App {
                             // The revision picker switches its own endpoints. In
                             // text fields Ctrl+W deletes the previous word.
                             Open(Revisions(_)) if matches!(picker, Revisions(_)) => return false,
-                            Open(Trees) if picker != Places || !self.query.is_empty() => {
+                            Open(Trees)
+                                if picker != Places || !self.picker.list.query.is_empty() =>
+                            {
                                 return false;
                             }
                             Open(_) | FileHistory | Commits | PreviousPlace => {}

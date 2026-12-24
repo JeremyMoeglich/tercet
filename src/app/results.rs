@@ -3,13 +3,40 @@ use crate::links;
 use crate::search::{self, Area, Kind};
 
 #[derive(Default)]
-pub(super) struct Search {
+pub(super) struct List {
     pub query: String,
-    pub origin: Origin,
     pub hits: Vec<Hit>,
     pub chosen: usize,
+    // The hits answer an earlier query, and none of them was opened. Start
+    // at the top of the next ones.
+    pub new_query: bool,
+}
+
+impl List {
+    // Keep the cursor on its row through a refresh. Without that row a
+    // waiting Enter would open something else.
+    fn follow(&mut self, next: &[Hit]) -> bool {
+        let Some(selected) = self.hits.get(self.chosen) else {
+            return true;
+        };
+        let Some(i) = locate(selected, next) else {
+            return false;
+        };
+        self.chosen = i;
+        next[i].preview == selected.preview
+    }
+}
+
+// The content search. Its dialog and F4 work on the same list, which stays
+// with the session when the dialog closes.
+#[derive(Default)]
+pub(super) struct Search {
+    pub list: List,
+    pub origin: Origin,
+    // The result the reader is on.
     pub(super) active: Option<usize>,
     pub(super) more: bool,
+    // The hits are waiting for newer ones.
     stale: bool,
     pub base: bool,
     pub disk: bool,
@@ -20,7 +47,8 @@ pub(super) struct Search {
 }
 
 impl Search {
-    pub(super) fn counter(&self, hits: &[Hit], index: usize) -> String {
+    pub(super) fn counter(&self, index: usize) -> String {
+        let hits = &self.list.hits;
         let item = if hits[index].lines > 0 {
             "File"
         } else {
@@ -37,7 +65,7 @@ impl Search {
 
     pub fn invalidate(&mut self) {
         self.origin = Origin::Search;
-        self.hits.clear();
+        self.list.hits.clear();
         self.uses = None;
         self.active = None;
         self.stale = false;
@@ -47,7 +75,7 @@ impl Search {
     // The old matches are anchors, never destinations after a change.
     pub fn changed(&mut self) {
         if self.origin == Origin::Search {
-            self.stale = !self.hits.is_empty();
+            self.stale = true;
         } else {
             self.invalidate();
         }
@@ -60,7 +88,8 @@ impl Search {
     }
 
     fn refreshed_step(&mut self, hits: Vec<Hit>, mut step: isize) -> isize {
-        let old = std::mem::replace(&mut self.hits, hits);
+        let old = std::mem::replace(&mut self.list.hits, hits);
+        self.list.new_query = false;
         self.stale = false;
         if let Some(start) = self.active.take() {
             // If the current match disappeared, the first survivor in the
@@ -69,9 +98,9 @@ impl Search {
             for distance in 0..old.len() as isize {
                 let i = (start as isize + dir * distance).rem_euclid(old.len() as isize);
                 let hit = &old[i as usize];
-                if let Some(next) = locate(hit, &self.hits)
-                    && (self.hits[next].preview == hit.preview
-                        || hit.lines > 0 && self.hits[next].lines > 0)
+                let hits = &self.list.hits;
+                if let Some(next) = locate(hit, hits)
+                    && (hits[next].preview == hit.preview || hit.lines > 0 && hits[next].lines > 0)
                 {
                     self.active = Some(next);
                     if distance != 0 {
@@ -132,7 +161,7 @@ impl Session {
     // when the reader is still on its result, or is waiting for it.
     fn current_result(&self) -> Option<usize> {
         let i = self.search.active?;
-        let h = self.search.hits.get(i)?;
+        let h = self.search.list.hits.get(i)?;
         let f = self.current.as_ref()?;
         if f.path_on_side(self.s.as_deref(), h.base) != h.path {
             return None;
@@ -195,12 +224,12 @@ impl Session {
                 .is_some_and(|s| s.kind == SelectionKind::Search && s.head_page == t.page)
         {
             if let Some(i) = result {
-                let h = &search.hits[i];
+                let h = &search.list.hits[i];
                 let query = match (&h.mark, search.options.kind) {
                     (Some(span), kind) if kind == Kind::Fuzzy || search.uses.is_some() => {
                         &h.preview[span.clone()]
                     }
-                    _ => &search.query,
+                    _ => &search.list.query,
                 };
                 v.find
                     .follow_result(query, &search.options, v.selection.take());
@@ -220,6 +249,23 @@ impl Session {
 }
 
 impl App {
+    // A search outlives its dialog. Any other picker starts over.
+    pub(super) fn list(&self) -> &List {
+        if self.dialog == Some(Dialog::Content) {
+            &self.session.search.list
+        } else {
+            &self.picker.list
+        }
+    }
+
+    pub(super) fn list_mut(&mut self) -> &mut List {
+        if self.dialog == Some(Dialog::Content) {
+            &mut self.session.search.list
+        } else {
+            &mut self.picker.list
+        }
+    }
+
     pub(super) fn navigate_symbol(
         &mut self,
         pos: crate::lsp::Position,
@@ -237,13 +283,9 @@ impl App {
             v.place(t, pos.line, pos.base, pos.column);
             v.mark_result(t, usize::from(!pos.base), pos.line, pos.column, &pos.word);
         }
-        self.close();
         if target == crate::lsp::Target::References {
-            self.dialog = Some(Dialog::Content);
-            self.query.clear();
-            self.focus = true;
-            self.chosen = 0;
-            self.searching = true;
+            self.show(Dialog::Content);
+            self.picker.searching = true;
             self.session.search = Search {
                 base: pos.base,
                 disk: files.comparison().is_none(),
@@ -253,7 +295,7 @@ impl App {
                 ..Default::default()
             };
         } else {
-            self.lookup = Some((Instant::now(), Lookup::Definition(pos.word.clone())));
+            self.look_up(Lookup::Definition(pos.word.clone()));
         }
         self.jobs.navigate(files, pos, target);
     }
@@ -289,9 +331,7 @@ impl App {
         let Some(origin) = self.link_origin() else {
             return;
         };
-        self.close();
-        let name = candidates.name().to_owned();
-        self.lookup = Some((Instant::now(), Lookup::Link(name, otherwise)));
+        self.look_up(Lookup::Link(candidates.name().to_owned(), otherwise));
         self.jobs.open_link(origin, candidates);
     }
 
@@ -357,20 +397,18 @@ impl App {
             // for the next search in the comparison.
             saved.invalidate();
         }
-        self.query = std::mem::take(&mut saved.query);
-        self.hits = std::mem::take(&mut saved.hits);
-        self.chosen = saved.chosen;
         let stale = saved.outdated(&r.filter);
-        saved.stale = false;
+        let list = &mut saved.list;
         if let Some(text) = seed {
-            if text != self.query || base != saved.base {
-                self.query = text;
+            if text != list.query || base != saved.base {
+                list.query = text;
+                list.hits.clear();
                 saved.options.kind = Kind::Literal;
                 saved.base = base;
-                self.hits.clear();
             }
         } else if let Some(find) = r.view.find.open_pattern() {
-            self.query.clone_from(&find.query);
+            list.query.clone_from(&find.query);
+            list.hits.clear();
             saved.options.kind = if find.regex {
                 Kind::Regex
             } else {
@@ -379,11 +417,10 @@ impl App {
             saved.options.case = find.case;
             saved.options.word = find.word;
             saved.base = base;
-            self.hits.clear();
-        } else if self.hits.is_empty() {
+        } else if list.hits.is_empty() {
             saved.base = !r.filter.all && base;
         }
-        if self.hits.is_empty() && self.session.search.uses.is_none() {
+        if list.hits.is_empty() && saved.uses.is_none() {
             self.search_after(Duration::ZERO);
         } else if stale {
             self.refresh_picker(Duration::ZERO);
@@ -398,10 +435,12 @@ impl App {
         Query::Content(query, options, base, self.disk_paths(disk), ready)
     }
 
-    // Use the comparison only if it is already here.
+    // Use the comparison only if it is already here. Only an open picker can
+    // reuse the names it has read.
     fn disk_paths(&self, disk: bool) -> search::paths::DiskPaths {
+        let open = self.dialog.map(|_| self.picker.listing.clone());
         search::paths::DiskPaths {
-            listing: self.listing.clone(),
+            listing: open.unwrap_or_default(),
             comparison: self.session.s.clone().filter(|_| disk),
         }
     }
@@ -410,10 +449,12 @@ impl App {
         self.search_after(Duration::from_millis(65));
     }
 
+    // The rows for the last query stay until there are new ones.
     pub(super) fn search_after(&mut self, delay: Duration) {
-        self.chosen = 0;
-        self.picker_keys = ListKeys::default();
-        self.hits.clear();
+        let list = self.list_mut();
+        list.chosen = 0;
+        list.new_query = true;
+        self.picker.keys = ListKeys::default();
         if self.dialog == Some(Dialog::Content) {
             self.session.search.origin = Origin::Search;
             self.session.search.uses = None;
@@ -436,23 +477,25 @@ impl App {
         let Some(files) = self.session.files(disk) else {
             return;
         };
-        self.search_error.clear();
         self.jobs.cancel();
-        self.searching = false;
+        self.picker.searching = false;
+        let query = self.list().query.clone();
         let q = if self.dialog == Some(Dialog::Paths) {
-            if let (name, Some(line), column) = links::place(&self.query)
+            if let (name, Some(line), column) = links::place(&query)
                 && name.is_empty()
                 && let Some(file) = &self.session.current
             {
                 let base = self.session.active_base();
-                self.hits = vec![Hit {
+                let hit = Hit {
                     line: Some(line),
                     column,
                     base,
                     disk: file.disk,
                     external: file.external,
                     ..Hit::file(file.path_on_side(self.session.s.as_deref(), base))
-                }];
+                };
+                self.picker.error.clear();
+                self.answer(vec![hit]);
                 return;
             }
             let mut seen = std::collections::HashSet::new();
@@ -462,36 +505,48 @@ impl App {
                 .map(|v| v.hit.path.clone())
                 .collect();
             let changes = !self.session.filter.all;
-            Query::Paths(self.query.clone(), changes, recent, self.disk_paths(disk))
+            Query::Paths(query, changes, recent, self.disk_paths(disk))
         } else {
-            if self.query.is_empty() {
+            if query.is_empty() {
+                self.picker.error.clear();
+                self.answer(vec![]);
+                self.picker.unmatched = false;
                 return;
             }
-            self.content_query(self.query.clone(), delay)
+            self.session.search.stale = true;
+            self.content_query(query, delay)
         };
-        self.searching = true;
+        self.picker.searching = true;
         self.jobs.search(files, q);
     }
 
+    fn answer(&mut self, hits: Vec<Hit>) {
+        // Definitions can still follow the files.
+        self.picker.unmatched =
+            hits.is_empty() && (self.picker.unmatched || !self.picker.searching);
+        let list = self.list_mut();
+        list.hits = hits;
+        list.new_query = false;
+    }
+
     fn results(&mut self, ctx: &Context, hits: Vec<Hit>) {
-        if let Some(selected) = self.hits.get(self.chosen) {
+        if !self.list().new_query {
             if self.dialog == Some(Dialog::Content) {
-                let active = &mut self.session.search.active;
-                *active = active
-                    .and_then(|i| self.hits.get(i))
+                let search = &mut self.session.search;
+                search.active = search
+                    .active
+                    .and_then(|i| search.list.hits.get(i))
                     .and_then(|h| locate(h, &hits));
             }
-            if let Some(next) = locate(selected, &hits) {
-                if self.dialog == Some(Dialog::Content) && hits[next].preview != selected.preview {
-                    self.picker_keys.cancel_open(ctx);
-                }
-                self.picker_keys.reveal |= next != self.chosen;
-                self.chosen = next;
-            } else {
-                self.picker_keys.cancel_open(ctx);
+            let list = self.list_mut();
+            let was = list.chosen;
+            let kept = list.follow(&hits);
+            self.picker.keys.reveal |= was != self.list().chosen;
+            if !kept {
+                self.picker.keys.cancel_open(ctx);
             }
         }
-        self.hits = hits;
+        self.answer(hits);
     }
 
     // The files on disk and those of the comparison report their changes
@@ -499,7 +554,7 @@ impl App {
     pub(super) fn refresh_results(&mut self, disk: bool, paths: bool, text: bool) {
         let listed = self.session.disk_list() == disk;
         if paths && listed {
-            self.listing = Default::default();
+            self.picker.listing = Default::default();
         }
         if text && self.dialog != Some(Dialog::Content) {
             self.session.search.changed();
@@ -517,23 +572,30 @@ impl App {
     }
 
     pub(super) fn open_result(&mut self, index: usize) {
-        let Some(hit) = self.hits.get(index).cloned() else {
+        let list = self.list_mut();
+        let Some(hit) = list.hits.get(index).cloned() else {
             return;
         };
-        self.chosen = index;
-        if self.dialog == Some(Dialog::Paths)
-            && let Some(n) = hit.line
-            && links::place(&self.query).0.is_empty()
-            && matches!(self.session.doc, Some(Document::Text(_)))
-        {
-            self.seek(hit.base, n, hit.column);
+        list.chosen = index;
+        list.new_query = false;
+        let line = hit.line.filter(|_| {
+            self.dialog == Some(Dialog::Paths)
+                && links::place(&self.picker.list.query).0.is_empty()
+                && matches!(self.session.doc, Some(Document::Text(_)))
+        });
+        let dialog = self.dialog;
+        self.close();
+        if let Some(line) = line {
+            self.seek(hit.base, line, hit.column);
             return;
         }
-        match self.dialog {
+        match dialog {
             Some(Dialog::Content) => {
-                self.session.search.active = Some(index);
-                let grouped = hit.lines > 0;
-                self.open_lookup(hit, self.session.search.result_mode());
+                let search = &mut self.session.search;
+                search.active = Some(index);
+                let grouped = hit.lines > 0 && !search.stale;
+                let mode = search.result_mode();
+                self.open_lookup(hit, mode);
                 if grouped {
                     self.result_message(index);
                 }
@@ -558,7 +620,7 @@ impl App {
         mut hits: Result<Vec<Hit>, String>,
     ) {
         // Definitions of the same name come right after the files.
-        self.searching = self.dialog == Some(Dialog::Paths);
+        self.picker.searching = self.dialog == Some(Dialog::Paths);
         // The extra row distinguishes an exact fit from a partial list.
         if (self.dialog == Some(Dialog::Content)
             || matches!(self.lookup, Some((_, Lookup::Step(_)))))
@@ -584,21 +646,38 @@ impl App {
         if self.dialog == Some(Dialog::Content) {
             let search = &mut self.session.search;
             if search.origin == Origin::References {
-                self.query = search.word().to_owned();
+                if search.list.query.is_empty() {
+                    search.list.query.clone_from(&search.symbol);
+                    self.picker.focus = true;
+                } else if let Ok(hits) = &mut hits {
+                    // The reader is already narrowing the uses.
+                    let words = uses::words(&search.list.query);
+                    hits.retain(|h| uses::contains(h, &words));
+                }
             }
             search.origin = origin;
+            search.stale = false;
         }
         if self.dialog.is_some() {
+            // Definitions stay until the next ones as well, but Enter waits
+            // if they would be all there is to open.
+            let mut waiting = false;
+            self.picker.error.clear();
             if self.dialog == Some(Dialog::Paths)
                 && let Ok(hits) = &mut hits
             {
-                hits.extend(self.hits.extract_if(.., |h| h.mark.is_some()));
+                waiting = self.picker.list.new_query && hits.is_empty();
+                let definitions = self.picker.list.hits.iter().filter(|h| h.mark.is_some());
+                hits.extend(definitions.cloned());
             }
             match hits {
-                Ok(h) => self.results(ctx, h),
+                Ok(h) => {
+                    self.results(ctx, h);
+                    self.list_mut().new_query = waiting;
+                }
                 Err(e) => {
-                    self.hits.clear();
-                    self.search_error = e;
+                    self.answer(vec![]);
+                    self.picker.error = e;
                 }
             }
             return;
@@ -619,9 +698,9 @@ impl App {
                     }
                 }
                 Ok(h) if !h.is_empty() => {
-                    self.dialog(Dialog::Definition(origin));
-                    self.query = word;
-                    self.hits = h;
+                    self.show(Dialog::Definition(origin));
+                    self.picker.list.query = word;
+                    self.picker.list.hits = h;
                 }
                 result => self.message(
                     result
@@ -643,23 +722,21 @@ impl App {
                     self.message(result.err().unwrap_or_else(|| none.into()));
                 }
             },
-            Some((_, Lookup::Link(..))) | None => (),
+            Some((_, Lookup::Link(..) | Lookup::Place)) | None => (),
         }
     }
 
     // Files never wait for the definitions or move because of them.
     pub(super) fn definitions_found(&mut self, ctx: &Context, found: Result<Vec<Hit>, String>) {
-        self.searching = false;
+        self.picker.searching = false;
+        let mut hits = self.picker.list.hits.clone();
+        hits.retain(|h| h.mark.is_none());
         match found {
-            Ok(found) => {
-                let mut hits = self.hits.clone();
-                hits.retain(|h| h.mark.is_none());
-                hits.extend(found);
-                self.results(ctx, hits);
-            }
-            Err(e) if self.hits.is_empty() && self.search_error.is_empty() => self.search_error = e,
+            Ok(found) => hits.extend(found),
+            Err(e) if hits.is_empty() && self.picker.error.is_empty() => self.picker.error = e,
             Err(_) => {}
         }
+        self.results(ctx, hits);
     }
 
     fn update_step(&mut self) {
@@ -667,7 +744,7 @@ impl App {
         self.session.search.stale = true;
         let saved = &self.session.search;
         if let Some(files) = self.session.files(saved.disk) {
-            let query = self.content_query(saved.query.clone(), Duration::ZERO);
+            let query = self.content_query(saved.list.query.clone(), Duration::ZERO);
             self.jobs.search(files, query);
         }
     }
@@ -677,12 +754,12 @@ impl App {
         if let Some((_, Lookup::Step(pending))) = &mut self.lookup {
             *pending += step;
             if *pending == 0 {
-                self.close();
+                self.interrupt();
             }
-        } else if self.session.search.hits.is_empty() {
+        } else if self.session.search.list.hits.is_empty() {
             self.dialog(Dialog::Content);
         } else if self.session.search.outdated(&self.session.filter) {
-            self.lookup = Some((Instant::now(), Lookup::Step(step)));
+            self.look_up(Lookup::Step(step));
             self.update_step();
         } else {
             self.advance_result(step);
@@ -698,19 +775,19 @@ impl App {
             self.session.visit()
         };
         let saved = &mut self.session.search;
-        let count = saved.hits.len();
+        let count = saved.list.hits.len();
         let start = saved.active.unwrap_or(if step > 0 { count - 1 } else { 0 });
         let index = (start as isize + step).rem_euclid(count as isize) as usize;
         saved.active = Some(index);
-        saved.chosen = index;
-        let hit = saved.hits[index].clone();
+        saved.list.chosen = index;
+        let hit = saved.list.hits[index].clone();
         let mode = saved.result_mode();
         self.open_from(hit, mode, None, previous, Route::Lookup);
         self.result_message(index);
     }
     fn result_message(&mut self, index: usize) {
         let saved = &self.session.search;
-        let keys = if saved.hits[index].lines > 0 {
+        let keys = if saved.list.hits[index].lines > 0 {
             "F4 next file   F3 in file"
         } else {
             "F4 next   Shift+F4 previous"
@@ -718,14 +795,40 @@ impl App {
         self.message(format!(
             "{}   ·   {}   ·   {keys}",
             short(
-                if saved.uses.is_some() {
-                    saved.word()
+                if saved.origin == Origin::Search {
+                    &saved.list.query
                 } else {
-                    &saved.query
+                    saved.word()
                 },
                 52
             ),
-            saved.counter(&saved.hits, index)
+            saved.counter(index)
         ));
     }
+}
+
+#[test]
+fn a_refresh_keeps_the_cursor_on_its_line_and_says_when_it_is_gone() {
+    let hit = |path: &str, line, text: &str| Hit {
+        line: Some(line),
+        preview: text.into(),
+        ..Hit::file(path)
+    };
+    let mut list = List {
+        hits: vec![hit("a", 1, "one"), hit("b", 5, "two"), hit("b", 9, "two")],
+        chosen: 2,
+        ..Default::default()
+    };
+    // Lines were added above, and the file ahead of it has another match.
+    let moved = [
+        hit("a", 1, "one"),
+        hit("a", 2, "two"),
+        hit("b", 6, "two"),
+        hit("b", 10, "two"),
+    ];
+    assert!(list.follow(&moved));
+    assert_eq!(list.chosen, 3);
+    list.hits = moved.into();
+    assert!(!list.follow(&[hit("a", 1, "one")]));
+    assert!(!list.follow(&[hit("b", 10, "three")]));
 }

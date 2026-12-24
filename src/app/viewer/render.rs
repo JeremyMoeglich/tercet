@@ -237,6 +237,7 @@ impl App {
     }
 
     fn text_action(&mut self, ctx: &Context, t: &Arc<Text>, hit: &Hit, action: TextAction) {
+        self.notice = None;
         match action {
             TextAction::Copy(selection) => self.transfer.start(ctx, t.clone(), selection),
             TextAction::CopyPath(path) => self.copy_path(ctx, path),

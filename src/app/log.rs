@@ -339,10 +339,10 @@ impl App {
             self.close();
             return;
         };
-        self.log.continues = self.session.inspection.is_none() || select.is_some();
-        self.log.select = select;
-        self.query = query;
-        self.log.title = match &request {
+        self.picker.log.continues = self.session.inspection.is_none() || select.is_some();
+        self.picker.log.select = select;
+        self.picker.list.query = query;
+        self.picker.log.title = match &request {
             Request::Range => "Commits in comparison".into(),
             Request::History => match s.history_tip(false) {
                 Some(id) if s.head.as_deref() != Some(id) => {
@@ -360,35 +360,35 @@ impl App {
             }
             Request::Commit(_) => "Commit details".into(),
         };
-        self.log.request = request;
+        self.picker.log.request = request;
         // A server refresh can advance the active review while this log is open.
-        self.log.snapshot = Some(s);
+        self.picker.log.snapshot = Some(s);
         self.load_log(limit, false);
     }
 
     fn load_log(&mut self, limit: usize, deepen: bool) {
-        if let Some(s) = &self.log.snapshot {
-            self.search_error.clear();
-            self.searching = true;
+        if let Some(s) = &self.picker.log.snapshot {
+            self.picker.error.clear();
+            self.picker.searching = true;
             let location = self.session.location.clone();
-            let request = &self.log.request;
+            let request = &self.picker.log.request;
             self.jobs.log(location, s.clone(), request, limit, deepen);
         }
     }
 
     pub(super) fn log_loaded(&mut self, ctx: &Context, page: Page, reviewed: HashSet<String>) {
-        let log = &mut self.log;
-        let selected = log.selected(self.chosen);
+        let log = &mut self.picker.log;
+        let selected = log.selected(self.picker.list.chosen);
         let authors = page.rows.iter().map(|c| c.author.as_str());
         log.usual_author = crate::history::usual_author(authors).map(str::to_owned);
         let deepened = log.page.shallow;
         log.page = page;
         if deepened || matches!(log.text, Work::Empty) {
-            log.search(ctx, &self.session.location, &self.query);
+            log.search(ctx, &self.session.location, &self.picker.list.query);
         }
         log.reviewed.extend(reviewed);
-        self.chosen = log.list(&self.query, selected);
-        self.focus |= self.chosen != 0;
+        self.picker.list.chosen = log.list(&self.picker.list.query, selected);
+        self.picker.focus |= self.picker.list.chosen != 0;
     }
 
     // Every file in this commit is reviewed. Offer the next one in its list.
@@ -413,13 +413,13 @@ impl App {
         subject: String,
         focus: Option<(Hit, Option<Jump>)>,
     ) {
-        let log = &self.log;
+        let log = &self.picker.log;
         // Another file in the commit can be opened from the history of one.
         let file = matches!(log.request, Request::File(..))
             .then(|| {
                 Some((
                     log.request.clone(),
-                    log.row(self.chosen).paths.first()?.clone(),
+                    log.row(self.picker.list.chosen).paths.first()?.clone(),
                 ))
             })
             .flatten();
@@ -427,7 +427,7 @@ impl App {
         let limit = log.page.rows.len();
         let series =
             (self.dialog == Some(Dialog::Log) && log.continues && listed).then(|| Series {
-                query: std::mem::take(&mut self.query),
+                query: std::mem::take(&mut self.picker.list.query),
                 limit,
                 file,
             });
@@ -523,27 +523,30 @@ impl App {
         let mut open = None;
         let mut dismiss = false;
         let mut more = false;
-        let before = self.chosen;
-        if self.log.text.get().is_some() && !self.log.text_listed {
-            let log = &mut self.log;
+        let before = self.picker.list.chosen;
+        if self.picker.log.text.get().is_some() && !self.picker.log.text_listed {
+            let log = &mut self.picker.log;
             log.text_listed = true;
             if let Some(Ok(changed)) = log.text.get() {
                 log.reviewed.extend(changed.reviewed.iter().cloned());
             }
             let pending = log.select.is_some();
-            let selected = log.selected(self.chosen);
-            self.chosen = log.list(&self.query, selected);
-            self.picker_keys.reveal |= pending;
+            let selected = log.selected(self.picker.list.chosen);
+            self.picker.list.chosen = log.list(&self.picker.list.query, selected);
+            self.picker.keys.reveal |= pending;
         }
         let modal = list_modal(ctx, Id::unique("log")).show(ctx, |ui| {
-            let log = &mut self.log;
+            let log = &mut self.picker.log;
             let history = matches!(
                 log.request,
                 Request::Range | Request::History | Request::File(..)
             );
             let shallow = log.page.shallow && !matches!(log.request, Request::Commit(_));
             let filter = history
-                && (self.searching || log.page.rows.len() > 1 || !self.query.is_empty() || shallow);
+                && (self.picker.searching
+                    || log.page.rows.len() > 1
+                    || !self.picker.list.query.is_empty()
+                    || shallow);
             let width = (ctx.content_rect().width() - 92.).min(if filter { 880. } else { 620. });
             ui.set_width(width);
             ui.horizontal(|ui| {
@@ -553,7 +556,7 @@ impl App {
                         .button(ui, Icon::X, "", false)
                         .on_hover_text("Close   Esc")
                         .clicked();
-                    if self.searching {
+                    if self.picker.searching {
                         ui.spinner();
                     } else if log.page.more || (shallow && self.session.location.preview()) {
                         let (title, tip) = if log.page.more {
@@ -581,11 +584,11 @@ impl App {
                 });
             });
             ui.add_space(6.);
-            let mut reset = std::mem::take(&mut self.focus);
+            let mut reset = std::mem::take(&mut self.picker.focus);
             if filter {
                 let field = search_field(
                     ui,
-                    query_field(&mut self.query)
+                    query_field(&mut self.picker.list.query)
                         .hint_text("Message, changed text, author, date or commit ID"),
                     reset,
                 );
@@ -593,17 +596,17 @@ impl App {
                     field.request_focus();
                 }
                 if field.changed() {
-                    self.picker_keys = ListKeys::default();
+                    self.picker.keys = ListKeys::default();
                     log.select = None;
-                    log.search(ctx, &self.session.location, &self.query);
-                    self.chosen = log.list(&self.query, None);
+                    log.search(ctx, &self.session.location, &self.picker.list.query);
+                    self.picker.list.chosen = log.list(&self.picker.list.query, None);
                     reset = true;
                 }
                 ui.add_space(7.);
             }
             let failed = match log.text.get() {
                 Some(Err(e)) => e,
-                _ => &self.search_error,
+                _ => &self.picker.error,
             };
             if !failed.is_empty() {
                 ui.add(Label::new(label(failed, MINUS)).wrap());
@@ -624,9 +627,9 @@ impl App {
                         key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
                     })
             });
-            let searching = self.searching || log.searching();
+            let searching = self.picker.searching || log.searching();
             let waiting = count == 0 && searching;
-            let keys = self.picker_keys.read(waiting, step, enter);
+            let keys = self.picker.keys.read(waiting, step, enter);
             reset |= keys.reveal;
             // Results come and go while typing. Don't shrink until they are in.
             let least = if searching { log.height } else { 0. };
@@ -636,7 +639,7 @@ impl App {
                 if filter {
                     ui.set_min_height(height + FOOTER);
                 }
-                if !self.searching && failed.is_empty() {
+                if !self.picker.searching && failed.is_empty() {
                     let message = if log.searching() {
                         "Looking for commits that changed this text…"
                     } else if log.page.more {
@@ -688,24 +691,28 @@ impl App {
                                 height,
                                 ROW_HEIGHT,
                                 count,
-                                &mut self.chosen,
+                                &mut self.picker.list.chosen,
                                 reset,
                                 keys.step,
                             );
-                            let (hit, rows) =
-                                list.commits(ui, area, &mut self.chosen, self.query.trim());
+                            let (hit, rows) = list.commits(
+                                ui,
+                                area,
+                                &mut self.picker.list.chosen,
+                                self.picker.list.query.trim(),
+                            );
                             inspect |= hit;
                             visible = rows;
                         },
                     );
                     ui.separator();
-                    ui.vertical(|ui| file = list.details(ui, self.chosen, height));
+                    ui.vertical(|ui| file = list.details(ui, self.picker.list.chosen, height));
                 });
             } else {
-                self.chosen = 0;
+                self.picker.list.chosen = 0;
                 file = list.details(ui, 0, height);
             }
-            let entry = log.row(self.chosen);
+            let entry = log.row(self.picker.list.chosen);
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
@@ -732,7 +739,7 @@ impl App {
                     }
                     let limit = if log.searching() {
                         "  ·  looking in changes…".into()
-                    } else if log.page.more && !self.query.is_empty() {
+                    } else if log.page.more && !self.picker.list.query.is_empty() {
                         format!("  ·  messages of the latest {}", log.page.rows.len())
                     } else if shallow {
                         "  ·  partial history".into()
@@ -742,7 +749,7 @@ impl App {
                     let status = if count == 1 {
                         "1 match".to_string()
                     } else {
-                        format!("{} of {count}", self.chosen + 1)
+                        format!("{} of {count}", self.picker.list.chosen + 1)
                     };
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(Label::new(label(format!("{status}{limit}"), DIM)).truncate());
@@ -753,8 +760,9 @@ impl App {
                 let path = file.as_ref().or(entry.paths.first());
                 let focus = path.map(|path| {
                     let listed = entry.paths.contains(path);
-                    let text = self.query.trim();
-                    let text = (listed && log.by_text(self.chosen)).then(|| text.to_owned());
+                    let text = self.picker.list.query.trim();
+                    let text =
+                        (listed && log.by_text(self.picker.list.chosen)).then(|| text.to_owned());
                     let hit = Hit {
                         line: entry.line.filter(|_| listed),
                         mark: text.as_ref().map(|text| 0..text.len()),
@@ -766,13 +774,13 @@ impl App {
                 });
                 open = Some((entry.id.clone(), entry.subject.clone(), focus));
             }
-            log.read_files(ctx, std::iter::once(self.chosen).chain(visible));
+            log.read_files(ctx, std::iter::once(self.picker.list.chosen).chain(visible));
         });
-        if self.chosen != before {
-            self.log.select = None;
+        if self.picker.list.chosen != before {
+            self.picker.log.select = None;
         }
         if more {
-            let page = &self.log.page;
+            let page = &self.picker.log.page;
             let deepen = page.shallow && !page.more;
             self.load_log(2 * page.rows.len(), deepen);
         }

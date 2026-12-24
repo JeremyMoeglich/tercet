@@ -237,6 +237,7 @@ impl App {
                             Lookup::Definition(word) | Lookup::Link(word, _) => {
                                 format!("Finding {}", short(word, 24))
                             }
+                            Lookup::Place => "Opening".into(),
                             Lookup::Step(_) => "Updating search".into(),
                         };
                         ui.label(label(format!("{task}   ·   Esc to cancel"), ACCENT));

@@ -134,7 +134,7 @@ impl App {
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
         // The click in the View menu can arrive in one frame with its
         // release. It opened this picker and cannot also dismiss it.
-        let opening = self.focus;
+        let opening = self.picker.focus;
         let menu = anchored(
             ctx,
             Id::unique("viewer-picker"),
@@ -142,27 +142,27 @@ impl App {
             true,
             width,
             |ui| {
-                let first = std::mem::take(&mut self.focus);
+                let first = std::mem::take(&mut self.picker.focus);
                 let edit = search_field(
                     ui,
-                    query_field(&mut self.query)
+                    query_field(&mut self.picker.list.query)
                         .id_salt("filter-viewers")
                         .hint_text("View, language or file extension"),
                     first,
                 );
-                let choices = choices(file, options, &self.query);
+                let choices = choices(file, options, &self.picker.list.query);
                 if choices.is_empty() {
                     ui.label(label("No matching views", DIM));
                     return;
                 }
                 if first {
-                    self.chosen = choices
+                    self.picker.list.chosen = choices
                         .iter()
                         .position(|c| *c == options)
                         .unwrap_or_default();
                 }
                 if edit.changed() {
-                    self.chosen = 0;
+                    self.picker.list.chosen = 0;
                 }
                 ui.add_space(3.);
                 let step = list_step(ui, (height / 27.) as usize);
@@ -171,12 +171,12 @@ impl App {
                     height,
                     27.,
                     choices.len(),
-                    &mut self.chosen,
+                    &mut self.picker.list.chosen,
                     first || edit.changed(),
                     step,
                 );
                 if ctx.input(keys::enter) {
-                    picked = Some(choices[self.chosen]);
+                    picked = Some(choices[self.picker.list.chosen]);
                 }
                 scroll.show_rows(ui, 27., choices.len(), |ui, range| {
                     for i in range {
@@ -189,7 +189,7 @@ impl App {
                             &p,
                             Surface::Picker,
                             rect,
-                            (i == self.chosen).then_some(r.id),
+                            (i == self.picker.list.chosen).then_some(r.id),
                             r.hovered(),
                         );
                         let at = rect.left_center();

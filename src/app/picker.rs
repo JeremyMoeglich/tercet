@@ -503,7 +503,7 @@ impl List<'_> {
 
 impl App {
     fn range_input(&self) -> Option<Compare> {
-        if let Some((name, _)) = &self.revisions.start {
+        if let Some((name, _)) = &self.picker.revisions.start {
             return Some(Compare::since(name));
         }
         let mut cmp = self.session.comparison()?.clone();
@@ -525,24 +525,25 @@ impl App {
         let Some(Dialog::Revisions(pick)) = self.dialog else {
             return;
         };
-        self.revisions.loaded = true;
-        self.revisions.reset = true;
+        self.picker.revisions.loaded = true;
+        self.picker.revisions.reset = true;
         match result {
             Ok(mut history) => {
                 if let Some(cmp) = self.range_input() {
                     history.choose(&cmp, pick);
                 }
-                self.revisions.history = history;
+                self.picker.revisions.history = history;
             }
-            Err(error) => self.revisions.error = error,
+            Err(error) => self.picker.revisions.error = error,
         }
     }
 
     pub(super) fn range_ready(&mut self, ctx: &Context, result: Result<Choice, String>) {
-        self.revisions.checking = false;
+        self.picker.revisions.checking = false;
         match result {
             Ok(Choice::Commit(id)) => {
                 let subject = self
+                    .picker
                     .revisions
                     .history
                     .rows
@@ -553,9 +554,9 @@ impl App {
             }
             Ok(Choice::Start { name, oid }) => {
                 let cmp = Compare::since(&name);
-                self.revisions.history.set_start(&oid);
-                self.revisions.start = Some((name, oid));
-                self.revisions.tab = Tab::Graph;
+                self.picker.revisions.history.set_start(&oid);
+                self.picker.revisions.start = Some((name, oid));
+                self.picker.revisions.tab = Tab::Graph;
                 self.change_end(&cmp, Pick::Through);
             }
             Ok(Choice::View(cmp)) if self.session.location.comparison() == Some(&cmp) => {
@@ -563,41 +564,41 @@ impl App {
             }
             Ok(Choice::View(cmp)) => self.change_comparison(ctx, cmp),
             Err(error) => {
-                self.revisions.error = error;
-                self.focus = true;
+                self.picker.revisions.error = error;
+                self.picker.focus = true;
             }
         }
     }
 
     fn reset_revisions(&mut self) {
-        let picker = &mut self.revisions;
+        let picker = &mut self.picker.revisions;
         if std::mem::take(&mut picker.checking) {
             self.jobs.cancel();
         }
         picker.reset = true;
         picker.error.clear();
-        self.picker_keys = ListKeys::default();
+        self.picker.keys = ListKeys::default();
     }
 
     fn change_end(&mut self, cmp: &Compare, next: Pick) {
         self.reset_revisions();
-        let picker = &mut self.revisions;
+        let picker = &mut self.picker.revisions;
         if next == Pick::Range {
             picker.start = None;
         }
         picker.history.choose(cmp, next);
         self.dialog = Some(Dialog::Revisions(next));
         self.hover_rows = false;
-        self.query.clear();
-        self.focus = true;
+        self.picker.list.query.clear();
+        self.picker.focus = true;
     }
 
     pub(super) fn load_revisions(&mut self, pick: Pick) {
-        if !self.revisions.checking
+        if !self.picker.revisions.checking
             && let Some(cmp) = self.range_input()
             && let Some(root) = self.session.location.root()
         {
-            self.revisions.loaded = false;
+            self.picker.revisions.loaded = false;
             self.jobs.revisions(root.into(), cmp, pick);
         }
     }
@@ -606,7 +607,7 @@ impl App {
         let anchor = self.revision_button;
         let width = (ctx.content_rect().width() - 60.).clamp(310., 860.);
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 155.).max(60.);
-        let opening = self.focus;
+        let opening = self.picker.focus;
         let menu = anchored(
             ctx,
             Id::unique("range-picker"),
@@ -621,12 +622,12 @@ impl App {
             && let Some(root) = self.session.location.root()
         {
             if pick == Pick::Range
-                && let Some(start) = self.revisions.history.start(&cmp.base)
+                && let Some(start) = self.picker.revisions.history.start(&cmp.base)
             {
                 self.range_ready(ctx, Ok(start));
             } else {
-                self.revisions.checking = true;
-                self.revisions.error.clear();
+                self.picker.revisions.checking = true;
+                self.picker.revisions.error.clear();
                 self.jobs.check_range(root.into(), cmp, pick);
             }
         }
@@ -634,38 +635,38 @@ impl App {
 
     fn revision_list(&mut self, ui: &mut Ui, kind: Pick, height: f32) -> Option<Compare> {
         let mut cmp = self.range_input()?;
-        let (next, picker_tab) = self.revisions.header(ui, kind, &cmp);
+        let (next, picker_tab) = self.picker.revisions.header(ui, kind, &cmp);
         if kind != next {
             if kind.range() {
                 self.change_end(&cmp, next);
             } else {
                 self.dialog(Dialog::Revisions(next));
             }
-            self.revisions.tab = picker_tab;
+            self.picker.revisions.tab = picker_tab;
             // Put focus back in the query before the next keystroke.
             ui.ctx().request_discard("Switch comparison endpoint");
             return None;
         }
-        let changed = self.revisions.tab != picker_tab;
+        let changed = self.picker.revisions.tab != picker_tab;
         if changed {
-            self.revisions.tab = picker_tab;
-            self.focus = true;
+            self.picker.revisions.tab = picker_tab;
+            self.picker.focus = true;
         }
-        let edit = query_field(&mut self.query).hint_text(match picker_tab {
+        let edit = query_field(&mut self.picker.list.query).hint_text(match picker_tab {
             Tab::Graph => "Search commits, authors or branches, or enter a revision",
             Tab::Branches => "Filter local branches",
             Tab::Fetched => "Filter last-fetched branches",
             Tab::Tags => "Filter tags",
         });
-        if search_field(ui, edit, std::mem::take(&mut self.focus)).changed() || changed {
+        if search_field(ui, edit, std::mem::take(&mut self.picker.focus)).changed() || changed {
             self.reset_revisions();
         }
-        let picker = &mut self.revisions;
+        let picker = &mut self.picker.revisions;
         let reset = std::mem::take(&mut picker.reset);
         if reset {
-            picker.filter(&self.query);
+            picker.filter(&self.picker.list.query);
         }
-        let ListKeys { step, enter, .. } = self.picker_keys.read(
+        let ListKeys { step, enter, .. } = self.picker.keys.read(
             !picker.loaded,
             list_step(ui, (height / HEIGHT) as usize),
             ui.input(keys::enter),
@@ -697,10 +698,13 @@ impl App {
             };
             (after, through, Some(current.as_str()))
         };
-        let graph = picker.tab == Tab::Graph && self.query.trim().is_empty();
+        let graph = picker.tab == Tab::Graph && self.picker.list.query.trim().is_empty();
         // Reveal the endpoint without selecting its commit. Enter alone
         // must never turn a moving branch into a fixed revision.
-        let anchor = if (reset || step != 0) && self.query.is_empty() && picker.selected.is_none() {
+        let anchor = if (reset || step != 0)
+            && self.picker.list.query.is_empty()
+            && picker.selected.is_none()
+        {
             let name = match (graph, kind) {
                 (false, _) => current,
                 (_, Pick::After) => after,
@@ -719,7 +723,7 @@ impl App {
             picker.selected = picker.step(step > 0, anchor);
         }
         let mut pick = if enter && !picker.checking {
-            picker.submit(&self.query)
+            picker.submit(&self.picker.list.query)
         } else {
             None
         };
@@ -788,7 +792,7 @@ impl App {
         ui.add_space(6.);
         ui.separator();
         ui.add_space(5.);
-        let (message, color) = picker.hint(kind, hover, &self.query);
+        let (message, color) = picker.hint(kind, hover, &self.picker.list.query);
         ui.add(Label::new(label(message, color)).truncate());
         if let Some(id) = inspect {
             self.open_log(crate::history::Request::Commit(id));

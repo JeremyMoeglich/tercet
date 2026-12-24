@@ -873,14 +873,14 @@ impl App {
                 self.jobs
                     .highlight(&after, view.options.language_of(after.file_info));
                 r.doc = Some(Document::Text(after));
-                self.lookup = None;
-                self.notice = None;
                 if let Some(h) = &r.current
                     && r.marks.edited(&h.path, version)
                     && r.filter.hides_reviewed()
                 {
                     self.filter();
                 }
+                self.interrupt();
+                self.notice = None;
             }
             Ok(None) => {
                 let text = self.edits.empty(r, redo);

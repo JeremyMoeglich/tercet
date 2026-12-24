@@ -308,7 +308,7 @@ impl App {
                 || self.session.only().is_some()
                 || (self.session.filter.all && shown == Mode::Compare && mode == Mode::Current)
             {
-                self.close();
+                self.interrupt();
             } else if let Some(previous) = previous {
                 self.session.remember(previous);
                 self.change_mode(mode);
@@ -391,7 +391,8 @@ impl App {
         from: Option<crate::track::Reading>,
     ) {
         self.edits.leave_file();
-        self.close();
+        self.interrupt();
+        self.focus_after_scan = None;
         self.session.pending = jump
             .or_else(|| {
                 let hit = &visit.hit;

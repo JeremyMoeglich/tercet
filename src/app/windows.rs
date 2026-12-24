@@ -175,8 +175,11 @@ impl App {
                 self.message(format!("{name} is open in another window"));
                 return;
             }
-            // It may have closed or moved on in the meantime.
-            if let Ok(true) = self.owner.claim(&handover.request.place) {
+            // It may have closed or moved on in the meantime. Don't take
+            // over from something the reader has opened since.
+            if self.dialog.is_none()
+                && let Ok(true) = self.owner.claim(&handover.request.place)
+            {
                 handover.sent = None;
                 let Handover {
                     location, request, ..
@@ -213,7 +216,7 @@ impl App {
             return;
         }
         // Leave a running checkout alone. The window is already in front.
-        if self.destination.applying {
+        if self.picker.destination.applying {
             return;
         }
         let Request {
@@ -252,8 +255,8 @@ impl App {
                 self.arrive(ctx, file);
             }
         } else if let Some(source) = source {
+            self.close();
             if self.session.s.is_some() {
-                self.close();
                 self.read_source(source, false);
             } else {
                 self.focus_after_scan = Some(Focus::Source(source));
@@ -270,7 +273,7 @@ impl App {
             .switch(&mut self.session, empty, &Switch::Recent);
         self.clear_session(ctx);
         let back = ctx.format_shortcut(&keys::PREVIOUS_PLACE);
-        self.search_error = format!("{name} moved to another display · {back} brings it back");
+        self.picker.error = format!("{name} moved to another display · {back} brings it back");
     }
 
     // A file of the project being read opens in it.

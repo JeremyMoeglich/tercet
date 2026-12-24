@@ -86,6 +86,8 @@ impl App {
             self.filter();
         }
         self.refresh_results(false, tree_changed, text_changed);
+        // Whatever a scan opens, the reader may be waiting for another place.
+        let lookup = self.lookup.take();
         // A fresh review worktree has no changes yet. Carry the
         // selected file across so the first edit can start there.
         let focus = self.focus_after_scan.take();
@@ -120,9 +122,7 @@ impl App {
                 let repeated = self.session.repeats.group(p).is_some();
                 (repeated, !modified, modified.then_some(purpose))
             });
-            if let Some((p, _)) = first
-                && self.dialog.is_none()
-            {
+            if let Some((p, _)) = first {
                 self.open(Hit::file(p), Mode::Compare);
             }
         } else if reload {
@@ -135,6 +135,7 @@ impl App {
                 r.view.gutter = r.gutter(ctx, t);
             }
         }
+        self.lookup = lookup;
     }
 
     pub(super) fn load(&mut self, page: Option<Page>) {
@@ -227,7 +228,7 @@ impl App {
     }
 
     pub(super) fn change_mode(&mut self, mode: Mode) {
-        self.close();
+        self.interrupt();
         let r = &mut self.session;
         r.pending = match &r.doc {
             // Both revisions share page numbers, playback time and most text.

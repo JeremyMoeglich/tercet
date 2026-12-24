@@ -50,11 +50,7 @@ impl UsesList {
                 Some(m) => u.member == Some(m),
                 None => !u.part,
             }
-            && words.iter().all(|w| {
-                [&u.hit.within, &u.hit.path, &u.hit.preview]
-                    .iter()
-                    .any(|text| text.to_lowercase().contains(w))
-            })
+            && contains(&u.hit, words)
     }
 
     fn count(&self, role: Option<Role>, words: &[String]) -> usize {
@@ -84,13 +80,19 @@ impl UsesList {
     }
 }
 
-fn words(query: &str) -> Vec<String> {
+pub(super) fn words(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+pub(super) fn contains(hit: &Hit, words: &[String]) -> bool {
+    let texts = [&hit.within, &hit.path, &hit.preview];
+    let mut words = words.iter();
+    words.all(|w| texts.iter().any(|text| text.to_lowercase().contains(w)))
 }
 
 impl App {
     pub(super) fn show_uses(&mut self, uses: Uses) {
-        self.searching = false;
+        self.picker.searching = false;
         let search = &mut self.session.search;
         search.more = uses.limited;
         if let Some((name, _)) = &uses.owner {
@@ -101,18 +103,17 @@ impl App {
     }
 
     pub(super) fn filter_uses(&mut self) {
-        self.chosen = 0;
-        self.picker_keys = ListKeys::default();
         let search = &mut self.session.search;
         search.active = None;
+        search.list.chosen = 0;
         let Some(list) = &mut search.uses else {
             return;
         };
-        let words = words(&self.query);
+        let words = words(&search.list.query);
         list.shown = (0..list.uses.items.len())
             .filter(|&i| list.matches(&list.uses.items[i], list.role, &words))
             .collect();
-        self.hits = list
+        search.list.hits = list
             .shown
             .iter()
             .map(|&i| list.uses.items[i].hit.clone())
@@ -120,10 +121,11 @@ impl App {
     }
 
     pub(super) fn uses_filter(&mut self, ui: &mut Ui) {
-        let Some(list) = &mut self.session.search.uses else {
+        let search = &mut self.session.search;
+        let Some(list) = &mut search.uses else {
             return;
         };
-        let words = words(&self.query);
+        let words = words(&search.list.query);
         let was = (list.role, list.member);
         let present: Vec<_> = ROLES
             .into_iter()

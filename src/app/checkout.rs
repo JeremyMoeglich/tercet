@@ -56,8 +56,8 @@ impl App {
             return;
         };
         self.dialog(Dialog::Checkout);
-        self.destination.goal = Some(goal.clone());
-        self.searching = true;
+        self.picker.destination.goal = Some(goal.clone());
+        self.picker.searching = true;
         self.jobs
             .prepare_checkout(repo, goal, self.places.checkouts(), update);
     }
@@ -67,8 +67,8 @@ impl App {
         ctx: &Context,
         result: Result<Option<Arc<Plan>>, String>,
     ) {
-        self.searching = false;
-        let picker = &mut self.destination;
+        self.picker.searching = false;
+        let picker = &mut self.picker.destination;
         match result {
             // A pasted URL for an unrelated project has no local destination.
             Ok(None) => {
@@ -76,7 +76,7 @@ impl App {
                     self.switch(ctx, Location::Remote { remote }, Switch::Open);
                 }
             }
-            Err(e) => self.search_error = e,
+            Err(e) => self.picker.error = e,
             Ok(Some(plan)) => {
                 // Keep a proposed new directory after a failed attempt.
                 if picker.path.is_empty() {
@@ -103,18 +103,18 @@ impl App {
     }
 
     pub(super) fn checkout_finished(&mut self, ctx: &Context, result: Result<Location, String>) {
-        let picker = &mut self.destination;
+        let picker = &mut self.picker.destination;
         picker.applying = false;
         // A failed switch invalidates the status and destination we showed.
         let plan = picker.plan.take();
         match result {
             Err(e) => {
-                self.search_error = e;
+                self.picker.error = e;
                 if let Some(i) = picker.selected
                     && let Some(plan) = plan
                 {
                     let path = &plan.choices[i].tree.root;
-                    self.search_error = format!("{}\n{}", path.display(), self.search_error);
+                    self.picker.error = format!("{}\n{}", path.display(), self.picker.error);
                     picker.path.clear();
                 }
             }
@@ -148,7 +148,7 @@ impl App {
     }
 
     pub(super) fn checkout_picker(&mut self, ctx: &Context) {
-        let picker = &mut self.destination;
+        let picker = &mut self.picker.destination;
         let Some(goal) = picker.goal.clone() else {
             return;
         };
@@ -188,10 +188,10 @@ impl App {
             };
             ui.add(Label::new(label(desc, ACCENT)).truncate());
             ui.add_space(6.);
-            if self.searching || picker.applying {
+            if self.picker.searching || picker.applying {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(if self.searching {
+                    ui.label(if self.picker.searching {
                         "Checking revision and worktrees…"
                     } else {
                         "Checking out files…"
@@ -204,7 +204,7 @@ impl App {
                     .id_salt("error")
                     .max_height(90.)
                     .show(ui, |ui| {
-                        ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
+                        ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
                     });
                 ui.horizontal(|ui| {
                     retry = button(ui, "Check again", true).clicked();
@@ -316,7 +316,7 @@ impl App {
                             |i| Destination::Existing(plan.choices[i].tree.clone()),
                         );
                         picker.applying = true;
-                        self.search_error.clear();
+                        self.picker.error.clear();
                         self.jobs.apply_checkout(plan.clone(), dest);
                     }
                     close |= button(ui, "Cancel", false).clicked();
@@ -337,7 +337,7 @@ impl App {
         } else if retry {
             let path = std::mem::take(&mut picker.path);
             self.start_checkout(goal, None);
-            self.destination.path = path;
+            self.picker.destination.path = path;
         }
     }
 

@@ -31,13 +31,11 @@ pub struct Outline {
 }
 
 impl Outline {
-    pub fn new(items: Vec<Symbol>, query: &str) -> Self {
-        let mut outline = Self {
+    pub fn new(items: Vec<Symbol>) -> Self {
+        Self {
             items,
             ..Self::default()
-        };
-        outline.filter(query);
-        outline
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -70,6 +68,13 @@ impl Outline {
         }
         scores.sort_unstable();
         self.matches = scores.into_iter().map(|(_, i)| i).collect();
+    }
+
+    // The same symbol in another version of the file.
+    pub fn locate(&self, sym: &Symbol) -> Option<usize> {
+        (0..self.len())
+            .filter(|&i| self.get(i).name == sym.name)
+            .min_by_key(|&i| self.get(i).line.abs_diff(sym.line))
     }
 
     pub fn limited(&self) -> bool {

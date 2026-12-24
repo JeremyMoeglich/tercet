@@ -256,6 +256,30 @@ fn picker_list(
     picker_scroll(ui, height, row, (reset || step != 0).then_some(*chosen))
 }
 
+// What the open picker holds. Closing it drops everything at once, together
+// with whatever it was still waiting for.
+#[derive(Default)]
+struct Picker {
+    list: results::List,
+    keys: ListKeys,
+    focus: bool,
+    searching: bool,
+    // The last query had no results. Keep saying so while the next one runs.
+    unmatched: bool,
+    error: String,
+    // Which side of a comparison a line or symbol is on.
+    base: bool,
+    listing: Arc<crate::search::paths::Listing>,
+    outline: crate::lsp::Outline,
+    checkouts: crate::git::Checkouts,
+    branches: Option<crate::git::ProjectBranches>,
+    entered: places::Entered,
+    log: log::Log,
+    revisions: picker::Picker,
+    server: server::Server,
+    destination: checkout::Picker,
+}
+
 enum Focus {
     File(Box<Hit>, Option<Jump>),
     Position(crate::claim::Position),
@@ -286,7 +310,9 @@ struct Visit {
     block: usize,
 }
 
+// Something the reader is waiting for without a picker.
 enum Lookup {
+    Place,
     Definition(String),
     // A possible path and what to do if nothing is there.
     Link(
@@ -308,15 +334,12 @@ pub struct App {
     edits: edit::History,
     pending_input: Vec<eframe::egui::Event>,
     queued_changes: isize,
-    log: log::Log,
     focus_after_scan: Option<Focus>,
-    revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
     frames: crate::document::media::Frames,
     foil: Foil,
     jobs: Jobs,
-    go_base: bool,
     focus_filter: bool,
     tree_nav: sidebar::TreeNav,
     sidebar_hidden: bool,
@@ -329,23 +352,11 @@ pub struct App {
     wheel: Vec2,
     loading: Option<Loading>,
     dialog: Option<Dialog>,
-    focus: bool,
-    query: String,
-    hits: Vec<Hit>,
-    listing: Arc<crate::search::paths::Listing>,
-    checkouts: crate::git::Checkouts,
-    project_branches: Option<crate::git::ProjectBranches>,
-    entered: places::Entered,
-    outline: crate::lsp::Outline,
-    chosen: usize,
-    picker_keys: ListKeys,
+    picker: Picker,
     hover_rows: bool,
     parked: Option<Pos2>,
-    searching: bool,
-    search_error: String,
     places: places::Places,
-    server: server::Server,
-    destination: checkout::Picker,
+    server_page: Option<server::CachedPage>,
     forgotten: Option<places::Entry>,
     place_button: Rect,
     place_pending: bool,
@@ -384,15 +395,12 @@ impl App {
             edits: Default::default(),
             pending_input: vec![],
             queued_changes: 0,
-            log: Default::default(),
             focus_after_scan: source.map(Focus::Source),
-            revisions: Default::default(),
             revision_button: Rect::NOTHING,
             jobs,
             icons,
             frames,
             foil,
-            go_base: false,
             focus_filter: false,
             tree_nav: Default::default(),
             sidebar_hidden: false,
@@ -405,28 +413,16 @@ impl App {
             wheel: Vec2::ZERO,
             loading: None,
             dialog: None,
-            focus: false,
-            query: String::new(),
-            hits: vec![],
-            listing: Default::default(),
-            checkouts: Default::default(),
-            project_branches: None,
-            entered: Default::default(),
-            outline: Default::default(),
-            chosen: 0,
-            picker_keys: ListKeys::default(),
+            picker: Default::default(),
             hover_rows: false,
             parked: None,
-            searching: false,
-            search_error: String::new(),
             places,
             owner: windows::Owner::new(cc, held),
             drops: crate::drops::Drops::new(cc),
             saved: preferences.clone(),
             preferences,
             handover: None,
-            server: Default::default(),
-            destination: Default::default(),
+            server_page: None,
             forgotten: None,
             place_button: Rect::NOTHING,
         };
@@ -503,64 +499,56 @@ impl App {
         }
         self.jobs.scan(r.location.clone(), previous, preview);
     }
+    // Every request belongs to the open picker or to a lookup. Only one of
+    // them exists at a time, so neither can receive the other's result.
     fn close(&mut self) {
-        self.queued_changes = 0;
-        self.listing = Default::default();
-        if self.dialog == Some(Dialog::Log) {
-            self.log = Default::default();
+        if self.dialog.take().is_some() {
+            self.picker = Default::default();
+            self.jobs.cancel();
         }
-        if self.dialog == Some(Dialog::Content) {
-            let search = &mut self.session.search;
-            search.query = std::mem::take(&mut self.query);
-            search.hits = std::mem::take(&mut self.hits);
-            search.chosen = self.chosen;
-            if self.searching {
-                search.changed();
-            }
-        }
-        self.picker_keys = ListKeys::default();
-        if matches!(self.dialog, Some(Dialog::Revisions(_))) {
-            self.revisions = Default::default();
-        }
-        self.query.clear();
-        self.hits.clear();
-        self.search_error.clear();
-        self.checkouts = Default::default();
-        self.project_branches = None;
-        self.entered = Default::default();
-        self.server.clear();
-        self.destination = Default::default();
-        self.outline = Default::default();
-        self.dialog = None;
-        self.tree_nav = Default::default();
-        self.lookup = None;
-        self.notice = None;
-        self.session.view.hover = None;
-        self.jobs.cancel();
-        self.searching = false;
     }
-    fn dialog(&mut self, d: Dialog) {
+    // The reader goes elsewhere or asks for something else.
+    fn interrupt(&mut self) {
+        self.queued_changes = 0;
+        self.session.view.hover = None;
+        self.jobs.cancel_hover();
+        if self.lookup.take().is_some() {
+            self.jobs.cancel();
+        }
+    }
+    fn look_up(&mut self, lookup: Lookup) {
+        self.interrupt();
+        self.lookup = Some((Instant::now(), lookup));
+    }
+    // An empty picker, for results that are already here or on their way.
+    fn show(&mut self, d: Dialog) {
         self.close();
+        self.interrupt();
         self.dialog = Some(d);
         self.hover_rows = false;
-        self.focus = true;
-        self.chosen = 0;
+        self.picker = Picker {
+            focus: true,
+            ..Default::default()
+        };
+    }
+    fn dialog(&mut self, d: Dialog) {
+        self.show(d);
         match d {
             Dialog::Revisions(pick) => self.load_revisions(pick),
             Dialog::Places => self.load_places(),
             Dialog::Server => self.begin_server(),
             Dialog::Trees => {
-                self.searching = true;
+                self.picker.searching = true;
                 if let Some(root) = self.session.location.root() {
                     self.jobs.worktrees(root.into());
                 }
             }
             Dialog::Line | Dialog::Symbols => {
-                self.go_base = self.session.active_base();
+                self.picker.base = self.session.active_base();
                 if d == Dialog::Symbols {
                     self.load_outline();
                 } else {
-                    self.query = self.session.line_query(self.go_base);
+                    self.picker.list.query = self.session.line_query(self.picker.base);
                 }
             }
             Dialog::Paths => self.search(),
@@ -635,7 +623,7 @@ impl eframe::App for App {
         // use the picker (even selecting its query) cancels that open.
         let action = edit::order(&mut raw.events, &mut self.pending_input);
         if action {
-            self.picker_keys.enter = false;
+            self.picker.keys.enter = false;
             self.tree_nav.cancel_open();
             if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
                 self.queued_changes = 0;
@@ -720,10 +708,13 @@ impl eframe::App for App {
         }
         let dropped = self.drops.take(&ctx);
         if !self.transfer.modal()
-            && !self.destination.applying
+            && !self.picker.destination.applying
             && let Some(path) = dropped
         {
-            self.close();
+            // The welcome screen shows progress in its own picker.
+            if !self.session.location.empty() {
+                self.close();
+            }
             self.open_folder(Folder::Open(path.into()));
         }
         self.transfer.receive(&ctx);
