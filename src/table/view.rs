@@ -32,14 +32,16 @@ pub(super) fn limited(s: &str, limit: usize) -> String {
 }
 
 /// As much of a value as fits beside the pointer, and how to see the rest.
-fn excerpt(ui: &mut Ui, text: String, rest: Option<&str>) {
+fn excerpt(ui: &mut Ui, cell: &Cell, rest: Option<String>) {
     let font = TextStyle::Body.resolve(ui.style());
-    let mut job = text::LayoutJob::simple(text, font, FG, ui.available_width());
+    // A tooltip is no wider than the last one until its contents ask for more.
+    let width = ui.spacing().tooltip_width;
+    let mut job = text::LayoutJob::simple(cell.detail(), font, FG, width);
     job.wrap.max_rows = 15;
     let galley = ui.painter().layout_job(job);
-    let rest = rest.filter(|_| galley.elided);
+    let whole = !galley.elided && cell.value.kind != Kind::Blob;
     ui.label(galley);
-    if let Some(rest) = rest {
+    if let Some(rest) = rest.filter(|_| !whole) {
         ui.weak(rest);
     }
 }
@@ -131,6 +133,9 @@ impl Cell {
         s
     }
     fn detail(&self) -> String {
+        if self.value.kind == Kind::Null {
+            return "NULL".into();
+        }
         let text = self.describe(limited(self.value.display(false), 4096));
         if !self.value.text.is_empty()
             && let Some(formula) = &self.value.formula
@@ -496,13 +501,11 @@ impl Table {
                 }
                 ui.label(label(address, ACCENT).monospace());
                 if let Some(c) = row.cell(col.index) {
-                    let (text, color) = if c.value.kind == Kind::Null {
-                        ("NULL".into(), DIM)
-                    } else {
-                        (c.detail(), FG)
-                    };
-                    ui.add(Label::new(label(text.replace(['\r', '\n', '\t'], " "), color)).truncate())
-                        .on_hover_ui(|ui| excerpt(ui, text, self.rest(p)));
+                    let null = c.value.kind == Kind::Null;
+                    let text = c.detail().replace(['\r', '\n', '\t'], " ");
+                    let text = Label::new(label(text, if null { DIM } else { FG })).truncate();
+                    ui.add(text.show_tooltip_when_elided(false))
+                        .on_hover_ui(|ui| excerpt(ui, c, self.rest(p, "Enter")));
                 }
             }
         });
@@ -638,12 +641,12 @@ impl Table {
         }
     }
 
-    /// How to see all of a value.
-    fn rest(&self, p: Point) -> Option<&'static str> {
+    /// What entering a cell does to see all of its value.
+    fn rest(&self, p: Point, enter: &str) -> Option<String> {
         if self.kind.delimited() {
-            Some("Enter shows it in the source")
+            Some(format!("{enter} shows it in the source"))
         } else {
-            self.opens(p).then_some("Enter or double-click opens it")
+            (self.opens(p) && !self.leads(p)).then(|| format!("{enter} opens it"))
         }
     }
 
@@ -1158,7 +1161,7 @@ impl Table {
                         color,
                     );
                     if clipped && hovered {
-                        let detail = |ui: &mut Ui| excerpt(ui, cell.detail(), self.rest(at));
+                        let detail = |ui: &mut Ui| excerpt(ui, cell, self.rest(at, "Double-click"));
                         input.clone().on_hover_ui_at_pointer(detail);
                     }
                 }

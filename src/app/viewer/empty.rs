@@ -31,8 +31,7 @@ impl App {
                     && r.entry_only().is_none()
             });
         let video = error.is::<crate::document::media::video::Problem>();
-        let json = matches!(format, Format::JsonExplorer | Format::JsonFormatted);
-        if error.is::<crate::document::Side>() || json {
+        if error.is::<crate::document::Side>() {
             let title = match format {
                 Format::JsonExplorer => "Cannot open JSON explorer",
                 Format::JsonFormatted => "Cannot format JSON",
