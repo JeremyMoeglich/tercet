@@ -8,7 +8,8 @@ mod view;
 use crate::{
     diff,
     document::{Jump, Side, media::Picture},
-    pages::{FileInfo, SMALL_FILE, Source},
+    format::FileInfo,
+    pages::{SMALL_FILE, Source},
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{Align, Color32};

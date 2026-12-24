@@ -186,7 +186,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 ## Language servers
 
-Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. Colors stay when another program edits the file. **Ctrl+Shift+L** opens the language and viewer picker. Automatic uses the name, first line and byte signature. This includes Nix, PowerShell, CSS, HTML, YAML, XML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
+Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. Colors stay when another program edits the file. **Ctrl+Shift+L** opens the language and viewer picker. Automatic goes by the name, then by a `#!` line or contents that are JSON, JSON Lines, XML or SVG. This includes Nix, PowerShell, CSS, HTML, YAML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
 
 For type hovers, definitions and uses, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
@@ -207,7 +207,7 @@ A server reads the project on disk. In a commit, branch or snapshot it answers f
 
 ## File viewers
 
-The menu beside the filename shows the active view. Use **Open as** for alternatives. **Alt+P** or the button beside the menu switches between the source and its preview at the same place. If one side fails to decode, try the other version on its own. Tercet doesn't download Git LFS objects for previews.
+The menu beside the filename shows the active view. Use **Open as** for alternatives. **Alt+P** or the button beside the menu switches between the source and its preview at the same place. Whether a file opens as text or as a preview depends on its contents, not its name. HTML, Svelte and other components stay source, also around a single SVG. An SVG that can't be drawn opens as source, also in a comparison, and its preview says what's wrong. After any other failed preview, **Alt+P** shows the source, or the bytes if the file isn't text. If only one side fails, you can also open the other version on its own. Tercet doesn't download Git LFS objects for previews.
 
 ### Markdown
 
@@ -219,7 +219,7 @@ Click a link to follow it. Headings, web pages and files in the project work, an
 
 ### JSON and schemas
 
-Use **Formatted JSON** to read minified data. **F12** or **Explore** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
+Use **Formatted JSON** to read minified data. **F12** or **Explorer** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
 
 Records and other array items show their type, name or id and the start of their message, as far as they have them. An agent transcript reads as `user`, `assistant tool_use Bash` and so on. **Related values** lists the selected field in every record that has it, through nested arrays too. Ctrl+Up and Ctrl+Down step through that list, for example from one command an agent ran to the next.
 

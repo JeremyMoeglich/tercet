@@ -5,7 +5,8 @@ use super::{
     audio::{self, Playback, Sound, Wave},
 };
 use crate::{
-    pages::{FileInfo, Source},
+    format::FileInfo,
+    pages::Source,
     process::{self, command},
 };
 use anyhow::{Context, Result, ensure};

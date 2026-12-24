@@ -216,11 +216,14 @@ impl Session {
 
     fn visit_row(&self, ui: &mut Ui, visit: &Visit) -> Response {
         let [before, after] = self.side_labels();
+        let format = match (visit.options.format, visit.bookmark.as_deref()) {
+            (Format::Auto, Some(Bookmark::Table(_))) => Format::Table,
+            (format, _) => format,
+        };
         let version = match self.only_for(&visit.hit).unwrap_or(visit.mode) {
-            _ if visit.options.format == Format::Archive => "Archive",
-            _ if matches!(visit.bookmark.as_deref(), Some(Bookmark::Table(_))) => "Table",
-            _ if visit.options.format == Format::JsonExplorer => "Explorer",
-            _ if visit.options.format == Format::Markdown => "Preview",
+            _ if !matches!(format, Format::Auto | Format::Lines | Format::Text) => {
+                format.about().short
+            }
             _ if visit.hit.external => "Read-only",
             _ if !self.has_comparison() => "",
             _ if !visit.hit.in_comparison(self.s.as_deref()) => "On disk",
@@ -294,7 +297,7 @@ impl App {
             // away the diff. It already includes the current version.
             if matches!(
                 self.session.doc,
-                Some(Document::Error(_) | Document::Missing)
+                Some(Document::Error { .. } | Document::Missing)
             ) || (self.session.doc.is_none() && hit.disk && !self.session.disk())
             {
                 // A failed or pending Git read does not count as showing

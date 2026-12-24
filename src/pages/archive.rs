@@ -1,11 +1,11 @@
 //! Archives are file views. A member name is only ever an index key.
 //! Never join it onto the worktree, extract it, or follow a member link.
 use super::{
-    FileInfo, Input, SMALL_FILE, Source,
+    Input, SMALL_FILE, Source,
     compressed::{LIMIT, Limited},
     spool,
 };
-use crate::{document::Side, keys::ListKeys, work::Work};
+use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
 use anyhow::{Context, Result, ensure};
 use std::{
     borrow::Cow,
@@ -505,7 +505,7 @@ fn compare_members_by_name_on_both_sides_without_extracting() -> Result<()> {
     let after = Source::bytes(tar.into_inner()?);
     let sources = [Some(before), Some(after)];
     let info = FileInfo::detect("release.docx", &sources, 0);
-    assert_eq!(info.format, super::Format::Archive);
+    assert_eq!(info.format, crate::format::Format::Archive);
     let dir = Directory::open(sources, info, &|| false)?;
     assert_eq!(dir.changed(), Some(3));
     assert_eq!(dir.rows.iter().map(Row::change).collect::<String>(), "MAD=");

@@ -4,13 +4,12 @@ use super::*;
 impl App {
     pub(super) fn file_error(&mut self, ui: &mut Ui) {
         let r = &self.session;
-        let Some(Document::Error(error)) = &r.doc else {
+        let (Some(Document::Error { error, .. }), Some(hit)) = (&r.doc, &r.current) else {
             return;
         };
         ui.add_space((ui.available_height() - 112.).max(0.) * 0.4);
         if r.change().is_some_and(|c| c.conflict.is_some())
             && r.s.as_ref().is_some_and(|s| s.indexed())
-            && let Some(hit) = &r.current
         {
             ui.label("There is no single staged version until the conflict is resolved.");
             ui.add_space(6.);
@@ -50,10 +49,6 @@ impl App {
         } else {
             ui.label(label(format!("{error:#}"), MINUS));
         }
-        if json && button(ui, hint(ui, "Show source", keys::DEFINITION), false).clicked() {
-            self.explore_json();
-            return;
-        }
         if let Some(i) = failed
             && button(ui, format!("Open {} only", labels[1 - i]), false).clicked()
         {
@@ -64,47 +59,17 @@ impl App {
             });
             return;
         }
-        if json {
-            return;
-        }
         let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
         if video && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
         {
             self.run(ui.ctx(), open);
             return;
         }
-        let alternative = if error.is::<crate::document::Unreadable>() {
-            None
-        } else if let Some(crate::table::Problem(kind)) =
-            error.downcast_ref::<crate::table::Problem>()
-        {
-            use crate::table::Input;
-            Some(match kind {
-                Input::Workbook => ("Browse archive", Format::Archive),
-                Input::Database => ("Show Hex", Format::Hex),
-                Input::Csv | Input::Tsv => ("Show source", Format::Text),
-            })
-        } else if format == Format::Markdown {
-            Some(("Show source", Format::Text))
-        } else if error.is::<crate::pages::Compression>() {
-            Some(("Show compressed bytes", Format::Compressed))
-        } else if failed.is_some()
-            || video
-            || format == Format::Archive
-            || error.is::<crate::pages::archive::Kind>()
-        {
-            Some(("Show Hex", Format::Hex))
-        } else {
-            None
-        };
-        if let Some((text, other)) = alternative
-            && other != format
-            && button(ui, text, false).clicked()
-        {
-            self.interpret(Options {
-                format: other,
-                ..r.view.options
-            });
+        let info = r.display_info(&hit.path);
+        if let Some((title, ..)) = alternative(r, info, r.view.options) {
+            if button(ui, hint(ui, title, keys::SWITCH_VIEW), false).clicked() {
+                self.switch_view();
+            }
         } else if button(ui, hint(ui, "Retry", keys::REFRESH), false).clicked() {
             self.refresh();
         }

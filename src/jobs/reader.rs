@@ -3,8 +3,9 @@
 use super::{Emit, Event, Ticket};
 use crate::{
     document::{Bookmark, Document, Jump, Mode, Page, Request, Text, media::Decoder},
+    format::Format,
     git::Snapshot,
-    pages::{Book, Format, archive::Stack},
+    pages::{Book, archive::Stack},
     track::Remap,
 };
 use anyhow::Result;
@@ -122,7 +123,10 @@ impl Cache {
         let mut doc = match result {
             Ok(doc) => doc,
             Err(_) if request.files.missing(&request.path) => Document::Missing,
-            Err(e) => Document::Error(e),
+            Err(error) => Document::Error {
+                info: request.detected,
+                error,
+            },
         };
         doc.restore(request.jump, request.bookmark.as_deref());
         Loaded {

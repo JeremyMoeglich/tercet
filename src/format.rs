@@ -1,0 +1,388 @@
+//! What a file is, how it can be shown and what each view is called.
+use crate::{
+    icons::Icon,
+    language::Language,
+    pages::{Compression, Source, archive},
+    table,
+};
+use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
+
+pub struct About {
+    pub title: &'static str,
+    /// Next to a version, on the switch and in history.
+    pub short: &'static str,
+    pub icon: Icon,
+    pub detail: &'static str,
+    /// Files with these names usually open this way.
+    pub extensions: &'static [&'static str],
+    /// Other terms that find the view.
+    pub words: &'static [&'static str],
+}
+
+macro_rules! formats {
+    ($($(#[$meta:meta])* $name:ident: $title:literal, $short:literal, $icon:ident, $detail:literal, $extensions:expr, $words:expr;)*) => {
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+        pub enum Format { $($(#[$meta])* $name),* }
+        impl Format {
+            pub const ALL: &[Self] = &[$(Self::$name),*];
+            pub fn about(self) -> &'static About {
+                const TABLE: &[About] = &[$(About {
+                    title: $title,
+                    short: $short,
+                    icon: Icon::$icon,
+                    detail: $detail,
+                    extensions: &$extensions,
+                    words: &$words,
+                }),*];
+                &TABLE[self as usize]
+            }
+        }
+    };
+}
+formats! {
+    #[default]
+    Auto: "Automatic", "", RefreshCw, "", [], [];
+    /// A position was asked for. Show the source if it has lines.
+    Lines: "Automatic", "", RefreshCw, "", [], [];
+    /// Called by its language.
+    Text: "", "Source", CodeXml, "", [], [];
+    Hex: "Hex", "Hex", Binary, "Binary", [], ["bytes"];
+    Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd"];
+    Image: "Image preview", "Preview", Image, "",
+        ["png", "jpeg", "jpg", "svg", "gif", "webp", "bmp", "ico"], [];
+    Pdf: "PDF pages", "PDF", FileText, "", ["pdf"], [];
+    Video: "Video", "Video", Play, "FFmpeg",
+        ["mp4", "mkv", "webm", "mov", "avi", "mpeg"], ["h264", "hevc", "vp9", "av1", "movie"];
+    Audio: "Audio", "Audio", Volume2, "FFmpeg",
+        ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff"], ["sound", "music"];
+    Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
+        ["xlsx", "xlsm", "sqlite"],
+        ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database", "db"];
+    Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "jar"], [];
+    JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
+        ["tree", "structured", "columns", "jsonhero", "json hero"];
+    JsonFormatted: "Formatted JSON", "Formatted", ListTree, "Oxc", [],
+        ["pretty", "pretty print", "format", "oxfmt", "json format"];
+    Markdown: "Markdown preview", "Preview", FileText, "", [], ["md", "rendered", "readme"];
+}
+
+impl Format {
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::JsonFormatted)
+    }
+    pub fn has_encoding(self) -> bool {
+        self.is_text() || matches!(self, Self::JsonExplorer | Self::Markdown)
+    }
+
+    pub fn title(self, language: Language) -> &'static str {
+        match self {
+            Self::Text => language.0,
+            _ => self.about().title,
+        }
+    }
+
+    /// Recognize the beginning of a file. Several signatures are ordinary
+    /// words, such as BM, ID3 and MAC. They only count if the rest isn't text.
+    pub fn detect(b: &[u8]) -> Self {
+        if archive::Kind::detect(b).is_some() {
+            Self::Archive
+        } else if b.starts_with(b"%PDF-") {
+            Self::Pdf
+        } else if is_text(b) {
+            if is_svg(b) { Self::Image } else { Self::Text }
+        } else if crate::document::media::video::detect(b) {
+            Self::Video
+        } else if crate::document::media::audio::detect(b) {
+            Self::Audio
+        } else if image::guess_format(b).is_ok_and(|kind| kind.reading_enabled()) {
+            Self::Image
+        } else {
+            Self::Hex
+        }
+    }
+}
+
+/// UTF-16 is often written without a byte order mark.
+pub fn unicode(bytes: &[u8]) -> Option<&'static Encoding> {
+    if let Some((encoding, _)) = Encoding::for_bom(bytes) {
+        return Some(encoding);
+    }
+    let n = bytes.len() / 2;
+    if n < 4 {
+        return None;
+    }
+    [(1, UTF_16LE), (0, UTF_16BE)]
+        .into_iter()
+        .find_map(|(i, encoding)| {
+            let ascii = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|p| {
+                    p[i] == 0 && (p[1 - i].is_ascii_graphic() || p[1 - i].is_ascii_whitespace())
+                })
+                .count();
+            (ascii * 4 > n * 3).then_some(encoding)
+        })
+}
+
+// The same files that a text search covers.
+fn has_lines(b: &[u8]) -> bool {
+    unicode(b).is_some() || !b.contains(&0)
+}
+
+// Terminal output rings, backspaces and changes colors.
+fn is_text(b: &[u8]) -> bool {
+    let controls = b
+        .iter()
+        .filter(|c| matches!(c, 0..=6 | 14..=26 | 28..=31))
+        .count();
+    unicode(b).is_some() || !b.contains(&0) && controls * 32 <= b.len()
+}
+
+/// HTML and components often contain an SVG. Only the root element counts.
+pub fn is_svg(b: &[u8]) -> bool {
+    use quick_xml::events::Event;
+    let mut xml = quick_xml::Reader::from_reader(b);
+    loop {
+        match xml.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                return tag.local_name().as_ref() == "svg";
+            }
+            Ok(Event::Text(text)) if text.trim().is_empty() => (),
+            Ok(Event::Decl(_) | Event::PI(_) | Event::Comment(_) | Event::DocType(_)) => (),
+            _ => return false,
+        }
+    }
+}
+
+/// What was found in a file. The view on screen can differ.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Original source lengths, before decoding or pretty printing.
+    pub bytes: [Option<u64>; 2],
+    pub packed: [Option<Compression>; 2],
+    pub member: bool,
+    pub table: Option<table::Input>,
+    pub format: Format,
+    pub language: Language,
+    /// Either version can be read and searched by line.
+    pub lines: bool,
+    /// This entry names a repository that is checked out here.
+    pub repository: bool,
+}
+
+impl FileInfo {
+    // Keep quoting, delimiters and line endings visible in CSV diffs.
+    pub fn automatic(self) -> Format {
+        match self.table {
+            Some(table::Input::Workbook | table::Input::Database) => Format::Table,
+            Some(_) if self.bytes.contains(&None) => Format::Table,
+            _ => self.format,
+        }
+    }
+
+    pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
+        let extension = crate::document::extension(path);
+        let bytes = sources.each_ref().map(|s| {
+            s.as_ref()
+                .map(|s| s.packed.map_or(s.size, |(_, size)| size))
+        });
+        let packed = sources
+            .each_ref()
+            .map(|s| s.as_ref()?.packed.map(|(method, _)| method));
+        let inputs = || sources.iter().rev().flatten().filter(|s| s.size > 0);
+        let detect = |source: &Source| {
+            // An empty tar has no header, only zero blocks. Don't treat
+            // ordinary zero-filled binary data as an archive.
+            if source.empty_tar() && matches!(extension.as_str(), "tar" | "tgz" | "tzst") {
+                Format::Archive
+            } else {
+                Format::detect(source.sample())
+            }
+        };
+        let mut format = match inputs().next().map(detect) {
+            Some(format) if inputs().all(|s| detect(s) == format) => format,
+            Some(_) if !inputs().all(|s| is_text(s.sample())) => Format::Hex,
+            _ => Format::Text,
+        };
+        let head = inputs().next().map_or("".into(), |src| {
+            let head = src.sample();
+            src.encoding(encoding)
+                .decode_with_bom_removal(&head[..head.len().min(512)])
+                .0
+        });
+        let mut language = Language::detect(path, &head);
+        if inputs().next().is_some_and(|s| is_svg(s.sample())) {
+            if language == Language::PLAIN {
+                language = Language::XML;
+            } else if language != Language::XML && format == Format::Image {
+                // A component or a template can be a single icon.
+                format = Format::Text;
+            }
+        }
+        let database = |s: &Source| s.prefix.starts_with(table::MAGIC);
+        Self {
+            bytes,
+            packed,
+            member: false,
+            repository: false,
+            table: table::Input::detect(path, format).or_else(|| {
+                (inputs().next().is_some() && inputs().all(database))
+                    .then_some(table::Input::Database)
+            }),
+            format,
+            language,
+            lines: sources.iter().flatten().any(|s| has_lines(s.sample())),
+        }
+    }
+
+    /// The likely result, to keep the header still while a file is read.
+    pub fn expect(path: &str) -> Self {
+        let extension = crate::document::extension(path);
+        let format = Format::ALL
+            .iter()
+            .copied()
+            .find(|f| f.about().extensions.contains(&extension.as_str()))
+            .unwrap_or(Format::Text);
+        let language = Language::detect(path, "");
+        Self {
+            format,
+            language,
+            lines: format == Format::Text || language != Language::PLAIN,
+            ..Default::default()
+        }
+    }
+
+    pub fn source_lines(self) -> bool {
+        !self.member && !self.compressed()
+    }
+    pub fn compressed(self) -> bool {
+        self.packed.iter().any(Option::is_some)
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for FileInfo {
+    fn from(path: &str) -> Self {
+        Self::expect(path)
+    }
+}
+
+/// What the reader chose for a file.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub format: Format,
+    pub language: Option<Language>,
+    /// An index into [ENCODINGS].
+    pub encoding: usize,
+}
+
+impl Options {
+    // Only the contents can tell whether a file has lines to show.
+    pub fn settle(mut self, detected: FileInfo) -> Self {
+        if self.format == Format::Lines {
+            self.format = if detected.lines {
+                Format::Text
+            } else {
+                Format::Auto
+            };
+        }
+        self
+    }
+    pub fn resolve(self, detected: FileInfo) -> Format {
+        match self.settle(detected).format {
+            Format::Auto | Format::Lines => detected.automatic(),
+            Format::Compressed => Format::Hex,
+            format => format,
+        }
+    }
+    pub fn language_of(self, detected: FileInfo) -> Language {
+        self.language.unwrap_or(detected.language)
+    }
+}
+
+pub const ENCODINGS: &[&str] = &[
+    "Auto",
+    "UTF-8",
+    "UTF-16LE",
+    "UTF-16BE",
+    "windows-1252",
+    "windows-1251",
+    "windows-1250",
+    "ISO-8859-2",
+    "ISO-8859-15",
+    "Shift_JIS",
+    "EUC-JP",
+    "EUC-KR",
+    "GB18030",
+    "Big5",
+    "KOI8-R",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detect(path: &str, sides: [Option<&[u8]>; 2]) -> FileInfo {
+        FileInfo::detect(path, &sides.map(|s| Some(Source::bytes(s?.to_vec()))), 0)
+    }
+
+    #[test]
+    fn contents_decide_between_text_and_previews() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+        for (data, expected) in [
+            (svg.to_owned(), Format::Image),
+            (
+                format!(
+                    "\u{feff}<?xml version='1.0'?>\n<!-- <html> -->\n<!DOCTYPE svg [<!ENTITY a \"b\">]>\n{svg}"
+                ),
+                Format::Image,
+            ),
+            (
+                "<x:svg xmlns:x='http://www.w3.org/2000/svg'>".into(),
+                Format::Image,
+            ),
+            (format!("<!DOCTYPE html>\n<html>{svg}</html>"), Format::Text),
+            (
+                format!("<script>let a = 1 < 2;</script>\n{svg}"),
+                Format::Text,
+            ),
+            ("P1: fix the login\nP2: docs\n".into(), Format::Text),
+            ("BMI calculator".into(), Format::Text),
+            ("ID3 tag notes".into(), Format::Text),
+            ("\x1b[1m\x1b[31merror\x1b(B\x1b[m\n".into(), Format::Text),
+            ("%PDF-1.6\n".into(), Format::Pdf),
+            ("BM\0\0\0\0".into(), Format::Image),
+            ("ID3\x03\0\0\0".into(), Format::Audio),
+            ("\x7fELF\0\n".into(), Format::Hex),
+        ] {
+            assert_eq!(Format::detect(data.as_bytes()), expected, "{data:?}");
+        }
+        // Two kinds of text still have a diff.
+        let format = |a: &[u8], b: &[u8]| detect("icon.svg", [Some(a), Some(b)]).format;
+        assert_eq!(format(svg.as_bytes(), b"todo"), Format::Text);
+        assert_eq!(format(b"%PDF-1.6\n\0", b"plain"), Format::Hex);
+    }
+
+    #[test]
+    fn views_and_languages_are_independent() {
+        let svg = detect("drawing", [None, Some(b"<svg></svg>")]);
+        assert_eq!(svg.format, Format::Image);
+        assert_eq!(svg.language, Language::XML);
+        let component = detect("Icon.svelte", [None, Some(b"<svg></svg>")]);
+        assert_eq!(component.format, Format::Text);
+        // A position in a file only opens the source if there is one.
+        let at = |data: &[u8]| {
+            let options = Options {
+                format: Format::Lines,
+                ..Default::default()
+            };
+            options.resolve(detect("input", [None, Some(data)]))
+        };
+        assert_eq!(at(b"<svg></svg>"), Format::Text);
+        assert_eq!(at(b"\x01\x02\x03\n"), Format::Text);
+        assert_eq!(at(b"\x7fELF\0\n\xb5\x91\n"), Format::Hex);
+        assert_eq!(at(b"\x89PNG\r\n\x1a\n\0"), Format::Image);
+    }
+}

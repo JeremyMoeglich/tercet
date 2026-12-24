@@ -5,7 +5,10 @@ mod frame;
 pub mod svg;
 pub mod video;
 use super::{Document, Side};
-use crate::pages::{FileInfo, Format, Source, is_svg};
+use crate::{
+    format::{FileInfo, Format, is_svg},
+    pages::Source,
+};
 use anyhow::{Context, Result, ensure};
 use eframe::{egui, egui_wgpu::RenderState};
 pub use frame::{Bitmap, Frames, Texture, Textures};

@@ -35,7 +35,7 @@ impl Session {
     // What Go to line starts with, and where a relative line counts from.
     pub(super) fn line_query(&self, base: bool) -> String {
         match &self.doc {
-            Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex) => {
+            Some(Document::Text(t)) if !t.is_hex() => {
                 let (line, column) = self.view.line_on(t, usize::from(!base)).unwrap_or_default();
                 format!("{}:{}", line + 1, column + 1)
             }
@@ -77,7 +77,7 @@ impl App {
             self.close();
             return;
         };
-        let language = r.view.options.language.unwrap_or(t.file_info.language);
+        let language = r.view.options.language_of(t.file_info);
         let source = r
             .project()
             .filter(|_| t.file_info.source_lines())

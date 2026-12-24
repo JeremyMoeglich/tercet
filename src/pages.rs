@@ -4,12 +4,12 @@ pub mod archive;
 mod compressed;
 use crate::{
     document::{Comparison, Mode, Text},
+    format::{self, ENCODINGS, FileInfo},
     git,
-    language::Language,
 };
 use anyhow::{Result, ensure};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use std::{
     fmt::Write as _,
     fs::{self, File},
@@ -27,189 +27,6 @@ pub const ROWS: usize = 1024;
 pub const SMALL_FILE: u64 = 2 << 20;
 const HEX_BYTES: usize = ROWS * 16;
 const SEGMENT: usize = 4096;
-pub const ENCODINGS: &[&str] = &[
-    "Auto",
-    "UTF-8",
-    "UTF-16LE",
-    "UTF-16BE",
-    "windows-1252",
-    "windows-1251",
-    "windows-1250",
-    "ISO-8859-2",
-    "ISO-8859-15",
-    "Shift_JIS",
-    "EUC-JP",
-    "EUC-KR",
-    "GB18030",
-    "Big5",
-    "KOI8-R",
-];
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    #[default]
-    Auto,
-    /// A position was asked for. Show the source if it has lines.
-    Lines,
-    Text,
-    Hex,
-    Compressed,
-    Archive,
-    Table,
-    Image,
-    Video,
-    Audio,
-    Pdf,
-    JsonExplorer,
-    JsonFormatted,
-    Markdown,
-}
-
-impl Format {
-    pub fn is_text(self) -> bool {
-        matches!(self, Self::Text | Self::JsonFormatted)
-    }
-    pub fn has_encoding(self) -> bool {
-        self.is_text() || matches!(self, Self::JsonExplorer | Self::Markdown)
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct FileInfo {
-    /// Original source lengths, before decoding or pretty printing.
-    pub bytes: [Option<u64>; 2],
-    pub packed: [Option<Compression>; 2],
-    pub member: bool,
-    pub table: Option<crate::table::Input>,
-    pub format: Format,
-    pub language: Language,
-    /// Either version can be read and searched by line.
-    pub lines: bool,
-    /// This entry names a repository that is checked out here.
-    pub repository: bool,
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Options {
-    pub format: Format,
-    pub language: Option<Language>,
-    pub encoding: usize,
-}
-
-impl Options {
-    // Only the contents can tell whether a file has lines to show.
-    pub fn settle(mut self, detected: FileInfo) -> Self {
-        if self.format == Format::Lines {
-            self.format = if detected.lines {
-                Format::Text
-            } else {
-                Format::Auto
-            };
-        }
-        self
-    }
-    pub fn resolve(self, detected: FileInfo) -> Format {
-        match self.settle(detected).format {
-            Format::Auto | Format::Lines => detected.automatic(),
-            Format::Compressed => Format::Hex,
-            format => format,
-        }
-    }
-}
-
-impl FileInfo {
-    // Keep quoting, delimiters and line endings visible in CSV diffs.
-    pub fn automatic(self) -> Format {
-        match self.table {
-            Some(crate::table::Input::Workbook | crate::table::Input::Database) => Format::Table,
-            Some(_) if self.bytes.contains(&None) => Format::Table,
-            _ => self.format,
-        }
-    }
-
-    pub fn detect(path: &str, sources: &[Option<Source>; 2], encoding: usize) -> Self {
-        let bytes = sources.each_ref().map(|s| {
-            s.as_ref()
-                .map(|s| s.packed.map_or(s.size, |(_, size)| size))
-        });
-        let packed = sources
-            .each_ref()
-            .map(|s| s.as_ref()?.packed.map(|(method, _)| method));
-        let mut inputs = sources.iter().rev().flatten().filter(|s| s.size > 0);
-        let Some(src) = inputs.next() else {
-            return Self {
-                bytes,
-                packed,
-                member: false,
-                repository: false,
-                table: crate::table::Input::detect(path, Format::Text),
-                format: Format::Text,
-                language: Language::detect(path, ""),
-                lines: true,
-            };
-        };
-        let detect = |source: &Source| {
-            // An empty tar has no header, only zero blocks. Don't treat
-            // ordinary zero-filled binary data as an archive.
-            if source.empty_tar()
-                && path.rsplit_once('.').is_some_and(|(_, e)| {
-                    matches!(e.to_ascii_lowercase().as_str(), "tar" | "tgz" | "tzst")
-                })
-            {
-                Format::Archive
-            } else {
-                source.guess()
-            }
-        };
-        let guess = detect(src);
-        let format = if inputs.any(|other| detect(other) != guess) {
-            Format::Hex
-        } else {
-            guess
-        };
-        let prefix = &src.prefix[..src.prefix.len().min(512)];
-        let head = src.encoding(encoding).decode_with_bom_removal(prefix).0;
-        let language = if guess == Format::Image && is_svg(&src.prefix) {
-            Language::XML
-        } else {
-            Language::detect(path, &head)
-        };
-        Self {
-            bytes,
-            packed,
-            member: false,
-            repository: false,
-            table: crate::table::Input::detect(path, format).or_else(|| {
-                let mut inputs = sources.iter().flatten().filter(|s| s.size > 0);
-                let database = |s: &Source| s.prefix.starts_with(crate::table::MAGIC);
-                (inputs.next().is_some_and(database) && inputs.all(database))
-                    .then_some(crate::table::Input::Database)
-            }),
-            format,
-            language,
-            lines: sources.iter().flatten().any(Source::has_lines),
-        }
-    }
-
-    pub fn source_lines(self) -> bool {
-        !self.member && !self.compressed()
-    }
-    pub fn compressed(self) -> bool {
-        self.packed.iter().any(Option::is_some)
-    }
-}
-
-#[cfg(test)]
-impl From<&str> for FileInfo {
-    fn from(ext: &str) -> Self {
-        Self {
-            format: Format::Text,
-            language: Language::detect(ext, ""),
-            lines: true,
-            ..Default::default()
-        }
-    }
-}
-
 pub enum Input {
     File(File, u64),
     Git(git::BlobReader),
@@ -341,7 +158,8 @@ impl Source {
         }
     }
 
-    fn sample(&self) -> &[u8] {
+    /// Enough to recognize the file.
+    pub fn sample(&self) -> &[u8] {
         &self.prefix[..self.prefix.len().min(16384)]
     }
 
@@ -394,45 +212,6 @@ impl Source {
             .then_some(size)
     }
 
-    // The same files that a text search covers.
-    fn has_lines(&self) -> bool {
-        let b = self.sample();
-        Encoding::for_bom(b).is_some() || utf16(b).is_some() || !b.contains(&0)
-    }
-
-    pub fn guess(&self) -> Format {
-        let b = self.sample();
-        if archive::Kind::detect(b).is_some() {
-            return Format::Archive;
-        }
-        if b.starts_with(crate::table::MAGIC) {
-            return Format::Hex;
-        }
-        if b.starts_with(b"%PDF-") {
-            return Format::Pdf;
-        }
-        if crate::document::media::video::detect(b) {
-            return Format::Video;
-        }
-        if crate::document::media::audio::detect(b) {
-            return Format::Audio;
-        }
-        if image::guess_format(b).is_ok() || is_svg(b) {
-            return Format::Image;
-        }
-        if Encoding::for_bom(b).is_some() || utf16(b).is_some() {
-            return Format::Text;
-        }
-        let controls = b
-            .iter()
-            .filter(|&&c| c < 32 && !matches!(c, 9 | 10 | 12 | 13))
-            .count();
-        if b.contains(&0) || controls * 32 > b.len() {
-            Format::Hex
-        } else {
-            Format::Text
-        }
-    }
     pub fn encoding(&self, index: usize) -> &'static Encoding {
         if self.original_encoding.is_some() {
             return UTF_8;
@@ -441,10 +220,7 @@ impl Source {
         if let Some(enc) = Encoding::for_label(ENCODINGS[index].as_bytes()) {
             return enc;
         }
-        if let Some((enc, _)) = Encoding::for_bom(bytes) {
-            return enc;
-        }
-        if let Some(enc) = utf16(bytes) {
+        if let Some(enc) = format::unicode(bytes) {
             return enc;
         }
         if std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some()) {
@@ -454,35 +230,6 @@ impl Source {
         }
     }
 }
-fn utf16(bytes: &[u8]) -> Option<&'static Encoding> {
-    let n = bytes.len() / 2;
-    if n < 4 {
-        return None;
-    }
-    for (i, encoding) in [(1, UTF_16LE), (0, UTF_16BE)] {
-        if bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .filter(|p| {
-                p[i] == 0 && (p[1 - i].is_ascii_graphic() || p[1 - i].is_ascii_whitespace())
-            })
-            .count()
-            * 4
-            > n * 3
-        {
-            return Some(encoding);
-        }
-    }
-    None
-}
-pub fn is_svg(b: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&b[..b.len().min(16384)]);
-    head.trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
-        .starts_with('<')
-        && head.contains("<svg")
-}
-
 // One sparse record per changed block, shared by both sides of the
 // minimap and change navigation. Each mask bit covers sixteen rows.
 struct Marks {
@@ -1581,50 +1328,13 @@ mod tests {
     }
 
     #[test]
-    fn automatic_view_and_source_language_are_independent() {
-        let input = |data: &[u8]| Source::bytes(data.to_vec());
-        let svg = FileInfo::detect("drawing", &[None, Some(input(b"<svg></svg>"))], 0);
-        assert_eq!(svg.format, Format::Image);
-        assert_eq!(svg.language, Language::XML);
-        assert_eq!(
-            Options {
-                format: Format::Text,
-                ..Default::default()
-            }
-            .resolve(svg),
-            Format::Text
-        );
-        let pdf = input(b"%PDF-1.6\n%pdf");
-        assert_eq!(pdf.guess(), Format::Pdf);
-        assert_eq!(
-            FileInfo::detect("pair", &[Some(pdf), Some(input(b"plain"))], 0).format,
-            Format::Hex
-        );
-        // A position in a file only opens the source if there is one.
-        let at = |data: &[u8]| {
-            let options = Options {
-                format: Format::Lines,
-                ..Default::default()
-            };
-            options.resolve(FileInfo::detect("input", &[None, Some(input(data))], 0))
-        };
-        assert_eq!(at(b"<svg></svg>"), Format::Text);
-        assert_eq!(at(b"\x1b[1m\x1b[0m\n"), Format::Text);
-        assert_eq!(at(b"\x7fELF\0\n\xb5\x91\n"), Format::Hex);
-        assert_eq!(at(b"\x89PNG\r\n\x1a\n\0"), Format::Image);
-        let json = FileInfo::detect("data.json", &[None, Some(input(b"{}"))], 0);
-        assert_eq!(json.format, Format::Text);
-        assert_eq!(json.language, Language::JSON);
-    }
-
-    #[test]
     fn hex_has_random_access_past_four_gibibytes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let f = File::create(dir.path().join("sparse"))?;
         let offset = 1u64 << 32;
         f.write_all_at(b"\x00Hi!", offset)?;
         let src = Source::disk(dir.path(), "sparse")?;
-        assert_eq!(src.guess(), Format::Hex);
+        assert_eq!(format::Format::detect(src.sample()), format::Format::Hex);
         let b = Book::new(
             [None, Some(src)],
             Mode::Current,
@@ -1713,8 +1423,8 @@ mod tests {
             .flat_map(u16::to_le_bytes)
             .collect();
         let (_dir, mut src) = live(&bytes)?;
-        assert_eq!(src.guess(), Format::Text);
-        assert_eq!(src.encoding(0), UTF_16LE);
+        assert_eq!(format::Format::detect(src.sample()), format::Format::Text);
+        assert_eq!(src.encoding(0), encoding_rs::UTF_16LE);
         assert_eq!(src.encoding(1), UTF_8);
         let Input::File(_, offset) = &mut src.input else {
             unreachable!()

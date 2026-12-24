@@ -206,6 +206,7 @@ impl App {
             },
             page,
             options: r.view.options,
+            detected: None,
         });
     }
 
@@ -228,7 +229,11 @@ impl App {
                 None
             }
             Some(Document::Text(t)) => {
-                if r.view.options.format == Format::Auto && t.file_info.table.is_some() {
+                let info = t.file_info;
+                if r.view.options.format == Format::Auto
+                    && !t.is_hex()
+                    && (info.table.is_some() || info.format == Format::Image)
+                {
                     r.view.options.format = Format::Text;
                 }
                 Some(r.view.version_jump(t, mode).unwrap_or(Jump::Start))
@@ -250,8 +255,8 @@ impl App {
 
     pub(super) fn text_services(&self, t: &Arc<Text>) {
         let r = &self.session;
-        let lang = r.view.options.language.unwrap_or(t.file_info.language);
-        if t.book.as_ref().is_some_and(|b| b.hex) {
+        let lang = r.view.options.language_of(t.file_info);
+        if t.is_hex() {
             return;
         }
         self.jobs.highlight(t, lang);

@@ -9,7 +9,8 @@ mod view;
 use crate::work::Work;
 use crate::{
     document::{Jump, Side},
-    pages::{FileInfo, Format, Source},
+    format::{FileInfo, Format},
+    pages::Source,
 };
 use anyhow::{Context, Result, ensure};
 use compare::Headers;
@@ -49,14 +50,6 @@ impl Input {
     /// Read from text that has a view of its own.
     fn delimited(self) -> bool {
         matches!(self, Self::Csv | Self::Tsv)
-    }
-}
-
-#[derive(Debug)]
-pub struct Problem(pub Input);
-impl std::fmt::Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("Cannot show table")
     }
 }
 

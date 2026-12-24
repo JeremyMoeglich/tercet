@@ -8,6 +8,7 @@ mod diff;
 mod document;
 mod drops;
 mod find;
+mod format;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod glibc;
 mod gutter;

@@ -2,8 +2,9 @@
 //! pages. Deletions live between lines, including before the first and at EOF.
 use crate::{
     document::Text,
+    format::{Format, Options},
     git::Snapshot,
-    pages::{self, Format, Options, Source},
+    pages::{self, Source},
     theme::{ACCENT, MINUS, PLUS},
 };
 use anyhow::Result;
@@ -48,7 +49,7 @@ impl Gutter {
         options: Options,
     ) -> Option<Self> {
         let change = s.changes.get(path)?;
-        if change.kind == 'A' || text.book.as_ref().is_some_and(|b| b.hex) {
+        if change.kind == 'A' || text.is_hex() {
             return None;
         }
         let root = s.root.clone();

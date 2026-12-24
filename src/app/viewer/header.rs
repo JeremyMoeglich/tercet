@@ -62,10 +62,11 @@ impl App {
             // menu can grow toward the path without moving its own text.
             if !missing
                 && ui.available_width() > 220.
-                && let Some((icon, title, new_format, language)) =
-                    super::alternative(&self.session, file, format, options)
+                && let Some((title, new_format, language)) =
+                    super::alternative(&self.session, info, options)
             {
-                let names = [new_format, format].map(switch_name);
+                let icon = new_format.about().icon;
+                let names = [new_format, format].map(|f| f.about().short);
                 let names = if ui.available_width() < 330. {
                     [""; 2]
                 } else {
@@ -375,15 +376,10 @@ impl App {
             _ if paired => second,
             _ => first,
         };
+        // Pictures and plain source speak for themselves.
         let format = match info.format {
-            Format::JsonFormatted => Some("Formatted"),
-            Format::JsonExplorer => Some("Explorer"),
-            Format::Hex => Some("Hex"),
-            Format::Archive => Some("Archive"),
-            Format::Table => Some("Table"),
-            Format::Markdown => Some("Preview"),
-            Format::Audio => Some("Audio"),
-            _ => None,
+            Format::Text | Format::Image | Format::Pdf | Format::Video => None,
+            format => Some(format.about().short),
         };
         let (prefix, version) = match format {
             Some(name)
@@ -457,20 +453,17 @@ impl App {
     fn display_menu(
         &self,
         ui: &mut Ui,
-        DisplayInfo {
-            file,
-            format,
-            encoding,
-        }: DisplayInfo,
+        info: DisplayInfo,
         options: &mut Options,
         action: &mut Option<Action>,
     ) {
-        let language = options.language.unwrap_or(file.language);
-        let title = super::name(
+        let DisplayInfo {
+            file,
             format,
-            language,
-            file.format == Format::Image && file.language == Language::XML,
-        );
+            encoding,
+        } = info;
+        let language = options.language_of(file);
+        let title = format.title(language);
         // Shorten the name rather than wrap the row.
         let shortcut = ui.ctx().format_shortcut(&keys::VIEWER);
         let font = TextStyle::Button.resolve(ui.style());
@@ -504,19 +497,19 @@ impl App {
         }
         if (format.is_text() && language == Language::JSON) || format == Format::JsonExplorer {
             ui.separator();
-            for (name, kind) in [
-                ("JSON source", Format::Text),
-                ("Formatted JSON", Format::JsonFormatted),
-                ("JSON explorer", Format::JsonExplorer),
-            ] {
+            for kind in [Format::Text, Format::JsonFormatted, Format::JsonExplorer] {
+                let name = match kind {
+                    Format::Text => "JSON source",
+                    _ => kind.about().title,
+                };
                 if ui.selectable_label(format == kind, name).clicked() {
                     options.format = kind;
                     options.language = Some(Language::JSON);
                     ui.close();
                 }
             }
-        } else if let Some((_, title, kind, language)) =
-            super::alternative(&self.session, file, format, *options)
+        } else if let Some((title, kind, language)) =
+            super::alternative(&self.session, info, *options)
             && ui
                 .add(Button::new(title).shortcut_text(ui.ctx().format_shortcut(&keys::SWITCH_VIEW)))
                 .clicked()
@@ -548,19 +541,6 @@ impl App {
                 }
             }
         }
-    }
-}
-
-fn switch_name(format: Format) -> &'static str {
-    match format {
-        Format::JsonExplorer => "Explore",
-        Format::JsonFormatted => "Formatted",
-        Format::Image | Format::Markdown => "Preview",
-        Format::Text => "Source",
-        Format::Archive => "Archive",
-        Format::Table => "Table",
-        Format::Hex => "Hex",
-        _ => "PDF",
     }
 }
 

@@ -122,7 +122,7 @@ impl View {
     pub fn comparison_jump(&self, text: &Arc<Text>) -> Option<Jump> {
         if text.book.is_some()
             || !text.file_info.source_lines()
-            || self.options.format == crate::pages::Format::JsonFormatted
+            || self.options.format == crate::format::Format::JsonFormatted
         {
             return None;
         }
@@ -572,7 +572,7 @@ impl Reading {
 
     pub fn context(&self) -> Option<LineContext> {
         let lines = &self.text.lines[self.point.side];
-        (!self.text.book.as_ref().is_some_and(|b| b.hex)).then(|| LineContext {
+        (!self.text.is_hex()).then(|| LineContext {
             window: LineContext::window(lines, self.line),
             indent: LineContext::indent(&lines[self.line].raw),
         })
@@ -680,7 +680,7 @@ impl Reading {
         let side = self.point.side;
         let lines = &text.lines[side];
         if map.edits[side].is_empty()
-            || text.book.as_ref().is_some_and(|b| b.hex)
+            || text.is_hex()
             || map
                 .line(side, self.line, lines.len())
                 .is_some_and(|(n, deleted)| {

@@ -85,8 +85,8 @@ impl View {
         hit: &Hit,
         snapshot: Option<&crate::git::Snapshot>,
     ) -> Option<Position> {
-        if t.book.as_ref().is_some_and(|b| b.hex)
-            || self.options.format == crate::pages::Format::JsonFormatted
+        if t.is_hex()
+            || self.options.format == crate::format::Format::JsonFormatted
             || self
                 .selection
                 .is_some_and(|s| s.kind == SelectionKind::Dragging)
@@ -126,12 +126,12 @@ impl View {
         n: usize,
         col: usize,
     ) -> Option<Candidates> {
-        if t.book.as_ref().is_some_and(|b| b.hex) {
+        if t.is_hex() {
             return None;
         }
         let raw = &t.lines[side][n].raw;
         let at = crate::selection::byte_at(raw, col);
-        let language = self.options.language.unwrap_or(t.file_info.language);
+        let language = self.options.language_of(t.file_info);
         let prose = !crate::lsp::supported(language)
             || t.styles(language).is_some_and(|styles| {
                 styles.get(side, n).is_some_and(|spans| {
@@ -156,7 +156,7 @@ impl View {
         if !t.file_info.source_lines() {
             return None;
         }
-        let language = self.options.language.unwrap_or(t.file_info.language);
+        let language = self.options.language_of(t.file_info);
         let (column, word) = language.identifier(&t.lines[side][n].raw, col)?;
         let (line, start) = t.position(side, n);
         Some(Position {

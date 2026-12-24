@@ -2,10 +2,7 @@
 //! Syntax spans follow the lifetime of the decoded text.
 mod syntax;
 use super::Mode;
-use crate::{
-    diff::Highlights,
-    pages::{Book, FileInfo},
-};
+use crate::{diff::Highlights, format::FileInfo, pages::Book};
 use std::sync::{Arc, RwLock};
 pub(crate) use syntax::{Spans, Styles};
 
@@ -96,6 +93,10 @@ pub(crate) fn set_lines(lines: &mut Vec<Line>, data: &str) {
 }
 
 impl Text {
+    pub fn is_hex(&self) -> bool {
+        self.book.as_ref().is_some_and(|b| b.hex)
+    }
+
     pub fn update_endings(&mut self) {
         self.endings = self.lines.each_ref().map(|lines| {
             let lf = lines.iter().any(|l| l.ending == "\n");
@@ -142,7 +143,7 @@ impl Text {
     }
 
     pub fn position(&self, side: usize, n: usize) -> (usize, usize) {
-        if self.book.as_ref().is_some_and(|b| b.hex) {
+        if self.is_hex() {
             (self.page * crate::pages::ROWS + n, 0)
         } else {
             self.positions[side].get(n).copied().unwrap_or((n, 0))

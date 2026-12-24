@@ -330,7 +330,10 @@ impl App {
                     && r.current.as_ref().is_some_and(|hit| {
                         !hit.external && Path::new(&hit.path).extension().is_some()
                     })
-                    && !matches!(r.doc, None | Some(Document::Missing | Document::Error(_)))
+                    && !matches!(
+                        r.doc,
+                        None | Some(Document::Missing | Document::Error { .. })
+                    )
             }
             FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && r.local(),
             CopyPath(false) | Locate
@@ -360,7 +363,7 @@ impl App {
             LineOrigin if !r.in_comparison() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
-                matches!(&r.doc, Some(Document::Text(t)) if t.file_info.source_lines() && !t.book.as_ref().is_some_and(|b| b.hex) && r.view.location(t).is_some())
+                matches!(&r.doc, Some(Document::Text(t)) if t.file_info.source_lines() && !t.is_hex() && r.view.location(t).is_some())
             }
             Navigate(forward) => {
                 if forward {
@@ -416,7 +419,7 @@ impl App {
                 self.loading.is_none()
                     && match &r.doc {
                         Some(Document::Json(_)) => true,
-                        Some(Document::Error(_)) => matches!(
+                        Some(Document::Error { .. }) => matches!(
                             r.view.options.format,
                             Format::JsonExplorer | Format::JsonFormatted
                         ),
@@ -431,7 +434,7 @@ impl App {
             FilterRows => matches!(&r.doc, Some(Document::Table(t)) if t.can_filter()),
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
-                matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex))
+                matches!(&r.doc, Some(Document::Text(t)) if !t.is_hex())
             }
             Minimap => matches!(&r.doc, Some(Document::Text(_))),
             ZoomIn | ZoomOut => true,
@@ -522,7 +525,7 @@ impl App {
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
             ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
-            ExploreJson if matches!(&r.doc, Some(Document::Error(_))) => "Show JSON source",
+            ExploreJson if matches!(&r.doc, Some(Document::Error { .. })) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => {
                 return format!("{name} · {} only", r.side_labels()[0]).into();

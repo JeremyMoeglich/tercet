@@ -818,6 +818,8 @@ impl App {
                 };
                 self.jobs.invalidate_file();
                 self.loading = None;
+                // Typing the last bracket of an SVG must not open a preview.
+                r.view.options.format = Format::Text;
                 let Some(Document::Text(text)) = r.doc.take() else {
                     unreachable!()
                 };
@@ -868,10 +870,8 @@ impl App {
                     view.release_cursor();
                 }
                 r.search.changed();
-                self.jobs.highlight(
-                    &after,
-                    view.options.language.unwrap_or(after.file_info.language),
-                );
+                self.jobs
+                    .highlight(&after, view.options.language_of(after.file_info));
                 r.doc = Some(Document::Text(after));
                 self.lookup = None;
                 self.notice = None;

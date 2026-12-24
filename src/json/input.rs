@@ -41,6 +41,18 @@ pub fn lines_path(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson"))
 }
 
+/// Whether the start of a file is JSON, JSON Lines or JSON with comments.
+/// It can break off anywhere.
+pub fn begins(head: &str) -> bool {
+    // Serde calls half a number invalid instead of unfinished.
+    let head = head.trim_end_matches(|c| matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-'));
+    let Ok(head) = clean(head) else { return false };
+    head.trim_start().starts_with(['{', '['])
+        && serde_json::Deserializer::from_str(&head)
+            .into_iter::<serde::de::IgnoredAny>()
+            .all(|value| value.map_or_else(|e| e.is_eof(), |_| true))
+}
+
 pub(super) fn range(source: &str, part: &str) -> Range<usize> {
     let start = part.as_ptr() as usize - source.as_ptr() as usize;
     start..start + part.len()

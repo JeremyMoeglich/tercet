@@ -55,12 +55,13 @@ them over before drawing if the preference has changed since.
 
 ## Adding a viewer
 
-Keep parsing, local selection, search and drawing with the format. Register
-detection in [pages](../src/pages.rs), decoding in document loading and
-presentation in [viewer](../src/app/viewer/render.rs). The document variants
-and the viewer picker are expected to change as formats are added. Keep the
-detected file type distinct from the chosen display, since an XLSX workbook
-can also be read as a ZIP.
+Keep parsing, local selection, search and drawing with the format. Add a row
+to the table in [format](../src/format.rs), which names the view everywhere,
+and detection next to it. Decoding belongs in document loading and
+presentation in [viewer](../src/app/viewer/render.rs), along with the
+alternative that Alt+P leads to. Keep the detected file type distinct from
+the chosen display, since an XLSX workbook can also be read as a ZIP. A file
+that fails to open keeps what was detected, so its text stays reachable.
 
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
 its own Find and change positions. JSON, tables and Markdown implement it. A format

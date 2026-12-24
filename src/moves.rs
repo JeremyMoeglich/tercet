@@ -2,8 +2,9 @@
 // identities. Index both whole sides, including the parts that stayed put:
 // a retained copy makes an anchor ambiguous and must not imply a move.
 use crate::{
+    format::Format,
     git::{Objects, Snapshot},
-    pages::{Format, Source},
+    pages::Source,
 };
 use imara_diff::{Diff, InternedInput};
 use std::{
@@ -83,7 +84,7 @@ const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINES: usize = 1_000_000;
 
 fn read(mut source: Source, hash: &RandomState, left: usize) -> Option<Vec<Line>> {
-    if source.size > MAX_INPUT || source.guess() != Format::Text {
+    if source.size > MAX_INPUT || Format::detect(source.sample()) != Format::Text {
         return None;
     }
     let encoding = source.encoding(0);

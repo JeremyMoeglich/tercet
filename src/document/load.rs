@@ -1,10 +1,11 @@
 //! Resolve both sides once, walk any archive members, then dispatch by
 //! format. An explicit format reports errors. Automatic detection may retry
 //! with a less specialized viewer.
-use super::{Comparison, Document, Jump, Mode, Request, Side, Text, Unreadable, media};
+use super::{Comparison, Document, Jump, Mode, Request, Side, Text, media};
 use crate::{
+    format::{FileInfo, Format},
     language::Language,
-    pages::{Book, FileInfo, Format, Source, archive::Stack},
+    pages::{Book, Source, archive::Stack},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -52,7 +53,7 @@ pub fn open(
     };
     let read = |side, rev, name| {
         source(side, rev, name)
-            .context(Unreadable)
+            .context("Cannot read file")
             .context(Side(side))
     };
     let depth = request.members.len();
@@ -107,6 +108,7 @@ pub fn open(
         file_info.language = Language::PLAIN;
         file_info.table = None;
     }
+    request.detected = Some(file_info);
     options = options.settle(file_info);
     let mut format = options.resolve(file_info);
     if options.format == Format::Auto
@@ -128,6 +130,7 @@ pub fn open(
             Ok(table) => return Ok(Document::Table(Box::new(table))),
             Err(e) if options.format == Format::Auto && e.is::<crate::table::NotWorkbook>() => {
                 file_info.table = None;
+                request.detected = Some(file_info);
                 format = Format::Archive;
             }
             // Whatever is not a table can still be text. Explicit Table
@@ -139,7 +142,7 @@ pub fn open(
             {
                 format = Format::Text;
             }
-            Err(e) => return Err(e.context(crate::table::Problem(kind))),
+            Err(e) => return Err(e.context("Cannot show table")),
         }
     }
     if matches!(format, Format::Video | Format::Audio) {
@@ -196,26 +199,24 @@ pub fn open(
         &cancelled,
     )?;
     if matches!(format, Format::Image | Format::Pdf) {
-        if options.format == Format::Pdf || sources.iter().flatten().all(|s| s.size <= 64 << 20) {
-            match media.preview(&mut sources, format, file_info, block) {
-                Ok(doc) => return Ok(doc),
-                Err(err)
-                    if options.format != Format::Auto || sources.iter().all(Option::is_some) =>
-                {
-                    return Err(err.context("Cannot preview file"));
-                }
-                // The decoder consumed the inputs. Reopen for the fallback.
-                Err(_) => {
-                    request.options.format = Format::Hex;
-                    return open(request, media, cancelled);
-                }
-            }
-        }
-        ensure!(
-            options.format == Format::Auto,
-            "Image exceeds the preview limit. Choose Hex or a source language."
-        );
-        format = Format::Hex;
+        let large =
+            options.format != Format::Pdf && sources.iter().flatten().any(|s| s.size > 64 << 20);
+        let result = if large {
+            Err(anyhow::anyhow!("Image exceeds the preview limit"))
+        } else {
+            media.preview(&mut sources, format, file_info, block)
+        };
+        let error = match result {
+            Ok(doc) => return Ok(doc),
+            Err(error) => error.context("Cannot preview file"),
+        };
+        request.options.format = match options.format {
+            Format::Auto if file_info.lines => Format::Text,
+            Format::Auto if large || !sources.iter().all(Option::is_some) => Format::Hex,
+            _ => return Err(error),
+        };
+        // The decoder consumed the inputs. Reopen for the fallback.
+        return open(request, media, cancelled);
     }
     if format == Format::JsonExplorer {
         return explorer(

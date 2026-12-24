@@ -10,7 +10,7 @@ pub(super) use details::git_info;
 use details::{file_details, file_notes};
 
 use super::*;
-use crate::{document::Navigation, language::Language, pages::FileInfo};
+use crate::{document::Navigation, format::FileInfo, language::Language};
 
 impl Session {
     pub(super) fn navigation(&self) -> Option<&dyn Navigation> {
@@ -22,7 +22,7 @@ impl Session {
             | Document::Images(_)
             | Document::Archive(_)
             | Document::Missing
-            | Document::Error(_) => None,
+            | Document::Error { .. } => None,
         }
     }
 
@@ -35,7 +35,7 @@ impl Session {
             | Document::Images(_)
             | Document::Archive(_)
             | Document::Missing
-            | Document::Error(_) => None,
+            | Document::Error { .. } => None,
         }
     }
 
@@ -62,9 +62,7 @@ impl Session {
     fn display_info(&self, path: &str) -> DisplayInfo {
         let options = self.view.options;
         let (file, format, encoding) = match &self.doc {
-            Some(Document::Text(t)) if t.book.as_ref().is_some_and(|b| b.hex) => {
-                (t.file_info, Format::Hex, "")
-            }
+            Some(Document::Text(t)) if t.is_hex() => (t.file_info, Format::Hex, ""),
             Some(Document::Text(t)) => {
                 let format = if options.format == Format::JsonFormatted {
                     Format::JsonFormatted
@@ -81,8 +79,13 @@ impl Session {
                 let (file, encoding) = tree.info();
                 (file, Format::JsonExplorer, encoding)
             }
-            Some(Document::Missing | Document::Error(_)) | None => {
-                let file = FileInfo::for_path(self.archive.name().unwrap_or(path));
+            Some(Document::Missing | Document::Error { .. }) | None => {
+                let file = match self.doc {
+                    Some(Document::Error { info, .. }) => info,
+                    _ => None,
+                };
+                let file =
+                    file.unwrap_or_else(|| FileInfo::expect(self.archive.name().unwrap_or(path)));
                 (file, options.resolve(file), "")
             }
         };
@@ -108,7 +111,7 @@ impl Session {
     fn switched(&self) -> Option<Options> {
         let info = self.display_info(&self.current.as_ref()?.path);
         let options = self.view.options;
-        let (_, _, format, language) = alternative(self, info.file, info.format, options)?;
+        let (_, format, language) = alternative(self, info, options)?;
         Some(Options {
             format,
             language,
@@ -141,84 +144,83 @@ fn links<'a>(
     }
 }
 
-fn name(format: Format, lang: Language, svg: bool) -> &'static str {
-    match format {
-        Format::Auto | Format::Lines => "Automatic",
-        Format::Image if svg => "SVG preview",
-        Format::Image => "Image preview",
-        Format::Hex => "Hex",
-        Format::Compressed => "Compressed bytes",
-        Format::Archive => "Archive",
-        Format::Table => "Table",
-        Format::Video => "Video",
-        Format::Audio => "Audio",
-        Format::Pdf => "PDF pages",
-        Format::JsonExplorer => "JSON explorer",
-        Format::JsonFormatted => "Formatted JSON",
-        Format::Markdown => "Markdown preview",
-        Format::Text => lang.0,
-    }
-}
+// The view that the switch leads to, and what it does.
+type Alternative = (&'static str, Format, Option<Language>);
 
-fn alternative(
-    session: &Session,
-    file: FileInfo,
-    actual: Format,
-    options: Options,
-) -> Option<(Icon, &'static str, Format, Option<Language>)> {
-    let source = options.language.unwrap_or(file.language);
+fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option<Alternative> {
+    let DisplayInfo {
+        file,
+        format: actual,
+        ..
+    } = info;
+    if let Some(Document::Error { info, error }) = &session.doc {
+        return recovery(*info, error, actual, options);
+    }
+    let source = options.language_of(file);
     match (actual, file.format) {
-        (Format::Table, Format::Hex) => None,
-        (Format::Table, Format::Archive) => {
-            Some((Icon::File, "Browse workbook parts", Format::Archive, None))
-        }
+        // A database, or not known until the file is read.
+        (Format::Table, Format::Hex | Format::Table) => None,
+        (Format::Table, Format::Archive) => Some(("Browse workbook parts", Format::Archive, None)),
         (Format::Table, _) => Some((
-            Icon::CodeXml,
             "Show this cell in the source",
             Format::Text,
             Some(file.language),
         )),
         (Format::Text | Format::Archive | Format::Hex, _) if file.table.is_some() => {
-            Some((Icon::Table, "View cells as a table", Format::Table, None))
+            Some(("View cells as a table", Format::Table, None))
         }
-        (Format::Image, _) if file.language == Language::XML => Some((
-            Icon::CodeXml,
-            "Read SVG source",
-            Format::Text,
-            Some(Language::XML),
-        )),
-        (Format::Text, Format::Image) if source == Language::XML => {
-            Some((Icon::Image, "Preview SVG", Format::Image, None))
+        (Format::Image, _) if file.lines => Some(("Read the source", Format::Text, None)),
+        (Format::Text, Format::Image) => Some(("Preview the image", Format::Image, None)),
+        (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => {
+            Some(("Inspect JSON field in explorer", Format::JsonExplorer, None))
         }
-        (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => Some((
-            Icon::Braces,
-            "Inspect JSON field in explorer",
-            Format::JsonExplorer,
-            None,
-        )),
         (Format::JsonExplorer, _) if session.formatted_return() => Some((
-            Icon::CodeXml,
             "Show field in formatted JSON",
             Format::JsonFormatted,
             Some(Language::JSON),
         )),
         (Format::JsonExplorer, _) => Some((
-            Icon::CodeXml,
             "Show field in JSON source",
             Format::Text,
             Some(Language::JSON),
         )),
         (Format::Markdown, _) => Some((
-            Icon::CodeXml,
             "Show this place in the source",
             Format::Text,
             Some(Language::MARKDOWN),
         )),
         (Format::Text, _) if source == Language::MARKDOWN => {
-            Some((Icon::FileText, "Preview the page", Format::Markdown, None))
+            Some(("Preview the page", Format::Markdown, None))
         }
-        (Format::Hex, Format::Pdf) => Some((Icon::FileText, "View PDF pages", Format::Pdf, None)),
+        (Format::Hex, Format::Pdf) => Some(("View PDF pages", Format::Pdf, None)),
         _ => None,
+    }
+}
+
+// What a file that failed to open can still be read as.
+fn recovery(
+    file: Option<FileInfo>,
+    error: &anyhow::Error,
+    failed: Format,
+    options: Options,
+) -> Option<Alternative> {
+    if error.is::<crate::pages::Compression>() {
+        return Some(("Show compressed bytes", Format::Compressed, None));
+    }
+    let file = file?;
+    match failed {
+        Format::Text => None,
+        Format::Hex if options.format != Format::Auto => None,
+        Format::Table if file.format == Format::Archive => {
+            Some(("Browse archive", Format::Archive, None))
+        }
+        _ if file.lines && failed != Format::Hex => {
+            // Keep the choice of JSON for a file without a language.
+            let json = matches!(failed, Format::JsonExplorer | Format::JsonFormatted)
+                && file.language == Language::PLAIN;
+            Some(("Show source", Format::Text, json.then_some(Language::JSON)))
+        }
+        _ => Some(("Show Hex", Format::Hex, None)),
     }
 }
 
@@ -227,7 +229,7 @@ impl App {
         let mut options = self.session.view.options;
         if matches!(
             self.session.doc,
-            Some(Document::Json(_) | Document::Error(_))
+            Some(Document::Json(_) | Document::Error { .. })
         ) {
             options.format = if self.session.formatted_return() {
                 Format::JsonFormatted
@@ -336,7 +338,7 @@ impl App {
         if options == previous
             && !matches!(
                 self.session.doc,
-                None | Some(Document::Missing | Document::Error(_))
+                None | Some(Document::Missing | Document::Error { .. })
             )
         {
             return;
@@ -346,7 +348,7 @@ impl App {
         if previous.encoding == options.encoding
             && self.loading.is_none()
             && let Some(Document::Text(t)) = &self.session.doc
-            && !t.book.as_ref().is_some_and(|b| b.hex)
+            && !t.is_hex()
             && previous.format != Format::JsonFormatted
             && options.resolve(t.file_info) == Format::Text
         {
@@ -358,7 +360,7 @@ impl App {
             return;
         }
         let jump = match &self.session.doc {
-            Some(Document::Error(error)) if options.format == Format::Text => {
+            Some(Document::Error { error, .. }) if options.format == Format::Text => {
                 crate::json::input::problem_line(error).map(|(side, line)| Jump::Line {
                     side,
                     line,
@@ -378,25 +380,6 @@ impl App {
         self.read_current(None);
     }
 }
-impl FileInfo {
-    fn for_path(path: &str) -> Self {
-        let extension = extension(path);
-        let format = match extension.as_str() {
-            "mp4" | "webm" | "mkv" | "mov" | "avi" | "mpeg" => Format::Video,
-            "mp3" | "m4a" | "aac" | "flac" | "wav" | "ogg" | "opus" | "aiff" => Format::Audio,
-            "pdf" => Format::Pdf,
-            "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
-            _ => Format::Text,
-        };
-        Self {
-            format,
-            language: Language::detect(path, ""),
-            lines: format == Format::Text || extension == "svg",
-            ..Default::default()
-        }
-    }
-}
-
 impl Session {
     pub(super) fn can_ignore_space(&self) -> bool {
         self.view.mode != Mode::Previous && self.only().is_none() && self.change().is_some()

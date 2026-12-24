@@ -10,8 +10,8 @@ use self::index::{Index, Part, snippet};
 use self::search::Search;
 use crate::icons::Icon;
 use crate::{
+    format::FileInfo,
     icons::Icons,
-    pages::FileInfo,
     paint::{Foil, Surface},
     theme::*,
     transfer::Transfer,

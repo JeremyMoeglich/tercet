@@ -70,7 +70,7 @@ pub struct View {
     // First changed character of each external edit not yet in view.
     pub updates: std::collections::BTreeMap<usize, usize>,
     pub find: crate::find::Find,
-    pub options: crate::pages::Options,
+    pub options: crate::format::Options,
     pub zoom: ImageZoom,
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
@@ -183,9 +183,7 @@ impl View {
         self.find.show(seed, origin);
     }
     pub fn json_text(&self, t: &Text) -> bool {
-        !t.book.as_ref().is_some_and(|b| b.hex)
-            && self.options.language.unwrap_or(t.file_info.language)
-                == crate::language::Language::JSON
+        !t.is_hex() && self.options.language_of(t.file_info) == crate::language::Language::JSON
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -215,8 +213,8 @@ impl View {
         }
         let split = self.split && self.mode == Mode::Compare;
         let unified = !split && self.mode == Mode::Compare;
-        let language = self.options.language.unwrap_or(t.file_info.language);
-        let hex = t.book.as_ref().is_some_and(|b| b.hex);
+        let language = self.options.language_of(t.file_info);
+        let hex = t.is_hex();
         let wrap = prefs.wrap && !hex;
         let (count, tail_rows, last_page) = t
             .book
@@ -268,7 +266,7 @@ impl View {
             .ilog10()
             + 1;
         let column = 11. + 7. * digits.max(3) as f32;
-        let numbers = !hex && self.options.format != crate::pages::Format::JsonFormatted;
+        let numbers = !hex && self.options.format != crate::format::Format::JsonFormatted;
         let gutter = if !numbers {
             20.
         } else if unified {

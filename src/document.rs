@@ -6,7 +6,8 @@ mod text;
 
 use crate::{
     files::Files,
-    pages::{Book, Options},
+    format::{FileInfo, Options},
+    pages::Book,
 };
 pub use load::open;
 use media::{PdfPair, Pictures};
@@ -46,19 +47,13 @@ impl std::fmt::Display for Side {
     }
 }
 
-// The stored contents could not be opened, so no other viewer can show them.
-#[derive(Debug)]
-pub struct Unreadable;
-
-impl std::fmt::Display for Unreadable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Cannot read file")
-    }
-}
-
 pub enum Document {
     Missing,
-    Error(anyhow::Error),
+    Error {
+        /// None if nothing could be read.
+        info: Option<FileInfo>,
+        error: anyhow::Error,
+    },
     Text(Arc<Text>),
     Images(Pictures),
     Json(Box<crate::json::Explorer>),
@@ -168,6 +163,8 @@ pub struct Request {
     pub options: Options,
     pub page: Option<Page>,
     pub reading: Option<crate::track::Reading>,
+    /// Filled in by the reader, also for a file it then fails to show.
+    pub detected: Option<FileInfo>,
 }
 
 pub fn extension(p: &str) -> String {

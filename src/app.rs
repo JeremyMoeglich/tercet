@@ -24,12 +24,12 @@ use crate::icons::Icon;
 use crate::icons::Icons;
 use crate::{
     desktop::Desktop,
-    document::{Bookmark, Document, Jump, Mode, Page, extension},
+    document::{Bookmark, Document, Jump, Mode, Page},
+    format::{ENCODINGS, Format, Options},
     git::{Compare, Local, Snapshot, Stats, Worktree},
     jobs::{Event, Folder, Jobs, Query},
     keys::{self, ListKeys},
     location::Location,
-    pages::{ENCODINGS, Format, Options},
     paint::{Foil, Surface},
     preferences::{Preferences, SIDEBAR},
     revisions::Pick,

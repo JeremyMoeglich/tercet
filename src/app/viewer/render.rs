@@ -118,7 +118,10 @@ impl App {
                 let page = match page {
                     Ok(page) => page,
                     Err(error) => {
-                        self.session.doc = Some(Document::Error(error));
+                        self.session.doc = Some(Document::Error {
+                            info: Some(pics.file_info),
+                            error,
+                        });
                         ui.ctx().request_repaint();
                         return;
                     }
@@ -137,7 +140,7 @@ impl App {
             Some(Document::Missing) => {
                 ui.vertical_centered(|ui| self.missing_file(ui));
             }
-            Some(Document::Error(_)) => {
+            Some(Document::Error { .. }) => {
                 ui.vertical_centered(|ui| self.file_error(ui));
             }
             None => {

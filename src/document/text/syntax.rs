@@ -81,7 +81,7 @@ impl Text {
     /// Whether the worker has anything to do. Afterwards a frame can say
     /// which rows it shows, even before the worker gets to this text.
     pub fn start_coloring(&self, language: Language) -> bool {
-        if language == Language::PLAIN || self.book.as_ref().is_some_and(|b| b.hex) {
+        if language == Language::PLAIN || self.is_hex() {
             return false;
         }
         if let Some(styles) = self.styles(language) {

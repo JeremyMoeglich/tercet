@@ -1,7 +1,7 @@
 //! A structural comparison. Keep original scalar spellings (including big
 //! integers) and object order. Only visible rows need text layout.
 use super::{array, input};
-use crate::{document::Side, pages::FileInfo};
+use crate::{document::Side, format::FileInfo};
 use anyhow::{Context as _, Result, ensure};
 use indexmap::IndexMap;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};

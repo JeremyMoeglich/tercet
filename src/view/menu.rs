@@ -97,7 +97,7 @@ impl View {
         let rows = self.rows(t);
         let row = rows[i];
         let line = t.number(side, row.line(side)?);
-        let hex = t.book.as_ref().is_some_and(|b| b.hex);
+        let hex = t.is_hex();
         let selection = self.selection.filter(|s| !s.empty());
         let copy_action = if selection.is_some() {
             Action::Copy
@@ -106,7 +106,7 @@ impl View {
         };
         let source = !hex
             && t.file_info.source_lines()
-            && self.options.format != crate::pages::Format::JsonFormatted;
+            && self.options.format != crate::format::Format::JsonFormatted;
         let git = source && hit.in_comparison(snapshot);
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));

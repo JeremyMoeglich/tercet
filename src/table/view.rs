@@ -945,7 +945,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::{FileInfo, Source};
+    use crate::{format::FileInfo, pages::Source};
 
     fn load(text: String) -> Table {
         let mut inputs = [None, Some(Source::bytes(text.into_bytes()))];

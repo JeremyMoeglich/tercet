@@ -38,6 +38,7 @@ csv-core = "0.1"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize", "hooks"] }
 dirs = "6"
 flate2 = "1"
+quick-xml = "0.42"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "zstd"] }
 zstd = { version = "0.14", default-features = false }

@@ -4193,6 +4193,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "pulseaudio",
+ "quick-xml 0.42.0",
  "regex",
  "regex-syntax",
  "resvg",

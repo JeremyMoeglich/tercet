@@ -4,6 +4,9 @@ use super::*;
 fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     let options = options.settle(file);
     let q = query.trim().trim_start_matches('.').to_lowercase();
+    // As in "svg source".
+    let source = q.strip_suffix(" source");
+    let q = source.unwrap_or(&q);
     let mut list = Vec::new();
     let mut add = |format, language| {
         let choice = Options {
@@ -56,28 +59,17 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
             list.push(c);
         }
     }
-    for format in [
-        Format::Image,
-        Format::Pdf,
-        Format::Video,
-        Format::Table,
-        Format::Archive,
-        Format::JsonExplorer,
-        Format::Markdown,
-    ] {
-        let c = Options {
+    for &format in Format::ALL {
+        if matches!(
             format,
-            language: None,
-            encoding: options.encoding,
-        };
-        if !list[..pinned].contains(&c) {
-            list.push(c);
+            Format::Auto | Format::Lines | Format::Text | Format::Compressed
+        ) || list[..pinned].iter().any(|c| c.format == format)
+        {
+            continue;
         }
-    }
-    if !list.iter().any(|c| c.format == Format::JsonFormatted) {
         list.push(Options {
-            format: Format::JsonFormatted,
-            language: Some(Language::JSON),
+            format,
+            language: (format == Format::JsonFormatted).then_some(Language::JSON),
             encoding: options.encoding,
         });
     }
@@ -86,67 +78,27 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     }
     let mut ranked = list
         .into_iter()
+        .filter(|choice| source.is_none() || choice.format == Format::Text)
         .filter_map(|choice| {
             let lang = choice.language.unwrap_or_default();
-            let lower = name(choice.format, lang, false).to_lowercase();
-            let aliases: &[&str] = match choice.format {
-                Format::Image => &[
-                    "svg", "png", "jpeg", "jpg", "gif", "webp", "bmp", "ico", "preview",
-                ],
-                Format::Video => &[
-                    "mp4", "mkv", "webm", "mov", "avi", "mpeg", "h264", "hevc", "vp9", "av1",
-                    "movie",
-                ],
-                Format::Audio => &["sound", "music"],
-                Format::Table => &[
-                    "spreadsheet",
-                    "excel",
-                    "csv",
-                    "tsv",
-                    "xlsx",
-                    "xlsm",
-                    "workbook",
-                    "cells",
-                    "sqlite",
-                    "database",
-                    "db",
-                ],
-                Format::Markdown => &["md", "preview", "rendered", "readme"],
-                Format::Hex => &["binary", "bytes"],
-                Format::Compressed => &["raw", "gzip", "zstd"],
-                Format::Archive => &["zip", "tar", "tgz", "jar"],
-                Format::Text if lang == Language::PLAIN => &["text", "source"],
-                Format::Text if lang == Language::XML => &["svg source"],
-                Format::Text if lang == Language::JSON => &["json source"],
-                Format::JsonFormatted => &[
-                    "pretty",
-                    "pretty print",
-                    "format",
-                    "oxc",
-                    "oxfmt",
-                    "json format",
-                ],
-                Format::JsonExplorer => &[
-                    "tree",
-                    "structured",
-                    "columns",
-                    "jsonhero",
-                    "json hero",
-                    "explorer",
-                ],
-                _ => &[],
-            };
-            let score = if lower == q {
+            let about = choice.format.about();
+            let title = choice.format.title(lang).to_lowercase();
+            let [short, detail] = [about.short, about.detail].map(str::to_lowercase);
+            let mut terms = about.extensions.iter().chain(about.words);
+            let score = if title == q {
                 0
-            } else if aliases.contains(&q.as_str())
+            } else if short == q
+                || title.split(' ').any(|word| word == q)
+                || terms.clone().any(|&term| term == q)
                 || choice
                     .language
-                    .is_some_and(|l| l.extensions().any(|e| e.eq_ignore_ascii_case(&q)))
+                    .is_some_and(|l| l.extensions().any(|e| e.eq_ignore_ascii_case(q)))
             {
                 1
-            } else if lower.starts_with(&q) {
+            } else if title.starts_with(q) {
                 2
-            } else if lower.contains(&q) || aliases.iter().any(|a| a.contains(&q)) {
+            } else if title.contains(q) || detail.contains(q) || terms.any(|term| term.contains(q))
+            {
                 3
             } else {
                 return None;
@@ -169,7 +121,6 @@ impl App {
         if options.format == Format::Text && options.language.is_none() {
             options.language = Some(file.language);
         }
-        let svg = file.format == Format::Image && file.language == Language::XML;
         let anchor = if self.viewer_button.is_positive() {
             self.viewer_button
         } else {
@@ -243,64 +194,22 @@ impl App {
                         );
                         let at = rect.left_center();
                         let icon = at + vec2(16., 0.);
+                        let about = c.format.about();
+                        let ext = lang.extensions().next().unwrap_or("");
                         let detail = match c.format {
-                            Format::Auto | Format::Lines => {
-                                self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
-                                name(file.automatic(), file.language, svg)
+                            Format::Auto => file.automatic().title(file.language),
+                            Format::Text if lang == file.language && lang != Language::PLAIN => {
+                                "Source"
                             }
-                            Format::Image => {
-                                self.icons.paint(&p, Icon::Image, icon, 15., ink.dim);
-                                ""
-                            }
-                            Format::Hex | Format::Compressed => {
-                                self.icons.paint(&p, Icon::Binary, icon, 15., ink.dim);
-                                "Binary"
-                            }
-                            Format::Table => {
-                                self.icons.paint(&p, Icon::Table, icon, 15., ink.dim);
-                                "CSV, XLSX, SQLite"
-                            }
-                            Format::Archive => {
-                                self.icons.file(&p, "x.zip", icon, ink.dim);
-                                "ZIP, tar"
-                            }
-                            Format::Video => {
-                                self.icons.file(&p, "x.mp4", icon, ink.dim);
-                                "FFmpeg"
-                            }
-                            Format::Audio => {
-                                self.icons.file(&p, "x.mp3", icon, ink.dim);
-                                "FFmpeg"
-                            }
-                            Format::Pdf => {
-                                self.icons.file(&p, "x.pdf", icon, ink.dim);
-                                ""
-                            }
-                            Format::JsonFormatted => {
-                                self.icons.paint(&p, Icon::ListTree, icon, 15., ink.dim);
-                                "Oxc"
-                            }
-                            Format::JsonExplorer => {
-                                self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
-                                ""
-                            }
-                            Format::Markdown => {
-                                self.icons.paint(&p, Icon::FileText, icon, 15., ink.dim);
-                                ""
-                            }
-                            Format::Text => {
-                                let ext = lang.extensions().next().unwrap_or("");
-                                self.icons.file(&p, &format!("x.{ext}"), icon, ink.dim);
-                                if svg && lang == Language::XML {
-                                    "SVG source"
-                                } else if lang == file.language && lang != Language::PLAIN {
-                                    "Source"
-                                } else {
-                                    ext
-                                }
-                            }
+                            Format::Text => ext,
+                            _ => about.detail,
                         };
-                        let title = name(c.format, lang, svg);
+                        if c.format == Format::Text {
+                            self.icons.file(&p, &format!("x.{ext}"), icon, ink.dim);
+                        } else {
+                            self.icons.paint(&p, about.icon, icon, 15., ink.dim);
+                        }
+                        let title = c.format.title(lang);
                         let end = p
                             .text(
                                 at + vec2(32., 0.),
@@ -353,7 +262,7 @@ mod tests {
     use super::*;
     #[test]
     fn relevant_views_first_and_searchable_by_extension() {
-        let list = |path, q| choices(FileInfo::for_path(path), Options::default(), q);
+        let list = |path, q| choices(FileInfo::expect(path), Options::default(), q);
         let svg = list("a.svg", "");
         assert_eq!(svg[1].format, Format::Image);
         assert_eq!(svg[2].language, Some(Language::XML));
@@ -367,6 +276,9 @@ mod tests {
         assert_eq!(list("foo", "pdf")[0].format, Format::Pdf);
         assert_eq!(list("foo", ".tsx")[0].language, Some(Language("TSX")));
         assert_eq!(list("foo", "rs")[0].language, Some(Language("Rust")));
+        assert_eq!(list("foo", "mp3")[0].format, Format::Audio);
+        assert_eq!(list("a.json", "source")[0], json[1]);
+        assert_eq!(list("a.svg", "svg source")[0], svg[2]);
         assert_eq!(list("foo", "text")[0].language, Some(Language::PLAIN));
     }
 }

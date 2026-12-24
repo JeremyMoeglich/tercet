@@ -223,11 +223,8 @@ impl Language {
         if name == ".envrc" {
             return Self("Shell Script");
         }
-        // Lock files and dotfiles have several unrelated formats.
-        if matches!(name, "composer.lock" | "flake.lock" | "deno.lock")
-            || (matches!(name, ".prettierrc" | ".eslintrc" | ".babelrc" | ".swcrc")
-                && head.trim_start().starts_with('{'))
-        {
+        // Lock files have several unrelated formats.
+        if matches!(name, "composer.lock" | "flake.lock" | "deno.lock") {
             return Self::JSON;
         }
         match ext.to_ascii_lowercase().as_str() {
@@ -258,7 +255,11 @@ impl Language {
                 .then(|| SYNTAX.find_syntax_by_first_line(first))
                 .flatten()
         });
-        detected.map(Self::from_syntax).unwrap_or_default()
+        match detected {
+            Some(syntax) => Self::from_syntax(syntax),
+            None if crate::json::input::begins(head) => Self::JSON,
+            None => Self::PLAIN,
+        }
     }
 
     fn code(self) -> bool {
@@ -466,11 +467,21 @@ mod tests {
             Language::detect("bin/tool", "#!/usr/bin/env python3\nprint(12)").0,
             "Python"
         );
-        assert_eq!(Language::detect(".prettierrc", "  {}"), Language::JSON);
-        assert_ne!(
-            Language::detect(".prettierrc", "tabWidth: 4"),
-            Language::JSON
-        );
+        for (head, json) in [
+            ("  {}", true),
+            ("{ // Comment\n  \"tabWidth\": 4,\n}", true),
+            ("{\"a\": 1}\n{\"a\": 2}\n{\"a", true),
+            ("[[1, 2.", true),
+            ("tabWidth: 4", false),
+            ("[section]\nkey = 1", false),
+            ("[12:30:01] started", false),
+            ("[1] A footnote", false),
+            ("{{ template }}", false),
+            ("12", false),
+        ] {
+            let found = Language::detect(".prettierrc", head);
+            assert_eq!(found == Language::JSON, json, "{head}");
+        }
         assert_eq!(Language("TSX").syntax().name, "TypeScriptReact");
         assert_eq!(
             Language("Nix").identifier("  tax-rate' = 9", 5),
