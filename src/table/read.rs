@@ -2,9 +2,10 @@
 use super::{Kind, Row, SheetData, Value};
 use anyhow::{Context, Result, ensure};
 use calamine::{Data, DataRef, Reader, SheetType, Xlsx};
+use encoding_rs::{DecoderResult, Encoding};
 use std::io::{Cursor, Read};
 
-pub const SIZE: u64 = 32 << 20;
+pub(super) const SIZE: u64 = 32 << 20;
 const MAX_COLS: usize = 16_384;
 const MAX_CELLS: usize = 500_000;
 
@@ -53,11 +54,40 @@ fn fields(text: &str, delimiter: u8) -> impl Iterator<Item = (usize, Box<str>, b
     })
 }
 
+/// Whether this reads as a number, in English or German notation. A date
+/// with dots is none, as only thousands come in groups of three.
+pub(super) fn numeric(text: &str) -> bool {
+    let text = text.trim();
+    let text = text.strip_suffix('%').unwrap_or(text).trim_end();
+    if text.parse::<f64>().is_ok() {
+        return true;
+    }
+    let digits = text.strip_prefix(['+', '-', '−']).unwrap_or(text);
+    let groups: Vec<_> = digits.split(['.', ',']).collect();
+    let plain = |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let [_, thousands @ .., _] = &groups[..] else {
+        return groups.iter().all(plain);
+    };
+    groups.iter().all(plain) && thousands.iter().all(|s| s.len() == 3)
+}
+
+/// The text up to a character that `end` leaves incomplete.
+pub(super) fn decode(encoding: &'static Encoding, bytes: &[u8], end: bool) -> Option<String> {
+    let mut decoder = encoding.new_decoder_with_bom_removal();
+    let size = decoder.max_utf8_buffer_length_without_replacement(bytes.len())?;
+    let mut text = String::with_capacity(size);
+    let (result, _) = decoder.decode_to_string_without_replacement(bytes, &mut text, end);
+    (result == DecoderResult::InputEmpty && !text.contains('\0')).then_some(text)
+}
+
 // Count logical records so quoted line breaks and commas stay in the field.
 fn delimiter(text: &str) -> u8 {
     let sample = &text[..text.floor_char_boundary(text.len().min(64 << 10))];
-    let mut best = (0, 0);
-    let mut selected = b',';
+    // Text inside of fields can look regular too. Go by the share of records
+    // that agree on a width, as a wrong separator can find more of them.
+    let mut best = (0., 0);
+    let mut selected = (b',', 0);
+    let mut heading = (0, b',');
     for sep in *b",;\t|" {
         let mut widths = Vec::new();
         let mut n = 0;
@@ -71,26 +101,47 @@ fn delimiter(text: &str) -> u8 {
                 n = 0;
             }
         }
-        let score = widths
+        let (count, width) = widths
             .iter()
             .filter(|&&w| w > 1)
             .map(|w| (widths.iter().filter(|v| *v == w).count(), *w))
             .max()
             .unwrap_or_default();
+        let score = (count as f32 / widths.len().max(1) as f32, width);
+        let first = widths.first().map_or(0, |w| *w);
         if score > best {
             best = score;
-            selected = sep
+            selected = (sep, first);
+        }
+        if first > heading.0 {
+            heading = (first, sep);
         }
     }
-    selected
+    // The first record names the columns. If only another separator splits
+    // it, and into more of them, trust that over the rest of the text. A
+    // title above the table hardly has as many parts.
+    if selected.1 < 2 && heading.0 > best.1 {
+        heading.1
+    } else {
+        selected.0
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Limit {
+    /// The first rows will do if there are too many.
+    pub part: bool,
+    /// Some rows are missing, or the last one is incomplete.
+    pub cut: bool,
 }
 
 pub(super) fn delimited(
     text: &str,
     tab: bool,
     side: usize,
+    limit: &mut Limit,
     cancel: &dyn Fn() -> bool,
-) -> Result<SheetData> {
+) -> Result<Vec<Row>> {
     let header = text.lines().next().unwrap_or_default();
     let (skip, sep) = if tab {
         (0, b'\t')
@@ -110,7 +161,12 @@ pub(super) fn delimited(
     for (at, value, end) in fields(&text[skip..], sep) {
         ensure!(!cancel(), "Cancelled");
         ensure!(row.cells.len() < MAX_COLS, "More than {MAX_COLS} columns");
-        budget.add(value.len())?;
+        if let Err(error) = budget.add(value.len()) {
+            ensure!(limit.part, error);
+            limit.cut = true;
+            rows.push(row);
+            break;
+        }
         let start = skip + at;
         // The CSV parser skips empty lines and can leave the LF of a
         // CRLF for the next field. Count UTF-16 columns like the source.
@@ -136,7 +192,11 @@ pub(super) fn delimited(
             row = Row::new(rows.len() as u32 + 1);
         }
     }
-    Ok(SheetData::from([(String::new(), rows)]))
+    if limit.cut {
+        rows.pop();
+        ensure!(!rows.is_empty(), "The first record exceeds 32 MiB");
+    }
+    Ok(rows)
 }
 
 #[derive(Debug)]
@@ -273,4 +333,70 @@ pub(super) fn workbook(
         );
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separator_is_the_one_of_the_records_and_not_of_their_text() {
+        let lines = "line &amp; more\n".repeat(12);
+        let rows = |heading: &str, row: &str| format!("{heading}\n{}", row.repeat(8));
+        for (text, separator) in [
+            (rows("a|b|c", &format!("1|\"{lines}\"|2\n")), b'|'),
+            // Line breaks without quotes leave only the heading intact.
+            (rows("a|b|c|d", &format!("1|{lines}|2|3\n")), b'|'),
+            (rows("Sales, 2024", "May;5\n"), b';'),
+            (rows("id;vector", "1;0.1,0.2,0.3\n"), b';'),
+            (rows("id;price", "1;2,50\n"), b';'),
+            ("a single column\n".into(), b','),
+        ] {
+            assert_eq!(
+                char::from(delimiter(&text)),
+                char::from(separator),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_are_told_from_dates_and_versions() {
+        for text in [
+            "0",
+            "-1.5",
+            "1e-07",
+            "+2,17%",
+            "1.234,50",
+            "1,234,567",
+            "12 %",
+        ] {
+            assert!(numeric(text), "{text}");
+        }
+        for text in [
+            "",
+            "-",
+            "%",
+            "28.03.2024",
+            "2024-03-28",
+            "1.2.3",
+            "12ms",
+            "1,,5",
+        ] {
+            assert!(!numeric(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn text_cut_inside_a_record_ends_with_the_one_before() {
+        let bytes = "a,b\n1,2\n3,ü".as_bytes();
+        let text = decode(encoding_rs::UTF_8, &bytes[..bytes.len() - 1], false).unwrap();
+        let mut limit = Limit {
+            part: true,
+            cut: true,
+        };
+        let rows = delimited(&text, false, 1, &mut limit, &|| false).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(decode(encoding_rs::UTF_8, &bytes[..bytes.len() - 1], true).is_none());
+    }
 }

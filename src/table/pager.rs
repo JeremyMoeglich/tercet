@@ -146,6 +146,12 @@ impl Pager {
         }
     }
 
+    /// Whether the condition makes sense, without looking at any rows.
+    pub fn check(&self) -> Result<()> {
+        let sql = self.select(&self.columns, &[], "");
+        (self.db).run(Limit::default(), |conn| Ok(conn.prepare(&sql).map(drop)?))
+    }
+
     /// Read the first page while still on the loader. A slow view is left
     /// for later, so that it doesn't hold up the other tables.
     pub fn start(&self, until: Instant) {

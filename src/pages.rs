@@ -121,16 +121,7 @@ impl FileInfo {
     pub fn automatic(self) -> Format {
         match self.table {
             Some(crate::table::Input::Workbook | crate::table::Input::Database) => Format::Table,
-            Some(_)
-                if self.bytes.contains(&None)
-                    && self
-                        .bytes
-                        .iter()
-                        .flatten()
-                        .all(|n| *n <= crate::table::SIZE) =>
-            {
-                Format::Table
-            }
+            Some(_) if self.bytes.contains(&None) => Format::Table,
             _ => self.format,
         }
     }

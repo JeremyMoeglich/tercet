@@ -264,6 +264,22 @@ pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {
     response
 }
 
+/// Room for the longest of these texts.
+pub fn widest(ui: &Ui, texts: &[String]) -> f32 {
+    let widths = texts.iter().map(|text| measure(ui, text));
+    widths.fold(0., f32::max) + 4.
+}
+
+/// Text that can change without moving what follows it.
+pub fn steady(ui: &mut Ui, text: RichText, width: f32) -> Response {
+    let layout = Layout::left_to_right(Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 27.), layout, |ui| {
+        ui.set_min_width(width);
+        ui.add(Label::new(text).truncate())
+    })
+    .inner
+}
+
 pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
     ui.add(
         Button::new(label(t, if on { ACCENT } else { FG }))

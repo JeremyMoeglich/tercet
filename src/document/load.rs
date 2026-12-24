@@ -130,8 +130,8 @@ pub fn open(
                 file_info.table = None;
                 format = Format::Archive;
             }
-            // Files that exceed the table limits still have the ordinary
-            // paged text reader. Explicit Table requests explain the limit.
+            // Whatever is not a table can still be text. Explicit Table
+            // requests explain why it isn't.
             Err(e)
                 if options.format == Format::Auto
                     && matches!(kind, crate::table::Input::Csv | crate::table::Input::Tsv)

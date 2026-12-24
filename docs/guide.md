@@ -231,7 +231,7 @@ Comparison uses paths, sizes, CRC32, link targets and executable flags. Repackin
 
 ### Tables
 
-**CSV and TSV** open as a table for a single version. A comparison starts in source so quoting and separator changes stay visible. Choose **Table** to compare cells. Enter or double-click jumps to the field in source. Row numbers follow source lines, including embedded newlines.
+**CSV and TSV** open as a table for a single version. A comparison starts in source so quoting and separator changes stay visible. Choose **Table** to compare cells. Enter or double-click jumps to the field in source. Row numbers follow source lines, including embedded newlines. A file with more than 500,000 cells or 32 MiB shows its first rows, and the bar above says how many. Find covers only those, so search in **Source** for the rest. Files this large can't be compared as tables.
 
 **Excel** workbooks (`.xlsx`, `.xlsm`, `.xltx` and `.xltm`) show saved values and formulas. Tercet neither calculates formulas nor runs macros. Use **Archive** to inspect styles, charts and other changed parts. A workbook can change with every cell value unchanged.
 
@@ -239,11 +239,13 @@ Comparison uses paths, sizes, CRC32, link targets and executable flags. Repackin
 
 Underlined values refer to another table. Press Enter, double-click or Ctrl+click one to go to its row, and **Alt+Left** to come back. If there is no such row, Tercet says so.
 
-Type an SQL condition into the field beside the table's name (**Alt+F**) to show only the rows that meet it, such as `total > 100 AND status = 'open'`. Any condition that can follow `WHERE` works, including `LIKE` and subqueries on other tables. Enter applies it and Esc shows all rows again. Tables with changes in a comparison can't be filtered.
+Type an SQL condition into the field beside the table's name (**Alt+F**) to show only the rows that meet it, such as `total > 100 AND status = 'open'`. Any condition that can follow `WHERE` works, including `LIKE` and subqueries on other tables. Enter applies it and Esc shows all rows again. If SQLite rejects the condition, its message appears beside the field and the rows stay as they were. Tables with changes in a comparison can't be filtered.
 
 A comparison pairs rows by primary key and columns by name. Tables without a primary key are paired by their contents. Views aren't compared. Past 200,000 cells, a table lists only its changed rows. Tercet never writes to a database, runs its triggers or creates files beside it. While another program has the database open, its latest saved changes appear too. A database in Git or an archive can be up to 256 MiB.
 
-Drag or hold Shift to select. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only. CSV, TSV and Excel files are limited to 500,000 cells per side.
+Columns that are cut short share the spare width of the window, and columns of numbers align to the right. Hover over a value that is still cut short to read it.
+
+Drag or hold Shift to select. Dragging past the edge scrolls. Click or drag row numbers to select whole rows. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only. Excel files are limited to 500,000 cells and 32 MiB per side.
 
 ### Images, PDFs, video and audio
 

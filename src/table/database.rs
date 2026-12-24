@@ -441,11 +441,7 @@ fn overview(
     } else {
         rows.into_iter().flatten().collect()
     };
-    let mut sheet = Sheet::plain(SCHEMA.into(), Rows::Loaded(rows), fields);
-    // Leave room to read a definition in place.
-    let last = sheet.columns.last_mut().unwrap();
-    last.width = last.width.max(720.);
-    sheet
+    Sheet::plain(SCHEMA.into(), Rows::Loaded(rows), fields)
 }
 
 fn paged((item, db): (Item, Arc<Database>), views: Instant) -> Sheet {

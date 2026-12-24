@@ -466,11 +466,12 @@ impl Explorer {
         } else {
             format!("{count} changes")
         };
-        let width = measure(ui, &format!("{count} changes"))
-            .max(measure(ui, &format!("{count} / {count}")))
-            + 4.;
+        let width = widest(
+            ui,
+            &[format!("{count} changes"), format!("{count} / {count}")],
+        );
         if ui.available_width() > 340. + width {
-            ui.add_sized([width, 27.], Label::new(label(text, DIM)).truncate())
+            steady(ui, label(text, DIM), width)
                 .on_hover_text("Use the change arrows to visit changed fields");
             ui.separator();
         }
