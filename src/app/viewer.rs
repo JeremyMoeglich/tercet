@@ -151,6 +151,7 @@ fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Archive => "Archive",
         Format::Table => "Table",
         Format::Video => "Video",
+        Format::Audio => "Audio",
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
         Format::JsonFormatted => "Formatted JSON",
@@ -382,6 +383,7 @@ impl FileInfo {
         let extension = extension(path);
         let format = match extension.as_str() {
             "mp4" | "webm" | "mkv" | "mov" | "avi" | "mpeg" => Format::Video,
+            "mp3" | "m4a" | "aac" | "flac" | "wav" | "ogg" | "opus" | "aiff" => Format::Audio,
             "pdf" => Format::Pdf,
             "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
             _ => Format::Text,

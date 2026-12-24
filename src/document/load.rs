@@ -135,7 +135,7 @@ pub fn open(
             Err(e) => return Err(e.context(crate::table::Problem(kind))),
         }
     }
-    if format == Format::Video {
+    if matches!(format, Format::Video | Format::Audio) {
         return media.video(sources, file_info, block, &cancelled);
     }
     if format == Format::Markdown {

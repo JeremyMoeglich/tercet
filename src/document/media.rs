@@ -1,5 +1,6 @@
 //! GPU-backed previews. Keep texture registration, playback and decoder
 //! lifetimes out of file selection and text loading.
+pub mod audio;
 mod frame;
 pub mod svg;
 pub mod video;
@@ -33,6 +34,7 @@ impl Pictures {
         match self.media {
             Media::Image => Format::Image,
             Media::Pdf(_) => Format::Pdf,
+            Media::Video(ref v) if !v.visual => Format::Audio,
             Media::Video(_) => Format::Video,
         }
     }

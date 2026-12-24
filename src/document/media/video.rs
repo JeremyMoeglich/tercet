@@ -1,6 +1,9 @@
-//! Optional local video decoding. The decoder sees a seekable descriptor,
-//! never a project path, URL, archive name or playlist.
-use super::{Bitmap, Media, Picture, Pictures, Pixels, Side, Textures};
+//! Optional local playback of video and audio. The decoder sees a seekable
+//! descriptor, never a project path, URL, archive name or playlist.
+use super::{
+    Bitmap, Media, Picture, Pictures, Pixels, Side, Textures,
+    audio::{self, Playback, Sound, Wave},
+};
 use crate::{
     pages::{FileInfo, Source},
     process::{self, command},
@@ -11,7 +14,11 @@ use std::{
     io::{Read, Seek},
     path::PathBuf,
     process::Command,
-    sync::{Arc, Weak, mpsc},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -37,7 +44,7 @@ fn mp4(b: &[u8]) -> bool {
 pub struct Problem;
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("Cannot preview video")
+        f.write_str("Cannot play this file")
     }
 }
 
@@ -49,10 +56,10 @@ fn program(name: &str) -> Result<PathBuf> {
             .iter()
             .find_map(|dir| process::launcher(PathBuf::from(dir).join(name)))
     });
-    path.context("Install FFmpeg with ffmpeg and ffprobe on PATH to play videos")
+    path.context("Install FFmpeg with ffmpeg and ffprobe on PATH to play this file")
 }
 
-fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
+pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
     file.rewind()?;
     let mut cmd = command(program);
     cmd.env_remove("FFREPORT").stdin(file.try_clone()?).args([
@@ -61,7 +68,7 @@ fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
         "-protocol_whitelist",
         "fd",
         "-format_whitelist",
-        "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg",
+        "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape",
         "-threads",
         "2",
         "-max_pixels",
@@ -72,12 +79,12 @@ fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
     Ok(cmd)
 }
 
-fn failed(stderr: &[u8]) -> anyhow::Error {
+pub fn failed(stderr: &[u8]) -> anyhow::Error {
     let msg = String::from_utf8_lossy(stderr);
     if msg.contains("Protocol not found") || msg.contains("Unrecognized option") {
         return anyhow::anyhow!("Update FFmpeg to a build with fd input support");
     }
-    let detail = msg.lines().next().unwrap_or("No video frames decoded");
+    let detail = msg.lines().next().unwrap_or("Nothing could be decoded");
     let detail = detail.split_once("] ").map_or(detail, |(_, reason)| reason);
     let detail = detail.strip_prefix("fd:: ").unwrap_or(detail);
     anyhow::anyhow!("{}", detail.chars().take(240).collect::<String>())
@@ -98,24 +105,29 @@ struct Info {
 }
 
 pub struct Track {
-    pub dimensions: String,
-    pub audio: bool,
+    /// The size of the picture, or the codec without one.
+    pub summary: String,
     pub detail: String,
+    pub tags: Vec<[String; 2]>,
 }
 
-fn probe(
-    file: &mut File,
-    ffprobe: &std::path::Path,
-    cancel: &dyn Fn() -> bool,
-) -> Result<(Info, Track)> {
+struct Probe {
+    video: Option<Info>,
+    audio: bool,
+    duration: f64,
+    track: Track,
+}
+
+fn probe(file: &mut File, ffprobe: &std::path::Path, cancel: &dyn Fn() -> bool) -> Result<Probe> {
     let mut cmd = input(ffprobe, file)?;
     cmd.args([
         "-show_entries",
         concat!(
             "stream=codec_type,codec_name,width,height,sample_aspect_ratio,",
-            "avg_frame_rate,r_frame_rate,duration",
+            "avg_frame_rate,r_frame_rate,duration,sample_rate,channels,bit_rate",
             ":stream_disposition=attached_pic,timed_thumbnails,still_image",
-            ":format=duration:stream_side_data=rotation",
+            ":stream_tags:format=duration,bit_rate:format_tags",
+            ":stream_side_data=rotation",
         ),
         "-of",
         "json",
@@ -123,26 +135,40 @@ fn probe(
         "fd:",
     ]);
     let deadline = Instant::now() + Duration::from_secs(12);
-    let response = process::collect(&mut cmd, None, 65536, || {
+    let response = process::collect(&mut cmd, None, 1 << 20, || {
         cancel() || Instant::now() > deadline
     })
-    .context("Could not read video information")?;
+    .context("Could not read the tracks")?;
     if !response.status.success() {
         return Err(failed(&response.stderr));
     }
     let data: serde_json::Value = serde_json::from_slice(&response.stdout)?;
     let streams = data["streams"].as_array().context("No tracks")?;
-    let audio = streams.iter().any(|s| s["codec_type"] == "audio");
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio");
+    let duration = |track: &serde_json::Value| {
+        [&track["duration"], &data["format"]["duration"]]
+            .into_iter()
+            .filter_map(|s| s.as_str()?.parse::<f64>().ok())
+            .find(|d| *d > 0. && *d <= 31. * 86400.)
+            .context("The file has no usable duration")
+    };
     // Match ffmpeg's V:0, excluding cover art, thumbnails and stills.
-    let v = streams
-        .iter()
-        .find(|s| {
-            s["codec_type"] == "video"
-                && ["attached_pic", "timed_thumbnails", "still_image"]
-                    .iter()
-                    .all(|&k| s["disposition"][k].as_u64().unwrap_or_default() == 0)
-        })
-        .context("No playable video track")?;
+    let video = streams.iter().find(|s| {
+        s["codec_type"] == "video"
+            && ["attached_pic", "timed_thumbnails", "still_image"]
+                .iter()
+                .all(|&k| s["disposition"][k].as_u64().unwrap_or_default() == 0)
+    });
+    let Some(v) = video else {
+        let track = audio.context("No playable track")?;
+        let duration = duration(track)?;
+        return Ok(Probe {
+            video: None,
+            audio: true,
+            duration,
+            track: describe(track, &data["format"], duration),
+        });
+    };
     let dimension = |key: &str| {
         v[key]
             .as_u64()
@@ -150,11 +176,7 @@ fn probe(
             .context("No playable video track")
     };
     let (width, height) = (dimension("width")?, dimension("height")?);
-    let duration = [&v["duration"], &data["format"]["duration"]]
-        .into_iter()
-        .filter_map(|s| s.as_str()?.parse::<f64>().ok())
-        .find(|d| *d > 0. && *d <= 31. * 86400.)
-        .context("The video has no usable duration")?;
+    let duration = duration(v)?;
     let fps = ["avg_frame_rate", "r_frame_rate"]
         .iter()
         .find_map(|k| ratio(v[k].as_str()?))
@@ -186,19 +208,63 @@ fn probe(
     };
     let codec = v["codec_name"].as_str().unwrap_or("Video").to_uppercase();
     let dimensions = format!("{width} × {height}");
-    let sound = if audio { "   ·   Audio muted" } else { "" };
+    let sound = if audio.is_some() { "   ·   Sound" } else { "" };
     let detail = format!(
         "{codec}   ·   {dimensions}   ·   {fps:.2} fps   ·   {}{sound}",
         clock(duration)
     );
-    Ok((
-        meta,
-        Track {
-            dimensions,
-            audio,
+    Ok(Probe {
+        video: Some(meta),
+        audio: audio.is_some(),
+        duration,
+        track: Track {
+            summary: dimensions,
             detail,
+            tags: vec![],
         },
-    ))
+    })
+}
+
+fn describe(track: &serde_json::Value, file: &serde_json::Value, duration: f64) -> Track {
+    let number = |v: &serde_json::Value| v.as_str()?.parse::<f64>().ok().filter(|n| *n > 0.);
+    let codec = track["codec_name"].as_str().unwrap_or("Audio");
+    let codec = if codec.starts_with("pcm") {
+        "PCM".into()
+    } else {
+        codec.to_uppercase()
+    };
+    let mut detail = codec.clone();
+    let mut add = |text: String| detail.push_str(&format!("   ·   {text}"));
+    if let Some(hz) = number(&track["sample_rate"]) {
+        add(format!("{} kHz", hz / 1000.));
+    }
+    match track["channels"].as_u64() {
+        Some(1) => add("Mono".into()),
+        Some(2) => add("Stereo".into()),
+        Some(n) => add(format!("{n} channels")),
+        None => (),
+    }
+    if let Some(bits) = number(&track["bit_rate"]).or_else(|| number(&file["bit_rate"])) {
+        add(format!("{:.0} kb/s", bits / 1000.));
+    }
+    add(clock(duration));
+    // Ogg keeps its tags with the track. The case of a name is up to the format.
+    let mut tags = vec![];
+    for name in ["title", "artist", "album", "track", "date", "genre"] {
+        let tag = [&file["tags"], &track["tags"]]
+            .into_iter()
+            .filter_map(|tags| tags.as_object())
+            .flatten()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name));
+        if let Some(text) = tag.and_then(|(_, value)| value.as_str()) {
+            tags.push([name.into(), text.chars().take(200).collect()]);
+        }
+    }
+    Track {
+        summary: codec,
+        detail,
+        tags,
+    }
 }
 
 type PixelsRx = mpsc::Receiver<Result<Vec<u8>>>;
@@ -271,14 +337,22 @@ impl Decode {
 }
 
 struct Clip {
+    film: Option<Film>,
+    sound: Option<Sound>,
+    /// Only drawn when there is no picture.
+    wave: Option<Arc<Wave>>,
+    duration: f64,
+    track: Track,
+}
+
+struct Film {
     commands: Option<mpsc::Sender<Decode>>,
     worker: Option<std::thread::JoinHandle<()>>,
     bitmap: Arc<Bitmap>,
     info: Info,
-    track: Track,
 }
 
-impl Drop for Clip {
+impl Drop for Film {
     fn drop(&mut self) {
         self.commands.take();
         if let Some(worker) = self.worker.take() {
@@ -294,9 +368,42 @@ impl Clip {
         program: PathBuf,
         ffprobe: &std::path::Path,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<(Self, Arc<Picture>)> {
+    ) -> Result<(Self, Option<Arc<Picture>>)> {
+        let path = source.path.clone();
         let mut file = source.into_file(cancel)?;
-        let (info, track) = probe(&mut file, ffprobe, cancel)?;
+        let probe = probe(&mut file, ffprobe, cancel)?;
+        let track = |program| {
+            let file = audio::reopen(&file, path.as_deref())?;
+            anyhow::Ok(Sound::new(program, file))
+        };
+        let sound = probe.audio.then(|| track(program.clone())).transpose()?;
+        let wave = if probe.video.is_none() {
+            Some(Wave::read(track(program.clone())?, probe.duration))
+        } else {
+            None
+        };
+        let film = probe
+            .video
+            .map(|info| Film::open(textures, file, program, info));
+        let (film, picture) = film.unzip();
+        let clip = Self {
+            film,
+            sound,
+            wave,
+            duration: probe.duration,
+            track: probe.track,
+        };
+        Ok((clip, picture))
+    }
+}
+
+impl Film {
+    fn open(
+        textures: &Textures,
+        mut file: File,
+        program: PathBuf,
+        info: Info,
+    ) -> (Self, Arc<Picture>) {
         let bitmap = Arc::new(textures.blank(info.width, info.height, true));
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
@@ -316,16 +423,13 @@ impl Clip {
                 }
             }
         });
-        Ok((
-            Self {
-                commands: Some(tx),
-                worker: Some(worker),
-                bitmap,
-                info,
-                track,
-            },
-            picture,
-        ))
+        let film = Self {
+            commands: Some(tx),
+            worker: Some(worker),
+            bitmap,
+            info,
+        };
+        (film, picture)
     }
 }
 
@@ -335,12 +439,23 @@ struct Frames {
 }
 struct Session {
     _live: Arc<()>,
+    sound: Option<Playback>,
     frames: [Option<Frames>; 2],
     play: bool,
     next: usize,
     pending: Option<usize>,
     started: Option<(Instant, usize)>,
     waiting: Instant,
+}
+
+impl Session {
+    // Time that passed since playback started. Follow the sound, or the
+    // system's clock when there is none.
+    fn elapsed(&self) -> f64 {
+        let heard = self.sound.as_ref().and_then(Playback::elapsed);
+        let start = self.started.map(|(start, _)| start.elapsed());
+        heard.or(start).unwrap_or_default().as_secs_f64()
+    }
 }
 
 pub struct Player {
@@ -352,6 +467,11 @@ pub struct Player {
     fps: f64,
     last: usize,
     duration: f64,
+    /// Whether any version has a picture.
+    pub visual: bool,
+    /// The version whose sound plays.
+    side: Arc<AtomicUsize>,
+    problem: Option<String>,
 }
 
 impl Player {
@@ -372,12 +492,19 @@ impl Player {
             };
             let (clip, picture) =
                 Clip::open(textures, src, ffmpeg.clone(), &ffprobe, cancel).context(Side(i))?;
-            duration = duration.max(clip.info.duration);
-            fps = fps.max(clip.info.fps);
+            duration = duration.max(clip.duration);
+            fps = fps.max(clip.film.as_ref().map_or(0., |film| film.info.fps));
             clips[i] = Some(clip);
-            pics[i] = Some(picture);
+            pics[i] = picture;
         }
-        ensure!(duration > 0., "Empty video");
+        ensure!(duration > 0., "Empty file");
+        let visual = fps > 0.;
+        if !visual {
+            // Without a picture, steps only need to look smooth.
+            fps = 100.;
+        }
+        let audible = |i: usize| clips[i].as_ref().is_some_and(|c: &Clip| c.sound.is_some());
+        let side = usize::from(audible(1));
         let last = ((duration * fps).round() as usize).saturating_sub(1);
         let mut player = Self {
             session: None,
@@ -387,6 +514,9 @@ impl Player {
             fps,
             last,
             duration,
+            visual,
+            side: Arc::new(AtomicUsize::new(side)),
+            problem: None,
         };
         player.seek((ms as f64 * fps / 1000.).round() as usize, false);
         Ok(Pictures {
@@ -411,6 +541,46 @@ impl Player {
         self.clips.each_ref().map(|c| c.as_ref().map(|c| &c.track))
     }
 
+    pub fn waves(&self) -> [Option<&Wave>; 2] {
+        self.clips
+            .each_ref()
+            .map(|c| c.as_ref().and_then(|c| c.wave.as_deref()))
+    }
+
+    /// Whether this version has sound, and whether it's the one to hear.
+    pub fn sound(&self, side: usize) -> Option<bool> {
+        self.clips[side].as_ref()?.sound.as_ref()?;
+        Some(self.side.load(Ordering::Relaxed) == side && !audio::muted())
+    }
+
+    /// Hear this version, or nothing if it was already playing.
+    pub fn listen(&self, side: usize) {
+        let on = self.sound(side) == Some(true);
+        self.side.store(side, Ordering::Relaxed);
+        audio::mute(on);
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    pub fn time(&self) -> f64 {
+        self.target() as f64 / self.fps
+    }
+
+    /// Move to a time in seconds without stopping.
+    pub fn jump(&mut self, time: f64) {
+        let play = self.session.as_ref().is_some_and(|s| s.play);
+        let frame = ((time * self.fps).round() as usize).min(self.last);
+        if frame != self.target() {
+            self.seek(frame, play);
+        }
+    }
+
     fn seek(&mut self, frame: usize, play: bool) {
         let frame = frame.min(self.last);
         // Keep the first pair in flight. Rapid drags or repeated arrow keys
@@ -422,9 +592,25 @@ impl Player {
             s.pending = (s.next != frame).then_some(frame);
             return;
         }
+        if !self.visual && !play {
+            self.session = None;
+            self.frame = frame;
+            return;
+        }
+        // Stop the old sound before the new one starts.
+        self.session = None;
+        let sounds = self
+            .clips
+            .each_ref()
+            .map(|c| c.as_ref().and_then(|c| c.sound.clone()));
+        let sound = (play && sounds.iter().any(Option::is_some))
+            .then(|| Playback::start(sounds, self.side.clone(), frame as f64 / self.fps));
+        if let Some(sound) = sound.as_ref().filter(|_| !self.visual) {
+            sound.begin();
+        }
         let live = Arc::new(());
         let frames = self.clips.each_ref().map(|clip| {
-            let clip = clip.as_ref()?;
+            let clip = clip.as_ref()?.film.as_ref()?;
             // Backpressure keeps prefetched frames bounded. Dropping this
             // session also releases a decoder blocked on a full channel.
             let (output, stream) = mpsc::sync_channel(2);
@@ -442,6 +628,7 @@ impl Player {
         });
         self.session = Some(Session {
             _live: live,
+            sound,
             frames,
             play,
             next: frame,
@@ -454,7 +641,7 @@ impl Player {
     pub fn ended(&self, side: usize) -> bool {
         self.clips[side]
             .as_ref()
-            .is_some_and(|clip| self.frame as f64 / self.fps >= clip.info.duration)
+            .is_some_and(|clip| self.frame as f64 / self.fps >= clip.duration)
     }
 
     fn tick(&mut self) -> Result<Option<Duration>> {
@@ -462,11 +649,33 @@ impl Player {
             return Ok(None);
         };
         let now = Instant::now();
+        if let Some(error) = s.sound.as_ref().and_then(Playback::error) {
+            self.problem = Some(error.into());
+        }
+        let elapsed = s.elapsed();
+        if !self.visual {
+            // Until something is heard, only remember the latest position.
+            if s.started.is_none() && (elapsed > 0. || self.problem.is_some()) {
+                s.started = Some((now, s.next));
+            }
+            let Some((_, base)) = s.started else {
+                return Ok(Some(Duration::from_millis(6)));
+            };
+            if let Some(frame) = s.pending {
+                self.session = None;
+                self.seek(frame, true);
+                return Ok(Some(Duration::ZERO));
+            }
+            self.frame = (base + (elapsed * self.fps) as usize).min(self.last);
+            if self.frame == self.last {
+                self.session = None;
+                return Ok(None);
+            }
+            return Ok(Some(Duration::from_millis(16)));
+        }
         let target = s
             .started
-            .map_or(s.next, |(start, base)| {
-                base + (now.duration_since(start).as_secs_f64() * self.fps) as usize
-            })
+            .map_or(s.next, |(_, base)| base + (elapsed * self.fps) as usize)
             .min(self.last);
         // Keep real time on a slower display. Present only the newest
         // complete pair due on this paint, holding a shorter clip at its end.
@@ -506,11 +715,17 @@ impl Player {
             }
             s.next += 1;
             s.waiting = now;
-            s.started.get_or_insert((now, self.frame));
+            if s.started.is_none() {
+                s.started = Some((now, self.frame));
+                if let Some(sound) = &s.sound {
+                    sound.begin();
+                }
+            }
         }
         for (clip, pixels) in self.clips.iter().zip(latest) {
-            if let (Some(c), Some(data)) = (clip, pixels) {
-                c.bitmap.write(&self.queue, &data);
+            let film = clip.as_ref().and_then(|c| c.film.as_ref());
+            if let (Some(film), Some(data)) = (film, pixels) {
+                film.bitmap.write(&self.queue, &data);
             }
         }
         if done {
@@ -525,13 +740,13 @@ impl Player {
         if s.next <= target {
             return Ok(Some(Duration::from_millis(6)));
         }
-        let (start, base) = s.started.unwrap();
-        let due = (s.next - base) as f64 / self.fps - start.elapsed().as_secs_f64();
+        let (_, base) = s.started.unwrap();
+        let due = (s.next - base) as f64 / self.fps - s.elapsed();
         Ok(Some(Duration::from_secs_f64(due.max(0.))))
     }
 }
 
-fn clock(time: f64) -> String {
+pub fn clock(time: f64) -> String {
     let ms = (time * 1000.).round() as u64;
     let (minutes, seconds) = (ms / 60_000, ms / 1000 % 60);
     if minutes >= 60 {
@@ -566,20 +781,26 @@ impl Player {
         let mut toggle = false;
         let mut target = self.target();
         let mut play = playing;
+        // Without a picture there is nothing to see in a single step.
+        let [step, skip] = if self.visual {
+            [1., self.fps * 5.]
+        } else {
+            [500., 3000.]
+        };
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
             ui.input(|i| {
                 for (key, m, repeat) in crate::keys::presses(i) {
                     if m.command || m.ctrl || m.alt {
                         continue;
                     }
-                    let by = if m.shift {
-                        (self.fps * 5.).round() as usize
-                    } else {
-                        1
-                    };
+                    let by = if m.shift { skip } else { step }.round() as usize;
                     target = match key {
                         Key::Space if !repeat => {
                             toggle = true;
+                            continue;
+                        }
+                        Key::M if !repeat => {
+                            audio::mute(!audio::muted());
                             continue;
                         }
                         Key::ArrowLeft => target.saturating_sub(by),
@@ -588,14 +809,18 @@ impl Player {
                         Key::End => self.last,
                         _ => continue,
                     };
-                    play = false;
+                    play &= !self.visual;
                 }
             });
         }
         let row = UiBuilder::new()
             .max_rect(bar.shrink2(vec2(8., 0.)))
             .layout(Layout::left_to_right(Align::Center));
-        const STEP_HELP: &str = "← / →   Step through frames\nShift+← / →   Skip five seconds\nHome / End   First or last frame";
+        let help = if self.visual {
+            "← / →   Step through frames\nShift+← / →   Skip five seconds\nHome / End   First or last frame"
+        } else {
+            "← / →   Skip five seconds\nShift+← / →   Skip half a minute\nHome / End   Start or end"
+        };
         ui.scope_builder(row, |ui| {
             let (icon, text) = if playing {
                 (Icon::Pause, "Pause")
@@ -608,7 +833,7 @@ impl Player {
                 .clicked();
             let time = clock(self.frame as f64 / self.fps);
             ui.label(label(time, ACCENT).monospace())
-                .on_hover_text(STEP_HELP);
+                .on_hover_text(help);
             let duration = clock(self.duration);
             let width = (ui.available_width() - duration.len() as f32 * 8.6 - 12.).max(40.);
             let (rect, seek) = ui.allocate_exact_size(vec2(width, 28.), Sense::click_and_drag());

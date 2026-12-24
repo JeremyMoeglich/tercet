@@ -58,6 +58,7 @@ pub enum Format {
     Table,
     Image,
     Video,
+    Audio,
     Pdf,
     JsonExplorer,
     JsonFormatted,
@@ -414,6 +415,9 @@ impl Source {
         }
         if crate::document::media::video::detect(b) {
             return Format::Video;
+        }
+        if crate::document::media::audio::detect(b) {
+            return Format::Audio;
         }
         if image::guess_format(b).is_ok() || is_svg(b) {
             return Format::Image;

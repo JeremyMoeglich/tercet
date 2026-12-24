@@ -225,13 +225,17 @@ A comparison pairs rows by primary key and columns by name. Tables without a pri
 
 Drag or hold Shift to select. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only. CSV, TSV and Excel files are limited to 500,000 cells per side.
 
-### Images, PDFs and video
+### Images, PDFs, video and audio
 
 Scroll to zoom, drag to move the image and double-click to fit. A reduced image shows the exact average of the light under each screen pixel, so fine text and patterns don't break up. An enlarged image keeps its pixels distinct. Compare versions **Side by side** or drag the **Wipe** divider. Toggle between SVG and XML to inspect an illustration's source. Page Up and Page Down turn PDF pages.
 
 Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` and `ffprobe` with `fd` input support on PATH. MP4, MOV, WebM, Matroska and AVI support depends on that installation's codecs.
 
-**Video is silent.** Space plays or pauses. Left and Right step through preview frames. Hold Shift to skip five seconds. Both sides share a clock and the shorter clip holds its last frame. Tercet samples at a fixed rate up to 60 fps and scales large frames to fit 1920 × 1080 or the portrait equivalent. Use the original player to check audio, frame timing and full resolution.
+Space plays or pauses. Left and Right step through preview frames. Hold Shift to skip five seconds. Both sides share a clock and the shorter clip holds its last frame. Tercet samples at a fixed rate up to 60 fps and scales large frames to fit 1920 × 1080 or the portrait equivalent. Use the original player to check frame timing and full resolution.
+
+When both versions have sound, you hear the new one. Click the speaker beside the other to switch without losing your place. Tercet doesn't mark where the sound of two videos differs. M mutes. On Linux, sound needs PulseAudio or PipeWire.
+
+**Audio** files (MP3, AAC, M4A, FLAC, WAV, Ogg, Opus, AIFF and others) also use FFmpeg and show the shape of the sound. Click or drag to move through it. Left and Right skip five seconds, or half a minute with Shift. A comparison stacks both versions, colors the parts that differ and tells you when only the tags changed. Saving a file again in a lossy format changes all of it.
 
 ## Storage and network access
 

@@ -70,6 +70,7 @@ pub fn document(path: &Path) -> bool {
         psd ai kra xcf ora afphoto afdesign blend obj fbx 3ds stl 3mf gltf glb usd usdz
         mkv webm mp4 m4v mov avi flv mpg mpeg ogv wmv m2ts
         wav aif aiff mp3 flac m4a aac ogg opus wma mid midi
+        db sqlite sqlite3
         zip tar gz tgz bz2 xz zst zstd 7z rar";
     path.extension().is_some_and(|ext| {
         DOCUMENTS

@@ -386,6 +386,7 @@ impl App {
             Format::Archive => Some("Archive"),
             Format::Table => Some("Table"),
             Format::Markdown => Some("Preview"),
+            Format::Audio => Some("Audio"),
             _ => None,
         };
         let (prefix, version) = match format {

@@ -282,6 +282,12 @@ impl ImageView<'_> {
         icons: &Icons,
     ) -> anyhow::Result<Option<usize>> {
         use emath::GuiRounding;
+        if let crate::document::media::Media::Video(player) = &mut self.images.media
+            && !player.visual
+        {
+            super::audio::show(ui, icons, player, self.names, self.active)?;
+            return Ok(None);
+        }
         let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
@@ -323,7 +329,7 @@ impl ImageView<'_> {
             zoom.pan += response.drag_delta();
         }
         let page = if let crate::document::media::Media::Video(player) = &mut self.images.media {
-            video_bar(ui, icons, player, bar, self.names, self.active)?;
+            media_bar(ui, icons, player, bar, self.names, self.active)?;
             None
         } else {
             self.bar(ui, icons, view, bar, fit)
@@ -401,7 +407,7 @@ impl ImageView<'_> {
     }
 }
 
-fn video_bar(
+pub(super) fn media_bar(
     ui: &mut Ui,
     icons: &Icons,
     player: &mut crate::document::media::video::Player,
@@ -425,20 +431,44 @@ fn video_bar(
         };
         let end = i == 1 || !both;
         let mut area = if end { right } else { left }.shrink2(vec2(9., 0.));
-        if track.audio && area.width() >= 16. {
+        if let Some(on) = player.sound(i)
+            && area.width() >= 24.
+        {
             let sound;
             if end {
-                (area, sound) = area.split_left_right_at_x(area.right() - 20.);
+                (area, sound) = area.split_left_right_at_x(area.right() - 24.);
             } else {
-                (sound, area) = area.split_left_right_at_x(area.left() + 20.);
+                (sound, area) = area.split_left_right_at_x(area.left() + 24.);
             }
-            icons.paint(ui.painter(), Icon::VolumeX, sound.center(), 15., DIM);
-            ui.interact(sound, ui.scope_id().with(("audio", i)), Sense::hover())
-                .on_hover_text("Has audio. Tercet does not play or compare sound.");
+            let id = ui.scope_id().with(("audio", i));
+            let button = ui.interact(sound.expand(4.), id, Sense::click());
+            let edge = if end {
+                sound.right() - 8.
+            } else {
+                sound.left() + 8.
+            };
+            let problem = player.problem();
+            let help = match problem {
+                Some(problem) => format!("No sound · {problem}"),
+                None if on => "Mute   M".into(),
+                None if both => format!("Listen to {}", names[i]),
+                None => "Unmute   M".into(),
+            };
+            let on = on && problem.is_none();
+            let icon = if on { Icon::Volume2 } else { Icon::VolumeX };
+            let color = if on || button.hovered() { FG } else { DIM };
+            icons.paint(ui.painter(), icon, pos2(edge, sound.center().y), 15., color);
+            if button
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(help)
+                .clicked()
+            {
+                player.listen(i);
+            }
         }
         let name = names[i];
         let ended = format!("{name} ended");
-        let dim = track.dimensions.as_str();
+        let dim = track.summary.as_str();
         let full = format!("{name}    {dim}");
         let variants = if player.ended(i) {
             [ended.as_str(), "Ended"]

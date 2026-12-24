@@ -37,7 +37,7 @@ impl App {
             let title = match format {
                 Format::JsonExplorer => "Cannot open JSON explorer",
                 Format::JsonFormatted => "Cannot format JSON",
-                _ if video => "Cannot preview video",
+                _ if video => "Cannot play this file",
                 _ => "Cannot open file",
             };
             let title = match failed {

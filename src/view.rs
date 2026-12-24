@@ -1,3 +1,4 @@
+mod audio;
 mod images;
 mod line;
 mod menu;

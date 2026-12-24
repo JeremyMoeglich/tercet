@@ -97,6 +97,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                     "mp4", "mkv", "webm", "mov", "avi", "mpeg", "h264", "hevc", "vp9", "av1",
                     "movie",
                 ],
+                Format::Audio => &["sound", "music"],
                 Format::Table => &[
                     "spreadsheet",
                     "excel",
@@ -265,6 +266,10 @@ impl App {
                             }
                             Format::Video => {
                                 self.icons.file(&p, "x.mp4", icon, ink.dim);
+                                "FFmpeg"
+                            }
+                            Format::Audio => {
+                                self.icons.file(&p, "x.mp3", icon, ink.dim);
                                 "FFmpeg"
                             }
                             Format::Pdf => {
