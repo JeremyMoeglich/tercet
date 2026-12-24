@@ -15,6 +15,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 // Only hashes reach the disk. Nobody expects a viewer to keep parts of
@@ -25,6 +26,10 @@ struct Mark {
     disk: Option<u64>,
     #[serde(skip)]
     check: u64,
+}
+
+fn markable<'a>(s: &'a Snapshot, path: &str) -> Option<&'a Change> {
+    s.changes.get(path).filter(|c| c.conflict.is_none())
 }
 
 fn identity(change: &Change) -> u64 {
@@ -145,29 +150,63 @@ impl Marks {
         !self.active.contains(path) && self.saved.contains_key(path)
     }
 
-    pub fn set(&mut self, s: &Snapshot, path: &str, on: bool, disk: Option<u64>) -> Option<Check> {
-        let change = s.changes.get(path).filter(|ch| ch.conflict.is_none())?;
-        self.unsaved = true;
-        if !on {
-            self.active.remove(path);
-            self.saved.remove(path);
-            return None;
+    /// Whether every file is marked, apart from conflicts, which are
+    /// resolved instead. None if there is nothing to mark.
+    pub fn reviewed(&self, s: &Snapshot, files: &[Arc<str>]) -> Option<bool> {
+        let mut any = false;
+        for path in files {
+            if self.active.contains(path.as_ref()) {
+                any = true;
+            } else if markable(s, path).is_some() {
+                return Some(false);
+            }
         }
-        self.active.insert(path.to_owned());
+        any.then_some(true)
+    }
+
+    // Text on screen has a fingerprint of exactly what was read. Capture
+    // the files nobody opened off the UI.
+    pub fn set(
+        &mut self,
+        s: &Snapshot,
+        files: &[Arc<str>],
+        on: bool,
+        read: Option<(&str, u64)>,
+    ) -> Option<Check> {
+        self.unsaved = true;
         self.serial += 1;
-        self.saved.insert(
-            path.to_owned(),
-            Mark {
-                change: identity(change),
-                disk,
-                check: self.serial,
-            },
-        );
-        // Most text already has a fingerprint of exactly what was read.
-        // Capture the others (including unopened sidebar entries) off the UI.
-        (s.right.is_none() && change.kind != 'D' && disk.is_none()).then(|| Check {
+        let mut unread = vec![];
+        for path in files {
+            let Some(change) = markable(s, path) else {
+                continue;
+            };
+            let path = path.to_string();
+            if !on {
+                self.active.remove(&path);
+                self.saved.remove(&path);
+                continue;
+            }
+            let disk = read.filter(|(open, _)| *open == path).map(|(_, v)| v);
+            // What was read when it was marked still counts.
+            if disk.is_none() && self.active.contains(&path) {
+                continue;
+            }
+            if s.right.is_none() && change.kind != 'D' && disk.is_none() {
+                unread.push((path.clone(), None));
+            }
+            self.active.insert(path.clone());
+            self.saved.insert(
+                path,
+                Mark {
+                    change: identity(change),
+                    disk,
+                    check: self.serial,
+                },
+            );
+        }
+        (!unread.is_empty()).then_some(Check {
             id: self.serial,
-            files: vec![(path.to_owned(), None)],
+            files: unread,
         })
     }
 
@@ -183,14 +222,19 @@ impl Marks {
             };
             if s.right.is_some() || change.kind == 'D' {
                 self.active.insert(p.clone());
-            } else if m.check == 0 || changes.touches(&s.root.join(crate::files::relative(p))) {
-                if m.disk.is_none() {
+            } else {
+                let fresh =
+                    m.check != 0 && !changes.touches(&s.root.join(crate::files::relative(p)));
+                if !fresh && m.disk.is_none() {
                     self.active.remove(p);
                     self.unsaved = true;
                     return false;
                 }
-                m.check = self.serial;
-                files.push((p.clone(), None));
+                // This refresh may have cut short the first look at a file.
+                if !fresh || m.disk.is_none() {
+                    m.check = self.serial;
+                    files.push((p.clone(), None));
+                }
             }
             true
         });
@@ -284,8 +328,7 @@ fn another_window_continues_with_the_saved_marks() -> Result<()> {
     let s = snapshot("1");
     let mut first = Marks::default();
     open(&mut first, "main", &s)?;
-    first.set(&s, "a", true, None);
-    first.set(&s, "b", true, None);
+    first.set(&s, &["a".into(), "b".into()], true, None);
     first.save()?;
     first.release();
 
@@ -295,13 +338,54 @@ fn another_window_continues_with_the_saved_marks() -> Result<()> {
     let mut second = Marks::default();
     open(&mut second, "main", &snapshot("changed"))?;
     assert!(second.changed("a") && second.active.contains("b"));
-    second.set(&s, "b", false, None);
+    second.set(&s, &["b".into()], false, None);
     second.save()?;
 
     open(&mut first, "main", &s)?;
     assert_eq!(first.active, ["a".to_owned()].into());
-    first.set(&s, "a", false, None);
+    first.set(&s, &["a".into()], false, None);
     first.save()?;
     assert_eq!(fs::read_dir(dir)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let files: Vec<Arc<str>> = ["a", "b", "clash"].map(Into::into).into();
+    let mut s = Snapshot {
+        root: root.into(),
+        ..Default::default()
+    };
+    for path in &files {
+        fs::write(root.join(&**path), path.as_bytes())?;
+        s.changes.insert(path.to_string(), Change::default());
+    }
+    s.changes.get_mut("clash").unwrap().conflict = Some(crate::git::Conflict::Unresolved);
+
+    let mut marks = Marks::default();
+    assert_eq!(marks.reviewed(&s, &files), Some(false));
+    let version = crate::files::raw_version(b"a");
+    let check = marks.set(&s, &files[..1], true, Some(("a", version)));
+    assert!(check.is_none());
+    let check = marks.set(&s, &files, true, None).unwrap();
+    assert_eq!(check.files, [("b".to_owned(), None)]);
+    assert_eq!(marks.reviewed(&s, &files), Some(true));
+    assert_eq!(marks.reviewed(&s, &files[2..]), None);
+
+    // A refresh cancels that check. Only the next one learns about b.
+    let quiet = || Changes::Paths(Default::default());
+    let check = marks.refresh(&s, &quiet()).unwrap();
+    marks.checked(check.run(root, &|| false));
+    assert!(marks.refresh(&s, &quiet()).is_none());
+    fs::write(root.join("b"), "other")?;
+    let check = marks.refresh(&s, &Changes::All).unwrap();
+    assert!(marks.checked(check.run(root, &|| false)));
+    assert_eq!(marks.reviewed(&s, &files), Some(false));
+    assert!(marks.changed("b"));
+
+    marks.set(&s, &files, false, None);
+    assert!(marks.active.is_empty() && !marks.changed("b"));
     Ok(())
 }

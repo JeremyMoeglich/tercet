@@ -70,7 +70,7 @@ enum Action {
     OnlyFolder,
     SearchFolder,
     OpenFolder,
-    Review,
+    Mark(bool),
     History,
     Patch,
     Open(Mode),
@@ -477,28 +477,24 @@ impl App {
         }
     }
 
-    pub(super) fn mark(&mut self, path: &str, advance: bool) {
+    fn mark(&mut self, files: &[Arc<str>], on: bool) {
         self.read_marks();
         let r = &mut self.session;
         let Some(s) = &r.s else { return };
-        let on = advance || !r.marks.active.contains(path);
-        let disk = if let Some(Document::Text(t)) = &r.doc
-            && r.current.as_ref().is_some_and(|h| h.path == path)
+        let mut read = None;
+        if let Some(Document::Text(t)) = &r.doc
+            && let Some(hit) = &r.current
+            && files.iter().any(|p| **p == *hit.path)
         {
             if on {
                 r.view.updates.clear();
             }
-            t.version
-        } else {
-            None
-        };
-        if let Some(check) = r.marks.set(s, path, on, disk) {
+            read = t.version.map(|v| (hit.path.as_str(), v));
+        }
+        if let Some(check) = r.marks.set(s, files, on, read) {
             self.jobs.check_marks(s.root.clone(), check);
         }
-        if advance {
-            self.step_file(false, true);
-        }
-        if self.session.filter.hides_reviewed() {
+        if r.filter.hides_reviewed() {
             self.filter();
         }
     }
@@ -508,8 +504,12 @@ impl App {
             if !self.step_file(false, true) {
                 self.message("No other unreviewed files".into());
             }
-        } else if let Some(hit) = self.session.current.clone() {
-            self.mark(&hit.path, advance);
+        } else if let Some(hit) = &self.session.current {
+            let on = advance || !self.session.marks.active.contains(&hit.path);
+            self.mark(&[hit.path.as_str().into()], on);
+            if advance {
+                self.step_file(false, true);
+            }
         }
     }
 
@@ -1044,12 +1044,14 @@ impl App {
             |ui, range| {
                 for i in range {
                     if let Some(action) = self.tree_row(ui, i) {
-                        selected = Some((self.session.rows[i].path.to_string(), action));
+                        selected = Some((i, action));
                     }
                 }
             },
         );
-        if let Some((p, action)) = selected {
+        if let Some((i, action)) = selected {
+            let row = &self.session.rows[i];
+            let p = row.path.to_string();
             match action {
                 Action::History => self.file_history(p, false),
                 Action::Patch => self.copy_patch(ui.ctx(), p, None),
@@ -1072,7 +1074,10 @@ impl App {
                     self.refilter();
                 }
                 Action::Toggle => self.fold(Some(p), false),
-                Action::Review => self.mark(&p, false),
+                Action::Mark(on) => {
+                    let files = self.session.tree.files[row.files.clone()].to_vec();
+                    self.mark(&files, on);
+                }
             }
         }
     }
@@ -1089,13 +1094,19 @@ impl App {
             .as_ref()
             .filter(|_| !all && !row.folder)
             .and_then(|s| s.changes.get(row.path.as_ref()));
-        let reviewed = ch.is_some() && self.session.marks.active.contains(row.path.as_ref());
-        let revised = ch.is_some() && self.session.marks.changed(row.path.as_ref());
+        let files = &self.session.tree.files[row.files.clone()];
+        let marks = &self.session.marks;
+        let reviewed = self.session.s.as_ref().filter(|_| !all);
+        let reviewed = reviewed.and_then(|s| marks.reviewed(s, files));
+        let revised = ch.is_some() && marks.changed(row.path.as_ref());
         // Reserve the same trailing slot for status and review, so
         // hovering never covers the file name or its line counts.
-        let (body, mark) = r.split_left_right_at_x(r.right() - if ch.is_some() { 32. } else { 0. });
-        let reviewable = ch.is_some_and(|c| c.conflict.is_none());
-        let res = ui.interact(if reviewable { body } else { r }, id, Sense::click());
+        let (body, mark) = r.split_left_right_at_x(r.right() - if all { 0. } else { 32. });
+        let res = ui.interact(
+            if reviewed.is_some() { body } else { r },
+            id,
+            Sense::click(),
+        );
         let active = !row.folder
             && self
                 .session
@@ -1106,9 +1117,9 @@ impl App {
         let ink = self
             .foil
             .row(paint, Surface::File, r, active.then_some(id), hover);
-        if reviewable {
+        if let Some(done) = reviewed {
             let mark = ui.interact(mark, id.with("review"), Sense::click());
-            let (icon, title) = if reviewed {
+            let (icon, title) = if done {
                 (Icon::CircleCheck, "Mark unreviewed")
             } else if revised {
                 (Icon::Check, "Changed since reviewed · Mark reviewed")
@@ -1116,7 +1127,7 @@ impl App {
                 (Icon::Check, "Mark reviewed")
             };
             if hover && self.icons.row_action(ui, mark, icon, title) {
-                return Some(Action::Review);
+                return Some(Action::Mark(!done));
             }
         }
         let muted = row.ignored && !active && !hover;
@@ -1148,7 +1159,11 @@ impl App {
             row.name().rsplit_once('/')
         }
         .unwrap_or(("", row.name()));
-        let mut end = r.right() - 12.;
+        let mut end = if all {
+            r.right() - 12.
+        } else {
+            body.right() - 2.
+        };
         if row.folder {
             self.icons.paint(
                 paint,
@@ -1161,12 +1176,21 @@ impl App {
                 15.,
                 if muted { GUTTER } else { ink.dim },
             );
-            if (!all || self.session.filter.active()) && row.count > 0 {
+            if reviewed == Some(true) && !hover {
+                // Only a conflict can be left without a mark.
+                let (icon, color) = if files.iter().all(|p| marks.active.contains(p.as_ref())) {
+                    (Icon::CircleCheck, ink.plus)
+                } else {
+                    (Icon::GitMergeConflict, ink.minus)
+                };
+                self.icons.paint(paint, icon, mark.center(), 15., color);
+            }
+            if (!all || self.session.filter.active()) && !files.is_empty() {
                 end = paint
                     .text(
                         pos2(end, r.center().y),
                         Align2::RIGHT_CENTER,
-                        row.count,
+                        files.len(),
                         FontId::monospace(11.5),
                         ink.dim,
                     )
@@ -1174,10 +1198,10 @@ impl App {
                     - 8.;
             }
         } else if let Some(ch) = ch {
-            if !hover || !reviewable {
+            if !hover || reviewed.is_none() {
                 let status = match ch.status() {
                     'U' => Some((Icon::GitMergeConflict, ink.minus)),
-                    _ if reviewed => Some((Icon::CircleCheck, ink.plus)),
+                    _ if reviewed == Some(true) => Some((Icon::CircleCheck, ink.plus)),
                     _ if revised => Some((Icon::RotateCcwClock, ink.accent)),
                     'D' => Some((Icon::Minus, ink.minus)),
                     'A' => Some((Icon::Plus, ink.plus)),
@@ -1188,7 +1212,6 @@ impl App {
                     self.icons.paint(paint, icon, mark.center(), 15., color);
                 }
             }
-            end = body.right() - 2.;
             let limit = at(x + 18.).x + measure(ui, name).min(146.) + 6.;
             if let Some(counts) = self.session.stats.get(row.path.as_ref()) {
                 end = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
@@ -1221,7 +1244,7 @@ impl App {
         }
         let color = if muted {
             GUTTER
-        } else if all || active || row.folder || !reviewed {
+        } else if all || active || reviewed != Some(true) {
             ink.fg
         } else {
             ink.dim
@@ -1269,7 +1292,7 @@ impl Session {
         ui: &mut Ui,
         row: &tree::Row,
         ch: Option<&crate::git::Change>,
-        reviewed: bool,
+        reviewed: Option<bool>,
     ) -> Option<Action> {
         let local = !self.snapshot();
         let mut selected = None;
@@ -1280,6 +1303,15 @@ impl Session {
                 ui.close();
             }
         };
+        if let Some(done) = reviewed {
+            let title = if done {
+                "Mark unreviewed"
+            } else {
+                "Mark reviewed"
+            };
+            action(ui, title, Action::Mark(!done));
+            ui.separator();
+        }
         if row.folder {
             if local {
                 action(ui, "Open this folder separately", Action::OpenFolder);
@@ -1288,18 +1320,6 @@ impl Session {
             action(ui, "Filter to folder", Action::OnlyFolder);
         } else if let Some(ch) = ch {
             let [before, after] = self.side_labels();
-            if ch.conflict.is_none() {
-                action(
-                    ui,
-                    if reviewed {
-                        "Mark unreviewed"
-                    } else {
-                        "Mark reviewed"
-                    },
-                    Action::Review,
-                );
-                ui.separator();
-            }
             if Mode::only(ch.kind).is_none() {
                 action(ui, "Show diff", Action::Open(Mode::Compare));
             }
@@ -1356,8 +1376,8 @@ impl Session {
     fn row_info(&self, ui: &mut Ui, row: &tree::Row, ch: Option<&crate::git::Change>) {
         if row.folder && !self.filter.all {
             ui.label(row.path.as_ref());
-            let (known, counts) = self.tree.counts(&row.path, &self.stats);
-            ui.label(line_summary(row.count, known, counts));
+            let (known, counts) = self.tree.counts(row, &self.stats);
+            ui.label(line_summary(row.files.len(), known, counts));
             return;
         }
         if let Some(c) = ch {

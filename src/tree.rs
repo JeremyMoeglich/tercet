@@ -235,7 +235,8 @@ pub struct Row {
     pub ignored: bool,
     pub folder: bool,
     pub open: bool,
-    pub count: usize,
+    // The files of the tree that this row stands for, listed or folded.
+    pub files: Range<usize>,
 }
 
 impl Row {
@@ -336,20 +337,15 @@ impl Tree {
             .ok()
             .map(|i| node.files.start + i)
     }
-    // Only the hovered folder needs a summary. Reuse the filtered tree,
-    // including the files in collapsed children.
-    pub fn counts(&self, folder: &str, stats: &Stats) -> (usize, Counts) {
+    // Only the hovered folder needs a summary.
+    pub fn counts(&self, row: &Row, stats: &Stats) -> (usize, Counts) {
         let mut totals = Counts::default();
         let mut files = 0;
-        if !stats.is_empty()
-            && let Some(node) = folder.split('/').try_fold(&self.root, Folder::child)
-        {
-            for path in &self.files[node.files.end - node.total..node.files.end] {
-                if let Some(c) = stats.get(path.as_ref()) {
-                    files += 1;
-                    totals.plus += c.plus;
-                    totals.minus += c.minus;
-                }
+        for path in &self.files[row.files.clone()] {
+            if let Some(c) = stats.get(path.as_ref()) {
+                files += 1;
+                totals.plus += c.plus;
+                totals.minus += c.minus;
             }
         }
         (files, totals)
@@ -432,21 +428,21 @@ impl Folder<Range<usize>> {
                 ignored: false,
                 folder: true,
                 open,
-                count: child.total,
+                files: child.files.end - child.total..child.files.end,
             });
             if open {
                 child.flatten(files, &format!("{path}/"), indent + 1, expansion, all, rows);
             }
         }
-        for path in &files[self.files.clone()] {
+        for i in self.files.clone() {
             rows.push(Row {
-                path: path.clone(),
+                path: files[i].clone(),
                 prefix: parent.len(),
                 indent,
                 ignored: false,
                 folder: false,
                 open: false,
-                count: 0,
+                files: i..i + 1,
             });
         }
     }
