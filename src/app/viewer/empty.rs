@@ -59,13 +59,14 @@ impl App {
             });
             return;
         }
+        let info = r.display_info(&hit.path);
+        let media = video || info.file.format == Format::Image;
         let open = commands::Action::FileOnDisk(Desktop::DefaultApp);
-        if video && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
+        if media && self.available(open) && button(ui, Desktop::DefaultApp.label(), false).clicked()
         {
             self.run(ui.ctx(), open);
             return;
         }
-        let info = r.display_info(&hit.path);
         if let Some((title, ..)) = alternative(r, info, r.view.options) {
             if button(ui, hint(ui, title, keys::SWITCH_VIEW), false).clicked() {
                 self.switch_view();

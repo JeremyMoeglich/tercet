@@ -3,7 +3,6 @@ use crate::work::{Generation, Ticket};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::{
-    collections::VecDeque,
     sync::{
         Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicU32, Ordering},
@@ -60,39 +59,20 @@ pub struct Preview {
     pub rendered: AtomicU32,
 }
 
-// The exact bytes are the cache key across revisions and working tree edits.
-#[derive(Default)]
-pub(super) struct Cache(VecDeque<(Arc<[u8]>, Arc<Picture>)>);
-
-impl Cache {
-    pub(super) fn open(&mut self, textures: &Textures, bytes: Vec<u8>) -> Result<Arc<Picture>> {
-        if let Some(i) = self.0.iter().position(|(data, _)| **data == bytes) {
-            let entry = self.0.remove(i).unwrap();
-            let picture = entry.1.clone();
-            self.0.push_front(entry);
-            return Ok(picture);
-        }
-        let bytes: Arc<[u8]> = bytes.into();
-        let tree = parse(&bytes)?;
-        let size = egui::vec2(tree.size().width(), tree.size().height());
-        let pixels = if let Some(scene) = textures.compute().then(|| vector_scene(&tree)).flatten()
-        {
-            Pixels::Vector(Box::new(scene))
-        } else {
-            let pixels = render(&tree, PREVIEW)?;
-            Pixels::Preview(Preview {
-                bitmap: Mutex::new(Arc::new(raster(textures, pixels))),
-                bytes: bytes.clone(),
-                rendered: AtomicU32::new(PREVIEW),
-            })
-        };
-        let picture = Arc::new(Picture { size, pixels });
-        if bytes.len() <= 4 << 20 {
-            self.0.push_front((bytes, picture.clone()));
-            self.0.truncate(4);
-        }
-        Ok(picture)
-    }
+pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>) -> Result<Picture> {
+    let tree = parse(bytes)?;
+    let size = egui::vec2(tree.size().width(), tree.size().height());
+    let pixels = if let Some(scene) = textures.compute().then(|| vector_scene(&tree)).flatten() {
+        Pixels::Vector(Box::new(scene))
+    } else {
+        let pixels = render(&tree, PREVIEW)?;
+        Pixels::Preview(Preview {
+            bitmap: Mutex::new(Arc::new(raster(textures, pixels))),
+            bytes: bytes.clone(),
+            rendered: AtomicU32::new(PREVIEW),
+        })
+    };
+    Ok(Picture { size, pixels })
 }
 
 fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {

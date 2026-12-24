@@ -22,9 +22,11 @@ survive new features, with no promise of compatibility for outside callers.
    including the final checks immediately before mutation.
 2. **Read and position.** The app sends a [Request](../src/document.rs).
    The [reader](../src/jobs/reader.rs) owns page reuse, prefetch and the small
-   text cache. [Document loading](../src/document/load.rs) chooses sources,
-   unwraps archive members and dispatches to a decoder. The result carries
-   the document, any position mapping and the bookmark used for the read.
+   text cache. Then it decodes the images that a step could open next. The
+   decoder keeps pictures by the exact bytes of the file.
+   [Document loading](../src/document/load.rs) chooses sources, unwraps
+   archive members and dispatches to a decoder. The result carries the
+   document, any position mapping and the bookmark used for the read.
    A refresh can finish after the reader moves again. [Apply the result](../src/app/loading.rs)
    against the current position. The frame that opens a file
    [waits briefly](../src/app/events.rs) for the result, so files that load

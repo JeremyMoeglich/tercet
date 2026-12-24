@@ -192,6 +192,13 @@ fn open(backends: wgpu::Backends, start: &mut Option<app::Start>) -> eframe::Res
             .cloned()
             .ok_or_else(|| "No graphics driver can display this window".into())
     }));
+    // Large images need more than what drawing the window asks for.
+    let device = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut device = device(adapter);
+        device.required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
+        device
+    });
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))
         .expect("the icon is a PNG");
     let title = start.as_ref().map(|s| s.location.name());

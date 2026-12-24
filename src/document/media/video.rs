@@ -55,6 +55,19 @@ fn program(name: &str) -> Result<PathBuf> {
 }
 
 pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
+    const FORMATS: &str =
+        "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape";
+    read(program, file, FORMATS, 128 << 20)
+}
+
+/// Let FFmpeg read a file as one of the formats and nothing else. The memory
+/// is what a single frame may take.
+pub fn read(
+    program: &std::path::Path,
+    file: &mut File,
+    formats: &str,
+    memory: u64,
+) -> Result<Command> {
     file.rewind()?;
     let mut cmd = command(program);
     cmd.env_remove("FFREPORT").stdin(file.try_clone()?).args([
@@ -63,13 +76,13 @@ pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
         "-protocol_whitelist",
         "fd",
         "-format_whitelist",
-        "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape",
+        formats,
         "-threads",
         "2",
         "-max_pixels",
-        "67108864",
+        &(memory / 2).to_string(),
         "-max_alloc",
-        "134217728",
+        &memory.to_string(),
     ]);
     Ok(cmd)
 }
@@ -80,8 +93,13 @@ pub fn failed(stderr: &[u8]) -> anyhow::Error {
         return anyhow::anyhow!("Update FFmpeg to a build with fd input support");
     }
     let detail = msg.lines().next().unwrap_or("Nothing could be decoded");
-    let detail = detail.split_once("] ").map_or(detail, |(_, reason)| reason);
+    // The parts of FFmpeg that pass on a problem all put their name in front.
+    let detail = detail
+        .rsplit_once("] ")
+        .map_or(detail, |(_, reason)| reason);
+    let detail = detail.strip_prefix("Decoding error: ").unwrap_or(detail);
     let detail = detail.strip_prefix("fd:: ").unwrap_or(detail);
+    let detail = detail.trim_end_matches(", patches welcome");
     anyhow::anyhow!("{}", detail.chars().take(240).collect::<String>())
 }
 

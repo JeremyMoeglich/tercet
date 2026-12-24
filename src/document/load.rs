@@ -20,7 +20,7 @@ type Sources = [Option<Source>; 2];
 pub fn open(
     request: &mut Request,
     media: &mut media::Decoder,
-    cancelled: impl Fn() -> bool,
+    cancelled: impl Fn() -> bool + Sync,
 ) -> Result<Document> {
     let mut options = request.options;
     let root = request.files.root();
@@ -158,7 +158,7 @@ pub fn open(
             } else {
                 return None;
             };
-            images.open(source.ok()?, media)
+            images.open(source.ok()?, media, &cancelled)
         };
         let page = crate::markdown::Preview::load(
             &mut sources,
@@ -194,24 +194,19 @@ pub fn open(
         &cancelled,
     )?;
     if matches!(format, Format::Image | Format::Pdf) {
-        let large =
-            options.format != Format::Pdf && sources.iter().flatten().any(|s| s.size > 64 << 20);
-        let result = if large {
-            Err(anyhow::anyhow!("Image exceeds the preview limit"))
-        } else {
-            media.preview(&mut sources, format, file_info, block)
-        };
-        let error = match result {
-            Ok(doc) => return Ok(doc),
-            Err(error) => error.context("Cannot preview file"),
-        };
-        request.options.format = match options.format {
-            Format::Auto if file_info.lines => Format::Text,
-            Format::Auto if large || !sources.iter().all(Option::is_some) => Format::Hex,
-            _ => return Err(error),
-        };
-        // The decoder consumed the inputs. Reopen for the fallback.
-        return open(request, media, cancelled);
+        let limit = request.largest_image;
+        let large = |s: &Option<Source>| s.as_ref().is_some_and(|s| s.size > limit);
+        if let Some(i) = sources.iter().position(large) {
+            let limit = limit >> 20;
+            return Err(anyhow::anyhow!("The file is larger than {limit} MiB")).context(Side(i));
+        }
+        let result = media.preview(&mut sources, format, file_info, block, &cancelled);
+        if result.is_err() && options.format == Format::Auto && file_info.lines {
+            // The decoder consumed the inputs. Reopen to show the source.
+            request.options.format = Format::Text;
+            return open(request, media, cancelled);
+        }
+        return result.context("Cannot preview file");
     }
     if format == Format::JsonExplorer {
         return explorer(
@@ -239,6 +234,7 @@ impl Images {
         &mut self,
         mut source: Source,
         media: &mut media::Decoder,
+        cancel: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Arc<media::Picture>, u64)> {
         self.bytes += source.size;
         if self.bytes > 64 << 20 || self.pixels > (64 << 20) as f32 {
@@ -249,7 +245,7 @@ impl Images {
         data.hash(&mut key);
         let key = key.finish();
         let picture = self.opened.entry(key).or_insert_with(|| {
-            let picture = media.picture(data).ok()?;
+            let picture = media.pictures([Some(data), None], cancel).ok()?[0].take()?;
             self.pixels += picture.size.x * picture.size.y;
             Some(picture)
         });

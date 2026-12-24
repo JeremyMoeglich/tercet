@@ -256,13 +256,20 @@ impl ImageView<'_> {
             for (i, pic) in self.images.pics.iter().enumerate() {
                 let Some(pic) = pic else { continue };
                 let n = self.images.file_info.bytes[i].unwrap_or_default();
-                let dimensions = format!("{} × {}", pic.size.x, pic.size.y);
+                let mut dimensions = format!("{} × {}", pic.size.x, pic.size.y);
+                if pic.reduced().is_some() {
+                    dimensions += " reduced";
+                }
                 let name = self.names[i];
                 let size = size_label(n);
                 let info = format!("{dimensions}    {size}");
                 let title = format!("{name}    {info}");
                 let variants = [title.as_str(), &info, &dimensions, &size];
-                let detail = format!("{name}    {dimensions}   ·   {n} bytes");
+                let mut detail = format!("{name}    {dimensions}   ·   {n} bytes");
+                if let Some(size) = pic.reduced() {
+                    let (w, h) = (size.x, size.y);
+                    detail += &format!("\nReduced to {w} × {h} to fit in graphics memory");
+                }
                 let end = both && i == 1;
                 caption(
                     ui,

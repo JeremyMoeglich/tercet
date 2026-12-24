@@ -97,6 +97,10 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    pub fn size(&self) -> Vec2 {
+        vec2(self.texture.width() as f32, self.texture.height() as f32)
+    }
+
     /// Replace an opaque video frame.
     pub fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) {
         upload(queue, &self.texture, pixels);
@@ -217,7 +221,7 @@ impl Textures {
     fn sample(&self, bitmap: &Bitmap, target: &wgpu::TextureView, origin: Vec2, size: Vec2) {
         let device = &self.gpu.device;
         let source = &bitmap.texture;
-        let scale = vec2(source.width() as f32, source.height() as f32) / size;
+        let scale = bitmap.size() / size;
         // Averaging a whole texel or more blends neighbors when enlarged.
         let least = if bitmap.smooth { 1. } else { 0. };
         let place = [origin.x, origin.y, scale.x, scale.y, least, 0., 0., 0.];

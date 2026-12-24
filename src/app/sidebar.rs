@@ -1,5 +1,5 @@
 use super::*;
-use crate::repeats::Group;
+use crate::{document::Request, format::FileInfo, repeats::Group};
 use std::collections::VecDeque;
 use tree::Order;
 
@@ -535,14 +535,32 @@ impl App {
         }
     }
 
-    pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) -> bool {
-        let Some(path) = self.session.neighbor(back, unreviewed) else {
-            return false;
-        };
-        let (hit, mode) = if unreviewed {
+    fn next_file(&self, back: bool, unreviewed: bool) -> Option<(Hit, Mode)> {
+        let path = self.session.neighbor(back, unreviewed)?;
+        Some(if unreviewed {
             (Hit::file(path), Mode::Compare)
         } else {
             (self.session.tree_hit(&path), self.list_mode())
+        })
+    }
+
+    /// The images on both sides of this file, in the order of the next step.
+    pub(super) fn images_ahead(&self) -> Vec<Request> {
+        let next = |back| {
+            let (hit, mode) = self.next_file(back, self.follows_changes())?;
+            let image = FileInfo::expect(&hit.path).format == Format::Image;
+            let files = self.session.files(hit.disk).filter(|_| image)?;
+            let mut request = Request::new(files, hit.path, mode);
+            request.options.format = Format::Image;
+            request.largest_image = 16 << 20;
+            Some(request)
+        };
+        [false, true].into_iter().filter_map(next).collect()
+    }
+
+    pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) -> bool {
+        let Some((hit, mode)) = self.next_file(back, unreviewed) else {
+            return false;
         };
         let jump = (unreviewed && mode == Mode::Compare && self.session.only_for(&hit).is_none())
             .then_some(Jump::Change { back });

@@ -237,7 +237,7 @@ A server reads the project on disk. In a commit, branch or snapshot it answers f
 
 ## File viewers
 
-The menu beside the filename shows the active view. Use **Open as** for alternatives. **Alt+P** or the button beside the menu switches between the source and its preview at the same place. Whether a file opens as text or as a preview depends on its contents, not its name. HTML, Svelte and other components stay source, also around a single SVG. An SVG that can't be drawn opens as source, also in a comparison, and its preview says what's wrong. After any other failed preview, **Alt+P** shows the source, or the bytes if the file isn't text. If only one side fails, you can also open the other version on its own. Tercet doesn't download Git LFS objects for previews.
+The menu beside the filename shows the active view. Use **Open as** for alternatives. **Alt+P** or the button beside the menu switches between the source and its preview at the same place. Whether a file opens as text or as a preview depends on its contents, not its name. HTML, Svelte and other components stay source, also around a single SVG. An SVG that can't be drawn opens as source, also in a comparison, and its preview says what's wrong. Any other file that can't be shown gives the reason, and **Alt+P** shows its source, or the bytes if it isn't text. If only one side fails, you can also open the other version on its own. Tercet doesn't download Git LFS objects for previews.
 
 ### Markdown
 
@@ -296,6 +296,10 @@ Drag or hold Shift to select. Dragging past the edge scrolls. Click or drag row 
 ### Images, PDFs, video and audio
 
 Scroll to zoom, drag to move the image and double-click to fit. A reduced image shows the exact average of the light under each screen pixel, so fine text and patterns don't break up. An enlarged image keeps its pixels distinct. Compare versions **Side by side** or drag the **Wipe** divider. Toggle between SVG and XML to inspect an illustration's source. Page Up and Page Down turn PDF pages.
+
+Tercet itself reads PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, Radiance HDR and binary PPM. AVIF, HEIC, JPEG XL, JPEG 2000, OpenEXR, DDS and PSD need FFmpeg, as video does, and what it supports differs between versions. The images before and after the current file are decoded in advance, so stepping through screenshots doesn't wait for them. Photos are turned the way the camera was held. HDR and OpenEXR images appear as on an ordinary screen, with everything brighter than white cut off. Animations show their first frame.
+
+An image with a side longer than your graphics driver allows, often 16,384 pixels, or with more than 134 million pixels is **reduced** to a half, a third and so on. The size above it stays that of the file. Images that need more than 1 GiB to decode aren't shown.
 
 Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` and `ffprobe` with `fd` input support on PATH. MP4, MOV, WebM, Matroska and AVI support depends on that installation's codecs.
 

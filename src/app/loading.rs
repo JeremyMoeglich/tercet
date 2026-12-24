@@ -150,6 +150,11 @@ impl App {
     }
 
     pub(super) fn read_current(&mut self, page: Option<Page>) {
+        let ahead = if page.is_none() {
+            self.images_ahead()
+        } else {
+            vec![]
+        };
         let r = &mut self.session;
         let Some(hit) = &r.current else { return };
         let Some(files) = r.files(hit.disk) else {
@@ -197,11 +202,9 @@ impl App {
             Some((root, name)) => (crate::files::Files::Folder(root), name.to_owned()),
             None => (files, hit.path.clone()),
         };
-        self.jobs.load(Request {
+        let request = Request {
             ignore_space: self.preferences.ignore_space,
-            files,
             read_only: hit.external,
-            path,
             bookmark: r.bookmark.clone(),
             members: r.archive.path.clone(),
             archives: r.archives.clone(),
@@ -211,7 +214,6 @@ impl App {
             } else {
                 r.block
             },
-            mode,
             reading: match &r.doc {
                 Some(Document::Text(t)) if jump.is_none() && page.is_none() => {
                     r.view.capture_reading(t)
@@ -220,8 +222,9 @@ impl App {
             },
             page,
             options: r.view.options,
-            detected: None,
-        });
+            ..Request::new(files, path, mode)
+        };
+        self.jobs.load(request, ahead);
     }
 
     pub(super) fn choose_mode(&mut self, mode: Mode) {

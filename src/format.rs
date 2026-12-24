@@ -53,7 +53,11 @@ formats! {
     Hex: "Hex", "Hex", Binary, "Binary", [], ["bytes"];
     Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd"];
     Image: "Image preview", "Preview", Image, "",
-        ["png", "jpeg", "jpg", "svg", "gif", "webp", "bmp", "ico"], [];
+        [
+            "png", "jpeg", "jpg", "svg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif",
+            "jxl", "tiff", "tif", "exr", "hdr", "qoi", "tga", "dds", "psd", "jp2", "ppm", "pgm",
+            "pnm",
+        ], ["photo", "picture", "texture"];
     Pdf: "PDF pages", "PDF", FileText, "", ["pdf"], [];
     Video: "Video", "Video", Play, "FFmpeg",
         ["mp4", "mkv", "webm", "mov", "avi", "mpeg"], ["h264", "hevc", "vp9", "av1", "movie"];
@@ -98,7 +102,7 @@ impl Format {
             Self::Video
         } else if crate::document::media::audio::detect(b) {
             Self::Audio
-        } else if image::guess_format(b).is_ok_and(|kind| kind.reading_enabled()) {
+        } else if crate::document::media::raster::detect(b) {
             Self::Image
         } else {
             Self::Hex
@@ -201,6 +205,8 @@ impl FileInfo {
             // ordinary zero-filled binary data as an archive.
             if source.empty_tar() && matches!(extension.as_str(), "tar" | "tgz" | "tzst") {
                 Format::Archive
+            } else if extension == "tga" && crate::document::media::raster::tga(source.sample()) {
+                Format::Image
             } else {
                 Format::detect(source.sample())
             }
@@ -372,6 +378,11 @@ mod tests {
             ("%PDF-1.6\n".into(), Format::Pdf),
             ("BM\0\0\0\0".into(), Format::Image),
             ("ID3\x03\0\0\0".into(), Format::Audio),
+            ("\0\0\0\x18ftypavif\0\0\0\0avifmif1".into(), Format::Image),
+            ("\0\0\0\x18ftypmif1\0\0\0\0mif1heic".into(), Format::Image),
+            ("\0\0\0\x18ftypisom\0\0\0\0isomavc1".into(), Format::Video),
+            ("DDS |\0\0\0".into(), Format::Image),
+            ("DDS is a database".into(), Format::Text),
             ("\x7fELF\0\n".into(), Format::Hex),
         ] {
             assert_eq!(Format::detect(data.as_bytes()), expected, "{data:?}");
@@ -380,6 +391,10 @@ mod tests {
         let format = |a: &[u8], b: &[u8]| detect("icon.svg", [Some(a), Some(b)]).format;
         assert_eq!(format(svg.as_bytes(), b"todo"), Format::Text);
         assert_eq!(format(b"%PDF-1.6\n\0", b"plain"), Format::Hex);
+        // TGA has no signature, so the name has to agree.
+        let tga = b"\0\0\x02\0\0\0\0\0\0\0\0\0\x10\0\x10\0\x20\x08";
+        assert_eq!(detect("a.tga", [None, Some(tga)]).format, Format::Image);
+        assert_eq!(detect("a.bin", [None, Some(tga)]).format, Format::Hex);
     }
 
     #[test]

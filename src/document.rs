@@ -171,6 +171,30 @@ pub struct Request {
     pub reading: Option<crate::track::Reading>,
     /// Filled in by the reader, also for a file it then fails to show.
     pub detected: Option<FileInfo>,
+    /// In bytes of the file.
+    pub largest_image: u64,
+}
+
+impl Request {
+    pub fn new(files: Files, path: String, mode: Mode) -> Self {
+        Self {
+            files,
+            path,
+            mode,
+            read_only: false,
+            bookmark: None,
+            members: vec![],
+            archives: Default::default(),
+            jump: None,
+            ignore_space: false,
+            block: 0,
+            options: Options::default(),
+            page: None,
+            reading: None,
+            detected: None,
+            largest_image: 512 << 20,
+        }
+    }
 }
 
 pub fn extension(p: &str) -> String {

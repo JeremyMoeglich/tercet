@@ -25,14 +25,26 @@ pub struct Loaded {
     pub above: Option<Arc<Text>>,
 }
 
-pub(super) fn run(mut loader: Decoder, rx: Receiver<(Ticket, Option<Request>)>, emit: Emit) {
+pub(super) struct Job {
+    pub ticket: Ticket,
+    /// None forgets what was read.
+    pub request: Option<Request>,
+    /// Images to keep ready.
+    pub ahead: Vec<(Ticket, Request)>,
+}
+
+pub(super) fn run(mut loader: Decoder, rx: Receiver<Job>, emit: Emit) {
     let mut cache = Cache::default();
     while let Ok(job) = rx.recv() {
-        let (ticket, request) = std::iter::once(job)
+        let Job {
+            ticket,
+            request,
+            ahead,
+        } = std::iter::once(job)
             .chain(rx.try_iter())
-            .inspect(|(_, request)| {
+            .inspect(|job| {
                 // Invalidation still applies if the next open is already queued.
-                if request.is_none() {
+                if job.request.is_none() {
                     cache = Cache::default();
                 }
             })
@@ -55,6 +67,13 @@ pub(super) fn run(mut loader: Decoder, rx: Receiver<(Ticket, Option<Request>)>, 
         };
         emit(Some(&ticket), Event::File(file));
         cache.prefetch(center, &ticket, &emit);
+        for (wanted, mut request) in ahead {
+            // The decoder keeps the pictures. A problem can wait until the
+            // file is opened.
+            if !ticket.stale() {
+                let _ = crate::document::open(&mut request, &mut loader, || wanted.stale());
+            }
+        }
     }
 }
 
@@ -99,7 +118,7 @@ impl Cache {
             Some(Page::Text(book, page)) => seek(book, *page, request.jump, false, ticket)
                 .and_then(|page| self.page(book, page, ticket))
                 .map(Document::Text),
-            Some(Page::Pdf(pdf)) => loader.pdf_page(pdf, request.block),
+            Some(Page::Pdf(pdf)) => loader.pdf_page(pdf, request.block, &cancel),
             None if let Some(key) = &key
                 && !matches!(request.jump, Some(Jump::JsonField { .. }))
                 && let Some(i) = self.texts.iter().position(|(k, _)| k == key) =>

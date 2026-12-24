@@ -157,7 +157,8 @@ pub struct Jobs {
     find: Sender<(Ticket, Arc<Text>, bool, Pattern)>,
     finds: Generation,
     scan: scan::Scanner,
-    load: Option<Sender<(Ticket, Option<Request>)>>,
+    load: Option<Sender<reader::Job>>,
+    ahead: Vec<(String, Generation)>,
     loader: Option<thread::JoinHandle<()>>,
     search: Sender<(Ticket, Files, Query)>,
     language: Sender<Language>,
@@ -255,6 +256,7 @@ impl Jobs {
             finds,
             scan,
             load: Some(load),
+            ahead: vec![],
             loader: Some(loader),
             svg: crate::document::media::svg::Refiner::new(ctx, active_file.clone(), textures),
             search,
@@ -311,7 +313,8 @@ impl Jobs {
         })
     }
 
-    pub fn load(&mut self, r: Request) {
+    /// Show a file, then decode the images that a step could open next.
+    pub fn load(&mut self, r: Request, ahead: Vec<Request>) {
         if r.page.is_none() {
             let file = match &r.files {
                 Files::Folder(root) => {
@@ -321,10 +324,18 @@ impl Jobs {
             };
             let _ = self.filter.send(browser::Task::File(file));
         }
-        let ticket = self.next_file();
-        if let Some(load) = &self.load {
-            let _ = load.send((ticket, Some(r)));
-        }
+        // An image that is being decoded ahead goes on if it's opened now.
+        self.cancel_ahead(Some(&r.path));
+        let ahead = ahead
+            .into_iter()
+            .map(|r| {
+                let work = Generation::default();
+                let ticket = work.current();
+                self.ahead.push((r.path.clone(), work));
+                (ticket, r)
+            })
+            .collect();
+        self.read(Some(r), ahead);
     }
     pub fn shutdown(&mut self) {
         // The loader owns a GPU device handle. Drop it before eframe destroys
@@ -336,6 +347,7 @@ impl Jobs {
             let _ = worker.join();
         }
         self.active_file.cancel();
+        self.cancel_ahead(None);
         self.load.take();
         let _ = self.language.send(Language::Shutdown);
         if let Some(worker) = self.language_worker.take() {
@@ -353,13 +365,30 @@ impl Jobs {
         self.source_index = None;
         self.active_file.start()
     }
-    pub fn invalidate_file(&mut self) {
+    fn cancel_ahead(&mut self, except: Option<&str>) {
+        self.ahead.retain(|(path, work)| {
+            let keep = except == Some(path);
+            if !keep {
+                work.cancel();
+            }
+            keep
+        });
+    }
+    fn read(&mut self, request: Option<Request>, ahead: Vec<(Ticket, Request)>) {
         let ticket = self.next_file();
+        if let Some(load) = &self.load {
+            let _ = load.send(reader::Job {
+                ticket,
+                request,
+                ahead,
+            });
+        }
+    }
+    pub fn invalidate_file(&mut self) {
+        self.cancel_ahead(None);
+        self.read(None, vec![]);
         self.cancel_find();
         self.cancel_hover();
-        if let Some(load) = &self.load {
-            let _ = load.send((ticket, None));
-        }
     }
     pub fn reset_review(&mut self, changed_project: bool) {
         self.invalidate_file();
