@@ -8,6 +8,8 @@ use std::io::{self, Read};
 pub enum Compression {
     Gzip,
     Zstd,
+    Xz,
+    Bzip2,
 }
 
 impl std::fmt::Display for Compression {
@@ -21,6 +23,13 @@ impl Compression {
         match prefix {
             [0x1f, 0x8b, 8, ..] => Some(Self::Gzip),
             [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => Some(Self::Zstd),
+            [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Some(Self::Xz),
+            // Followed by the first block, or by the end of an empty stream.
+            [b'B', b'Z', b'h', b'1'..=b'9', next @ ..]
+                if next.starts_with(b"1AY&SY") || next.starts_with(b"\x17rE8P\x90") =>
+            {
+                Some(Self::Bzip2)
+            }
             _ => None,
         }
     }
@@ -29,21 +38,21 @@ impl Compression {
         match self {
             Self::Gzip => "gzip",
             Self::Zstd => "Zstandard",
+            Self::Xz => "xz",
+            Self::Bzip2 => "bzip2",
         }
     }
 
     pub fn inner(self, name: &str) -> &str {
-        let Some((stem, ext)) = name.rsplit_once('.') else {
-            return name;
+        let suffixes: &[&str] = match self {
+            Self::Gzip => &["gz", "gzip"],
+            Self::Zstd => &["zst", "zstd"],
+            Self::Xz => &["xz"],
+            Self::Bzip2 => &["bz2"],
         };
-        let suffixes = match self {
-            Self::Gzip => ["gz", "gzip"],
-            Self::Zstd => ["zst", "zstd"],
-        };
-        if suffixes.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-            stem
-        } else {
-            name
+        match name.rsplit_once('.') {
+            Some((stem, ext)) if suffixes.iter().any(|e| ext.eq_ignore_ascii_case(e)) => stem,
+            _ => name,
         }
     }
 }
@@ -56,6 +65,8 @@ pub struct Limited<R> {
 }
 
 pub const LIMIT: u64 = 1 << 30;
+// How far back a stream may refer, and so what decoding it holds in memory.
+const WINDOW: u32 = 27;
 
 impl<R: Read> Limited<R> {
     pub fn new(inner: R) -> Self {
@@ -65,7 +76,13 @@ impl<R: Read> Limited<R> {
 
 impl<R: Read> Read for Limited<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.by_ref().take(self.left + 1).read(buf)?;
+        let read = self.inner.by_ref().take(self.left + 1).read(buf);
+        // Every decoder has its own words for these.
+        let n = read.map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => io::Error::new(e.kind(), "the end is missing"),
+            io::ErrorKind::OutOfMemory => io::Error::new(e.kind(), "it needs too much memory"),
+            _ => e,
+        })?;
         self.left = self
             .left
             .checked_sub(n as u64)
@@ -96,9 +113,16 @@ impl Source {
             Compression::Gzip => Self::decoded(flate2::read::MultiGzDecoder::new(input), cancel),
             Compression::Zstd => {
                 let mut decoder = zstd::Decoder::new(input).context(method)?;
-                decoder.window_log_max(27).context(method)?;
+                decoder.window_log_max(WINDOW).context(method)?;
                 Self::decoded(decoder, cancel)
             }
+            Compression::Xz => {
+                // A little more than the window itself, in KiB.
+                let limit = (1 << (WINDOW - 10)) + 1024;
+                let decoder = lzma_rust2::XzReader::new_mem_limit(input, true, limit);
+                Self::decoded(decoder, cancel)
+            }
+            Compression::Bzip2 => Self::decoded(bzip2::read::MultiBzDecoder::new(input), cancel),
         }
         .context(method)?;
         output.packed = Some((method, size));
@@ -159,7 +183,32 @@ fn concatenated_streams_are_read_only_and_limit_is_checked_at_eof() -> Result<()
         writer.write_all(s)?;
         Ok(writer.finish()?)
     };
+    // Written by the programs of that name.
+    let xz = [
+        &b"\
+        \xfd7zXZ\x00\x00\x04\xe6\xd6\xb4F\x02\x00!\x01\x0c\x00\x00\x00\x8f\x98A\x9c\
+        \x01\x00\x02abc\x00\x00'v'\x1aJ\x09\xd8,\x00\x01\x1b\x03\x0b/\xb9\x10\x1f\xb6\
+        \xf3}\x01\x00\x00\x00\x00\x04YZ\
+        "[..],
+        b"\
+        \xfd7zXZ\x00\x00\x04\xe6\xd6\xb4F\x02\x00!\x01\x0c\x00\x00\x00\x8f\x98A\x9c\
+        \x01\x00\x02def\x00\x00:d\xf0\x0b\xc4!D\x1b\x00\x01\x1b\x03\x0b/\xb9\x10\x1f\
+        \xb6\xf3}\x01\x00\x00\x00\x00\x04YZ\
+        ",
+    ];
+    let bzip2 = [
+        &b"\
+        BZh91AY&SYd\x8c\xbbs\x00\x00\x00\x01\x008\x00\x20\x00!\x98\x19\x84aw$S\x85\x09\
+        \x06H\xcb\xb70\
+        "[..],
+        b"\
+        BZh91AY&SYB<\xb0\xf9\x00\x00\x00\x01\x00\x07\x00\x20\x00!\x98\x19\x84aw$S\x85\
+        \x09\x04#\xcb\x0f\x90\
+        ",
+    ];
     for bytes in [
+        xz.concat(),
+        bzip2.concat(),
         [gzip(b"abc")?, gzip(b"def")?].concat(),
         [
             zstd::encode_all(&b"abc"[..], 1)?,

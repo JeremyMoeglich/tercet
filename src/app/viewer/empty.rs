@@ -43,7 +43,11 @@ impl App {
                 None => title.to_owned(),
             };
             ui.label(RichText::new(title).size(18.));
-            ui.label(label(error.root_cause().to_string(), MINUS));
+            let mut reason = error.root_cause().to_string();
+            if let Some(packed) = error.downcast_ref::<crate::pages::Compression>() {
+                reason = format!("{packed}: {reason}");
+            }
+            ui.label(label(reason, MINUS));
             ui.add_space(6.);
         } else {
             ui.label(label(format!("{error:#}"), MINUS));

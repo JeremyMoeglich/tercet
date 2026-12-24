@@ -280,9 +280,9 @@ Hover over a field in a small file or select it in the explorer for schema help.
 
 ### Compressed files and archives
 
-Gzip and Zstandard streams open read-only as their decoded contents, even without an extension. **Hex** shows decoded bytes and **Compressed bytes** shows the stored stream. An incomplete stream can leave readable pages with a warning. Expanded streams have a 1 GiB limit per version.
+Gzip, Zstandard, xz and bzip2 streams open read-only as their decoded contents, even without an extension. **Hex** shows decoded bytes and **Compressed bytes** shows the stored stream. An incomplete stream can leave readable pages with a warning. Expanded streams have a 1 GiB limit per version.
 
-ZIP and tar open as a list, including JAR, DOCX, `.tar.gz` and `.tar.zst`. Ctrl+F filters entries. Click or press Enter to go inside, including nested archives. Back restores your filter and position. Tercet doesn't extract entries into the project or follow member links. Encrypted entries can't be opened.
+ZIP and tar open as a list, including JAR, DOCX, `.tar.gz`, `.tar.zst`, `.tar.xz` and `.tar.bz2`. Ctrl+F filters entries. Click or press Enter to go inside, including nested archives. Back restores your filter and position. Tercet doesn't extract entries into the project or follow member links. Encrypted entries can't be opened.
 
 Comparison uses paths, sizes, CRC32, link targets and executable flags. Repacking or changing timestamps alone doesn't count. If only the version of a package's top folder changed, the list compares what's inside. Alt+Down follows changed entries. Ctrl+Enter inside a member returns to the outer list. Marking that list covers the whole archive.
 

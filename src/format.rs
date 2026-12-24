@@ -51,7 +51,7 @@ formats! {
     /// Called by its language.
     Text: "", "Source", CodeXml, "", [], [];
     Hex: "Hex", "Hex", Binary, "Binary", [], ["bytes"];
-    Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd"];
+    Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd", "xz", "bzip2"];
     Image: "Image preview", "Preview", Image, "",
         [
             "png", "jpeg", "jpg", "svg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif",
@@ -66,7 +66,7 @@ formats! {
     Table: "Table", "Table", Table, "CSV, XLSX, SQLite",
         ["xlsx", "xlsm", "sqlite"],
         ["csv", "tsv", "excel", "spreadsheet", "workbook", "cells", "database", "db"];
-    Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "jar"], [];
+    Archive: "Archive", "Archive", File, "ZIP, tar", ["zip", "tar", "tgz", "tzst", "txz", "tbz2", "jar"], [];
     JsonExplorer: "JSON explorer", "Explorer", Braces, "", [],
         ["tree", "structured", "columns", "jsonhero", "json hero"];
     JsonFormatted: "Formatted JSON", "Formatted", ListTree, "Oxc", [],
@@ -203,7 +203,9 @@ impl FileInfo {
         let detect = |source: &Source| {
             // An empty tar has no header, only zero blocks. Don't treat
             // ordinary zero-filled binary data as an archive.
-            if source.empty_tar() && matches!(extension.as_str(), "tar" | "tgz" | "tzst") {
+            if source.empty_tar()
+                && matches!(extension.as_str(), "tar" | "tgz" | "tzst" | "txz" | "tbz2")
+            {
                 Format::Archive
             } else if extension == "tga" && crate::document::media::raster::tga(source.sample()) {
                 Format::Image

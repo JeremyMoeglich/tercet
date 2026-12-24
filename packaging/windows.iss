@@ -90,6 +90,10 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Offer("tgz")
 #emit Offer("gz")
 #emit Offer("zst")
+#emit Offer("xz")
+#emit Offer("txz")
+#emit Offer("bz2")
+#emit Offer("tbz2")
 
 [Code]
 const

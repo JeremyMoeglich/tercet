@@ -74,7 +74,7 @@ pub fn document(path: &Path) -> bool {
         mkv webm mp4 m4v mov avi flv mpg mpeg ogv wmv m2ts
         wav aif aiff mp3 flac m4a aac ogg opus wma mid midi
         db sqlite sqlite3
-        zip tar gz tgz bz2 xz zst zstd 7z rar";
+        zip tar gz tgz bz2 tbz2 xz txz zst zstd 7z rar";
     path.extension().is_some_and(|ext| {
         DOCUMENTS
             .split_ascii_whitespace()
