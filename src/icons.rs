@@ -229,8 +229,10 @@ impl Icons {
         }
         let image = self.image(icon, FG);
         let spare = (measure(ui, opposite) - measure(ui, name)).max(0.);
-        let room = Atom::paint(vec2(spare, 1.), |_, _| {});
-        Self::control(ui, Button::new((image, label(name, FG), room)), false)
+        let space = |width| Atom::paint(vec2(width, 1.), |_, _| {});
+        let (side, gap) = (space(spare / 2.), space(ui.spacing().icon_spacing));
+        let content = (side.clone(), image, gap, label(name, FG), side);
+        Self::control(ui, Button::new(content).gap(0.), false)
     }
 
     pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
