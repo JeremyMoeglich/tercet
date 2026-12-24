@@ -12,8 +12,8 @@ pub enum TextAction {
     Explore,
     Navigate(Position, Target),
     Follow(Link, usize),
-    // Otherwise do what a click here would without a link.
-    Open(Candidates, Option<Box<TextAction>>),
+    // Otherwise do what a click here would without a link, from there.
+    Open(Candidates, Option<(Option<Selection>, Box<TextAction>)>),
     OpenTarget(links::Target),
 }
 

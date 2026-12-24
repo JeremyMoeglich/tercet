@@ -280,7 +280,10 @@ struct Visit {
 enum Lookup {
     Definition(String),
     // A possible path and what to do if nothing is there.
-    Link(String, Option<Box<TextAction>>),
+    Link(
+        String,
+        Option<(Option<crate::selection::Selection>, Box<TextAction>)>,
+    ),
     Step(isize),
 }
 

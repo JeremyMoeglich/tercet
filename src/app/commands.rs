@@ -720,7 +720,8 @@ impl App {
                 if target == Target::Definition
                     && let Some(links) = self.session.links()
                 {
-                    let otherwise = symbol.map(|p| Box::new(TextAction::Navigate(p, target)));
+                    let otherwise =
+                        symbol.map(|p| (None, Box::new(TextAction::Navigate(p, target))));
                     self.look_for_link(links, otherwise);
                 } else if let Some(position) = symbol {
                     self.navigate_symbol(position, target);

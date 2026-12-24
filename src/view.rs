@@ -723,6 +723,8 @@ impl View {
                     };
                     let mut symbol = None;
                     let mut candidates = None;
+                    // Where a followed name or field was, for Back.
+                    let mut source = None;
                     if let Some(ptr) = pointer {
                         let col = column(ptr);
                         let idx = glyph(ptr);
@@ -745,7 +747,7 @@ impl View {
                                 if cmd {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     if response.clicked() {
-                                        self.selection = Some(Selection::reading(
+                                        source = Some(Selection::reading(
                                             t.page,
                                             split.then_some(side),
                                             (i, idx),
@@ -775,13 +777,11 @@ impl View {
                             if cmd && response.clicked() && symbol.is_some() {
                                 // Back should return to the link, even when
                                 // the caret was somewhere else.
-                                self.focus = (current == t.page).then_some(i);
-                                let mut source =
+                                let mut word =
                                     Selection::reading(t.page, split.then_some(side), (i, idx));
-                                source.word(language, &line.raw);
-                                std::mem::swap(&mut source.head, &mut source.anchor);
-                                self.selection = Some(source);
-                                self.preferred_column = None;
+                                word.word(language, &line.raw);
+                                std::mem::swap(&mut word.head, &mut word.anchor);
+                                source = Some(word);
                             }
                         }
                     }
@@ -825,25 +825,16 @@ impl View {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if !menu && response.clicked() {
-                            // Back returns to the link here as well.
-                            if action.is_none()
-                                && let Some(ptr) = pointer
-                            {
-                                self.focus = (current == t.page).then_some(i);
-                                self.preferred_column = None;
-                                self.selection = Some(Selection::reading(
-                                    t.page,
-                                    split.then_some(side),
-                                    (i, column(ptr)),
-                                ));
-                            }
                             if let HoverTarget::Links(_, candidates) = target {
-                                action =
-                                    Some(TextAction::Open(candidates, action.take().map(Box::new)));
+                                let otherwise = action.take().map(|a| (source.take(), Box::new(a)));
+                                action = Some(TextAction::Open(candidates, otherwise));
                             }
                         } else {
                             pointed = Some(target);
                         }
+                    }
+                    if let Some(source) = source {
+                        self.stand(source, current);
                     }
                     if let Some(Hover {
                         target: HoverTarget::Links(at, _),

@@ -83,6 +83,12 @@ impl View {
         at(col).or_else(|| at(col.checked_sub(1)?))
     }
 
+    pub fn stand(&mut self, at: Selection, page: usize) {
+        self.focus = (at.head_page == page).then_some(at.head.0);
+        self.preferred_column = None;
+        self.selection = Some(at);
+    }
+
     // Paths and web links at the caret.
     pub fn links(&self, t: &Text) -> Option<Candidates> {
         let (text, side, n, col) = self.source_cell(t, false)?;

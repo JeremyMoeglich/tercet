@@ -282,7 +282,7 @@ impl App {
     pub(super) fn look_for_link(
         &mut self,
         candidates: links::Candidates,
-        otherwise: Option<Box<TextAction>>,
+        otherwise: Option<(Option<crate::selection::Selection>, Box<TextAction>)>,
     ) {
         let Some(origin) = self.link_origin() else {
             return;
@@ -297,11 +297,19 @@ impl App {
         let Some((_, Lookup::Link(name, otherwise))) = self.lookup.take() else {
             return;
         };
-        match (link, otherwise.map(|action| *action)) {
-            (Some(link), _) => self.open_target(link.target),
-            (None, Some(TextAction::Navigate(pos, target))) => self.navigate_symbol(pos, target),
-            (None, Some(TextAction::Explore)) => self.explore_json(),
-            (None, _) => self.message(format!("{name} isn’t here")),
+        if let Some(link) = link {
+            return self.open_target(link.target);
+        }
+        let action = otherwise.map(|(at, action)| {
+            if let Some(at) = at {
+                self.session.view.stand(at, self.session.block);
+            }
+            *action
+        });
+        match action {
+            Some(TextAction::Navigate(pos, target)) => self.navigate_symbol(pos, target),
+            Some(TextAction::Explore) => self.explore_json(),
+            _ => self.message(format!("{name} isn’t here")),
         }
     }
 
