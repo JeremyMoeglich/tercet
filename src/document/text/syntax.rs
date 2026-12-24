@@ -121,7 +121,9 @@ impl Text {
                 if styles.ready(self, side) {
                     continue;
                 }
-                let mut lexer = crate::json::format::Lexer::default();
+                // A long line can start on an earlier page.
+                let partial = self.position(side, 0).1 > 0;
+                let mut lexer = crate::json::format::Lexer::starting(partial);
                 let mut start = 0;
                 for rows in self.lines[side].split_inclusive(|l| !l.ending.is_empty()) {
                     if cancel() {

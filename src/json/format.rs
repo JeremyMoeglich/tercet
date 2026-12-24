@@ -131,9 +131,38 @@ pub fn source(
 #[derive(Default)]
 pub struct Lexer {
     comment: bool,
+    // The text to come starts partway through a line.
+    partial: bool,
+}
+
+// Whether text cut out of a line starts inside a string. The first quote
+// closes that string if a separator follows it.
+fn starts_in_string(text: &str) -> bool {
+    let mut escaped = false;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => {
+                let rest = text[i + 1..].trim_start();
+                return rest.is_empty() || rest.starts_with([':', ',', ']', '}']);
+            }
+            _ => {}
+        }
+    }
+    !text
+        .bytes()
+        .all(|b| b"0123456789+-.eE,:[]{} \ttruefalsn".contains(&b))
 }
 
 impl Lexer {
+    pub fn starting(partial: bool) -> Self {
+        Self {
+            partial,
+            ..Default::default()
+        }
+    }
+
     // The pager divides long lines into visual rows, sometimes halfway
     // through an escape or a string. Lex once and clip spans to each row.
     pub fn highlight(&mut self, rows: &[Line], mut emit: impl FnMut(usize, Spans)) {
@@ -165,31 +194,16 @@ impl Lexer {
     pub(super) fn spans(&mut self, line: &str) -> Spans {
         let bytes = line.as_bytes();
         let mut spans = Vec::new();
+        let mut string = std::mem::take(&mut self.partial) && starts_in_string(line);
         let mut i = 0;
         while i < bytes.len() {
             let start = i;
             let color = match bytes[i] {
-                _ if self.comment => {
-                    if let Some(end) = line[i..].find("*/") {
-                        i += end + 2;
-                        self.comment = false;
-                    } else {
-                        i = bytes.len();
-                    }
-                    COMMENT
-                }
-                b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                    i = bytes.len();
-                    COMMENT
-                }
-                b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                    self.comment = true;
-                    i += 2;
-                    COMMENT
-                }
-                b'"' => {
+                quote if string || quote == b'"' && !self.comment => {
                     let first = spans.len();
-                    i += 1;
+                    if !std::mem::take(&mut string) {
+                        i += 1;
+                    }
                     while i < bytes.len() {
                         match bytes[i] {
                             b'"' => {
@@ -227,6 +241,24 @@ impl Lexer {
                     } else {
                         STRING
                     }
+                }
+                _ if self.comment => {
+                    if let Some(end) = line[i..].find("*/") {
+                        i += end + 2;
+                        self.comment = false;
+                    } else {
+                        i = bytes.len();
+                    }
+                    COMMENT
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    i = bytes.len();
+                    COMMENT
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    self.comment = true;
+                    i += 2;
+                    COMMENT
                 }
                 b'-' | b'0'..=b'9' => {
                     i += 1;
@@ -399,6 +431,33 @@ mod tests {
         assert_eq!(rest[0], (5, ESCAPE));
         assert!(rest.contains(&(11, KEY)));
         assert!(rest.contains(&(16, BOOLEAN)));
+
+        // A later page can start anywhere, usually inside a string.
+        let items = (0..160_000).map(|i| format!(r#"{{"id":{i},"say":"x \"{i}\", y"}}"#));
+        let raw = format!("[{}]", items.collect::<Vec<_>>().join(","));
+        let whole = Lexer::default().spans(&raw);
+        let book = Book::new(
+            [None, Some(Source::bytes(raw.into_bytes()))],
+            Mode::Current,
+            Default::default(),
+            false,
+            0,
+            "json".into(),
+        )?;
+        for page in 1..5 {
+            let text = book.page(page, || false)?;
+            text.colorize(Language::JSON, || false, || {});
+            let styles = text.styles(Language::JSON).unwrap();
+            // The last row can lose the colon that makes a string a key.
+            for row in 0..text.lines[1].len() - 1 {
+                let (_, start) = text.position(1, row);
+                assert!(start > 0);
+                for &(end, color) in styles.get(1, row).unwrap() {
+                    let at = whole.partition_point(|&(e, _)| e < start + end);
+                    assert_eq!(color, whole[at].1, "page {page} row {row}");
+                }
+            }
+        }
         Ok(())
     }
 
