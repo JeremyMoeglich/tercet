@@ -1356,7 +1356,8 @@ impl App {
                     .session
                     .moves
                     .as_ref()
-                    .is_some_and(|m| m.contains_key(row.path.as_ref()))
+                    .and_then(|m| m.get(row.path.as_ref()))
+                    .is_some_and(|links| crate::moves::listed(links).next().is_some())
             {
                 self.icons.paint(
                     paint,
@@ -1546,11 +1547,13 @@ impl Session {
                 ui.label(info);
             }
             if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
-                for link in links.iter().take(6) {
+                let mut links = crate::moves::listed(links);
+                for link in links.by_ref().take(6) {
                     ui.label(link.label());
                 }
-                if links.len() > 6 {
-                    ui.label(format!("+ {} more", links.len() - 6));
+                let more = links.count();
+                if more > 0 {
+                    ui.label(format!("+ {more} more"));
                 }
             }
         } else {

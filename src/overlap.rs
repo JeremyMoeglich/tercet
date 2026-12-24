@@ -1,5 +1,5 @@
-//! Compare the changed files with each other: code that moved between them
-//! and edits that many of them repeat. Both need every file, so read each
+//! Compare the changed files with each other: code that moved between or
+//! within them and edits that many of them repeat. Both need every file, so read each
 //! one once.
 use crate::{
     format::Format,
@@ -41,7 +41,7 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
         .iter()
         .filter(|(_, c)| !c.deferred && c.conflict.is_none() && !c.modes.contains(&GITLINK))
         .collect();
-    if !(2..=5000).contains(&changes.len())
+    if !(1..=5000).contains(&changes.len())
         || changes.iter().all(|(_, c)| c.kind == 'A')
         || changes.iter().all(|(_, c)| c.kind == 'D')
     {
@@ -62,10 +62,8 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
                 break;
             };
             let left = MAX_LINES.saturating_sub(lines.load(Ordering::Relaxed));
-            if let Some((count, moved, repeated)) =
-                file(blobs.as_mut(), s, key, change, &hash, left)?
-            {
-                lines.fetch_add(count, Ordering::Relaxed);
+            if let Some((moved, repeated)) = file(blobs.as_mut(), s, key, change, &hash, left)? {
+                lines.fetch_add(moved.count(), Ordering::Relaxed);
                 files.push((i, moved, repeated));
             }
         }
@@ -91,7 +89,7 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
     Ok(result)
 }
 
-type File<'a> = (usize, moves::File<'a>, Option<repeats::File<'a>>);
+type File<'a> = (moves::File<'a>, Option<repeats::File<'a>>);
 
 fn file<'a>(
     mut blobs: Option<&mut Objects>,
@@ -102,7 +100,7 @@ fn file<'a>(
     left: usize,
 ) -> Result<Option<File<'a>>> {
     let path = [change.old.as_deref().unwrap_or(key), key];
-    let mut lines = [vec![], vec![]];
+    let mut texts = [const { String::new() }; 2];
     let mut bytes = [vec![], vec![]];
     for side in 0..2 {
         if change.kind == ['A', 'D'][side] {
@@ -131,14 +129,14 @@ fn file<'a>(
         if errors {
             return Ok(None);
         }
-        lines[side] = moves::lines(&text, hash, left);
+        texts[side] = text.into_owned();
         bytes[side] = source.prefix;
     }
-    let count = lines[0].len() + lines[1].len();
+    let moved = moves::File::new(key, path, texts.each_ref().map(String::as_str), hash, left);
     let version = s
         .right
         .is_none()
         .then(|| crate::files::raw_version(&bytes[1]));
     let repeated = repeats::File::new(key, change, bytes.each_ref().map(Vec::as_slice), version);
-    Ok(Some((count, moves::File::new(key, path, lines), repeated)))
+    Ok(Some((moved, repeated)))
 }

@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 use tercet_repo::fixtures::*;
 
 const NAMES: Leads = Leads {
-    moves: &[],
+    moves: None,
     names: true,
 };
 
@@ -944,10 +944,11 @@ fn split_and_merge_across_revisions() -> Result<()> {
         );
     }
     let links = crate::overlap::find(s, || false, |_| {});
+    let at = |file, side, line| crate::moves::mark(&links[file], side, line, Some(true)).1;
     assert_eq!(links["source.rs"].len(), 2);
     assert_eq!(links["one.rs"].len(), 2);
     let first = &links["source.rs"][0];
-    assert_eq!((first.here.clone(), first.there.clone()), (0..6, 1..7));
+    assert_eq!((first.here.clone(), first.there.clone()), (0..7, 1..8));
     assert!(first.edited);
     assert!(!first.edited_at(1));
     assert!(first.edited_at(2));
@@ -961,12 +962,9 @@ fn split_and_merge_across_revisions() -> Result<()> {
     assert_eq!(links["source.rs"][1].here, 7..13);
     assert_eq!(links["one.rs"][1].here, 8..14);
     assert!(!links["one.rs"][1].edited);
-    assert_eq!(
-        crate::moves::at(&links["one.rs"], 1, 9).unwrap().path,
-        "other.rs"
-    );
-    assert!(crate::moves::at(&links["one.rs"], 0, 9).is_none());
-    assert!(crate::moves::at(&links["one.rs"], 1, 7).is_none());
+    assert_eq!(at("one.rs", 1, 9).unwrap().path, "other.rs");
+    assert!(at("one.rs", 0, 9).is_none());
+    assert!(at("one.rs", 1, 0).is_none());
     assert!(crate::overlap::find(s, || true, |_| {}).is_empty());
     Ok(())
 }
@@ -1027,33 +1025,62 @@ fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
 }
 
 #[test]
-fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
-    use crate::{document::Mode, search::Hit, view::View};
+fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let [moved, wrapped] = ["moved", "wrapped"].map(routine);
+    let kept = ["one", "two", "three"].map(routine).concat();
+    let mut inner = String::new();
+    for line in wrapped.lines() {
+        inner += &format!("    {line}\n");
+    }
+    fs::write(root.join("a.rs"), format!("{moved}\n{kept}{wrapped}"))?;
+    commit(root);
+    let edited = moved.replace("log_moved(value)", "log_moved(value, now)");
+    let new = format!("{kept}mod inner {{\n{inner}}}\n{edited}\n");
+    fs::write(root.join("a.rs"), new)?;
+    let s = git::index(root, &Compare::branch())?;
+    let links = &crate::overlap::find(&s, || false, |_| {})["a.rs"];
+    let ends: Vec<_> = (links.iter())
+        .map(|l| (l.side, l.here.start, l.there.start, l.in_place))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (0, 0, 26, false),
+            (0, 25, 19, true),
+            (1, 19, 25, true),
+            (1, 26, 0, false)
+        ]
+    );
+    // Listed for the whole file, only the move counts, and only once.
+    assert_eq!(crate::moves::listed(links).count(), 1);
+    Ok(())
+}
+
+// Moved lines recede while an edit among them keeps its diff color. Nothing
+// else on the page may change or shift when the moves arrive after the diff.
+#[test]
+fn moved_code_is_calm_around_its_edits() -> Result<()> {
+    use crate::{document::Mode, moves::Links, search::Hit, theme::*, view::View};
     use eframe::egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
     let dir = init();
     let root = dir.path();
     let header = "use crate::plan::PlanOptions;\n\n";
     let old = format!("{header}{}", routine("alpha"));
-    let new = format!("{header}{}", routine("beta"));
-    fs::write(root.join("active.rs"), &old)?;
-    fs::write(root.join("source.rs"), &new)?;
+    let new = header.to_owned();
+    fs::write(root.join("source.rs"), &old)?;
     commit(root);
-    fs::write(root.join("active.rs"), &new)?;
-    fs::write(root.join("source.rs"), header)?;
-    fs::write(root.join("destination.rs"), &old)?;
+    fs::write(root.join("source.rs"), &new)?;
+    fs::write(
+        root.join("destination.rs"),
+        old.replace("log_alpha(value)", "log_alpha(value, now)"),
+    )?;
     let snapshot = git::index(root, &Compare::branch())?;
     let links = crate::overlap::find(&snapshot, || false, |_| {});
-    let links = &links["active.rs"];
-    assert_eq!(links.len(), 2);
-    assert!(
-        links
-            .iter()
-            .all(|l| l.here.start == 2 && l.there.start == 2),
-        "{links:?}"
-    );
     let t = std::sync::Arc::new(Text::new(&old, &new, "rs"));
     for split in [false, true] {
-        let draw = |links: &[crate::moves::Link]| {
+        let draw = |links: &Links| {
             let mut view = View {
                 mode: Mode::Compare,
                 split,
@@ -1067,10 +1094,10 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
                 view.show(
                     ui,
                     &t,
-                    &Hit::file("active.rs"),
+                    &Hit::file("source.rs"),
                     None,
                     Leads {
-                        moves: links,
+                        moves: links.get("source.rs"),
                         names: true,
                     },
                     TextInput::Blocked,
@@ -1081,7 +1108,9 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
             let mut text = vec![];
             for shape in &output.shapes {
                 match &shape.shape {
-                    Shape::Rect(r) if r.fill != Color32::TRANSPARENT => colors.push(r.fill),
+                    Shape::Rect(r) if r.fill != Color32::TRANSPARENT => {
+                        colors.push((r.rect, r.fill))
+                    }
                     Shape::Text(s) => text.push((s.pos, s.galley.text().to_owned())),
                     _ => {}
                 }
@@ -1089,18 +1118,23 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
             output.drop_without_applying_deltas();
             (colors, text)
         };
-        let (colors, mut text) = draw(links);
+        let (mut colors, mut text) = draw(&links);
         let labels: Vec<_> = text
             .extract_if(.., |(_, t)| t.starts_with("Moved "))
             .map(|(_, t)| t)
             .collect();
-        assert_eq!((colors, text), draw(&[]));
-        if !split {
-            assert_eq!(
-                labels,
-                ["Moved to destination.rs:3", "Moved from source.rs:3"]
-            );
+        assert_eq!(labels, ["Moved to destination.rs:3 · edited"]);
+        let rows: Vec<_> = (colors.iter())
+            .map(|(_, color)| *color)
+            .filter(|color| [MOVED, DIFF[0].line].contains(color))
+            .collect();
+        assert_eq!(rows, [MOVED, MOVED, MOVED, DIFF[0].line, MOVED, MOVED]);
+        for (_, color) in &mut colors {
+            if *color == MOVED {
+                *color = DIFF[0].line;
+            }
         }
+        assert_eq!((colors, text), draw(&Links::new()));
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 // moves on scroll. Small changes get a lane even between sampled lines.
 use crate::{
     document::{Row, Styles, Text},
+    moves::{self, Link, Mark},
     pages::{Book, ROWS},
     scroll::Extent,
     theme::*,
@@ -15,6 +16,7 @@ pub struct Overview {
     mesh: Option<((Rect, f32), Arc<Mesh>)>,
     flow: Weak<Flow>,
     colored: bool,
+    moves: Option<Arc<[Link]>>,
     marks_only: bool,
     tail: usize,
     book: Weak<Book>,
@@ -84,7 +86,7 @@ impl Overview {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        (text, rows): (&Text, &[Row]),
+        (text, rows, links): (&Text, &[Row], Option<&Arc<[Link]>>),
         ink: Ink<'_>,
         flow: &Arc<Flow>,
         extent: Extent,
@@ -111,10 +113,16 @@ impl Overview {
         } else {
             let key = Arc::downgrade(flow);
             let colored = styles.is_some_and(|s| s.complete());
-            if !self.flow.ptr_eq(&key) || colored != self.colored || self.count != 0 {
+            let ends = |links: Option<&Arc<[Link]>>| links.map(Arc::as_ptr);
+            if !self.flow.ptr_eq(&key)
+                || colored != self.colored
+                || ends(self.moves.as_ref()) != ends(links)
+                || self.count != 0
+            {
                 *self = Self {
                     flow: key,
                     colored,
+                    moves: links.cloned(),
                     marks_only,
                     ..Default::default()
                 };
@@ -139,14 +147,27 @@ impl Overview {
             } else {
                 (step * 0.69).min(2.).max(pixel)
             };
-            let mut changes = vec![[false; 2]; n];
+            let mut changes = vec![[Mark::Same; 2]; n];
+            // The samples of a paged file know its changes but not its moves.
             if !paged {
-                for (i, row) in rows.iter().enumerate().filter(|(_, r)| r.changed) {
+                let links = links.map_or(&[][..], |links| links);
+                let compare = !matches!(ink, Ink::Source(_));
+                for (i, row) in rows.iter().enumerate() {
+                    let marks = [0, 1].map(|side| {
+                        row.line(side).map_or(Mark::Same, |n| {
+                            let diff = compare.then_some(row.changed);
+                            moves::mark(links, side, text.number(side, n), diff).0
+                        })
+                    });
+                    if marks == [Mark::Same; 2] {
+                        continue;
+                    }
                     let start = flow.start(i) * n / total;
                     let end = (flow.start(i + 1) * n).div_ceil(total);
-                    for lane in &mut changes[start..end] {
-                        lane[0] |= row.a.is_some();
-                        lane[1] |= row.b.is_some();
+                    for lanes in &mut changes[start..end] {
+                        for side in 0..2 {
+                            lanes[side] = lanes[side].max(marks[side]);
+                        }
                     }
                 }
             }
@@ -162,18 +183,25 @@ impl Overview {
                 let y = rect.top() + i as f32 * step;
                 if let Some(samples) = samples {
                     for sample in &samples[first..last] {
-                        changed[0] |= sample.changes[0];
-                        changed[1] |= sample.changes[1];
+                        for side in 0..2 {
+                            if sample.changes[side] {
+                                changed[side] = Mark::Changed;
+                            }
+                        }
                     }
                 }
                 for side in 0..2 {
-                    if changed[side] {
+                    if changed[side] != Mark::Same {
                         mesh.add_colored_rect(
                             Rect::from_min_size(
                                 pos2(lane + side as f32 * 3., y),
                                 vec2(2.5, step.max(2.)),
                             ),
-                            DIFF[side].sign,
+                            if changed[side] == Mark::Moved {
+                                MOVE_INK.gamma_multiply(0.6)
+                            } else {
+                                DIFF[side].sign
+                            },
                         );
                     }
                 }
@@ -184,7 +212,7 @@ impl Overview {
                     (samples[first].text.as_str(), None, 0, 0)
                 } else {
                     let row = flow.row(first);
-                    if flow.hidden(row).is_some() && changed == [false, false] {
+                    if flow.hidden(row).is_some() && changed == [Mark::Same; 2] {
                         continue;
                     }
                     let part = first - flow.start(row);
@@ -203,10 +231,11 @@ impl Overview {
                     )
                 };
                 let ink = match changed {
-                    [true, false] => MINUS.gamma_multiply(0.82),
-                    [false, true] => PLUS.gamma_multiply(0.82),
-                    [true, true] => ACCENT.gamma_multiply(0.82),
-                    _ => DIM.gamma_multiply(0.45),
+                    [Mark::Changed, Mark::Changed] => ACCENT.gamma_multiply(0.82),
+                    [Mark::Changed, _] => MINUS.gamma_multiply(0.82),
+                    [_, Mark::Changed] => PLUS.gamma_multiply(0.82),
+                    [Mark::Same, Mark::Same] => DIM.gamma_multiply(0.45),
+                    _ => MOVE_INK.gamma_multiply(0.6),
                 };
                 let cell = ((rect.width() - 13.) / 92.).max(0.65);
                 let mut x = rect.left() + 6. + indent as f32 * cell;

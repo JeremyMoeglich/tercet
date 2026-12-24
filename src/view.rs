@@ -10,7 +10,7 @@ use crate::{
     document::{Mode, Text},
     links::Candidates,
     lsp::{Position, Target},
-    moves::{self, Link},
+    moves::{self, Link, Mark},
     preferences::Preferences,
     search::Hit,
     selection::{Selection, SelectionKind},
@@ -18,6 +18,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::{text::LayoutJob, *};
+use std::sync::Arc;
 
 pub const HEIGHT: f32 = 22.;
 
@@ -29,7 +30,7 @@ pub enum TextInput {
 
 /// What the text can lead to, other than paths and web links.
 pub struct Leads<'a> {
-    pub moves: &'a [Link],
+    pub moves: Option<&'a Arc<[Link]>>,
     pub names: bool,
 }
 
@@ -47,7 +48,7 @@ pub struct Hover {
     pub schema: crate::json::schema::Hint,
     pub since: std::time::Instant,
     pub requested: bool,
-    pub text: Option<std::sync::Arc<LayoutJob>>,
+    pub text: Option<Arc<LayoutJob>>,
     pub link: Option<crate::links::Link>,
 }
 
@@ -421,6 +422,7 @@ impl View {
             w
         };
         let spaces = prefs.whitespace && !hex;
+        let links = leads.moves.map_or(&[][..], |links| links);
         let file_text = numbers
             && !hit
                 .change(snapshot)
@@ -507,25 +509,20 @@ impl View {
                     } else {
                         rect
                     };
-                    let link = n
-                        .filter(|_| row.changed || self.mode != Mode::Compare)
-                        .map(|n| t.number(side, n))
-                        .and_then(|line| {
-                            moves::at(leads.moves, side, line).map(|link| (link, line))
-                        });
-                    // Preserve normal diff colors. For a file displayed on its own,
-                    // distinguish lines carried over intact from edits within a move.
-                    let edited = link.is_some_and(|(l, line)| l.edited_at(line));
-                    let carried = !row.changed && link.is_some() && !edited;
-                    let changed = row.changed || edited && self.gutter.is_none();
-                    if carried {
-                        painter.rect_filled(r, 0, MOVED);
-                    } else if changed {
-                        painter.rect_filled(
-                            r,
-                            0,
-                            if n.is_some() { DIFF[side].line } else { PANEL },
-                        );
+                    // Moved code is calm, so an edit made on the way stands out.
+                    let (mark, link) = n.map_or((Mark::Same, None), |n| {
+                        let line = t.number(side, n);
+                        let diff = (self.mode == Mode::Compare).then_some(row.changed);
+                        let (mark, link) = moves::mark(links, side, line, diff);
+                        (mark, link.map(|link| (link, line)))
+                    });
+                    let fill = match mark {
+                        Mark::Same => (n.is_none() && row.changed).then_some(PANEL),
+                        Mark::Moved => Some(MOVED),
+                        Mark::Changed => Some(DIFF[side].line),
+                    };
+                    if let Some(fill) = fill {
+                        painter.rect_filled(r, 0, fill);
                     }
                     if current == t.page && (change.contains(&i) || self.focus == Some(i)) {
                         if change.is_empty() {
@@ -561,17 +558,16 @@ impl View {
                                 Align2::RIGHT_CENTER,
                                 (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
-                                if carried {
-                                    MOVE_INK
-                                } else if changed {
-                                    DIFF[side].number
-                                } else {
-                                    GUTTER
+                                match mark {
+                                    Mark::Same => GUTTER,
+                                    Mark::Moved => MOVE_INK,
+                                    Mark::Changed => DIFF[side].number,
                                 },
                             );
                         }
                     }
-                    if changed && part == 0 {
+                    let signed = row.changed || mark == Mark::Changed;
+                    if signed && part == 0 {
                         painter.text(
                             at(gutter - 10.),
                             Align2::CENTER_CENTER,
@@ -643,15 +639,9 @@ impl View {
                     let mut over_link = false;
                     if let Some((link, number)) = link {
                         let bar = if self.gutter.is_some() { 10. } else { 6. };
-                        let stroke = if edited && row.changed {
-                            Stroke::new(4., DIFF[side].sign)
-                        } else {
-                            Stroke::new(2., MOVE_INK)
-                        };
-                        painter.vline(r.left() + bar, r.y_range(), stroke);
-                        let first =
-                            number == link.here.start && t.position(side, n).1 == 0 && part == 0;
-                        let title = if first && parts == 1 {
+                        painter.vline(r.left() + bar, r.y_range(), Stroke::new(2., MOVE_INK));
+                        let first = number == link.here.start && t.position(side, n).1 == 0;
+                        let title = if first && part + 1 == parts {
                             strip.move_label(&code, hit, link, r.center().y)
                         } else {
                             Rect::NOTHING
@@ -661,7 +651,7 @@ impl View {
                                 || (p.x >= clip.left() - 15. && p.x < clip.left())
                                 || title.contains(p)
                         });
-                        if carried && (first || over_link) {
+                        if !signed && (first && part == 0 || over_link) {
                             painter.text(
                                 at(gutter - 10.),
                                 Align2::CENTER_CENTER,
@@ -882,7 +872,8 @@ impl View {
                             code.hline(a..=b, r.bottom() - 3., Stroke::new(1., ACCENT));
                         }
                     }
-                    for range in &line.highlights {
+                    let words = line.highlights.iter().filter(|_| mark == Mark::Changed);
+                    for range in words {
                         let Some(span) = piece.local(range.clone()) else {
                             continue;
                         };
@@ -1105,7 +1096,7 @@ impl View {
                 crate::minimap::Ink::Source(styles[1].as_deref())
             };
             self.overview
-                .paint(ui, content, (t, rows), ink, &flow, extent);
+                .paint(ui, content, (t, rows, leads.moves), ink, &flow, extent);
         }
         self.paging
             .bar(ui, track, prefs.minimap.then_some(rail), extent, y);

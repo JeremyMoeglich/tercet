@@ -130,6 +130,7 @@ impl App {
             } => {
                 if self.session.location.preview() {
                     self.session.tracking.next = None;
+                    self.session.moves = None;
                 }
                 self.apply_snapshot(ctx, s, changes, tree_changed, repeats);
             }

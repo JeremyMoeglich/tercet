@@ -1,6 +1,7 @@
-// Git pairs files. Independently pair distinctive runs of lines across those
-// identities. Index both whole sides, including the parts that stayed put:
+// Git pairs files. Independently pair distinctive runs of lines, within a file
+// or across those identities. Index both whole sides, including the parts that stayed put:
 // a retained copy makes an anchor ambiguous and must not imply a move.
+use crate::document::Comparison;
 use imara_diff::{Diff, InternedInput};
 use std::{
     collections::HashMap,
@@ -9,7 +10,9 @@ use std::{
     sync::Arc,
 };
 
-pub type Links = HashMap<String, Vec<Link>>;
+pub type Links = HashMap<String, Arc<[Link]>>;
+// Each line that isn't blank, with its counterpart unless it was edited.
+type Counterparts = Vec<(u32, Option<u32>)>;
 #[derive(Clone, Debug)]
 pub struct Link {
     pub side: usize,
@@ -17,6 +20,11 @@ pub struct Link {
     pub path: String,
     pub there: Range<usize>,
     pub edited: bool,
+    pub reindented: bool,
+    /// Both ends are in the same file.
+    pub within: bool,
+    /// Only the code around it changed how far it is indented.
+    pub in_place: bool,
     rows: Arc<[(u32, Option<u32>)]>,
 }
 impl Link {
@@ -44,23 +52,63 @@ impl Link {
             .unwrap_or(self.there.start)
     }
     pub fn label(&self) -> String {
+        let file = if self.within {
+            "L"
+        } else {
+            &format!("{}:", self.path)
+        };
         format!(
-            "L{}–{}   {}   {}:{}–{}{}",
+            "L{}–{}   {}   {file}{}–{}{}",
             self.here.start + 1,
             self.here.end,
             self.direction(),
-            self.path,
             self.there.start + 1,
             self.there.end,
-            if self.edited { "   · edited" } else { "" }
+            self.notes()
         )
     }
+    pub fn notes(&self) -> &'static str {
+        match (self.reindented, self.edited) {
+            (true, true) => " · reindented · edited",
+            (true, false) => " · reindented",
+            (false, true) => " · edited",
+            _ => "",
+        }
+    }
 }
-pub fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
+
+/// The moves to name for a whole file. One within it is named once, by where it went.
+pub fn listed(links: &[Link]) -> impl Iterator<Item = &Link> {
+    links
+        .iter()
+        .filter(|l| !l.within || l.side == 0 && !l.in_place)
+}
+
+fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
     let n = links.partition_point(|l| (l.side, l.here.start) <= (side, line));
     links
         .get(n.checked_sub(1)?)
         .filter(|l| l.side == side && l.here.contains(&line))
+}
+
+/// Ordered by how much of the reader's attention a line needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mark {
+    Same,
+    Moved,
+    Changed,
+}
+
+/// `diff` tells whether the line changed, or is None for a file shown on its own.
+/// There, code that only changed its place within the file reads as any other.
+pub fn mark(links: &[Link], side: usize, line: usize, diff: Option<bool>) -> (Mark, Option<&Link>) {
+    let link = at(links, side, line).filter(|l| diff.unwrap_or(!l.within));
+    let mark = match link {
+        Some(link) if !link.edited_at(line) => Mark::Moved,
+        None if diff != Some(true) => Mark::Same,
+        _ => Mark::Changed,
+    };
+    (mark, link)
 }
 
 /// The lines of one changed file that a move could start or end at.
@@ -71,40 +119,59 @@ pub struct File<'a> {
 }
 
 impl<'a> File<'a> {
-    pub fn new(key: &'a str, path: [&'a str; 2], mut lines: [Vec<Line>; 2]) -> Self {
+    /// A file that was added or deleted has an empty side. Takes up to one
+    /// line past the limit, which is enough to notice.
+    pub fn new(
+        key: &'a str,
+        path: [&'a str; 2],
+        texts: [&str; 2],
+        hash: &RandomState,
+        limit: usize,
+    ) -> Self {
+        let mut lines = texts.map(|text| lines(text, hash, limit));
         // A unique three-line window can include an unchanged import or
         // signature. Keep it as context but only link actual removals/additions.
-        let [before, after] = &mut lines;
-        if !before.is_empty() && !after.is_empty() {
-            let diff = line_diff(before, after);
-            for (i, line) in before.iter_mut().enumerate() {
-                line.changed = diff.is_removed(i as u32)
-            }
-            for (i, line) in after.iter_mut().enumerate() {
-                line.changed = diff.is_added(i as u32)
+        // Of two blocks that traded places either can be the one that moved.
+        // The diff on screen decides.
+        let diff = Comparison::Exact.diff(texts[0].as_bytes(), texts[1].as_bytes());
+        for (i, hunk) in diff.hunks().enumerate() {
+            for (lines, range) in lines.iter_mut().zip([hunk.before, hunk.after]) {
+                let start = lines.partition_point(|l| l.number < range.start);
+                for line in &mut lines[start..] {
+                    if line.number >= range.end {
+                        break;
+                    }
+                    line.hunk = Some(i);
+                }
             }
         }
         Self { key, path, lines }
     }
+
+    pub fn count(&self) -> usize {
+        self.lines.iter().map(Vec::len).sum()
+    }
 }
 
-pub struct Line {
+struct Line {
+    indent: u32,
     hash: u64,
     number: u32,
     weight: u16,
-    changed: bool,
+    // The change it belongs to, unless it stayed the same.
+    hunk: Option<usize>,
 }
 
-/// Up to one line past the limit, which is enough to notice.
-pub fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
+fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
     let lines = text.lines().enumerate();
     lines
-        .map(|(i, line)| (i, line.trim()))
-        .filter(|(_, line)| !line.is_empty())
+        .map(|(i, line)| (i, line.len() - line.trim_start().len(), line.trim()))
+        .filter(|(.., line)| !line.is_empty())
         .take(limit + 1)
-        .map(|(i, line)| {
+        .map(|(i, indent, line)| {
             let words = line.chars().filter(|c| c.is_alphanumeric());
             Line {
+                indent: indent as u32,
                 hash: hash.hash_one(line),
                 number: i as u32,
                 weight: if words.take(3).count() == 3 {
@@ -112,7 +179,7 @@ pub fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
                 } else {
                     0
                 },
-                changed: true,
+                hunk: None,
             }
         })
         .collect()
@@ -147,16 +214,14 @@ fn anchors(files: &[File], width: usize, hits: &mut Vec<Anchor>) {
     }
     keys.sort_unstable();
     for group in keys.chunk_by(|x, y| x.0 == y.0) {
-        if let &[(_, 0, a, i), (_, 1, b, j)] = group
-            && a != b
-        {
+        if let &[(_, 0, a, i), (_, 1, b, j)] = group {
             let from = &files[a as usize].lines[0][i as usize..];
             let to = &files[b as usize].lines[1][j as usize..];
             if (0..width).all(|k| from[k].hash == to[k].hash) {
                 for k in 0..width as u32 {
                     let old = &from[k as usize];
                     let new = &to[k as usize];
-                    if old.weight > 0 && old.changed && new.changed {
+                    if old.weight > 0 && old.hunk.is_some() && new.hunk.is_some() {
                         hits.push(Anchor {
                             a,
                             b,
@@ -185,10 +250,11 @@ fn line_diff(a: &[Line], b: &[Line]) -> Diff {
 
 // Diff the linked fragments against one another. Keep a bidirectional map
 // back to physical line numbers, including after insertions and blank lines.
-fn correspondence(a: &[Line], b: &[Line]) -> [Vec<(u32, Option<u32>)>; 2] {
+fn correspondence(a: &[Line], b: &[Line]) -> ([Counterparts; 2], bool) {
     let mut before: Vec<_> = a.iter().map(|l| (l.number, None)).collect();
     let mut after: Vec<_> = b.iter().map(|l| (l.number, None)).collect();
     let diff = line_diff(a, b);
+    let mut reindented = false;
     let mut j = 0;
     for (i, r) in before.iter_mut().enumerate() {
         if diff.is_removed(i as u32) {
@@ -199,9 +265,10 @@ fn correspondence(a: &[Line], b: &[Line]) -> [Vec<(u32, Option<u32>)>; 2] {
         }
         r.1 = Some(after[j].0);
         after[j].1 = Some(r.0);
+        reindented |= a[i].indent != b[j].indent;
         j += 1;
     }
-    [before, after]
+    ([before, after], reindented)
 }
 fn candidate(files: &[File], chain: &[Anchor]) -> Option<Candidate> {
     let first = chain[0];
@@ -216,8 +283,8 @@ fn candidate(files: &[File], chain: &[Anchor]) -> Option<Candidate> {
         && y < b.len()
         && a[x].weight == 0
         && a[x].hash == b[y].hash
-        && a[x].changed
-        && b[y].changed
+        && a[x].hunk.is_some()
+        && b[y].hunk.is_some()
     {
         x += 1;
         y += 1
@@ -259,7 +326,7 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         .iter()
         .map(|f| f.lines.each_ref().map(|lines| vec![false; lines.len()]))
         .collect();
-    let mut result = Links::new();
+    let mut result = HashMap::<_, Vec<_>>::new();
     for c in candidates {
         if (0..2).any(|s| used[c.files[s]][s][c.ranges[s].clone()].contains(&true)) {
             continue;
@@ -268,13 +335,20 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
             let r = c.ranges[s].clone();
             let lines = &files[c.files[s]].lines[s];
             used[c.files[s]][s][r.clone()].fill(true);
-            lines[r.start].number as usize..lines[r.end - 1].number as usize + 1
+            // The blank lines below come along.
+            let end = lines
+                .get(r.end)
+                .map_or(lines[r.end - 1].number + 1, |next| next.number);
+            lines[r.start].number as usize..end as usize
         });
-        let rows = correspondence(
+        let (rows, reindented) = correspondence(
             &files[c.files[0]].lines[0][c.ranges[0].clone()],
             &files[c.files[1]].lines[1][c.ranges[1].clone()],
         );
         let edited = rows.iter().flatten().any(|r| r.1.is_none());
+        let within = c.files[0] == c.files[1];
+        let [old, new] = [0, 1].map(|s| files[c.files[s]].lines[s][c.ranges[s].start].hunk);
+        let in_place = within && reindented && old == new;
         for (side, map) in rows.into_iter().enumerate() {
             let other = &files[c.files[1 - side]];
             result
@@ -286,12 +360,18 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
                     path: other.path[1 - side].to_owned(),
                     there: ranges[1 - side].clone(),
                     edited,
+                    reindented,
+                    within,
+                    in_place,
                     rows: map.into(),
                 });
         }
     }
-    for links in result.values_mut() {
-        links.sort_by_key(|l| (l.side, l.here.start))
-    }
     result
+        .into_iter()
+        .map(|(key, mut links)| {
+            links.sort_by_key(|l| (l.side, l.here.start));
+            (key, links.into())
+        })
+        .collect()
 }

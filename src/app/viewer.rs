@@ -133,15 +133,10 @@ fn links<'a>(
     moves: Option<&'a crate::moves::Links>,
     hit: &Hit,
     format: Format,
-) -> &'a [crate::moves::Link] {
-    if format != Format::Text {
-        &[]
-    } else {
-        moves
-            .and_then(|m| m.get(&hit.path))
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
+) -> Option<&'a Arc<[crate::moves::Link]>> {
+    moves
+        .filter(|_| format == Format::Text)
+        .and_then(|m| m.get(&hit.path))
 }
 
 // The view that the switch leads to, and what it does.

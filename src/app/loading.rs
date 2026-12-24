@@ -70,11 +70,8 @@ impl App {
         // The disk behind a fixed version isn't watched. Another version is
         // the time to make up for that.
         self.sources_changed(if same_version { changes } else { Changes::All });
-        if tree_changed {
-            // Preserve the last counts and the size order until Git
-            // returns the replacements. A failed count clears them.
-            self.session.moves = None;
-        }
+        // Line counts, the order by size and moves stay until this snapshot's
+        // replace them, so the page doesn't change color twice.
         let r = &mut self.session;
         if let Some(repeats) = repeats {
             r.repeats = Arc::new(repeats);

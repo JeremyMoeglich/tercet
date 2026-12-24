@@ -194,18 +194,24 @@ impl Strip {
     ) -> Rect {
         let clip = code.clip_rect();
         let left = (self.x(usize::MAX) + 24.).max(clip.left() + 16.);
-        if clip.right() - left < 64. {
-            return Rect::NOTHING;
-        }
-        let text = format!(
-            "Moved {} {}:{}{}",
-            link.direction(),
-            hit.other_name(&link.path),
-            link.there.start + 1,
-            if link.edited { " · edited" } else { "" }
-        );
-        let title = code.layout_no_wrap(text, FontId::proportional(12.), MOVE_INK);
-        if left + title.size().x + 8. > clip.right() {
+        let room = clip.right() - left - 8.;
+        let (verb, notes) = match (link.in_place, link.edited) {
+            (true, true) => ("Reindented", " · edited"),
+            (true, false) => ("Reindented", ""),
+            _ => ("Moved", link.notes()),
+        };
+        let place = if link.within {
+            "line "
+        } else {
+            &format!("{}:", hit.other_name(&link.path))
+        };
+        let direction = link.direction();
+        let line = link.there.start + 1;
+        let text = format!("{verb} {direction} {place}{line}{notes}");
+        let mut job = LayoutJob::simple_singleline(text, FontId::proportional(12.), MOVE_INK);
+        job.wrap = text::TextWrapping::truncate_at_width(room);
+        let title = code.layout_job(job);
+        if title.elided && room < 120. {
             return Rect::NOTHING;
         }
         let rect = Rect::from_min_size(pos2(left, y - title.size().y * 0.5), title.size());

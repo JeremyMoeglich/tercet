@@ -159,9 +159,13 @@ impl App {
                     action = Some(Action::CopyPath(hit.external && member.is_none()));
                 }
                 response.context_menu(|ui| {
+                    let links: Vec<_> = links
+                        .into_iter()
+                        .flat_map(|links| crate::moves::listed(links))
+                        .collect();
                     if !links.is_empty() {
                         ui.menu_button(format!("Moved code ({})", links.len()), |ui| {
-                            follow = move_list(ui, links);
+                            follow = move_list(ui, &links);
                         });
                     }
                     for a in [
@@ -569,7 +573,7 @@ impl App {
     }
 }
 
-fn move_list(ui: &mut Ui, links: &[crate::moves::Link]) -> Option<crate::moves::Link> {
+fn move_list(ui: &mut Ui, links: &[&crate::moves::Link]) -> Option<crate::moves::Link> {
     let mut follow = None;
     let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 220.;
     ui.set_width(
@@ -580,7 +584,7 @@ fn move_list(ui: &mut Ui, links: &[crate::moves::Link]) -> Option<crate::moves::
     ScrollArea::vertical()
         .max_height(420.)
         .show_rows(ui, 25., links.len(), |ui, range| {
-            for link in &links[range] {
+            for &link in &links[range] {
                 let title = link.label();
                 if ui
                     .add(
