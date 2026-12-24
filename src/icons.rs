@@ -51,6 +51,7 @@ controls! {
     WholeWord,
     Regex,
     FolderOpen,
+    FolderSymlink,
     RefreshCw,
     Ellipsis,
     Plus,

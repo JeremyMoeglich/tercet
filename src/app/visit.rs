@@ -474,6 +474,7 @@ impl App {
             r.archives.truncate(shared + 1);
         } else {
             r.archives.clear();
+            r.link = None;
         }
         self.session.route = visit.route;
         self.session.current = Some(visit.hit);

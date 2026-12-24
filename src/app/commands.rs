@@ -787,6 +787,7 @@ impl App {
             Navigate(forward) => self.navigate(ctx, forward, 1),
             Filter => {
                 self.sidebar_hidden = false;
+                self.tree_nav = Default::default();
                 self.focus_filter = true;
             }
             Sidebar => self.sidebar_hidden ^= true,

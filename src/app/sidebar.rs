@@ -6,6 +6,8 @@ use tree::Order;
 #[derive(Default)]
 pub(super) struct TreeNav {
     pub row: Option<usize>,
+    // Select this folder as soon as it is listed.
+    pub folder: Option<String>,
     // Expanding a directory can require another disk listing. Preserve the
     // order of Left/Right and vertical movement across that boundary.
     pending: VecDeque<Key>,
@@ -19,7 +21,9 @@ impl TreeNav {
     }
 
     pub fn reanchor(&mut self, ctx: &Context, old: &[tree::Row], rows: &[tree::Row]) {
-        if let Some(old) = self.row.and_then(|i| old.get(i)) {
+        if let Some(folder) = self.folder.take() {
+            self.row = (rows.iter()).position(|row| row.folder && *row.path == *folder);
+        } else if let Some(old) = self.row.and_then(|i| old.get(i)) {
             self.row = rows
                 .iter()
                 .position(|row| row.path == old.path && row.folder == old.folder);
@@ -78,6 +82,8 @@ pub(super) fn edits(ui: &mut Ui, group: &Group) {
 
 enum Action {
     Toggle,
+    // Go to the folder that a link in the list leads to.
+    Follow,
     OnlyFolder,
     SearchFolder,
     OpenFolder,
@@ -510,6 +516,28 @@ impl App {
         }
     }
 
+    /// Select a folder of this project in the list of all files.
+    pub(super) fn show_folder(&mut self, path: &str) {
+        self.sidebar_hidden = false;
+        let r = &mut self.session;
+        r.leave_text();
+        r.filter.query.clear();
+        r.expansions[2].expand_to(&format!("{path}/"));
+        self.show_all(true);
+        self.session.reveal = false;
+        self.tree_nav.folder = Some(path.to_owned());
+        self.focus_filter = true;
+    }
+
+    fn follow_row(&mut self, path: &str) {
+        let root = self.session.location.root();
+        let target = root.map(|root| root.join(crate::files::relative(path)));
+        match target.and_then(|path| crate::open::canonical(&path).ok()) {
+            Some(folder) => self.open_target(crate::links::Target::Folder(folder)),
+            None => self.message(format!("{path} leads nowhere")),
+        }
+    }
+
     pub(super) fn fold(&mut self, path: Option<String>, open: bool) {
         let r = &mut self.session;
         let disk = r.disk_list();
@@ -766,6 +794,11 @@ impl App {
                     self.tree_nav = Default::default();
                     return;
                 }
+                _ if row.link.is_some() => {
+                    let path = row.path.clone();
+                    self.follow_row(&path);
+                    return;
+                }
                 _ => {
                     self.fold(Some(row.path.to_string()), false);
                     i
@@ -831,9 +864,7 @@ impl App {
             "Filter paths"
         };
         let id = Id::unique("filter");
-        if self.focus_filter {
-            self.tree_nav = Default::default();
-        } else if ui.memory(|m| m.has_focus(id)) {
+        if !self.focus_filter && ui.memory(|m| m.has_focus(id)) {
             self.tree_nav.capture(ui);
         }
         let edit = query_field(&mut f.query)
@@ -1195,6 +1226,7 @@ impl App {
                 }
                 Action::OnlyFolder => self.filter_folder(&p),
                 Action::Toggle => self.fold(Some(p), false),
+                Action::Follow => self.follow_row(&p),
                 Action::Mark(on) => {
                     let files = self.session.tree.files[row.files.clone()].to_vec();
                     self.mark(&files, on);
@@ -1285,6 +1317,14 @@ impl App {
             row.name().rsplit_once('/')
         }
         .unwrap_or(("", row.name()));
+        let target;
+        let dir = match &row.link {
+            Some(link) => {
+                target = format!("→  {link}");
+                &target
+            }
+            None => dir,
+        };
         let mut end = if all {
             r.right() - 12.
         } else {
@@ -1293,7 +1333,9 @@ impl App {
         if row.folder {
             self.icons.paint(
                 paint,
-                if row.open {
+                if row.link.is_some() {
+                    Icon::FolderSymlink
+                } else if row.open {
                     Icon::ChevronDown
                 } else {
                     Icon::ChevronRight
@@ -1403,7 +1445,9 @@ impl App {
         }
 
         if res.clicked() {
-            return Some(if row.folder {
+            return Some(if row.folder && row.link.is_some() {
+                Action::Follow
+            } else if row.folder {
                 Action::Toggle
             } else {
                 Action::Open(self.list_mode())
@@ -1452,8 +1496,11 @@ impl Session {
             if local {
                 action(ui, "Open this folder separately", Action::OpenFolder);
             }
-            action(ui, "Search in folder", Action::SearchFolder);
-            action(ui, "Filter to folder", Action::OnlyFolder);
+            // Neither goes through links.
+            if row.link.is_none() {
+                action(ui, "Search in folder", Action::SearchFolder);
+                action(ui, "Filter to folder", Action::OnlyFolder);
+            }
         } else if let Some(ch) = ch {
             let [before, after] = self.side_labels();
             if Mode::only(ch.kind).is_none() {
@@ -1557,7 +1604,10 @@ impl Session {
                 }
             }
         } else {
-            ui.label(row.path.as_ref());
+            match &row.link {
+                Some(link) => ui.label(format!("{}  →  {link}", row.path)),
+                None => ui.label(row.path.as_ref()),
+            };
             if row.ignored {
                 ui.label("Ignored by Git");
             }

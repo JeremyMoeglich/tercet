@@ -338,13 +338,16 @@ impl Origin {
             }
         }
         let root = self.files.root();
-        // The way to the project can lead through a link.
-        if !full.starts_with(root)
-            && let Some(real) = full.canonicalize().ok().filter(|p| p.starts_with(root))
-        {
-            full = real;
+        let real = crate::open::canonical(&full).ok();
+        // A link to a folder is only a way to get there.
+        if self.files.live() && full.is_symlink() && full.is_dir() {
+            return real.map(Target::Folder);
         }
-        if let Ok(relative) = full.strip_prefix(root) {
+        // The way to the project, or to a file in it, can lead through a link.
+        for path in [Some(&full), real.as_ref()].into_iter().flatten() {
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
             // A literal backslash takes priority over a displayed byte escape.
             let escaped = relative
                 .to_str()
@@ -353,6 +356,12 @@ impl Origin {
             if let Some(hit) = keys.iter().flatten().find_map(|key| self.listed(key)) {
                 return Some(Target::File(hit));
             }
+            if let Files::Comparison(s) = &self.files
+                && !self.files.live()
+                && files::display(relative).is_some_and(|key| s.has_folder(&key))
+            {
+                return Some(Target::Folder(path.to_owned()));
+            }
         }
         // An older revision can't vouch for what the project has on disk.
         if !self.files.live() && !(absolute && !full.starts_with(root)) {
@@ -360,7 +369,7 @@ impl Origin {
         }
         let kind = full.metadata().ok()?;
         if kind.is_dir() {
-            return Some(Target::Folder(full));
+            return real.map(Target::Folder);
         }
         let key = files::display(&full).filter(|_| kind.is_file())?;
         Some(Target::File(Hit {
@@ -406,6 +415,11 @@ impl Origin {
 }
 
 impl Candidates {
+    /// Exactly this path, as in a symbolic link.
+    pub fn path(text: &str) -> Self {
+        Self(vec![(0..0, text.to_owned())])
+    }
+
     /// The destination of a link in a document, where a leading slash
     /// usually means the top of the project.
     pub fn exact(url: &str) -> Self {

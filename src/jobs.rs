@@ -324,12 +324,11 @@ impl Jobs {
     /// Show a file, then decode the images that a step could open next.
     pub fn load(&mut self, r: Request, ahead: Vec<Request>) {
         if r.page.is_none() {
-            let file = match &r.files {
-                Files::Folder(root) => {
-                    Some((root.clone(), root.join(crate::files::relative(&r.path))))
-                }
-                Files::Comparison(_) => None,
-            };
+            let file = r.files.live().then(|| browser::Open {
+                root: r.files.root().to_owned(),
+                file: r.files.root().join(crate::files::relative(&r.path)),
+                scanned: r.files.comparison().is_some(),
+            });
             let _ = self.filter.send(browser::Task::File(file));
         }
         // An image that is being decoded ahead goes on if it's opened now.

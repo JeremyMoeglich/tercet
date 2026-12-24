@@ -226,6 +226,16 @@ pub fn entry_type(root: &Path, path: &Path) -> Option<fs::FileType> {
     inspect(root, path, |_| {}).ok()
 }
 
+/// Where a link leads, even if nothing is there yet.
+pub fn destination(link: &Path) -> Option<PathBuf> {
+    let target = link.read_link().ok()?;
+    link.canonicalize().ok().or_else(|| {
+        let target = link.parent()?.join(target);
+        let folder = target.parent()?.canonicalize().ok()?;
+        Some(folder.join(target.file_name()?))
+    })
+}
+
 // A directory in a previously valid path may now be a file or a link.
 // The watcher needs the same boundary as the reader, including the last
 // surviving folder when part of the path has disappeared.

@@ -3,7 +3,7 @@
 use crate::{
     document::Text,
     format::{Format, Options},
-    git::Snapshot,
+    git::{SYMLINK, Snapshot},
     pages::{self, Source},
     theme::{ACCENT, MINUS, PLUS},
 };
@@ -49,7 +49,7 @@ impl Gutter {
         options: Options,
     ) -> Option<Self> {
         let change = s.changes.get(path)?;
-        if change.kind == 'A' || text.is_hex() {
+        if change.kind == 'A' || change.modes.contains(&SYMLINK) || text.is_hex() {
             return None;
         }
         let s = s.clone();

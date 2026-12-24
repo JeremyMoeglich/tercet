@@ -2,7 +2,7 @@
 //! positioned document first. Adjacent pages are strictly opportunistic.
 use super::{Emit, Event, Ticket};
 use crate::{
-    document::{Bookmark, Document, Jump, Mode, Page, Request, Text, media::Decoder},
+    document::{Bookmark, Document, Jump, Link, Mode, Page, Request, Text, media::Decoder},
     format::Options,
     git::Snapshot,
     pages::{Book, archive::Stack},
@@ -23,6 +23,7 @@ pub struct Loaded {
     // The page above when a paged file was read again. At its end, most
     // of the window can be showing that one.
     pub above: Option<Arc<Text>>,
+    pub link: Option<Link>,
 }
 
 pub(super) struct Job {
@@ -126,6 +127,10 @@ impl Cache {
             }
             None => crate::document::open(&mut request, loader, cancel),
         };
+        if request.page.is_none() {
+            request.link = crate::document::link(&request, result.as_ref().ok());
+        }
+        let linked = request.link.is_some();
         let mut remap = None;
         let mut above = None;
         let result = result.and_then(|mut doc| {
@@ -138,7 +143,9 @@ impl Cache {
                     above = self.page(book, page, ticket).ok();
                     self.window = above.iter().map(Arc::downgrade).collect();
                 }
+                // The snapshot doesn't cover what is behind a link.
                 if let Some(key) = key
+                    && !linked
                     && text.cacheable()
                 {
                     self.texts.push_front((key, text.clone()));
@@ -165,6 +172,7 @@ impl Cache {
             archives: request.archives,
             bookmark: request.bookmark,
             above,
+            link: request.link,
         }
     }
 

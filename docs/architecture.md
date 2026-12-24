@@ -81,7 +81,9 @@ already has in memory is also [paged](../src/pages.rs) from memory.
 What only stands between the bytes and their text belongs to the
 [source](../src/pages.rs). Compression and [terminal output](../src/pages/terminal.rs)
 are undone while it is read, so paging, Find, selection and comparison work
-on the result without knowing. A hex view is a way to draw bytes. [Find](../src/find/hex.rs)
+on the result without knowing. It also decides when a symbolic link stands for
+the file it leads to. Only a link that changed in Git is read as its own text.
+A hex view is a way to draw bytes. [Find](../src/find/hex.rs)
 searches those and never the dump.
 
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns

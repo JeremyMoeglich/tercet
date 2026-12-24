@@ -68,6 +68,8 @@ pub struct Source {
     pub original_encoding: Option<&'static str>,
     /// Where a live file is, for readers that look beside it.
     pub path: Option<PathBuf>,
+    /// This is not a file but the text of a symbolic link.
+    pub link: bool,
     /// The colors of decoded terminal output.
     pub inks: Option<terminal::SharedInks>,
     // What an earlier read of the same file found, up to the last block.
@@ -93,27 +95,16 @@ impl Source {
         path: &str,
         cancel: impl Fn() -> bool,
     ) -> Result<Self> {
-        match s.folder(base) {
-            Some(folder) if !s.in_git() => {
-                // A link stands for the file it leads to.
-                let file = folder.join(crate::files::relative(path));
-                if file.is_symlink() && file.is_file() {
-                    return Self::live(file.canonicalize()?);
-                }
-                Self::disk(folder, path)
-            }
-            _ => Self::from_git(&s.root, s.revision(base), path, cancel),
-        }
-    }
-    fn from_git(
-        root: &Path,
-        rev: Option<&str>,
-        path: &str,
-        cancel: impl Fn() -> bool,
-    ) -> Result<Self> {
+        let rev = s.revision(base);
+        let root = s.folder(base).unwrap_or(&s.root);
         let regular = || {
             let Some(rev) = rev else {
-                return Self::disk(root, path);
+                // What changed about a link in Git is where it leads.
+                return if s.in_git() && s.changes.contains_key(path) {
+                    Self::disk(root, path)
+                } else {
+                    Self::follow(root, path)
+                };
             };
             match git::blob(root, rev, path, SMALL_FILE, &cancel)? {
                 git::Blob::Bytes(data) => Ok(Self::bytes(data)),
@@ -125,7 +116,8 @@ impl Source {
         };
         // Unchanged submodules have no raw diff record.
         regular().or_else(|e| {
-            if !cancel()
+            if s.in_git()
+                && !cancel()
                 && (rev.is_some()
                     || crate::files::entry_type(root, &crate::files::relative(path))
                         .is_some_and(|t| t.is_dir()))
@@ -136,14 +128,27 @@ impl Source {
             }
         })
     }
+    /// What a reader expects under this name. A link stands for the file it
+    /// leads to, if there is one.
+    pub fn follow(root: &Path, path: &str) -> Result<Self> {
+        let relative = crate::files::relative(path);
+        let link = crate::files::entry_type(root, &relative).is_some_and(|ty| ty.is_symlink());
+        let file = root.join(relative);
+        if link && file.is_file() {
+            return Self::live(file.canonicalize()?);
+        }
+        Self::disk(root, path)
+    }
     pub fn disk(root: &Path, path: &str) -> Result<Self> {
         let relative = crate::files::relative(path);
         let ty = crate::files::inspect(root, &relative, |_| {})?;
         let path = root.join(relative);
         if ty.is_symlink() {
-            return Ok(Self::bytes(
-                fs::read_link(path)?.as_os_str().as_encoded_bytes().to_vec(),
-            ));
+            let target = fs::read_link(path)?;
+            return Ok(Self {
+                link: true,
+                ..Self::bytes(target.as_os_str().as_encoded_bytes().to_vec())
+            });
         }
         ensure!(ty.is_file(), "Not a regular file");
         Self::live(path)
@@ -172,6 +177,7 @@ impl Source {
             prefix,
             original_encoding: None,
             path: None,
+            link: false,
             packed: None,
             inks: None,
             known: vec![],
@@ -185,6 +191,7 @@ impl Source {
             input: Input::Empty,
             original_encoding: None,
             path: None,
+            link: false,
             packed: None,
             inks: None,
             known: vec![],

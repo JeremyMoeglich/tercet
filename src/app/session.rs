@@ -62,6 +62,8 @@ pub(super) struct Session {
     // Following a definition or search result need not move the comparison.
     pub route: Route,
     pub doc: Option<Document>,
+    // Where the file leads if it is a link, known once it has been read.
+    pub link: Option<crate::document::Link>,
     pub view: View,
     pub file_mode: Mode,
     pub block: usize,
@@ -171,6 +173,7 @@ impl Session {
             current: None,
             route: Route::File,
             doc: None,
+            link: None,
             file_mode: Mode::Compare,
             block: 0,
             view: Default::default(),

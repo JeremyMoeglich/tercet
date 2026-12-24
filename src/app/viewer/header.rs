@@ -51,6 +51,7 @@ impl App {
         );
         let mut follow = None;
         let mut up = None;
+        let mut linked = false;
         let mut action = None;
         let mut layout = None;
         let mut anchor = Rect::NOTHING;
@@ -124,39 +125,52 @@ impl App {
                 up = self.session.archive.trail(ui, path);
                 let member = self.session.archive.name();
                 let inner = member.map(archive::display);
-                let response = path_label(
-                    ui,
-                    inner.as_deref().unwrap_or(path),
-                    old.filter(|_| member.is_none()),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_ui(|ui| {
-                    let title =
-                        old.map_or_else(|| path.to_owned(), |old| format!("{old}  →  {path}"));
-                    ui.label(self.session.archive.describe(title));
-                    if !self
-                        .session
-                        .change()
-                        .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
-                        && let Some(sizes) = file.description()
-                    {
-                        ui.weak(sizes);
-                    }
-                    super::file_details(ui, &self.session, format);
-                    ui.weak(if member.is_some() {
-                        "Click to copy entry path · Right-click for file actions"
-                    } else {
-                        "Click to copy path · Right-click for file actions"
+                let name = inner.as_deref().unwrap_or(path);
+                let link = self.session.link.as_ref().filter(|_| member.is_none());
+                let link = link.and_then(|link| link_target(ui, name, &link.target));
+                let taken = link.as_ref().map_or(0., |(_, width)| width + 6.);
+                let width = ui.available_width() - taken;
+                let response = path_label(ui, name, old.filter(|_| member.is_none()), width)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_ui(|ui| {
+                        let mut title =
+                            old.map_or_else(|| path.to_owned(), |old| format!("{old}  →  {path}"));
+                        if let Some(link) = &self.session.link {
+                            title = format!("{title}  →  {}", link.target);
+                        }
+                        ui.label(self.session.archive.describe(title));
+                        if !self
+                            .session
+                            .change()
+                            .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                            && let Some(sizes) = file.description()
+                        {
+                            ui.weak(sizes);
+                        }
+                        super::file_details(ui, &self.session, format);
+                        ui.weak(if member.is_some() {
+                            "Click to copy entry path · Right-click for file actions"
+                        } else {
+                            "Click to copy path · Right-click for file actions"
+                        });
+                        if matches!(&self.session.doc,Some(Document::Text(t)) if t.editable) {
+                            ui.label(format!(
+                                "Edits save automatically · {} to undo",
+                                ui.ctx().format_shortcut(&keys::UNDO)
+                            ));
+                        }
                     });
-                    if matches!(&self.session.doc,Some(Document::Text(t)) if t.editable) {
-                        ui.label(format!(
-                            "Edits save automatically · {} to undo",
-                            ui.ctx().format_shortcut(&keys::UNDO)
-                        ));
-                    }
-                });
                 if response.clicked() {
                     action = Some(Action::CopyPath(hit.external && member.is_none()));
+                }
+                if let Some((text, _)) = link
+                    && let Some(link) = &self.session.link
+                {
+                    linked = ui
+                        .add(Label::new(text).sense(Sense::click()))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(format!("Go to {}", link.target))
+                        .clicked();
                 }
                 response.context_menu(|ui| {
                     let links: Vec<_> = links
@@ -188,6 +202,10 @@ impl App {
         self.viewer_button = anchor;
         if let Some(depth) = up {
             self.visit_member(None, depth, Jump::Start);
+            return None;
+        }
+        if linked {
+            self.follow_link();
             return None;
         }
         if let Some(link) = follow {
@@ -608,11 +626,32 @@ fn move_list(ui: &mut Ui, links: &[&crate::moves::Link]) -> Option<crate::moves:
     follow
 }
 
+const PATH: f32 = 13.5;
+
+// Where a link leads and the width this takes. The name of the link comes
+// first, and its folder last.
+fn link_target(ui: &Ui, path: &str, target: &str) -> Option<(text::LayoutJob, f32)> {
+    let name = path.rsplit('/').next().unwrap();
+    let arrow = "→  ";
+    let around = measure_at(ui, arrow, PATH) + 9.;
+    let room = ui.available_width() - measure_at(ui, name, PATH) - around;
+    if room < 24. {
+        return None;
+    }
+    let target = fit_at(ui, target, room, PATH);
+    let width = measure_at(ui, &target, PATH) + around;
+    let format = |color| TextFormat::simple(FontId::proportional(PATH), color);
+    let mut job = text::LayoutJob::default();
+    job.append(arrow, 0., format(DIM));
+    job.append(&target, 0., format(ACCENT));
+    Some((job, width))
+}
+
 // The basename gets first claim on the available width.
-fn path_label(ui: &mut Ui, path: &str, old: Option<&str>) -> Response {
+fn path_label(ui: &mut Ui, path: &str, old: Option<&str>, width: f32) -> Response {
     let (parent, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
-    let size = 13.5;
-    let width = ui.available_width() - 3.;
+    let size = PATH;
+    let width = width - 3.;
     let font = FontId::proportional(size);
     let mut job = text::LayoutJob::default();
     let room = width - measure_at(ui, name, size);

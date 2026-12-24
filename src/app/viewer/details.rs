@@ -123,7 +123,10 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
     });
     if let Some(c) = change {
         let [a, b] = c.modes;
-        if (a != b || matches!(b, SYMLINK | GITLINK))
+        // The header shows where a link leads.
+        let link = [a, b].iter().all(|m| matches!(*m, 0 | SYMLINK));
+        if !link
+            && (a != b || b == GITLINK)
             && let Some(summary) = git_info(c)
         {
             notes.push(summary);

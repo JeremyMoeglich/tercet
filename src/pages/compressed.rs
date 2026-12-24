@@ -144,6 +144,7 @@ impl Source {
             prefix,
             original_encoding: None,
             path: None,
+            link: false,
             packed: None,
             inks: None,
         })

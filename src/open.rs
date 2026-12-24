@@ -48,7 +48,7 @@ fn unreadable(path: &Path, error: &io::Error) -> anyhow::Error {
     problem(path, reason)
 }
 
-fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
     return dunce::canonicalize(path);
     #[cfg(not(windows))]

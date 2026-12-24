@@ -81,12 +81,13 @@ impl App {
             }
             Event::Disk(changes) => {
                 let r = &self.session;
-                let update = r.current.as_ref().is_some_and(|h| {
-                    h.disk
-                        && r.location
-                            .root()
-                            .is_some_and(|root| changes.touches(&root.join(h.relative())))
-                });
+                let file = (r.current.as_ref().filter(|h| h.disk))
+                    .and_then(|h| Some(r.location.root()?.join(h.relative())));
+                let target = r.link.as_ref().and_then(|link| link.file.clone());
+                let update = [file, target]
+                    .iter()
+                    .flatten()
+                    .any(|path| changes.touches(path));
                 let paths = r.disk_list() && changes.structural();
                 self.refresh_results(true, paths, r.search.disk);
                 if paths {

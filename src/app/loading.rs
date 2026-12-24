@@ -232,6 +232,7 @@ impl App {
             },
             page,
             options: r.view.options,
+            link: r.link.clone(),
             ..Request::new(files, path, mode)
         };
         self.jobs.load(request, ahead);
@@ -318,7 +319,9 @@ impl App {
             archives,
             bookmark,
             above,
+            link,
         } = file;
+        self.session.link = link;
         // A live refresh may have started before the last move.
         if bookmark != self.session.bookmark {
             doc.restore(jump, self.session.bookmark.as_deref(), None);

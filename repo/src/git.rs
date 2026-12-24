@@ -724,6 +724,13 @@ impl Snapshot {
         })
     }
 
+    /// Whether the right-hand side has files in this folder.
+    pub fn has_folder(&self, dir: &str) -> bool {
+        let inside = format!("{dir}/");
+        let start = self.files.partition_point(|p| *p < inside);
+        (self.files.get(start)).is_some_and(|p| p.starts_with(&inside))
+    }
+
     // Tracked files whose working copy isn't the version on the right. This
     // leaves out deliberate conversions, such as line endings.
     pub fn unlike_disk(&self, cancel: &dyn Fn() -> bool) -> Result<HashSet<String>> {
@@ -1373,20 +1380,33 @@ impl Drop for Objects {
     }
 }
 
-// A gitlink is a commit ID, not a blob in the parent repository. Ask
-// the parent for the recorded pointer even if the submodule is absent.
-// A nested repository without a commit has no pointer yet.
-pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Option<String>> {
+// The mode and object ID of one path, on several lines if it is unmerged.
+fn record(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
     let format = "--format=%(objectmode) %(objectname)";
-    let nested = rev.is_none() && nested(root, path);
-    let path = native(path);
     let mut cmd = git(root);
     if let Some(rev) = rev.filter(|r| *r != INDEX) {
         cmd.args(["ls-tree", format, rev, "--"]);
     } else {
         cmd.args(["ls-files", format, "--"]);
     }
-    let record = output_line(cmd.arg(&path))?;
+    output_line(cmd.arg(native(path)))
+}
+
+/// Where a symbolic link leads in this revision.
+pub fn link(root: &Path, rev: &str, path: &str) -> Option<String> {
+    let record = record(root, Some(rev), path).ok()?;
+    let id = record.strip_prefix("120000 ")?;
+    let text = run(git(root).args(["cat-file", "blob", id]), None).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+// A gitlink is a commit ID, not a blob in the parent repository. Ask
+// the parent for the recorded pointer even if the submodule is absent.
+// A nested repository without a commit has no pointer yet.
+pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Option<String>> {
+    let nested = rev.is_none() && nested(root, path);
+    let record = record(root, rev, path)?;
+    let path = native(path);
     // Git has no record of a repository that was never added. An unmerged
     // index lists up to three objects. None of those stages reliably
     // identifies the submodule checkout on disk.

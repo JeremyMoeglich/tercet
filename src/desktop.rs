@@ -58,10 +58,6 @@ pub fn browse(url: &url::Url) -> Result<()> {
     Ok(())
 }
 
-pub fn show_folder(path: &Path) -> Result<()> {
-    reveal(path, false)
-}
-
 // The OS can run a program for an association, including a script or a
 // shortcut. Offer direct handoff for document types we recognize.
 pub fn document(path: &Path) -> bool {

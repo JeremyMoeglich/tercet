@@ -1937,3 +1937,85 @@ fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_stands_for_its_file_unless_the_link_itself_changed() -> Result<()> {
+    use crate::{
+        files::Files,
+        links::{Candidates, Origin, Target},
+        pages::Source,
+    };
+    use std::os::unix::fs::symlink;
+    let dir = init();
+    let root = &dir.path().canonicalize()?;
+    fs::create_dir_all(root.join("packages/core"))?;
+    fs::write(root.join("packages/core/index.ts"), "export {}\n")?;
+    fs::write(root.join("AGENTS.md"), "rules\n")?;
+    fs::write(root.join("README.md"), "about\n")?;
+    symlink("AGENTS.md", root.join("CLAUDE.md"))?;
+    symlink("AGENTS.md", root.join("moved.md"))?;
+    symlink("packages/core", root.join("core"))?;
+    commit(root);
+    fs::remove_file(root.join("moved.md"))?;
+    symlink("README.md", root.join("moved.md"))?;
+
+    let s = git::index(root, &crate::git::Local::All.comparison())?.snapshot;
+    let read = |path: &str| -> Result<String> {
+        let mut source = Source::version(&s, false, path, || false)?;
+        Ok(String::from_utf8(source.all()?)?)
+    };
+    assert_eq!(read("CLAUDE.md")?, "rules\n");
+    assert_eq!(read("moved.md")?, "README.md");
+    assert_eq!(read("core")?, "packages/core");
+    assert_eq!(Source::follow(root, "moved.md")?.all()?, b"about\n");
+    let committed = |path| git::link(root, "HEAD", path);
+    assert_eq!(committed("moved.md").as_deref(), Some("AGENTS.md"));
+    assert_eq!(committed("AGENTS.md"), None);
+
+    // Paths through a link lead to the same place as those without.
+    let old = git::index(root, &Compare::snapshot("HEAD".into()))?.snapshot;
+    for files in [
+        Files::Folder(root.clone()),
+        Files::Comparison(s.clone()),
+        Files::Comparison(old),
+    ] {
+        let live = files.live();
+        let folders = vec![root.clone()];
+        let origin = Origin { files, folders };
+        let find = |path| {
+            let link = Candidates::path(path).resolve(&origin, || false);
+            match link.unwrap().target {
+                Target::File(hit) if !hit.external => hit.path,
+                Target::Folder(path) => path.strip_prefix(root).unwrap().display().to_string(),
+                target => panic!("{target:?}"),
+            }
+        };
+        assert_eq!(find("core/index.ts"), "packages/core/index.ts");
+        assert_eq!(find("packages/core"), "packages/core");
+        // An old revision doesn't say where its links lead until one is open.
+        assert_eq!(find("core"), if live { "packages/core" } else { "core" });
+    }
+
+    let all = Filter {
+        all: true,
+        ..Default::default()
+    };
+    let folds = Default::default();
+    let rows = all
+        .folder(root, &folds, || false, |_| {})
+        .rows(&folds, true);
+    let links: Vec<_> = rows
+        .iter()
+        .filter_map(|r| Some((&*r.path, r.folder, &**r.link.as_ref()?)))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("core", true, "packages/core"),
+            ("CLAUDE.md", false, "AGENTS.md"),
+            ("moved.md", false, "README.md"),
+        ]
+    );
+    Ok(())
+}

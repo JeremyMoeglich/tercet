@@ -392,6 +392,7 @@ impl App {
             return;
         };
         let folder = root.join(crate::files::relative(path));
+        let folder = crate::open::canonical(&folder).unwrap_or(folder);
         let change = r.s.as_ref().and_then(|s| s.changes.get(path));
         if let Some(cmp) = change.and_then(|c| c.submodule(!r.snapshot())) {
             self.select_place(ctx, Location::local(folder, Some(cmp)));

@@ -10,9 +10,12 @@ use crate::{
     pages::Book,
     table::{Entry, Values},
 };
-pub use load::open;
+pub use load::{link, open};
 use media::{PdfPair, Pictures};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 pub(crate) use text::{Comparison, Line, Row, Spans, Styles, Text, set_lines, size, split_ending};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,6 +157,15 @@ pub enum Jump {
     },
 }
 
+/// Where a file leads that is a symbolic link.
+#[derive(Clone)]
+pub struct Link {
+    /// As the link has it.
+    pub target: String,
+    /// The path on disk that this comes down to.
+    pub file: Option<PathBuf>,
+}
+
 // A page turn reads the open document. A refresh always opens a new one.
 pub enum Page {
     Text(Arc<Book>, usize),
@@ -179,6 +191,8 @@ pub struct Request {
     pub reading: Option<crate::track::Reading>,
     /// Filled in by the reader, also for a file it then fails to show.
     pub detected: Option<FileInfo>,
+    /// Known from an earlier read of the same file, or filled in by the reader.
+    pub link: Option<Link>,
     /// In bytes of the file.
     pub largest_image: u64,
 }
@@ -202,6 +216,7 @@ impl Request {
             page: None,
             reading: None,
             detected: None,
+            link: None,
             largest_image: 512 << 20,
         }
     }

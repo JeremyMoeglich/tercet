@@ -3,7 +3,12 @@ use crate::{
     language::Purpose,
     repeats::{Group, Repeats},
 };
-use std::{cmp::Reverse, collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -184,17 +189,26 @@ impl Filter {
         let filter = PathFilter::new(&self.query);
         let filtered = !self.query.trim().is_empty();
         let mut listing = Folder::default();
+        let mut links = HashMap::new();
         let mut escaped = false;
         visit(root);
         let warning = files::walk(root, cancel, |path, ty, file| {
-            let directory = ty.is_dir();
+            let link = ty.is_symlink().then(|| file.read_link().ok()).flatten();
+            let directory = ty.is_dir() || link.is_some() && file.is_dir();
             let slash = if directory { "/" } else { "" };
             let name = format!("{path}{slash}");
             if filter.matches(&name, None) {
                 escaped |= path.contains('\\');
                 listing.insert(path, false, directory);
+                if let Some(link) = &link {
+                    links.insert(path.to_owned(), link.to_string_lossy().into());
+                }
             }
-            if !directory || (!filtered && !folds.is_open(path, false)) || !filter.enters(&name) {
+            if link.is_some()
+                || !directory
+                || (!filtered && !folds.is_open(path, false))
+                || !filter.enters(&name)
+            {
                 return Walk::Skip;
             }
             visit(file);
@@ -204,6 +218,7 @@ impl Filter {
         // used by the binary searches in reveal().
         let mut tree = listing.finish(filtered, escaped);
         tree.warning = warning;
+        tree.links = links;
         tree
     }
 }
@@ -256,6 +271,8 @@ pub struct Tree {
     pub hidden: Hidden,
     pub warning: Option<String>,
     pub files: Vec<Arc<str>>,
+    // Where the symbolic links in a folder on disk lead.
+    links: HashMap<String, Arc<str>>,
     root: Folder<Range<usize>>,
     // Files that only repeat an edit follow all the others, in any order.
     groups: Vec<(Arc<Group>, Range<usize>)>,
@@ -283,6 +300,8 @@ pub struct Row {
     pub folder: bool,
     pub group: Option<Arc<Group>>,
     pub open: bool,
+    // Where a symbolic link leads. One to a folder has no rows inside.
+    pub link: Option<Arc<str>>,
     // The files of the tree that this row stands for, listed or folded.
     pub files: Range<usize>,
 }
@@ -297,6 +316,7 @@ impl Row {
             folder: false,
             group: None,
             open: false,
+            link: None,
             files: i..i + 1,
         }
     }
@@ -456,6 +476,12 @@ impl Tree {
         let mut rows = vec![];
         self.root
             .flatten(&self.files, "", 0, expansion, all, &mut rows);
+        if !self.links.is_empty() {
+            for row in &mut rows {
+                row.link = self.links.get(row.path.as_ref()).cloned();
+                row.open &= row.link.is_none();
+            }
+        }
         for (group, files) in &self.groups {
             // No path contains a null.
             let path = format!("\0{}", group.names.join(", "));
@@ -468,6 +494,7 @@ impl Tree {
                 folder: true,
                 group: Some(group.clone()),
                 open,
+                link: None,
                 files: files.clone(),
             });
             if open {
@@ -520,6 +547,7 @@ impl Folder<Range<usize>> {
                 folder: true,
                 group: None,
                 open,
+                link: None,
                 files: child.files.end - child.total..child.files.end,
             });
             if open {

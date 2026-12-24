@@ -4,16 +4,41 @@ use std::collections::HashSet;
 
 pub(super) enum Task {
     List(Ticket, Instant, Listing),
-    File(Option<(PathBuf, PathBuf)>),
+    File(Option<Open>),
     Clear,
+}
+
+pub(super) struct Open {
+    pub root: PathBuf,
+    pub file: PathBuf,
+    // A comparison has its own watcher, which doesn't follow links.
+    pub scanned: bool,
+}
+
+impl Open {
+    // Replacing an ancestor need not generate an event in the leaf
+    // folder. Keep the chain even when Changes hides this directory.
+    fn folders(self) -> HashSet<PathBuf> {
+        let mut dirs = HashSet::new();
+        let target = crate::files::destination(&self.file);
+        if (target.is_some() || !self.scanned)
+            && let Ok(path) = self.file.strip_prefix(&self.root)
+        {
+            let _ = crate::files::inspect(&self.root, path, |dir| {
+                dirs.insert(dir.to_owned());
+            });
+        }
+        dirs.extend(target.and_then(|file| Some(file.parent()?.to_owned())));
+        dirs
+    }
 }
 
 fn subscribe(
     watcher: &mut Option<Observer>,
     dirs: &HashSet<PathBuf>,
-    open: &Option<(PathBuf, PathBuf)>,
+    open: &HashSet<PathBuf>,
 ) -> anyhow::Result<()> {
-    if dirs.is_empty() && open.is_none() {
+    if dirs.is_empty() && open.is_empty() {
         *watcher = None;
         return Ok(());
     }
@@ -21,15 +46,7 @@ fn subscribe(
         Some(watch) => watch,
         None => watcher.insert(Observer::new()?),
     };
-    let mut paths = dirs.clone();
-    // Replacing an ancestor need not generate an event in the leaf
-    // folder. Keep the chain even when Changes hides this directory.
-    if let Some((root, file)) = open {
-        let _ = crate::files::inspect(root, file.strip_prefix(root)?, |dir| {
-            paths.insert(dir.to_owned());
-        });
-    }
-    watch.subscribe(paths)
+    watch.subscribe(dirs.union(open).cloned().collect())
 }
 
 // Watch the open file's parent even if the user collapsed its folder or
@@ -39,7 +56,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
     thread::spawn(move || {
         let mut observer: Option<Observer> = None;
         let mut dirs = HashSet::new();
-        let mut open = None;
+        let mut open = HashSet::new();
         let mut limited = false;
         loop {
             let task = if let Some(watch) = &mut observer {
@@ -63,13 +80,9 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     limited = false;
                 }
                 Task::File(file) => {
-                    let covered =
-                        |(_, f): &(PathBuf, PathBuf)| f.parent().is_some_and(|p| dirs.contains(p));
-                    // The disk tree visits parents before children, so if the
-                    // leaf directory is covered, the entire path is covered.
-                    let unchanged = open.iter().all(covered) && file.iter().all(covered);
-                    open = file;
-                    if unchanged {
+                    let old = std::mem::take(&mut open);
+                    open = file.map(Open::folders).unwrap_or_default();
+                    if old.is_subset(&dirs) && open.is_subset(&dirs) {
                         continue;
                     }
                 }

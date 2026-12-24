@@ -330,6 +330,18 @@ impl App {
         self.jobs.open_link(origin, candidates);
     }
 
+    // From a symbolic link to what it names, which can be another link.
+    pub(super) fn follow_link(&mut self) {
+        let (Some(link), Some(mut origin)) = (&self.session.link, self.link_origin()) else {
+            return;
+        };
+        let target = link.target.clone();
+        origin.folders.truncate(1);
+        let candidates = links::Candidates::path(&target);
+        self.look_up(Lookup::Link(target, None));
+        self.jobs.open_link(origin, candidates);
+    }
+
     pub(super) fn link_found(&mut self, link: Option<links::Link>) {
         let Some((_, Lookup::Link(name, otherwise))) = self.lookup.take() else {
             return;
@@ -360,9 +372,14 @@ impl App {
         match target {
             links::Target::Url(url) => self.open_web(url.as_str()),
             links::Target::Folder(path) => {
-                self.jobs.hand_off(path.display().to_string(), move || {
-                    crate::desktop::show_folder(&path)
-                })
+                let place = &self.session.location;
+                let root = place.root().filter(|_| place.single_file().is_none());
+                let inside = root.and_then(|root| path.strip_prefix(root).ok());
+                if let Some(folder) = inside.and_then(crate::files::display) {
+                    self.show_folder(&folder);
+                } else {
+                    self.open_folder(Folder::Exact(path.into()));
+                }
             }
             links::Target::File(hit) => self.open_lookup(hit, Mode::Compare),
         }

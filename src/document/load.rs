@@ -1,7 +1,7 @@
 //! Resolve both sides once, walk any archive members, then dispatch by
 //! format. An explicit format reports errors. Automatic detection may retry
 //! with a less specialized viewer.
-use super::{Comparison, Document, Jump, Mode, Request, Side, Text, media};
+use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, media};
 use crate::{
     format::{FileInfo, Format},
     language::Language,
@@ -17,6 +17,37 @@ use std::{
 };
 
 type Sources = [Option<Source>; 2];
+
+/// Whether the file on screen is a link. The document that was read for it
+/// saves asking Git about every file of a revision.
+pub fn link(request: &Request, doc: Option<&Document>) -> Option<Link> {
+    let files = &request.files;
+    let s = files.comparison();
+    let change = s.and_then(|s| s.changes.get(&request.path));
+    let base = request.mode == Mode::Previous || change.is_some_and(|c| c.kind == 'D');
+    let path = s.map_or(request.path.as_str(), |s| {
+        s.path_on_side(&request.path, base)
+    });
+    let folder = s.map_or(Some(files.root()), |s| s.folder(base));
+    if let Some(folder) = folder {
+        let file = folder.join(crate::files::relative(path));
+        return Some(Link {
+            target: file.read_link().ok()?.to_string_lossy().into_owned(),
+            file: crate::files::destination(&file),
+        });
+    }
+    let possible = match (change, doc) {
+        (Some(change), _) => change.modes[usize::from(!base)] == crate::git::SYMLINK,
+        // The text of a link is a single line without an end.
+        (None, Some(Document::Text(t))) => {
+            let one = |side: usize| t.lines[side].len() == 1 && t.missing_newline(side);
+            one(0) || one(1)
+        }
+        _ => false,
+    };
+    let target = crate::git::link(files.root(), s?.revision(base).filter(|_| possible)?, path)?;
+    Some(Link { target, file: None })
+}
 
 pub fn open(
     request: &mut Request,
@@ -48,7 +79,7 @@ pub fn open(
     }
     let modes = ch.map_or([0; 2], |c| c.modes);
     let source = |side: usize, name: &str| match s {
-        None => Source::disk(root, name),
+        None => Source::follow(root, name),
         Some(s) if modes[side] == crate::git::GITLINK => {
             Source::gitlink(root, s.revision(side == 0), name)
         }
@@ -112,9 +143,8 @@ pub fn open(
     file_info.member = member.is_some();
     file_info.repository =
         modes[1] == crate::git::GITLINK && crate::git::nested(root, &request.path);
-    if modes
-        .iter()
-        .any(|&m| matches!(m, crate::git::SYMLINK | crate::git::GITLINK))
+    let pointer = |&m: &u16| matches!(m, crate::git::SYMLINK | crate::git::GITLINK);
+    if (modes.iter().any(pointer) || sources.iter().flatten().any(|s| s.link))
         && file_info.format == Format::Text
     {
         file_info.language = Language::PLAIN;
@@ -571,6 +601,7 @@ fn text(
         )?
         .page(0, cancelled)?
     } else {
+        let file = request.files.root().join(crate::files::relative(path));
         let editable = !request.read_only
             && format == Format::Text
             && file_info.source_lines()
@@ -578,13 +609,10 @@ fn text(
             && sources[1]
                 .as_ref()
                 .is_some_and(|src| src.writable(&data[1]))
-            && {
-                let file = request.files.root().join(crate::files::relative(path));
-                !file.is_symlink()
-                    && !file
-                        .components()
-                        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
-            };
+            && !file.is_symlink()
+            && !file
+                .components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
         // Re-read both sources on a refresh. If their decoded contents
         // match exactly, keep the diff, syntax spans and view layout.
         if !terminal
@@ -607,8 +635,10 @@ fn text(
                 Some((source.inks.clone()?, 0))
             }));
         } else if format == Format::Text && file_info.source_lines() && request.files.live() {
+            // The contents behind a link are another file's version.
             text.version = sources[1]
                 .as_ref()
+                .filter(|src| src.path.as_ref().is_none_or(|path| *path == file))
                 .map(|src| crate::files::raw_version(&src.prefix));
         }
         if editable {
