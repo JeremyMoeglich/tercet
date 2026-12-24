@@ -548,11 +548,35 @@ impl View {
                 self.selection = None;
             }
             Jump::Change { back } => {
-                if !self.step(t, back, true) {
+                if let Some((side, line, column, text)) =
+                    matched.and_then(|text| self.changed_text(t, text))
+                {
+                    self.jump(t, Some(line), side == 0, column);
+                    self.mark_result(t, side, line, column, text);
+                } else if !self.step(t, back, true) {
                     self.jump(t, None, false, 0);
                 }
             }
         }
+    }
+
+    // Where a change first mentions this text. A file on its own was added
+    // or deleted as a whole.
+    fn changed_text<'a>(&self, t: &'a Text, text: &str) -> Option<(usize, usize, usize, &'a str)> {
+        let re = regex::RegexBuilder::new(&regex::escape(text))
+            .case_insensitive(true)
+            .build()
+            .ok()?;
+        let whole = self.mode != Mode::Compare;
+        let rows = self.rows(t).iter().filter(|row| row.changed || whole);
+        rows.flat_map(|row| [0, 1].map(|side| (side, row.line(side))))
+            .find_map(|(side, n)| {
+                let raw = &t.lines[side][n?].raw;
+                let found = re.find(raw)?;
+                let column = raw[..found.start()].encode_utf16().count();
+                let (line, start) = t.position(side, n?);
+                Some((side, line, start + column, found.as_str()))
+            })
     }
 
     pub(super) fn move_cursor<'a>(

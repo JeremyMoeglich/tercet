@@ -1,6 +1,9 @@
 //! The range picker has two different actions at a branch tip. A label
 //! selects the moving ref, while the commit row pins an object ID.
-use crate::git::{self, Compare};
+use crate::{
+    git::{self, Compare},
+    history::{Date, usual_author},
+};
 use anyhow::Result;
 use std::{collections::HashMap, path::Path};
 
@@ -63,13 +66,20 @@ pub struct Node {
     pub tip: bool,
 }
 
+impl Node {
+    pub fn last_lane(&self) -> usize {
+        let ends = self.lines.iter().flat_map(|&(from, to, _)| [from, to]);
+        ends.fold(self.lane, usize::max)
+    }
+}
+
 pub struct Row {
     pub kind: Kind,
     pub name: String,
     pub oid: String,
     pub subject: String,
     pub author: String,
-    pub date: String,
+    pub date: Date,
     pub labels: Vec<usize>,
     pub node: Node,
     // A branch or tag row and the commit it names share one graph position.
@@ -86,7 +96,7 @@ impl Row {
             oid: oid.into(),
             subject: String::new(),
             author: String::new(),
-            date: String::new(),
+            date: Date::default(),
             labels: vec![],
             node: Node::default(),
             commit: None,
@@ -109,6 +119,7 @@ impl Row {
 pub struct History {
     pub rows: Vec<Row>,
     pub lanes: usize,
+    pub usual_author: Option<String>,
     parents: Vec<Vec<Option<usize>>>,
     base: Option<usize>,
     target: Option<usize>,
@@ -143,7 +154,8 @@ impl History {
             "--topo-order",
             "-1000",
             "-z",
-            "--format=%H%x00%P%x00%an%x00%cs%x00%s",
+            Date::FORMAT,
+            "--format=%H%x00%P%x00%an%x00%cd%x00%s",
             "--branches",
             "--remotes",
             "--tags",
@@ -175,7 +187,7 @@ impl History {
         ) {
             let mut item = Row::new(Kind::Commit, oid, oid);
             item.author = author.into();
-            item.date = date.into();
+            item.date = Date::read(date);
             item.subject = subject.into();
             item.commit = Some(rows.len());
             by_id.insert(oid, rows.len());
@@ -235,9 +247,12 @@ impl History {
             rows[0].commit = head.as_deref().and_then(position);
             rows[1].commit = rows[0].commit;
         }
+        let commits = rows.iter().filter(|r| r.kind == Kind::Commit);
+        let usual_author = usual_author(commits.map(|r| r.author.as_str())).map(str::to_owned);
         Ok(Self {
             rows,
             lanes,
+            usual_author,
             parents: parents
                 .into_iter()
                 .map(|links| links.into_iter().map(position).collect())

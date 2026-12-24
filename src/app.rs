@@ -232,6 +232,14 @@ fn picker_details(
     }
 }
 
+// Keep the beginning. A sentence says less from the middle on.
+fn cut(ui: &Ui, text: &str, width: f32, size: f32, color: Color32) -> Arc<Galley> {
+    let font = FontId::proportional(size);
+    let mut job = text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+    ui.painter().layout_job(job)
+}
+
 fn picker_list(
     ui: &mut Ui,
     height: f32,

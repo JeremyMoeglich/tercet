@@ -5,9 +5,62 @@ use crate::{
     git::{self, Snapshot},
 };
 use anyhow::{Context, Result, ensure};
-use std::process::{Command, Stdio};
+use std::{
+    collections::HashMap,
+    process::{Command, Stdio},
+    time::{Duration, SystemTime},
+};
 
 pub const INITIAL: usize = 500;
+
+/// Git knows the local time zone. It writes both forms and the age decides
+/// which one tells the commits in a list apart.
+#[derive(Clone, Debug, Default)]
+pub struct Date {
+    pub full: String,
+    recent: bool,
+    weekday: String,
+}
+
+impl Date {
+    pub(crate) const FORMAT: &str = "--date=format-local:%Y-%m-%d %H:%M/%a %H:%M/%s";
+
+    pub(crate) fn read(field: &str) -> Self {
+        let mut parts = field.splitn(3, '/');
+        let mut part = || parts.next().unwrap_or_default().to_owned();
+        let (full, weekday, seconds) = (part(), part(), part());
+        let age = seconds.parse().ok().and_then(|n| {
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(n);
+            SystemTime::now().duration_since(time).ok()
+        });
+        Self {
+            full,
+            weekday,
+            recent: age.is_some_and(|age| age < Duration::from_hours(6 * 24)),
+        }
+    }
+
+    pub fn short(&self) -> &str {
+        if self.recent {
+            &self.weekday
+        } else {
+            &self.full
+        }
+    }
+}
+
+/// Whoever wrote nearly everything in a list. Naming them again on every
+/// row says nothing, and leaving them out makes the others stand out.
+pub fn usual_author<'a>(authors: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut counts = HashMap::new();
+    let mut total = 0;
+    for author in authors {
+        *counts.entry(author).or_insert(0) += 1;
+        total += 1;
+    }
+    let (author, count) = counts.into_iter().max_by_key(|&(_, n)| n)?;
+    (4 * count >= 3 * total).then_some(author)
+}
 
 #[derive(Default, Clone)]
 pub enum Request {
@@ -38,16 +91,18 @@ pub struct Page {
     pub more: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Commit {
     pub id: String,
     pub base: String,
     pub parent_count: usize,
     pub author: String,
-    pub date: String,
+    pub date: Date,
     pub subject: String,
     pub body: String,
-    pub path: Option<String>,
+    // The followed file under the name it had here, or every file in
+    // which this commit changed the text searched for.
+    pub paths: Vec<String>,
     pub line: Option<usize>,
 }
 
@@ -58,15 +113,12 @@ impl Commit {
                 &self.id,
                 &self.author,
                 &self.subject,
-                &self.date,
+                &self.date.full,
                 &self.body,
             ]
-            .iter()
+            .into_iter()
+            .chain(&self.paths)
             .any(|s| s.to_lowercase().contains(word))
-                || self
-                    .path
-                    .as_ref()
-                    .is_some_and(|p| p.to_lowercase().contains(word))
         })
     }
 }
@@ -149,6 +201,26 @@ pub fn load(
     limit: usize,
     cancel: impl Fn() -> bool,
 ) -> Result<Page> {
+    read(s, request, limit, None, cancel)
+}
+
+/// The commits that added or removed this text, ignoring case.
+pub fn changed_text(
+    s: &Snapshot,
+    request: Request,
+    text: &str,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<Commit>> {
+    Ok(read(s, request, INITIAL, Some(text), cancel)?.rows)
+}
+
+fn read(
+    s: &Snapshot,
+    request: Request,
+    limit: usize,
+    text: Option<&str>,
+    cancel: impl Fn() -> bool,
+) -> Result<Page> {
     let mut command = git::git(&s.root);
     command.args([
         "log",
@@ -159,8 +231,14 @@ pub fn load(
         "--no-notes",
         "--no-color",
         "-z",
-        "--format=%H%x00%P%x00%an%x00%as%x00%s%x00%b",
+        Date::FORMAT,
+        "--format=%H%x00%P%x00%an%x00%ad%x00%s%x00%b",
     ]);
+    if let Some(text) = text {
+        command
+            .args(["--name-status", "-i"])
+            .arg(format!("-S{text}"));
+    }
     // One extra entry distinguishes a full page from the end of history.
     // Re-read from the tip on expansion so --follow carries renames across
     // the boundary. The log still has a single 16 MiB response limit.
@@ -206,7 +284,7 @@ pub fn load(
         .split_inclusive(|&b| b == 0)
         .map(|p| p.strip_suffix(b"\0").unwrap_or(p))
         .peekable();
-    let text = |field: &[u8]| String::from_utf8_lossy(field).into_owned();
+    let string = |field: &[u8]| String::from_utf8_lossy(field).into_owned();
     let mut result = Page::default();
     while let Some(id) = fields.next() {
         let mut field = || fields.next().context("Incomplete Git log record");
@@ -234,29 +312,35 @@ pub fn load(
                 None => git::empty_tree(&s.root)?,
             },
             parent_count: parents.split_ascii_whitespace().count(),
-            author: text(field()?),
-            date: text(field()?),
-            subject: text(field()?),
+            author: string(field()?),
+            date: Date::read(&string(field()?)),
+            subject: string(field()?),
             body: String::from_utf8_lossy(field()?).trim().into(),
-            path: file.clone(),
+            paths: vec![],
             line: None,
         };
         if let Some((path, line)) = origin.take() {
-            entry.path = Some(path);
+            entry.paths.push(path);
             entry.line = Some(line);
         }
-        // --follow lists the destination at the rename, then walks the
-        // earlier history under its source name. -z preserves tabs and spaces.
-        if file.is_some() && fields.peek().is_some_and(|s| s.starts_with(b"\n")) {
-            let status = fields.next().unwrap().trim_ascii_start();
+        // Names can follow a message. Their status is shorter than the ID of
+        // the next commit. --follow lists the destination at a rename, then
+        // walks the earlier history under its source name. -z preserves
+        // tabs and spaces.
+        while let Some(status) = fields.next_if(|s| s.trim_ascii_start().len() < 40) {
             let from = git_paths(fields.next().context("Missing history path")?)?;
-            let to = if matches!(status.first(), Some(b'R' | b'C')) {
+            let to = if matches!(status.trim_ascii_start().first(), Some(b'R' | b'C')) {
                 git_paths(fields.next().context("Missing rename destination")?)?
             } else {
                 from.clone()
             };
-            entry.path = Some(to.into_owned());
-            file = Some(from.into_owned());
+            entry.paths.push(to.into_owned());
+            if let Some(file) = &mut file {
+                *file = from.into_owned();
+            }
+        }
+        if entry.paths.is_empty() {
+            entry.paths.extend(file.clone());
         }
         // Every file at the shallow boundary looks newly added to --follow.
         if !shallow || file.is_none() {

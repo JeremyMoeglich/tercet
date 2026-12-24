@@ -78,7 +78,13 @@ enum Action {
 }
 
 // Hide both counts together before they squeeze out the file name.
-fn line_counts(p: &Painter, mut at: Pos2, limit: f32, n: crate::git::Counts, ink: &RowInk) -> f32 {
+pub(super) fn line_counts(
+    p: &Painter,
+    mut at: Pos2,
+    limit: f32,
+    n: crate::git::Counts,
+    ink: &RowInk,
+) -> f32 {
     let labels = [(n.minus, "−", ink.minus), (n.plus, "+", ink.plus)].map(|(n, sign, color)| {
         (n > 0).then(|| p.layout_no_wrap(format!("{sign}{n}"), FontId::monospace(11.5), color))
     });
@@ -520,16 +526,15 @@ impl App {
     }
 
     pub(super) fn mark_current(&mut self, advance: bool) {
-        if advance && self.session.skip_mark() {
-            if !self.step_file(false, true) {
-                self.message("No other unreviewed files".into());
-            }
-        } else if let Some(hit) = &self.session.current {
+        if !(advance && self.session.skip_mark()) {
+            let Some(hit) = &self.session.current else {
+                return;
+            };
             let on = advance || !self.session.marks.active.contains(&hit.path);
             self.mark(&[hit.path.as_str().into()], on);
-            if advance {
-                self.step_file(false, true);
-            }
+        }
+        if advance && !self.step_file(false, true) && !self.next_commit() {
+            self.message("No other unreviewed files".into());
         }
     }
 

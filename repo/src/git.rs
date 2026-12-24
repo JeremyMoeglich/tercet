@@ -792,6 +792,9 @@ fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
 fn diff(root: &Path, left: &str, right: Option<&str>, exact: bool, format: &[&str]) -> Command {
     let mut c = git(root);
     c.args([
+        // Counting the lines of a huge file isn't worth the wait.
+        "-c",
+        "core.bigFileThreshold=4m",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -1618,23 +1621,12 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         };
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
-        let data = scan_output(cancel, &mut c, None)?;
-        let names = git_paths(&data)?;
-        let mut it = names.split_terminator('\0');
-        while let Some(record) = it.next() {
-            let mut fields = record.splitn(3, '\t');
-            let a = fields.next().unwrap();
-            let b = fields.next().context("Malformed numstat")?;
-            let mut path = fields.next().context("Malformed numstat path")?;
-            if path.is_empty() {
-                it.next();
-                path = it.next().context("Missing rename target")?;
-            }
+        for (path, counts) in numstat(&scan_output(cancel, &mut c, None)?)? {
             // The checkout might have gained new changes since the scan.
-            if let (Ok(plus), Ok(minus)) = (a.parse(), b.parse())
-                && paths.binary_search(&path).is_ok()
+            if let Some(counts) = counts
+                && paths.binary_search(&path.as_str()).is_ok()
             {
-                stats.insert(path.into(), Counts { plus, minus });
+                stats.insert(path, counts);
             }
         }
         // Bulk imports and files Git didn't count still need line counts.
@@ -1654,4 +1646,35 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         }
     }
     Ok(stats)
+}
+
+// Binary files have no counts.
+fn numstat(data: &[u8]) -> Result<Vec<(String, Option<Counts>)>> {
+    let names = git_paths(data)?;
+    let mut it = names.split_terminator('\0');
+    let mut out = vec![];
+    while let Some(record) = it.next() {
+        let mut fields = record.splitn(3, '\t');
+        let plus = fields.next().unwrap().parse().ok();
+        let minus = fields.next().context("Malformed numstat")?.parse().ok();
+        let mut path = fields.next().context("Malformed numstat path")?;
+        if path.is_empty() {
+            it.next();
+            path = it.next().context("Missing rename target")?;
+        }
+        let counts = plus.zip(minus).map(|(plus, minus)| Counts { plus, minus });
+        out.push((path.to_owned(), counts));
+    }
+    Ok(out)
+}
+
+/// What changed between two commits, without the rest of a scan.
+pub fn touched(
+    root: &Path,
+    left: &str,
+    right: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<(String, Option<Counts>)>> {
+    let mut c = diff(root, left, Some(right), false, &["--numstat"]);
+    numstat(&scan_output(cancel, &mut c, None)?)
 }

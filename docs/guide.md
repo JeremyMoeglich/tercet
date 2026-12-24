@@ -55,7 +55,7 @@ For a large change, choose **Largest changes first** in the menu beside the path
 
 - **Alt+Down / Alt+Up** move between changes, then across files in Changes order. They respect filters, include collapsed folders and skip reviewed files. **Alt+Page Down / Alt+Page Up** follow the active file list, including reviewed files.
 - **Ctrl+Enter** marks the file reviewed and advances. **Ctrl+Shift+M** toggles the mark without moving. The check at the end of a folder's row marks every file listed under it, so a path filter narrows what it covers. Click the reviewed count to hide completed files. A conflict or a file that has left Changes advances without a mark.
-- A clock indicates a change since review. If the reviewed contents return, so does the mark. Marks belong to one comparison and are still there after a restart. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.
+- A clock indicates a change since review. If the reviewed contents return, so does the mark. Marks belong to one comparison or commit and are still there after a restart. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.
 - **Alt+S** switches Unified and Split. The menu named for the current view also offers either version on its own, whitespace markers, a minimap and other viewers. **Alt+Z** toggles wrapping. **Alt+C** collapses unchanged sections. Click a line count to expand it.
 - The menu beside **Filter paths** lists changes as a folder tree, by path or with the largest first.
 - **Ctrl+Plus / Ctrl+Minus** make text and controls larger or smaller. **Ctrl+0** resets them.
@@ -75,7 +75,17 @@ Hold Ctrl over a web link or a path to underline it, then click to open it. This
 
 After a lookup, press **Ctrl+Enter** or click the return arrow to go back without marking anything. The arrow shows the file you left, or the line number for a jump within that file. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.
 
-**Ctrl+Shift+G** lists commits in the comparison or history leading to the selected revision. Open a commit and press it again to continue through the list. **Ctrl+Shift+H** follows the file's history across renames. **Alt+H** shows the origin of the current line. Inspecting a commit keeps your saved comparison. Click the comparison name to return.
+### Read commit by commit
+
+**Ctrl+Shift+G** lists the commits in the comparison, or the history leading to the selected revision, with the files and lines each one changed. A check means you have reviewed all of its files. Press Enter to open a commit, or click one of its files to start there. The same keys bring the list back where you left it.
+
+**Ctrl+Enter** on the last unreviewed file of a commit opens the list again with the next commit selected. That is the next newer one you haven't reviewed, then any older ones you skipped. Press Enter or Ctrl+Enter to go on. Click the comparison name in the toolbar to return to it.
+
+The field above the list searches messages, authors, dates and commit IDs. From three characters on it also finds commits that **added or removed** that text, which tells you when a function appeared or disappeared. These follow the other matches, name the file and open at the first changed line with the text. This part ignores case and searches the entire history, so it can take a few seconds in a large repository.
+
+**Ctrl+Shift+H** follows one file's history across renames in the same kind of list, with the lines changed in that file. **Alt+H** shows the origin of the current line.
+
+An author who wrote nearly every commit in a list is left out of its rows. The selected commit always names its author.
 
 ### Find what uses a name
 
@@ -281,7 +291,7 @@ The slider beside the speaker sets the volume, as do Up and Down. When both vers
 
 ## Storage and network access
 
-- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
+- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
 - **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 

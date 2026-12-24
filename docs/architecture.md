@@ -42,7 +42,8 @@ window may draw no frames.
 
 [Review marks](../src/marks.rs) rely on this. Only the owner writes them, so
 they need no merging. A session reads them again after its window has been
-elsewhere. Anything else saved for a place should follow the same rule. The
+elsewhere. The [commit list](../src/app/log.rs) reads those of every commit it
+lists to show which ones are done. Anything else saved for a place should follow the same rule. The
 list of [recent places](../src/app/places.rs) belongs to every window and is
 merged under a lock.
 

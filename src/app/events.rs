@@ -29,10 +29,7 @@ impl App {
                 Event::Log(result) => {
                     self.searching = false;
                     match result {
-                        Ok(commits) => {
-                            self.log.loaded(commits, &self.query, &mut self.chosen);
-                            self.focus |= self.chosen != 0;
-                        }
+                        Ok((page, reviewed)) => self.log_loaded(ctx, page, reviewed),
                         Err(error) => self.search_error = error,
                     }
                 }

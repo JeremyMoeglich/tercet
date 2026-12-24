@@ -11,6 +11,12 @@ pub enum Order {
     Size,
 }
 
+// The largest changes to code first. Files with no usable counts go last.
+pub fn by_size(path: &str, counts: Option<Counts>) -> impl Ord + use<> {
+    let size = counts.map(|c| (Purpose::of(path), Reverse(c.plus + c.minus)));
+    (size.is_none(), size)
+}
+
 #[derive(Clone, Default)]
 pub struct Filter {
     pub all: bool,
@@ -146,11 +152,9 @@ impl Filter {
         }
         tree.order = order;
         if order == Order::Size && !stats.is_empty() {
-            // Files with no usable counts go last. Ties keep path order.
-            tree.files.sort_by_cached_key(|p| {
-                let size = stats.get(p.as_ref()).map(|c| c.plus + c.minus);
-                (size.is_none(), size.map(|n| (Purpose::of(p), Reverse(n))))
-            });
+            // Ties keep path order.
+            tree.files
+                .sort_by_cached_key(|p| by_size(p, stats.get(p.as_ref()).copied()));
         }
         tree
     }

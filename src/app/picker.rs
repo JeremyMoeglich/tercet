@@ -243,7 +243,7 @@ impl Picker {
     }
 }
 
-fn graph(p: &Painter, rect: Rect, lanes: usize, row: &Row, selected: bool) {
+fn graph(p: &Painter, rect: Rect, step: f32, row: &Row, selected: bool) {
     let Node {
         lane,
         color,
@@ -258,7 +258,6 @@ fn graph(p: &Painter, rect: Rect, lanes: usize, row: &Row, selected: bool) {
         Color32::from_rgb(234, 167, 223),
         Color32::from_rgb(120, 215, 201),
     ];
-    let step = ((rect.width() - 34.) / lanes.saturating_sub(1).max(1) as f32).min(17.);
     let x = |n: usize| rect.left() + 17. + n as f32 * step;
     let mid = rect.center().y;
     let ink = palette[color % palette.len()];
@@ -366,16 +365,12 @@ impl List<'_> {
         let dim = if enabled { ink.dim } else { muted };
         let mut hovered = (self.pointer && response.hovered()).then_some(index);
         if self.graph {
-            let w = (18. + self.history.lanes as f32 * 17.).min(r.width() * 0.22);
-            let bounds = Rect::from_min_max(r.min, pos2(left.x + w, r.bottom()));
-            graph(
-                &p.with_clip_rect(bounds),
-                bounds,
-                self.history.lanes,
-                row,
-                active,
-            );
-            left.x += w;
+            // The text follows the last lane of its own row, so one busy
+            // stretch of history doesn't indent all of it.
+            let lanes = self.history.lanes.saturating_sub(1).max(1) as f32;
+            let step = ((r.width() * 0.22 - 34.) / lanes).min(17.);
+            graph(&p, r, step, row, active);
+            left.x += 35. + row.node.last_lane() as f32 * step;
         } else {
             let icon = match row.kind {
                 Kind::Worktree => Icon::FolderOpen,
@@ -391,11 +386,11 @@ impl List<'_> {
                 p.text(
                     pos2(right, y),
                     Align2::RIGHT_CENTER,
-                    &row.date,
+                    row.date.short(),
                     FontId::proportional(12.),
                     dim,
                 );
-                right -= 95.;
+                right -= 116.;
             }
             p.text(
                 pos2(right, y),
@@ -407,6 +402,7 @@ impl List<'_> {
             right -= 79.;
             if r.width() >= 725.
                 && row.kind == Kind::Commit
+                && self.history.usual_author.as_ref() != Some(&row.author)
                 && (!self.graph || row.labels.is_empty())
             {
                 right -= 120.;
@@ -487,7 +483,7 @@ impl List<'_> {
                 ui.set_max_width(520.);
                 ui.label(label(hit.title(), FG));
                 if !row.author.is_empty() {
-                    ui.label(label(format!("{}  ·  {}", row.author, row.date), DIM));
+                    ui.label(label(format!("{}  ·  {}", row.author, row.date.full), DIM));
                 }
                 if hit.kind != Kind::Commit && !hit.subject.is_empty() {
                     ui.label(label(&hit.subject, DIM));

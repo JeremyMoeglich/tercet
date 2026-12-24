@@ -15,6 +15,7 @@ use crate::{
     language::Language as Syntax,
     links::{self, Candidates, Link},
     lsp::{self, Position, Target},
+    marks,
     open::{self, Name, Opened},
     remote,
     revisions::{Choice, History, Pick},
@@ -28,6 +29,7 @@ use eframe::egui;
 use language::Language;
 pub use reader::Loaded;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         Arc,
@@ -55,7 +57,8 @@ pub enum Event {
     DefaultBranch(Option<(String, String)>),
     Remotes(Result<Vec<(String, remote::Link)>, String>),
     Listing(Result<remote::Listing, String>),
-    Log(Result<history::Page, String>),
+    // With the IDs of the commits that are completely reviewed.
+    Log(Result<(history::Page, HashSet<String>), String>),
     Revisions(Result<History, String>),
     Range(Result<Choice, String>),
     Folder(anyhow::Result<Option<Opened>>),
@@ -71,7 +74,7 @@ pub enum Event {
     Filtered(Tree, Vec<crate::tree::Row>),
     Ignored(Vec<(usize, Arc<str>)>),
     Stats(Stats),
-    Marks(crate::marks::Check),
+    Marks(marks::Check),
     Done(Option<(Issue, String)>),
     Current,
     Error(String),
@@ -119,7 +122,7 @@ struct Filter {
     order: crate::tree::Order,
     expansion: crate::tree::Expansion,
     stats: Arc<Stats>,
-    reviewed: std::collections::HashSet<String>,
+    reviewed: HashSet<String>,
 }
 pub struct Jobs {
     events: Inbox,
@@ -261,7 +264,7 @@ impl Jobs {
         order: crate::tree::Order,
         stats: Arc<Stats>,
         expansion: crate::tree::Expansion,
-        reviewed: std::collections::HashSet<String>,
+        reviewed: HashSet<String>,
     ) {
         let id = self.filters.start();
         let _ = self.filter.send(browser::Task::List(Filter {
@@ -290,7 +293,7 @@ impl Jobs {
     ) {
         self.scan.submit(location, previous, preview);
     }
-    pub fn check_marks(&self, root: PathBuf, check: crate::marks::Check) {
+    pub fn check_marks(&self, root: PathBuf, check: marks::Check) {
         self.background(self.scan.generation.current(), move |cancel| {
             Event::Marks(check.run(&root, cancel))
         })
@@ -518,6 +521,7 @@ impl Jobs {
     }
     pub fn log(
         &self,
+        location: crate::location::Location,
         snapshot: Arc<Snapshot>,
         request: &history::Request,
         limit: usize,
@@ -530,7 +534,9 @@ impl Jobs {
                 if deepen {
                     request.deepen(&snapshot, stale)?;
                 }
-                history::load(&snapshot, request, limit, stale)
+                let page = history::load(&snapshot, request, limit, stale)?;
+                let reviewed = marks::reviewed(&marks::dir(), &location, &page.rows);
+                anyhow::Ok((page, reviewed))
             };
             Event::Log(load().map_err(|e| e.to_string()))
         });

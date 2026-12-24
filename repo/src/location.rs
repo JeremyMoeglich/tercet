@@ -106,6 +106,20 @@ impl Location {
     pub fn file(file: PathBuf) -> Self {
         Self::File { file }
     }
+
+    /// One commit in the same repository, compared with its first parent.
+    pub fn commit(&self, id: &str) -> Option<Self> {
+        if let Self::Remote { remote } = self {
+            return Some(Self::Remote {
+                remote: Remote {
+                    project: remote.project.clone(),
+                    target: Target::Commit(id.into()),
+                },
+            });
+        }
+        let root = self.root()?.to_owned();
+        Some(Self::local(root, Some(Compare::commit(id.into()))))
+    }
     pub fn place(&self) -> Place {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Place::Folder(root.clone()),

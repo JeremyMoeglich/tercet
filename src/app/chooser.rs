@@ -221,12 +221,6 @@ impl App {
     fn path_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit, path: &str) {
         let r = response.rect;
         let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
-        let mut icon = p.clone();
-        if hit.ignored {
-            icon.set_opacity(0.55);
-        }
-        self.icons
-            .file(&icon, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
         let mut end = r.right() - 12.;
         let change = hit.change(self.session.s.as_deref());
         let renamed;
@@ -251,29 +245,11 @@ impl App {
                 .left()
                 - 12.;
         }
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let start = r.left_center() + vec2(36., 0.);
-        let name = p.text(
-            start,
-            Align2::LEFT_CENTER,
-            fit(ui, name, end - start.x),
-            FontId::proportional(13.),
-            if hit.ignored { ink.dim } else { ink.fg },
-        );
-        let room = end - name.right() - 12.;
-        if !dir.is_empty() && room > 16. {
-            p.text(
-                name.right_center() + vec2(12., 0.),
-                Align2::LEFT_CENTER,
-                fit(ui, dir, room),
-                FontId::proportional(13.),
-                ink.dim,
-            );
-        }
+        let clipped = path_label(ui, &self.icons, r.with_max_x(end), path, ink, hit.ignored);
         if self.hover_rows && response.hovered() {
             if let Some(old) = change.and_then(|c| c.old.as_deref()) {
                 response.clone().on_hover_text(format!("{old}  →  {path}"));
-            } else if measure(ui, path) + 10. > end - start.x {
+            } else if clipped {
                 response.clone().on_hover_text(path);
             }
         }
@@ -804,4 +780,42 @@ fn switch_button(ui: &mut Ui, area: Rect, color: Color32) -> bool {
     ui.place(area, switch)
         .on_hover_text("Choose a worktree to check out this branch  ·  Shift+Enter")
         .clicked()
+}
+
+// A file's name with its folder as far as there is room. Returns whether
+// something is missing.
+pub(super) fn path_label(
+    ui: &Ui,
+    icons: &Icons,
+    r: Rect,
+    path: &str,
+    ink: &RowInk,
+    ignored: bool,
+) -> bool {
+    let p = ui.painter().with_clip_rect(r.with_min_x(r.left() + 8.));
+    let mut icon = p.clone();
+    if ignored {
+        icon.set_opacity(0.55);
+    }
+    icons.file(&icon, path, r.left_center() + vec2(19., 0.), ink.dim);
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let start = r.left_center() + vec2(36., 0.);
+    let name = p.text(
+        start,
+        Align2::LEFT_CENTER,
+        fit(ui, name, r.right() - start.x),
+        FontId::proportional(13.),
+        if ignored { ink.dim } else { ink.fg },
+    );
+    let room = r.right() - name.right() - 12.;
+    if !dir.is_empty() && room > 16. {
+        p.text(
+            name.right_center() + vec2(12., 0.),
+            Align2::LEFT_CENTER,
+            fit(ui, dir, room),
+            FontId::proportional(13.),
+            ink.dim,
+        );
+    }
+    measure(ui, path) + 10. > r.right() - start.x
 }

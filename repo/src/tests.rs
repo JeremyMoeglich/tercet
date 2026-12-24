@@ -191,14 +191,14 @@ fn unstaged_history_crosses_a_staged_rename() -> Result<()> {
     for base in [true, false] {
         let path = RENAMED.to_string();
         let file = history::load(&s, Request::File(path.clone(), base), 10, || false)?;
-        assert_eq!(file.rows[0].path.as_deref(), Some(old));
+        assert_eq!(file.rows[0].paths, [old]);
         let req = Request::Line {
             path,
             base,
             line: usize::from(!base),
         };
         let line = history::load(&s, req, 10, || false)?;
-        assert_eq!(line.rows[0].path.as_deref(), Some(old));
+        assert_eq!(line.rows[0].paths, [old]);
         assert_eq!(line.rows[0].line, Some(0));
     }
     Ok(())
@@ -217,7 +217,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
         base: false,
     };
     let original = load(&s, line(), 10, || false)?.rows;
-    assert_eq!(original[0].path.as_deref(), Some("former.txt"));
+    assert_eq!(original[0].paths, ["former.txt"]);
     assert_eq!(original[0].line, Some(0));
     assert_eq!(original[0].parent_count, 0);
     let root_diff = git::index(root, &Compare::commit(original[0].id.clone()))?;
@@ -231,7 +231,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     assert!(!complete.more);
     let history = complete.rows;
     assert_eq!(history.len(), 2);
-    assert_eq!(history[0].path.as_deref(), Some(RENAMED));
+    assert_eq!(history[0].paths, [RENAMED]);
     assert_eq!(history[1].id, original[0].id);
     assert_eq!(load(&s, line(), 10, || false)?.rows[0].id, original[0].id);
     let range = load(&s, Request::Range, 10, || false)?.rows;
@@ -243,6 +243,45 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     commit(root);
     let earlier = load(&s, Request::History, 1, || false)?;
     assert_eq!(earlier.rows[0].id, range[0].id);
+    Ok(())
+}
+
+#[test]
+fn changed_text_is_found_where_it_came_and_went() -> Result<()> {
+    use crate::history::{Request, changed_text, load};
+    let t = init();
+    let root = t.path();
+    let commit_all = |message: &str| {
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", message]);
+    };
+    fs::write(root.join("old.rs"), "fn Discount() {}\nfn total() {}\n")?;
+    fs::write(root.join("notes"), "discount\n")?;
+    fs::write(root.join("logo"), b"\0binary")?;
+    commit_all("added");
+    run(root, &["mv", "old.rs", RENAMED]);
+    commit_all("renamed");
+    fs::write(root.join(RENAMED), "fn total() {}\n")?;
+    commit_all("removed");
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+
+    let found = changed_text(&s, Request::History, "discount", || false)?;
+    let subjects: Vec<_> = found.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["removed", "added"]);
+    assert_eq!(found[0].paths, [RENAMED]);
+    assert_eq!(found[1].paths, ["notes", "old.rs"]);
+    let file = Request::File(RENAMED.into(), false);
+    let found = changed_text(&s, file.clone(), "discount", || false)?;
+    assert_eq!(found.last().unwrap().paths, ["old.rs"]);
+    assert_eq!(load(&s, file, 10, || false)?.rows.len(), 3);
+
+    let touched = |c: &crate::history::Commit| git::touched(root, &c.base, &c.id, &|| false);
+    let rows = load(&s, Request::History, 10, || false)?.rows;
+    let counts = |plus, minus| Some(git::Counts { plus, minus });
+    assert_eq!(touched(&rows[1])?, [(RENAMED.into(), counts(0, 0))]);
+    let first = touched(&rows[2])?;
+    assert_eq!(first[0], ("logo".into(), None));
+    assert_eq!(first[2], ("old.rs".into(), counts(2, 0)));
     Ok(())
 }
 

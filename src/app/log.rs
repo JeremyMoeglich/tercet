@@ -1,40 +1,168 @@
 use super::*;
-use crate::history::{Page, Request};
+use crate::{
+    git::Counts,
+    history::{Commit, Page, Request},
+    language::Purpose,
+    marks,
+    work::Work,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+const ROW_HEIGHT: f32 = 52.;
+const FILE_HEIGHT: f32 = 24.;
 
 #[derive(Default)]
 pub(super) struct Log {
     title: String,
     request: Request,
     snapshot: Option<Arc<Snapshot>>,
-    select: Option<String>,
+    // Whether this list still belongs to the comparison a commit returns to.
+    continues: bool,
+    // Reopened on the commit being read, until the reader moves.
+    select: Option<Start>,
     page: Page,
+    usual_author: Option<String>,
+    reviewed: HashSet<String>,
+    // In order, with those that only changed the text at the end.
     matches: Vec<usize>,
+    text: Work<Result<Changed, String>>,
+    text_listed: bool,
+    files: HashMap<String, Work<Option<Files>>>,
+    reading: Option<String>,
+}
+
+#[derive(Clone)]
+struct Start {
+    id: String,
+    // It has been reviewed, so go on to the next.
+    next: bool,
+}
+
+struct Changed {
+    rows: Vec<Commit>,
+    reviewed: HashSet<String>,
+}
+
+struct Files {
+    list: Vec<(String, Option<Counts>)>,
+    total: Counts,
+}
+
+impl Files {
+    fn read(root: &Path, base: &str, id: &str, cancel: &dyn Fn() -> bool) -> Option<Self> {
+        // A shallow history lacks the parent of its oldest commit.
+        let mut list = crate::git::touched(root, base, id, cancel).ok()?;
+        list.sort_by_cached_key(|(path, counts)| tree::by_size(path, *counts));
+        let mut total = Counts::default();
+        for counts in list.iter().filter_map(|(_, counts)| *counts) {
+            total.plus += counts.plus;
+            total.minus += counts.minus;
+        }
+        Some(Self { list, total })
+    }
+
+    fn label(&self) -> String {
+        match self.list.len() {
+            0 => "No changes".into(),
+            1 => "1 file".into(),
+            n => format!("{n} files"),
+        }
+    }
 }
 
 impl Log {
-    pub fn loaded(&mut self, page: Page, query: &str, chosen: &mut usize) {
-        let old = std::mem::replace(&mut self.page, page);
-        let selected = self.select.take();
-        let id = self
-            .matches
-            .get(*chosen)
-            .map(|&i| &old.rows[i].id)
-            .or(selected.as_ref());
-        self.filter(query);
-        *chosen = id
-            .and_then(|id| {
-                self.matches
-                    .iter()
-                    .position(|&i| &self.page.rows[i].id == id)
-            })
-            .unwrap_or_default();
+    fn changed(&self) -> &[Commit] {
+        match self.text.get() {
+            Some(Ok(changed)) => &changed.rows,
+            _ => &[],
+        }
     }
 
-    fn filter(&mut self, query: &str) {
+    fn row(&self, index: usize) -> &Commit {
+        let i = self.matches[index];
+        let loaded = &self.page.rows;
+        loaded
+            .get(i)
+            .unwrap_or_else(|| &self.changed()[i - loaded.len()])
+    }
+
+    fn by_text(&self, index: usize) -> bool {
+        self.matches[index] >= self.page.rows.len()
+    }
+
+    fn files(&self, id: &str) -> Option<&Files> {
+        self.files.get(id)?.get()?.as_ref()
+    }
+
+    fn searching(&self) -> bool {
+        matches!(&self.text, Work::Pending(text) if text.get().is_none())
+    }
+
+    fn selected(&self, chosen: usize) -> Option<Start> {
+        let row = || {
+            (chosen < self.matches.len()).then(|| Start {
+                id: self.row(chosen).id.clone(),
+                next: false,
+            })
+        };
+        self.select.clone().or_else(row)
+    }
+
+    fn list(&mut self, query: &str, start: Option<Start>) -> usize {
         let q = query.to_lowercase();
-        self.matches = (0..self.page.rows.len())
-            .filter(|&i| self.page.rows[i].matches(&q))
+        let loaded = &self.page.rows;
+        let mut matches: Vec<_> = (0..loaded.len())
+            .filter(|&i| loaded[i].matches(&q))
             .collect();
+        let listed: HashSet<&str> = matches.iter().map(|&i| loaded[i].id.as_str()).collect();
+        let changed = self.changed().iter().enumerate();
+        let more: Vec<_> = changed
+            .filter(|(_, c)| !listed.contains(c.id.as_str()))
+            .map(|(i, _)| loaded.len() + i)
+            .collect();
+        matches.extend(more);
+        self.matches = matches;
+        let count = self.matches.len();
+        let found = start.and_then(|start| {
+            let at = (0..count).find(|&i| self.row(i).id == start.id)?;
+            Some((at, start.next))
+        });
+        let Some((at, next)) = found else {
+            return 0;
+        };
+        self.select = None;
+        if !next {
+            return at;
+        }
+        // Read on in the order the commits were made, then go back to
+        // whatever was skipped.
+        let left = |i: &usize| !self.reviewed.contains(&self.row(*i).id);
+        (0..at).rev().chain(at + 1..count).find(left).unwrap_or(at)
+    }
+
+    // One commit at a time, starting with the selected one. Counting lines
+    // for a whole history would take seconds.
+    fn read_files(&mut self, ctx: &Context, rows: impl Iterator<Item = usize>) {
+        let reading = self.reading.as_ref().and_then(|id| self.files.get(id));
+        if reading.is_some_and(|files| files.get().is_none()) {
+            return;
+        }
+        let Some(root) = self.snapshot.as_ref().map(|s| s.root.clone()) else {
+            return;
+        };
+        let commit = rows
+            .map(|i| self.row(i))
+            .find(|c| !self.files.contains_key(&c.id));
+        let Some((id, base)) = commit.map(|c| (c.id.clone(), c.base.clone())) else {
+            return;
+        };
+        self.reading = Some(id.clone());
+        let commit = id.clone();
+        let work = Work::thread(ctx, move |cancel| Files::read(&root, &base, &id, cancel));
+        self.files.insert(commit, work);
     }
 }
 
@@ -51,6 +179,8 @@ pub(super) struct Inspection {
 struct Series {
     query: String,
     limit: usize,
+    // The followed file, and its name in the commit that was opened.
+    file: Option<(Request, String)>,
 }
 
 impl Inspection {
@@ -129,6 +259,7 @@ impl App {
 
     pub(super) fn commit_list(&self) -> (&'static str, Request) {
         self.series()
+            .filter(|(_, series)| series.file.is_none())
             .map_or(&self.session, |(r, _)| r)
             .commit_list()
     }
@@ -148,21 +279,40 @@ impl App {
     }
 
     pub(super) fn open_log(&mut self, request: Request) {
+        self.show_log(request, false);
+    }
+
+    fn show_log(&mut self, mut request: Request, next: bool) {
         self.dialog(Dialog::Log);
         let mut source = self.session.s.clone();
         let mut limit = crate::history::INITIAL;
-        if matches!(request, Request::Range | Request::History)
-            && let Some((original, series)) = self.series()
+        let mut query = String::new();
+        let mut select = None;
+        if let Some((original, series)) = self.series()
+            && match (&request, &series.file) {
+                (Request::Range | Request::History, None) => true,
+                (Request::File(path, _), Some((_, name))) => path == name,
+                _ => false,
+            }
         {
             source = original.s.clone();
             limit = series.limit;
-            self.query = series.query.clone();
-            self.log.select = self.session.single_commit().map(str::to_owned);
+            query.clone_from(&series.query);
+            select = self.session.single_commit().map(|id| Start {
+                id: id.to_owned(),
+                next,
+            });
+            if let Some((file, _)) = &series.file {
+                request = file.clone();
+            }
         }
         let Some(s) = source else {
             self.close();
             return;
         };
+        self.log.continues = self.session.inspection.is_none() || select.is_some();
+        self.log.select = select;
+        self.query = query;
         self.log.title = match &request {
             Request::Range => "Commits in comparison".into(),
             Request::History => match s.history_tip(false) {
@@ -181,11 +331,76 @@ impl App {
             }
             Request::Commit(_) => "Commit details".into(),
         };
-        self.searching = true;
-        self.jobs.log(s.clone(), &request, limit, false);
         self.log.request = request;
         // A server refresh can advance the active review while this log is open.
         self.log.snapshot = Some(s);
+        self.load_log(limit, false);
+    }
+
+    fn load_log(&mut self, limit: usize, deepen: bool) {
+        if let Some(s) = &self.log.snapshot {
+            self.search_error.clear();
+            self.searching = true;
+            let location = self.session.location.clone();
+            let request = &self.log.request;
+            self.jobs.log(location, s.clone(), request, limit, deepen);
+        }
+    }
+
+    pub(super) fn log_loaded(&mut self, ctx: &Context, page: Page, reviewed: HashSet<String>) {
+        let log = &mut self.log;
+        let selected = log.selected(self.chosen);
+        let authors = page.rows.iter().map(|c| c.author.as_str());
+        log.usual_author = crate::history::usual_author(authors).map(str::to_owned);
+        log.page = page;
+        log.reviewed.extend(reviewed);
+        self.chosen = log.list(&self.query, selected);
+        self.focus |= self.chosen != 0;
+        if matches!(log.text, Work::Empty) {
+            self.search_changes(ctx);
+        }
+    }
+
+    // Look for the text in the changes themselves, once typing pauses. This
+    // covers the whole history, however much of it is listed.
+    fn search_changes(&mut self, ctx: &Context) {
+        let log = &mut self.log;
+        log.text = Work::Empty;
+        log.text_listed = false;
+        let text = self.query.trim().to_owned();
+        let Some(s) = log.snapshot.clone().filter(|_| text.chars().count() > 2) else {
+            return;
+        };
+        let request = log.request.clone();
+        let location = self.session.location.clone();
+        log.text = Work::thread(ctx, move |cancel| {
+            std::thread::sleep(Duration::from_millis(250));
+            if cancel() {
+                return Err("Cancelled".into());
+            }
+            let mut rows = crate::history::changed_text(&s, request, &text, cancel)
+                .map_err(|e| format!("Could not search the changes · {e}"))?;
+            for row in &mut rows {
+                row.paths.sort_by_cached_key(|p| Purpose::of(p));
+            }
+            let reviewed = marks::reviewed(&marks::dir(), &location, &rows);
+            Ok(Changed { rows, reviewed })
+        });
+    }
+
+    // Every file in this commit is reviewed. Offer the next one in its list.
+    pub(super) fn next_commit(&mut self) -> bool {
+        let Some((_, series)) = self.series().filter(|_| self.session.marks.complete()) else {
+            return false;
+        };
+        let request = match &series.file {
+            Some((_, name)) => Request::File(name.clone(), false),
+            None => self.commit_list().1,
+        };
+        // The list reads what was saved.
+        self.save_marks();
+        self.show_log(request, true);
+        true
     }
 
     pub(super) fn inspect(
@@ -193,32 +408,34 @@ impl App {
         ctx: &Context,
         id: String,
         subject: String,
-        focus: Option<Hit>,
+        focus: Option<(Hit, Option<Jump>)>,
     ) {
-        let series = (self.dialog == Some(Dialog::Log)
-            && matches!(self.log.request, Request::Range | Request::History)
-            && (self.session.inspection.is_none() || self.series().is_some()))
-        .then(|| Series {
-            query: std::mem::take(&mut self.query),
-            limit: self.log.page.rows.len(),
-        });
+        let log = &self.log;
+        // Another file in the commit can be opened from the history of one.
+        let file = matches!(log.request, Request::File(..))
+            .then(|| {
+                Some((
+                    log.request.clone(),
+                    log.row(self.chosen).paths.first()?.clone(),
+                ))
+            })
+            .flatten();
+        let listed = file.is_some() || matches!(log.request, Request::Range | Request::History);
+        let limit = log.page.rows.len();
+        let series =
+            (self.dialog == Some(Dialog::Log) && log.continues && listed).then(|| Series {
+                query: std::mem::take(&mut self.query),
+                limit,
+                file,
+            });
         self.close();
         if self.session.single_commit() == Some(&id) {
-            if let Some(hit) = focus {
-                self.open(hit, Mode::Compare);
+            if let Some((hit, jump)) = focus {
+                self.open_at(hit, Mode::Compare, jump);
             }
             return;
         }
-        let location = if let Some(root) = self.session.location.root() {
-            Location::local(root.to_owned(), Some(Compare::commit(id)))
-        } else if let Some(remote) = self.session.location.remote() {
-            Location::Remote {
-                remote: crate::remote::Remote {
-                    project: remote.project.clone(),
-                    target: crate::remote::Target::Commit(id),
-                },
-            }
-        } else {
+        let Some(location) = self.session.location.commit(&id) else {
             return;
         };
         let original = self.session.origin().clone();
@@ -228,7 +445,7 @@ impl App {
             subject,
             series,
         });
-        self.focus_after_scan = focus.map(|hit| Focus::File(hit, None));
+        self.focus_after_scan = focus.map(|(hit, jump)| Focus::File(hit, jump));
         ctx.request_discard("Inspecting commit");
     }
 
@@ -303,6 +520,19 @@ impl App {
         let mut open = None;
         let mut dismiss = false;
         let mut more = false;
+        let mut typed = false;
+        let before = self.chosen;
+        if self.log.text.get().is_some() && !self.log.text_listed {
+            let log = &mut self.log;
+            log.text_listed = true;
+            if let Some(Ok(changed)) = log.text.get() {
+                log.reviewed.extend(changed.reviewed.iter().cloned());
+            }
+            let pending = log.select.is_some();
+            let selected = log.selected(self.chosen);
+            self.chosen = log.list(&self.query, selected);
+            self.picker_keys.reveal |= pending;
+        }
         let modal = list_modal(ctx, Id::unique("log")).show(ctx, |ui| {
             let log = &mut self.log;
             let history = matches!(
@@ -335,19 +565,7 @@ impl App {
                                 "Fetch more history into this temporary preview",
                             )
                         };
-                        if button(ui, title, true).on_hover_text(tip).clicked()
-                            && let Some(s) = &log.snapshot
-                        {
-                            self.search_error.clear();
-                            self.searching = true;
-                            more = true;
-                            self.jobs.log(
-                                s.clone(),
-                                &log.request,
-                                2 * log.page.rows.len(),
-                                log.page.shallow && !log.page.more,
-                            );
-                        }
+                        more = button(ui, title, true).on_hover_text(tip).clicked();
                     } else if shallow {
                         ui.label(label("Shallow history", DIM)).on_hover_text(
                             "Fetch older history in the local repository to see more commits",
@@ -366,7 +584,7 @@ impl App {
                 let field = search_field(
                     ui,
                     query_field(&mut self.query)
-                        .hint_text("Filter by message, author, date or commit ID"),
+                        .hint_text("Message, changed text, author, date or commit ID"),
                     reset,
                 );
                 if more {
@@ -374,14 +592,20 @@ impl App {
                 }
                 if field.changed() {
                     self.picker_keys = ListKeys::default();
-                    log.filter(&self.query);
-                    self.chosen = 0;
+                    log.select = None;
+                    log.text = Work::Empty;
+                    self.chosen = log.list(&self.query, None);
+                    typed = true;
                     reset = true;
                 }
                 ui.add_space(7.);
             }
-            if !self.search_error.is_empty() {
-                ui.add(Label::new(label(&self.search_error, MINUS)).wrap());
+            let failed = match log.text.get() {
+                Some(Err(e)) => e,
+                _ => &self.search_error,
+            };
+            if !failed.is_empty() {
+                ui.add(Label::new(label(failed, MINUS)).wrap());
             }
             let count = log.matches.len();
             let available =
@@ -392,13 +616,25 @@ impl App {
             } else {
                 0
             };
-            let keys =
-                self.picker_keys
-                    .read(self.searching && count == 0, step, ctx.input(keys::enter));
+            // Marking the last file leads here. The same key goes on.
+            let enter = ctx.input(|i| {
+                keys::enter(i)
+                    || keys::presses(i).any(|(key, m, repeat)| {
+                        key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
+                    })
+            });
+            let waiting = count == 0 && (self.searching || log.searching());
+            let keys = self.picker_keys.read(waiting, step, enter);
+            reset |= keys.reveal;
             if count == 0 {
-                if !self.searching && self.search_error.is_empty() {
-                    let message = if log.page.more {
-                        &format!("No matches in the latest {} commits", log.page.rows.len())
+                if !self.searching && failed.is_empty() {
+                    let message = if log.searching() {
+                        "Looking for commits that changed this text…"
+                    } else if log.page.more {
+                        &format!(
+                            "No matches in the changes or the latest {} messages",
+                            log.page.rows.len()
+                        )
                     } else if shallow && !history {
                         "This line may be older than the available history"
                     } else if shallow && log.page.rows.is_empty() {
@@ -421,8 +657,16 @@ impl App {
             // One result is already selected. Give its message the full width,
             // keeping an active filter in place as results narrow.
             let mut inspect = keys.enter;
+            let mut file = None;
+            let mut visible = 0..0;
+            let list = List {
+                log,
+                foil: &self.foil,
+                icons: &self.icons,
+                pointer: self.hover_rows,
+            };
+            let height = available.min((ROW_HEIGHT * count as f32).max(268.));
             if count > 1 {
-                let height = available.min((ROW_HEIGHT * count as f32).max(268.));
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
                     ui.allocate_ui_with_layout(
@@ -438,30 +682,28 @@ impl App {
                                 reset,
                                 keys.step,
                             );
-                            inspect |= commits(
-                                ui,
-                                log,
-                                &self.foil,
-                                area,
-                                &mut self.chosen,
-                                self.hover_rows,
-                            );
+                            let (hit, rows) =
+                                list.commits(ui, area, &mut self.chosen, self.query.trim());
+                            inspect |= hit;
+                            visible = rows;
                         },
                     );
                     ui.separator();
-                    ui.vertical(|ui| details(ui, log, self.chosen, height));
+                    ui.vertical(|ui| file = list.details(ui, self.chosen, height));
                 });
             } else {
                 self.chosen = 0;
-                details(ui, log, 0, available);
+                file = list.details(ui, 0, height);
             }
-            let entry = &log.page.rows[log.matches[self.chosen]];
+            let entry = log.row(self.chosen);
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
                 if filter {
-                    let limit = if log.page.more && !self.query.is_empty() {
-                        format!("  ·  latest {}", log.page.rows.len())
+                    let limit = if log.searching() {
+                        "  ·  looking in changes…".into()
+                    } else if log.page.more && !self.query.is_empty() {
+                        format!("  ·  messages of the latest {}", log.page.rows.len())
                     } else if shallow {
                         "  ·  partial history".into()
                     } else {
@@ -477,7 +719,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.session.single_commit() != Some(entry.id.as_str()) {
                         inspect |= button(ui, "Inspect commit   Enter", true).clicked();
-                    } else if entry.path.is_some() {
+                    } else if !entry.paths.is_empty() {
                         inspect |= button(ui, "Open file   Enter", true).clicked();
                     }
                     if self
@@ -494,83 +736,168 @@ impl App {
                     }
                 });
             });
-            if inspect {
-                open = Some(entry.clone());
+            if inspect || file.is_some() {
+                let path = file.as_ref().or(entry.paths.first());
+                let focus = path.map(|path| {
+                    let listed = entry.paths.contains(path);
+                    let text = self.query.trim();
+                    let text = (listed && log.by_text(self.chosen)).then(|| text.to_owned());
+                    let hit = Hit {
+                        line: entry.line.filter(|_| listed),
+                        mark: text.as_ref().map(|text| 0..text.len()),
+                        preview: text.unwrap_or_default(),
+                        ..Hit::file(path)
+                    };
+                    let jump = (hit.mark.is_some()).then_some(Jump::Change { back: false });
+                    (hit, jump)
+                });
+                open = Some((entry.id.clone(), entry.subject.clone(), focus));
             }
+            log.read_files(ctx, std::iter::once(self.chosen).chain(visible));
         });
+        if self.chosen != before {
+            self.log.select = None;
+        }
+        if more {
+            let page = &self.log.page;
+            self.load_log(2 * page.rows.len(), page.shallow && !page.more);
+        }
+        if typed {
+            self.search_changes(ctx);
+        }
         if modal.should_close() || dismiss {
             self.close();
-        } else if let Some(entry) = open {
-            let focus = entry.path.map(|p| Hit {
-                line: entry.line,
-                ..Hit::file(p)
-            });
-            self.inspect(ctx, entry.id, entry.subject, focus);
+        } else if let Some((id, subject, focus)) = open {
+            self.inspect(ctx, id, subject, focus);
         }
     }
 }
 
-const ROW_HEIGHT: f32 = 52.;
-
-fn commits(
-    ui: &mut Ui,
-    log: &Log,
-    foil: &Foil,
-    area: ScrollArea,
-    chosen: &mut usize,
+struct List<'a> {
+    log: &'a Log,
+    foil: &'a Foil,
+    icons: &'a Icons,
     pointer: bool,
-) -> bool {
-    let mut inspect = false;
-    let count = log.matches.len();
-    let list = area.auto_shrink([false, false]);
-    list.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
-        for i in range {
-            let row = &log.page.rows[log.matches[i]];
-            let (rect, hit) =
-                ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-            if hit.clicked() {
-                *chosen = i;
-                inspect |= hit.double_clicked();
-            }
-            let ink = foil.row(
-                ui.painter(),
-                Surface::Picker,
-                rect,
-                (*chosen == i).then_some(hit.id),
-                pointer && hit.hovered(),
-            );
-            let detail = format!(
-                "{}     {}     {}",
-                crate::git::ref_label(&row.id),
-                row.date,
-                row.author
-            );
-            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-            picker_details(
-                ui,
-                pointer.then_some(hit),
-                rect.shrink2(vec2(10., 0.)),
-                &ink,
-                &row.subject,
-                &detail,
-            );
-        }
-    });
-    inspect
 }
 
-fn details(ui: &mut Ui, log: &Log, index: usize, height: f32) {
-    let entry = &log.page.rows[log.matches[index]];
+impl List<'_> {
+    fn commits(
+        &self,
+        ui: &mut Ui,
+        area: ScrollArea,
+        chosen: &mut usize,
+        query: &str,
+    ) -> (bool, Range<usize>) {
+        let mut inspect = false;
+        let count = self.log.matches.len();
+        let area = area.auto_shrink([false, false]);
+        let visible = area.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
+            for i in range.clone() {
+                let (rect, hit) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+                if hit.clicked() {
+                    *chosen = i;
+                    inspect |= hit.double_clicked();
+                }
+                let ink = self.foil.row(
+                    ui.painter(),
+                    Surface::Picker,
+                    rect,
+                    (*chosen == i).then_some(hit.id),
+                    self.pointer && hit.hovered(),
+                );
+                let clipped = self.commit(ui, rect.shrink2(vec2(10., 0.)), i, query, &ink);
+                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                if clipped && self.pointer {
+                    hit.on_hover_text(&self.log.row(i).subject);
+                }
+            }
+            range
+        });
+        (inspect, visible.inner)
+    }
 
-    ScrollArea::vertical()
-        .id_salt(("detail", &entry.id))
-        .max_height(height)
-        .show(ui, |ui| {
+    // Returns whether the subject is cut off.
+    fn commit(&self, ui: &Ui, r: Rect, index: usize, query: &str, ink: &RowInk) -> bool {
+        let row = self.log.row(index);
+        let p = ui.painter();
+        let line = |x, dy| pos2(x, r.center().y + dy);
+        let mut right = r.right();
+        let mut color = ink.fg;
+        if self.log.reviewed.contains(&row.id) {
+            let at = line(right - 8., -10.);
+            self.icons.paint(p, Icon::CircleCheck, at, 15., ink.plus);
+            right -= 24.;
+            color = ink.dim;
+        }
+        let subject = cut(ui, &row.subject, right - r.left(), 13., color);
+        let clipped = subject.elided;
+        p.galley(line(r.left(), -10. - subject.size().y / 2.), subject, color);
+
+        let put = |x: f32, end: f32, text: &str, color| {
+            // Not even a few letters.
+            if end - x < 24. {
+                return x;
+            }
+            let galley = cut(ui, text, end - x, 13., color);
+            let at = line(x, 10. - galley.size().y / 2.);
+            let next = x + galley.size().x + 16.;
+            p.galley(at, galley, color);
+            next
+        };
+        let mut x = put(r.left(), r.right(), row.date.short(), ink.dim);
+        let mut end = r.right();
+        let followed = matches!(self.log.request, Request::File(..));
+        if let Some(files) = self.log.files(&row.id) {
+            // Following one file, how much of it changed says more.
+            let (counts, label) = if followed {
+                let file = files.list.iter().find(|(p, _)| row.paths.contains(p));
+                let counts = file.and_then(|(_, counts)| *counts);
+                (counts.unwrap_or_default(), String::new())
+            } else {
+                (files.total, files.label())
+            };
+            end = sidebar::line_counts(p, line(end, 10.), x, counts, ink);
+            let left = end - measure(ui, &label);
+            if left >= x {
+                put(left, end + 1., &label, ink.dim);
+                end = left - 12.;
+            }
+        }
+        if self.log.by_text(index) && !followed {
+            let place = match row.paths.as_slice() {
+                [path] => path.rsplit('/').next().unwrap_or_default().to_owned(),
+                paths => format!("{} files", paths.len()),
+            };
+            let long = format!("“{query}” in {place}");
+            let text = if measure(ui, &long) <= end - x {
+                long
+            } else {
+                format!("in {place}")
+            };
+            x = put(x, end, &text, ink.accent);
+        }
+        if self.log.usual_author.as_ref() != Some(&row.author) {
+            put(x, end, &row.author, ink.dim);
+        }
+        clipped
+    }
+
+    // Returns the file that was clicked.
+    fn details(&self, ui: &mut Ui, index: usize, height: f32) -> Option<String> {
+        let log = self.log;
+        let entry = log.row(index);
+        let area = ScrollArea::vertical()
+            .id_salt(("detail", &entry.id))
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height);
+        let show = |ui: &mut Ui| {
             ui.style_mut().interaction.selectable_labels = true;
             ui.label(RichText::new(&entry.subject).strong().size(16.));
             ui.horizontal_wrapped(|ui| {
                 ui.label(label(
-                    format!("{}    ·    {}", entry.author, entry.date),
+                    format!("{}    ·    {}", entry.author, entry.date.full),
                     DIM,
                 ));
                 let base = crate::git::ref_label(&entry.base);
@@ -582,24 +909,107 @@ fn details(ui: &mut Ui, log: &Log, index: usize, height: f32) {
                 ui.label(label(format!("·    {kind}"), DIM))
                     .on_hover_text(&entry.base);
             });
-            let requested = log.snapshot.as_ref().and_then(|s| match &log.request {
-                Request::File(path, base) => Some((s.path_on_side(path, *base), None)),
-                Request::Line { path, base, line } => {
-                    Some((s.path_on_side(path, *base), Some(*line)))
-                }
-                _ => None,
-            });
-            if let Some(path) = &entry.path
-                && Some((path.as_str(), entry.line)) != requested
+            if let (Some(line), Some(path)) = (entry.line, entry.paths.first())
+                && !matches!((&log.snapshot, &log.request),
+                    (Some(s), Request::Line { path: asked, base, line: at })
+                        if s.path_on_side(asked, *base) == path && *at == line)
             {
-                let at = entry
-                    .line
-                    .map_or_else(String::new, |l| format!(":{}", l + 1));
-                ui.label(label(format!("Original location   {path}{at}"), FG));
+                ui.label(label(
+                    format!("Original location   {path}:{}", line + 1),
+                    FG,
+                ));
             }
             if !entry.body.is_empty() {
                 ui.add_space(5.);
                 ui.label(&entry.body);
             }
-        });
+            log.files(&entry.id)
+                .and_then(|files| self.files(ui, files, &entry.paths))
+        };
+        area.show(ui, show).inner
+    }
+
+    // The files a list was made for come first.
+    fn files(&self, ui: &mut Ui, files: &Files, wanted: &[String]) -> Option<String> {
+        ui.add_space(9.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        let size = vec2(ui.available_width(), FILE_HEIGHT);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let p = ui.painter();
+        p.text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            files.label(),
+            FontId::proportional(13.),
+            DIM,
+        );
+        let counts = |ui: &Ui, r: Rect, counts| {
+            let limit = r.left() + 80.;
+            sidebar::line_counts(
+                ui.painter(),
+                r.right_center() - vec2(8., 0.),
+                limit,
+                counts,
+                &NORMAL,
+            )
+        };
+        counts(ui, r, files.total);
+        let first = wanted
+            .iter()
+            .filter_map(|path| files.list.iter().find(|(p, _)| p == path));
+        let rest = files.list.iter().filter(|(p, _)| !wanted.contains(p));
+        let rows = first.map(|f| (f, true)).chain(rest.map(|f| (f, false)));
+        let mut clicked = None;
+        for ((path, n), wanted) in rows {
+            let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let over = self.pointer && hit.hovered();
+            let mut ink = self.foil.row(ui.painter(), Surface::Picker, r, None, over);
+            if wanted {
+                ink.fg = ink.accent;
+            }
+            let end = n.map_or(r.right(), |n| counts(ui, r, n));
+            let label = r.with_min_x(r.left() - 8.).with_max_x(end - 8.);
+            let clipped = chooser::path_label(ui, self.icons, label, path, &ink, false);
+            if hit.clicked() {
+                clicked = Some(path.clone());
+            }
+            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+            if clipped && over {
+                hit.on_hover_text(path);
+            }
+        }
+        clicked
+    }
+}
+
+#[test]
+fn after_a_review_the_list_goes_on_to_newer_commits_and_then_to_skipped_ones() {
+    let commit = |id: &str| Commit {
+        id: id.into(),
+        subject: format!("Commit {id}"),
+        ..Default::default()
+    };
+    let mut log = Log {
+        page: Page {
+            rows: ["e", "d", "c", "b", "a"].map(commit).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut after = |id: &str, reviewed: &[&str]| {
+        log.reviewed = reviewed.iter().map(|&id| id.into()).collect();
+        let start = Start {
+            id: id.into(),
+            next: true,
+        };
+        let i = log.list("commit", Some(start));
+        log.row(i).id.clone()
+    };
+    assert_eq!(after("b", &["b"]), "c");
+    assert_eq!(after("b", &["b", "c"]), "d");
+    assert_eq!(after("e", &["b", "c", "d", "e"]), "a");
+    assert_eq!(after("a", &["a", "b", "c", "d", "e"]), "a");
 }

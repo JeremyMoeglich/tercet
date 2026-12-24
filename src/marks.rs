@@ -3,6 +3,7 @@
 //! window that owns the place saves them as they are made.
 use crate::{
     git::{Change, Snapshot},
+    history::Commit,
     location::Location,
     pages::Source,
     watch::Changes,
@@ -38,10 +39,50 @@ fn identity(change: &Change) -> u64 {
     hash.finish()
 }
 
+// Knowing how many files there were tells which commits in a list are done
+// without comparing each of them again.
+#[derive(Serialize, Deserialize)]
+struct Saved<M> {
+    total: usize,
+    marks: M,
+}
+
+impl Saved<HashMap<String, Mark>> {
+    fn read(file: &Path) -> Result<Option<Self>> {
+        let data = match fs::read(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            data => data?,
+        };
+        // Tercet 0.4 saved only the marks.
+        let saved = serde_json::from_slice(&data)
+            .or_else(|_| serde_json::from_slice(&data).map(|marks| Saved { total: 0, marks }))?;
+        Ok(Some(saved))
+    }
+}
+
+fn file(dir: &Path, location: &Location) -> PathBuf {
+    dir.join(format!("{}.json", location.view_key()))
+}
+
+/// Which commits have a mark on every file. Nothing in a commit changes, so
+/// its marks can't be out of date.
+pub fn reviewed(dir: &Path, location: &Location, commits: &[Commit]) -> HashSet<String> {
+    let ids = commits.iter().map(|c| &c.id);
+    ids.filter(|id| {
+        location
+            .commit(id)
+            .and_then(|commit| Saved::read(&file(dir, &commit)).ok()?)
+            .is_some_and(|saved| saved.total > 0 && saved.marks.len() >= saved.total)
+    })
+    .cloned()
+    .collect()
+}
+
 #[derive(Default)]
 pub struct Marks {
     pub active: HashSet<String>,
     saved: HashMap<String, Mark>,
+    total: usize,
     serial: u64,
     // Known once the saved marks have been read.
     file: Option<PathBuf>,
@@ -89,15 +130,11 @@ impl Marks {
         if self.file.is_some() {
             return Ok(());
         }
-        let file = dir.join(format!("{}.json", location.view_key()));
-        let data = fs::read(&file);
+        let file = file(dir, location);
+        let saved = Saved::read(&file);
         self.file = Some(file);
         let mut old = std::mem::take(&mut self.saved);
-        self.saved = match data {
-            Ok(data) => serde_json::from_slice(&data)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
-            Err(e) => return Err(e.into()),
-        };
+        self.saved = saved?.map(|s| s.marks).unwrap_or_default();
         for (path, mark) in &mut self.saved {
             match old.remove(path) {
                 Some(m) if m.change == mark.change && m.disk == mark.disk => *mark = m,
@@ -128,7 +165,11 @@ impl Marks {
         }
         let file = tempfile::NamedTempFile::new_in(dir)?;
         let mut out = io::BufWriter::new(file.as_file());
-        serde_json::to_writer(&mut out, &self.saved)?;
+        let saved = Saved {
+            total: self.total,
+            marks: &self.saved,
+        };
+        serde_json::to_writer(&mut out, &saved)?;
         io::Write::flush(&mut out)?;
         drop(out);
         file.persist(path)?;
@@ -138,6 +179,10 @@ impl Marks {
     // Leave the file to whichever window has the place next.
     pub fn release(&mut self) {
         self.file = None;
+    }
+
+    pub fn complete(&self) -> bool {
+        self.active.len() >= self.total
     }
 
     pub fn matches(&self, path: &str, version: u64) -> bool {
@@ -212,6 +257,7 @@ impl Marks {
 
     pub fn refresh(&mut self, s: &Snapshot, changes: &Changes) -> Option<Check> {
         self.serial += 1;
+        self.total = s.changes.values().filter(|c| c.conflict.is_none()).count();
         let mut files = vec![];
         self.saved.retain(|p, m| {
             let change = s.changes.get(p);
@@ -387,5 +433,42 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
 
     marks.set(&s, &files, false, None);
     assert!(marks.active.is_empty() && !marks.changed("b"));
+    Ok(())
+}
+
+#[test]
+fn a_commit_is_reviewed_once_every_file_is_marked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    let s = Snapshot {
+        right: Some("1".into()),
+        changes: ["a", "b"].map(|p| (p.into(), Change::default())).into(),
+        ..Default::default()
+    };
+    let project = Location::worktree("shop".into());
+    let commit = project.commit("1").unwrap();
+    let commits = ["1", "2"].map(|id| Commit {
+        id: id.into(),
+        ..Default::default()
+    });
+    let done = || reviewed(dir, &project, &commits);
+    let mut marks = Marks::default();
+    marks.read(dir, &commit)?;
+    marks.refresh(&s, &Changes::All);
+    marks.set(&s, &["a".into()], true, None);
+    marks.save()?;
+    assert!(!marks.complete() && done().is_empty());
+    marks.set(&s, &["b".into()], true, None);
+    marks.save()?;
+    assert!(marks.complete());
+    assert_eq!(done(), ["1".to_owned()].into());
+
+    // Tercet 0.4 saved only the marks. They are kept.
+    fs::write(file(dir, &commit), serde_json::to_vec(&marks.saved)?)?;
+    assert!(done().is_empty());
+    let mut marks = Marks::default();
+    marks.read(dir, &commit)?;
+    marks.refresh(&s, &Changes::All);
+    assert!(marks.complete());
     Ok(())
 }
