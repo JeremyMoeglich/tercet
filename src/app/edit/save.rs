@@ -180,7 +180,7 @@ pub(super) fn replace(
     let started = Instant::now();
     while being_written(&current) {
         ensure!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_millis(250),
             "Another program has this file open for writing"
         );
         std::thread::sleep(Duration::from_millis(1));

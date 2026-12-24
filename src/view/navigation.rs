@@ -397,11 +397,9 @@ impl View {
         let at = size(&lines[..first]);
         let range = at..at + size(&lines[first..last.map_or(first, |n| n + 1)]);
         // A file converted between LF and CRLF stays that way.
-        let converted = match t.endings {
-            ["LF", "CRLF"] => Some("\r\n"),
-            ["CRLF", "LF"] => Some("\n"),
-            _ => None,
-        };
+        let crlf = t.endings.map(|ending| ending.ends_with("CRLF"));
+        let converted = (crlf[0] != crlf[1] && !t.endings.contains(&""))
+            .then_some(["\n", "\r\n"][usize::from(crlf[1])]);
         let mut old = String::new();
         for line in change.iter().filter_map(|r| r.a).map(|n| &t.lines[0][n]) {
             old += &line.raw;
@@ -746,7 +744,7 @@ fn reverting_every_change_restores_the_old_file() {
     for split in [false, true] {
         for (old, new) in [
             ("a\nb\nc\nd\n", "new\na\nB1\nB2\nd\nend"),
-            ("one\r\ntwo\r\nthree", "one\r\nTWO\n"),
+            ("one\r\ntwo\r\nthree\r\nend", "one\r\nTWO\nthree\r\n"),
             ("gone\n", ""),
             ("a\nb", "a"),
         ] {

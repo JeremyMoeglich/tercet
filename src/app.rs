@@ -806,9 +806,11 @@ impl eframe::App for App {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);
-            // Its text field would take the keys of one more frame.
-            if self.dialog.is_none() {
+            // Its text field would take the keys of one more frame. They
+            // belong to the file or to the field that opens next.
+            if self.dialog != Some(d) {
                 ctx.memory_mut(|m| m.stop_text_input());
+                ctx.request_discard("Closed a picker");
             }
         }
         self.save_marks();
