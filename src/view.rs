@@ -188,6 +188,7 @@ impl View {
     pub fn show_context(&mut self, t: &Text, all: bool) {
         self.offset = None;
         self.anchor.restore();
+        self.layouts = Default::default();
         if !all {
             // Keep the active hunk. A caret left in unchanged text should
             // not immediately open the interval we just collapsed.
@@ -331,17 +332,17 @@ impl View {
         {
             flow = self.layouts.reveal(t, row);
         }
-        // A collapsed interval may have swallowed the caret or either
-        // end of a selection. Keep intentional selections across a gap,
-        // but never leave a hidden typing target in an autosaving file.
+        // A fold may have swallowed the caret or either end of a selection.
+        // Keep intentional selections across a gap, but never leave a hidden
+        // typing target in an autosaving file.
         if collapsed
             && let Some(s) = self.selection
             && s.whole.is_none()
             && (flow.hidden(s.head.0).is_some() || flow.hidden(s.anchor.0).is_some())
         {
             // Path and line references follow the visible edge of the
-            // gap, including a fold that reaches the end of the file.
-            self.focus = match flow.hidden(s.head.0) {
+            // fold, including one that reaches the end of the file.
+            self.focus = match flow.hidden(s.head.0).map(|fold| &fold.rows) {
                 Some(gap) if gap.end == rows.len() => gap.start.checked_sub(1),
                 Some(gap) => Some(gap.end),
                 None => Some(s.head.0),
@@ -457,7 +458,7 @@ impl View {
         let hover = matches!(input, TextInput::Hover) && !down && !popup_open;
         let cmd = ui.input(|s| s.modifiers.command);
         let current = t.page;
-        let mut expand = None;
+        let mut expand = None::<&crate::wrap::Fold>;
         let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
         let mut visible_mark = None;
         let mut horizontal = None::<(f32, Selection)>;
@@ -489,17 +490,13 @@ impl View {
             let mut occurrences = [Vec::new(), Vec::new()];
             let mut marks = [Vec::new(), Vec::new()];
             let mut marked = [None, None];
+            let mut folds = vec![];
             for (t, styles, row, i, start, map, part) in visible {
                 let painter = ui.painter();
                 let rect =
                     Rect::from_min_size(pos2(left, viewport.top() + start - top), vec2(w, HEIGHT));
-                if let Some(gap) = map.hidden(i) {
-                    let chosen = self
-                        .selection
-                        .is_some_and(|s| (0..2).any(|side| s.range(t, i, side).is_some()));
-                    if gap_button(ui, rect, gap, chosen) {
-                        expand = Some(gap.start);
-                    }
+                if let Some(fold) = map.hidden(i) {
+                    folds.push((rect, fold));
                     continue;
                 }
                 let sides = if split {
@@ -1069,19 +1066,47 @@ impl View {
                     strip.paint(&code, line, r.center().y, spaces, missing);
                 }
             }
+            // A fold reads as one bar across both sides of the divider.
+            if split {
+                split_divider(ui, viewport, split_at, &mut prefs.divider);
+            }
+            for (rect, fold) in folds {
+                let row = fold.rows.start;
+                let selected = self
+                    .selection
+                    .is_some_and(|s| (0..2).any(|side| s.range(t, row, side).is_some()));
+                if fold_button(
+                    ui,
+                    rect,
+                    rect.left() + gutter + 4.,
+                    (t, rows, fold),
+                    selected,
+                ) {
+                    expand = Some(fold);
+                }
+            }
         });
         self.scroll = vec2(out.state.clamped_offset().x, y);
         self.anchor = flow.anchor(self.scroll);
-        if let Some(row) = expand {
-            // Keep the first revealed line where the button was.
-            self.anchor.row = self.anchor.row.min(row);
-            self.layouts.reveal(t, row);
+        let in_sight = |row: usize| {
+            let side = rows.get(row)?.side();
+            flow.caret_anchor(self.scroll, viewport.height(), row, side, 0)
+        };
+        if let Some(fold) = expand {
+            // What the reader is on stays in place, or else the change below.
+            self.anchor = self
+                .focus
+                .and_then(in_sight)
+                .or_else(|| in_sight(fold.rows.end))
+                .unwrap_or_else(|| flow.pin(self.scroll, fold.rows.start, 1, 0));
+            self.layouts.reveal(t, fold.rows.start);
             ui.ctx().request_repaint();
         } else if cursor_moved
             && let Some(row) = self.focus
             && flow.hidden(row).is_some()
         {
-            self.anchor = crate::wrap::Anchor::near(row, self.scroll.x);
+            // The caret stays where the fold was.
+            self.anchor = in_sight(row).unwrap_or(crate::wrap::Anchor::near(row, self.scroll.x));
             ui.ctx().request_repaint();
         }
         // A change reached without a caret is a reading position. Once
@@ -1122,9 +1147,6 @@ impl View {
         if let Some(offset) = &mut self.offset {
             offset.y = self.scroll.y;
         }
-        if split {
-            split_divider(ui, out.inner_rect, split_at, &mut prefs.divider);
-        }
         if let Some(sel) = &mut self.selection
             && sel.kind == SelectionKind::Dragging
         {
@@ -1164,11 +1186,17 @@ impl View {
     }
 }
 
-fn gap_button(ui: &Ui, rect: Rect, gap: &std::ops::Range<usize>, selected: bool) -> bool {
+fn fold_button(
+    ui: &Ui,
+    rect: Rect,
+    left: f32,
+    (t, rows, fold): (&Text, &[crate::document::Row], &crate::wrap::Fold),
+    selected: bool,
+) -> bool {
     let response = ui
         .interact(
             rect,
-            ui.scope_id().with(("context", gap.start)),
+            ui.scope_id().with(("fold", fold.rows.start)),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -1180,15 +1208,41 @@ fn gap_button(ui: &Ui, rect: Rect, gap: &std::ops::Range<usize>, selected: bool)
     } else {
         BAR
     };
-    ui.painter()
-        .rect_filled(rect.shrink2(vec2(0., 1.)), 0, fill);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        format!("Show {} unchanged lines", gap.len()),
-        FontId::proportional(12.),
-        if hover || selected { ACCENT } else { DIM },
-    );
+    let ink = if hover || selected { ACCENT } else { DIM };
+    ui.painter().rect_filled(rect, 0, fill);
+    // Where the next change is, by the line that opens each block around it.
+    // Two are enough to name a function and what it belongs to. If they don't
+    // fit, the function matters more.
+    let names: Vec<_> = fold
+        .around
+        .iter()
+        .take(2)
+        .filter_map(|&row| {
+            let raw = &t.lines[1][rows[row].b?].raw;
+            let name = raw.trim().trim_end_matches([' ', '{', '(', '=']);
+            Some(name.chars().take(200).collect::<String>())
+        })
+        .collect();
+    let count = format!("Show {} unchanged lines", fold.rows.len());
+    let label = |names: &[String]| {
+        let mut text = LayoutJob::simple_singleline(count.clone(), FontId::proportional(12.), ink);
+        let mut format = TextFormat::simple(FontId::monospace(12.), ink);
+        format.valign = Align::Center;
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                text.append("›", 10., format.clone());
+            }
+            text.append(name, if i > 0 { 10. } else { 20. }, format.clone());
+        }
+        text.wrap = text::TextWrapping::truncate_at_width((rect.right() - left - 12.).max(0.));
+        ui.painter().layout_job(text)
+    };
+    let mut galley = label(&names);
+    if galley.elided && names.len() > 1 {
+        galley = label(&names[1..]);
+    }
+    let y = rect.center().y - galley.size().y / 2.;
+    ui.painter().galley(pos2(left, y), galley, ink);
     response.clicked()
 }
 

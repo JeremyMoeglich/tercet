@@ -302,6 +302,8 @@ impl View {
             self.anchor.row = self.anchor.row.min(new.len().saturating_sub(1));
             self.anchor.restore();
         }
+        self.layouts
+            .follow(|line| Some(Remap::mapped(&map.edits[1], line, after.lines[1].len())?.0));
         let selection = self.selection.and_then(|mut s| {
             if s.head_page != before.page || s.anchor_page != before.page {
                 // Select All refers to the source, independent of the page.

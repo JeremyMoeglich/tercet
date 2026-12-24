@@ -2,6 +2,7 @@
 // character columns. Only the viewport needs to know where a line folds.
 use crate::{
     document::{Row, Text},
+    selection::{columns, indentation},
     view::HEIGHT,
 };
 use eframe::egui::{Vec2, vec2};
@@ -77,12 +78,19 @@ struct Breaks {
     indent: usize,
 }
 
+pub struct Fold {
+    pub rows: Range<usize>,
+    // Rows above the end of the fold that the next change is nested in,
+    // outermost first.
+    pub around: Vec<usize>,
+}
+
 #[derive(Default)]
 pub struct Flow {
     // One sentinel beyond the final row. An empty table is the identity.
     starts: Vec<usize>,
     lines: [HashMap<usize, Breaks>; 2],
-    hidden: Vec<Range<usize>>,
+    folds: Vec<Fold>,
 }
 
 #[derive(Default)]
@@ -96,28 +104,27 @@ struct Entry {
 // Keep only the active page and its neighbors. A resize that doesn't change
 // the number of columns doesn't invalidate the break points.
 #[derive(Default)]
-pub struct Cache([Entry; 3]);
+pub struct Cache {
+    pages: [Entry; 3],
+    // Lines of the newer version whose folds stay open. They outlive a layout
+    // and follow the text when it changes. Paged files have no folds.
+    open: Vec<Range<usize>>,
+}
 impl Cache {
     pub fn get(&mut self, text: &Arc<Text>, widths: [usize; 2], collapsed: bool) -> Arc<Flow> {
-        let slot = &mut self.0[text.page % 3];
+        let slot = &mut self.pages[text.page % 3];
         let key = Arc::downgrade(text);
-        let split = widths[1] != 0;
-        let reset = !key.ptr_eq(&slot.text)
-            || slot.collapsed != collapsed
-            || (slot.widths[1] != 0) != split;
-        if reset || slot.widths != widths {
-            let hidden = if !collapsed {
-                vec![]
-            } else if reset {
-                gaps(if split { &text.split } else { &text.unified })
+        if !key.ptr_eq(&slot.text) || slot.widths != widths || slot.collapsed != collapsed {
+            let folds = if collapsed {
+                folds(text, widths[1] != 0, &self.open)
             } else {
-                slot.flow.hidden.clone()
+                vec![]
             };
             *slot = Entry {
                 text: key,
                 widths,
                 collapsed,
-                flow: Arc::new(Flow::layout(text, widths, hidden)),
+                flow: Arc::new(Flow::layout(text, widths, folds)),
             };
         }
         slot.flow.clone()
@@ -125,116 +132,229 @@ impl Cache {
 
     // The layout this text was last drawn with.
     pub fn shown(&self, text: &Arc<Text>) -> Option<&Flow> {
-        let slot = &self.0[text.page % 3];
+        let slot = &self.pages[text.page % 3];
         Arc::downgrade(text)
             .ptr_eq(&slot.text)
             .then_some(&*slot.flow)
     }
 
-    pub fn reveal(&mut self, text: &Text, row: usize) -> Arc<Flow> {
-        let slot = &mut self.0[text.page % 3];
-        if slot.flow.hidden(row).is_some() {
-            let mut hidden = slot.flow.hidden.clone();
-            hidden.retain(|r| !r.contains(&row));
-            slot.flow = Arc::new(Flow::layout(text, slot.widths, hidden));
+    pub fn reveal(&mut self, text: &Arc<Text>, row: usize) -> Arc<Flow> {
+        let slot = &mut self.pages[text.page % 3];
+        let (widths, collapsed) = (slot.widths, slot.collapsed);
+        if let Some(fold) = slot.flow.hidden(row) {
+            let rows = rows(text, widths[1] != 0);
+            self.open.extend(lines(&rows[fold.rows.clone()]));
+            slot.text = Weak::new();
         }
-        slot.flow.clone()
+        self.get(text, widths, collapsed)
     }
+
+    // Keep the same passages open in a new version of the text.
+    pub fn follow(&mut self, line: impl Fn(usize) -> Option<usize>) {
+        self.open = std::mem::take(&mut self.open)
+            .into_iter()
+            .filter_map(|open| Some(line(open.start)?..line(open.end - 1)? + 1))
+            .collect();
+    }
+}
+
+fn rows(text: &Text, split: bool) -> &[Row] {
+    if split { &text.split } else { &text.unified }
+}
+
+// The lines of the newer version in these rows.
+fn lines(rows: &[Row]) -> Option<Range<usize>> {
+    let first = rows.iter().find_map(|r| r.b)?;
+    let last = rows.iter().rev().find_map(|r| r.b)?;
+    Some(first..last + 1)
 }
 
 // Keep three lines on each side of an edit. A file with no text edits
 // (e.g. a chmod or a pure rename) stays entirely readable.
-fn gaps(rows: &[Row]) -> Vec<Range<usize>> {
-    let mut hidden = vec![];
-    let mut at = 0;
+fn folds(text: &Text, split: bool, open: &[Range<usize>]) -> Vec<Fold> {
+    let rows = rows(text, split);
+    let mut folds: Vec<Fold> = vec![];
+    let mut nesting = Nesting::default();
+    let mut start = 0;
     for run in rows.chunk_by(|a, b| a.changed == b.changed) {
-        let start = at;
-        at += run.len();
-        if run[0].changed || run.len() == rows.len() {
-            continue;
+        let end = start + run.len();
+        if run[0].changed {
+            if let Some(fold) = folds.last_mut().filter(|f| f.rows.end + 3 == start) {
+                fold.around = run
+                    .iter()
+                    .filter_map(|r| Some(&text.lines[r.side()][r.line(r.side())?].raw))
+                    .find(|raw| !raw.trim().is_empty())
+                    .map(|raw| nesting.around(raw).collect())
+                    .unwrap_or_default();
+                fold.around.retain(|&row| row < fold.rows.end);
+            }
+        } else if run.len() < rows.len() {
+            let first = if start == 0 { 0 } else { start + 3 };
+            let last = if end == rows.len() {
+                end
+            } else {
+                end.saturating_sub(3)
+            };
+            let opened = || {
+                lines(&rows[first..last])
+                    .is_some_and(|l| open.iter().any(|o| o.start < l.end && l.start < o.end))
+            };
+            if last >= first + 6 && !opened() {
+                folds.push(Fold {
+                    rows: first..last,
+                    around: vec![],
+                });
+            }
         }
-        let first = if start == 0 { 0 } else { start + 3 };
-        let end = if at == rows.len() {
-            at
-        } else {
-            at.saturating_sub(3)
-        };
-        if end >= first + 6 {
-            hidden.push(first..end);
+        for (i, row) in run.iter().enumerate() {
+            if let Some(n) = row.b {
+                nesting.pass(start + i, &text.lines[1][n].raw);
+            }
         }
+        start = end;
     }
-    hidden
+    folds
 }
 
-// Prefer whitespace and closing delimiters in the latter half of a row.
-// Otherwise fill the row, keeping graphemes together.
-// The common ASCII path needs no allocation or shaping of off-screen text.
+// Which lines enclose the current one, judging by indentation alone. This
+// needs no parser and works in every language that is laid out.
+#[derive(Default)]
+struct Nesting(Vec<(usize, usize)>);
+impl Nesting {
+    // How far a line is indented, and the indentation that the line around it
+    // stays below. A closing bracket can end a line indented like itself.
+    fn limit(raw: &str) -> (usize, usize) {
+        let indent = indentation(raw);
+        let closes = raw.trim_ascii_start().starts_with([')', ']', '}']);
+        (indent, indent + usize::from(closes))
+    }
+
+    fn around(&self, raw: &str) -> impl Iterator<Item = usize> {
+        let (_, limit) = Self::limit(raw);
+        self.0
+            .iter()
+            .take_while(move |(indent, _)| *indent < limit)
+            .map(|&(_, row)| row)
+    }
+
+    fn pass(&mut self, row: usize, raw: &str) {
+        let text = raw.trim_ascii();
+        // Comments and preprocessor lines often ignore the indentation. A
+        // style sheet can open a block with an id.
+        if text.is_empty()
+            || text.starts_with("//")
+            || text.starts_with('#') && !text.ends_with('{')
+        {
+            return;
+        }
+        let (indent, limit) = Self::limit(raw);
+        // A bracket or the bounds of a Rust item belong to the line above.
+        let names = limit == indent && text != "where" && text.bytes().any(word);
+        let limit = if names { indent } else { indent + 1 };
+        while self.0.last().is_some_and(|(i, _)| *i >= limit) {
+            self.0.pop();
+        }
+        if names {
+            self.0.push((indent, row));
+        }
+    }
+}
+
+fn word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seam {
+    // Between words, or after a bracket or a comma.
+    Gap,
+    // Inside a chain of names or a path.
+    Joint,
+}
+
+// Where a line may continue on the next row. A row never starts with
+// punctuation that belongs to the end of the row above.
+fn seam(line: &[u8], at: usize) -> Option<Seam> {
+    let (before, after, next) = (line[at - 1], *line.get(at)?, line.get(at + 1));
+    match (before, after) {
+        (b' ' | b'\t', _) => Some(Seam::Gap),
+        (b',' | b';', _) if !b",;)]}".contains(&after) => Some(Seam::Gap),
+        (b')' | b']' | b'}', _) if word(after) => Some(Seam::Gap),
+        (b'/', _) if word(after) => Some(Seam::Joint),
+        (_, b'.') if before != b'.' && next.is_some_and(|&b| word(b) && !b.is_ascii_digit()) => {
+            Some(Seam::Joint)
+        }
+        (_, b':') if before != b':' && next == Some(&b':') => Some(Seam::Joint),
+        _ => None,
+    }
+}
+
+// The bytes that fit on a row and in its first half, if the line needs more.
+// The common ASCII path needs no shaping of off-screen text.
+fn fit(raw: &str, width: usize) -> Option<(usize, usize)> {
+    let prefix = &raw.as_bytes()[..raw.len().min(width + 1)];
+    if prefix.is_ascii() && !prefix.contains(&b'\t') {
+        return (raw.len() > width).then_some((width, width / 2));
+    }
+    let (mut cells, mut half) = (0, 0);
+    for (at, g) in raw.grapheme_indices(true) {
+        if cells <= width / 2 {
+            half = at;
+        }
+        cells += if g == "\t" { 4 } else { g.width() };
+        if cells > width && at > 0 {
+            return Some((at, half));
+        }
+    }
+    None
+}
+
+// Fill at least half a row, if a seam allows it. Otherwise end it early for
+// a word that fits on the next row. Cut only a word that is longer. The last
+// word ends at `last`, and only punctuation follows it. The space after a
+// full row stays there.
+fn cut(raw: &str, (full, half): (usize, usize), last: usize, next: usize) -> usize {
+    let line = raw.as_bytes();
+    let first = 1 + line[..full].iter().position(|&b| word(b)).unwrap_or(full);
+    let end = last.min(full + 1 + usize::from(line[full] == b' '));
+    let find = |kind| {
+        (first.max(half)..end)
+            .rev()
+            .find(|&at| seam(line, at) == Some(kind))
+    };
+    find(Seam::Gap)
+        .or_else(|| find(Seam::Joint))
+        .or_else(|| {
+            let at = (first..end).rev().find(|&at| seam(line, at).is_some())?;
+            let end = (at + 1..=raw.len())
+                .take(4 * next)
+                .find(|&end| end == raw.len() || end < last && seam(line, end).is_some())?;
+            fit(&raw[at..end], next).is_none().then_some(at)
+        })
+        .unwrap_or(full)
+}
+
 fn breaks(mut raw: &str, mut width: usize) -> Breaks {
-    let boundary = |b: u8| b.is_ascii_whitespace() || matches!(b, b',' | b';' | b')' | b'}' | b']');
     let mut indent = 0;
     let mut cuts = Vec::new();
     let mut start = Cut::default();
-    while raw.len().saturating_mul(4) > width {
-        let mut end = Cut::default();
-        let mut split = None;
-        let mut cells = 0;
-        let prefix = &raw.as_bytes()[..raw.len().min(width + 1)];
-        if prefix.is_ascii() && !prefix.contains(&b'\t') {
-            if raw.len() <= width {
-                break;
-            }
-            let n = prefix[..width]
-                .iter()
-                .rposition(|&b| boundary(b))
-                .filter(|&i| {
-                    i >= width / 2 && prefix[..=i].iter().any(|b| !b.is_ascii_whitespace())
-                })
-                .map_or(width, |i| i + 1);
-            end = Cut { byte: n, column: n };
-        } else {
-            for g in raw.graphemes(true) {
-                let (w, columns) = if g == "\t" {
-                    (4, 4)
-                } else {
-                    (g.width(), g.chars().count())
-                };
-                if cells + w > width && end.byte > 0 {
-                    break;
-                }
-                cells += w;
-                end.byte += g.len();
-                end.column += columns;
-                if cells > width / 2
-                    && (g.trim().is_empty() || (g.len() == 1 && boundary(g.as_bytes()[0])))
-                {
-                    split = Some(end);
-                }
-            }
-            if end.byte == raw.len() {
-                break;
-            }
-            if let Some(boundary) = split
-                && !raw[..boundary.byte].trim().is_empty()
-            {
-                end = boundary;
-            }
-        }
+    let mut last = 0;
+    while raw.len().saturating_mul(4) > width
+        && let Some(room) = fit(raw, width)
+    {
         // The continuation margin is never part of the selected text.
         if cuts.is_empty() {
-            let cap = width / 4;
-            indent = raw
-                .bytes()
-                .take(cap)
-                .take_while(|b| matches!(b, b' ' | b'\t'))
-                .map(|b| if b == b'\t' { 4 } else { 1 })
-                .sum::<usize>()
-                .min(cap);
+            indent = indentation(raw).min(width / 4);
             width -= indent;
+            last = raw
+                .trim_end_matches(|c| " \t()[]{}<>=,;\"'`".contains(c))
+                .len();
         }
-        start.byte += end.byte;
-        start.column += end.column;
+        let end = cut(raw, room, last.saturating_sub(start.byte), width);
+        start.byte += end;
+        start.column += columns(&raw[..end]);
         cuts.push(start);
-        raw = &raw[end.byte..];
+        raw = &raw[end..];
     }
     Breaks { cuts, indent }
 }
@@ -275,29 +395,29 @@ impl Flow {
 
     // A zero first width disables wrapping. A nonzero second width
     // selects the split rows even when wrapping is off.
-    fn layout(t: &Text, widths: [usize; 2], hidden: Vec<Range<usize>>) -> Self {
+    fn layout(t: &Text, widths: [usize; 2], folds: Vec<Fold>) -> Self {
         let mut flow = Self {
-            hidden,
+            folds,
             ..Self::default()
         };
         let split = widths[1] != 0;
         let wrap = widths[0] != 0 && widths.iter().any(|&w| w != 0 && w < t.max_width);
-        if !wrap && flow.hidden.is_empty() {
+        if !wrap && flow.folds.is_empty() {
             return flow;
         }
-        let rows = if split { &t.split } else { &t.unified };
+        let rows = rows(t, split);
         flow.starts.reserve(rows.len() + 1);
         flow.starts.push(0);
         let mut total = 0;
-        let mut gaps = flow.hidden.iter().peekable();
+        let mut folds = flow.folds.iter().map(|f| &f.rows).peekable();
         for (i, row) in rows.iter().enumerate() {
             // Identical starts map a hidden interval to one visual row.
-            if let Some(gap) = gaps.peek()
-                && gap.contains(&i)
+            if let Some(fold) = folds.peek()
+                && fold.contains(&i)
             {
-                if i + 1 == gap.end {
+                if i + 1 == fold.end {
                     total += 1;
-                    gaps.next();
+                    folds.next();
                 }
                 flow.starts.push(total);
                 continue;
@@ -327,9 +447,9 @@ impl Flow {
         }
         flow
     }
-    pub fn hidden(&self, row: usize) -> Option<&Range<usize>> {
-        let n = self.hidden.partition_point(|r| r.end <= row);
-        self.hidden.get(n).filter(|r| r.contains(&row))
+    pub fn hidden(&self, row: usize) -> Option<&Fold> {
+        let n = self.folds.partition_point(|f| f.rows.end <= row);
+        self.folds.get(n).filter(|f| f.rows.contains(&row))
     }
     pub fn start(&self, row: usize) -> usize {
         self.starts.get(row).copied().unwrap_or(row)
@@ -500,20 +620,20 @@ mod tests {
             .replace("content 10", "edit 10")
             .replace("content 40", "edit 40");
         let text = Arc::new(Text::new(&source, &other, "txt"));
-        let mut cache = Cache::default();
         for widths in [[0, 0], [0, 1], [6, 0], [5, 6]] {
+            let mut cache = Cache::default();
             let flow = cache.get(&text, widths, true);
             let rows = if widths[1] == 0 {
                 &text.unified
             } else {
                 &text.split
             };
-            assert_eq!(flow.hidden.len(), 3);
+            assert_eq!(flow.folds.len(), 3);
             for (i, row) in rows.iter().enumerate() {
                 let j = flow.row(flow.start(i));
-                if let Some(gap) = flow.hidden(i) {
+                if let Some(fold) = flow.hidden(i) {
                     assert!(!row.changed);
-                    assert_eq!(j, gap.end - 1);
+                    assert_eq!(j, fold.rows.end - 1);
                 } else {
                     assert_eq!(j, i);
                 }
@@ -525,7 +645,79 @@ mod tests {
             assert!(shown.start(rows.len()) > flow.start(rows.len()));
         }
         let same = Text::new(&source, &source, "txt");
-        assert!(gaps(&same.split).is_empty());
+        assert!(folds(&same, true, &[]).is_empty());
+    }
+
+    #[test]
+    fn revealed_lines_stay_open_when_the_layout_or_the_text_changes() {
+        let source: String = (0..60).map(|i| format!("line {i:02}\n")).collect();
+        let other = source.replace("line 10", "edit").replace("line 40", "edit");
+        let mut cache = Cache::default();
+        let open = |cache: &mut Cache, text: &Arc<Text>, widths| {
+            let flow = cache.get(text, widths, true);
+            flow.folds.iter().map(|f| f.rows.start).collect::<Vec<_>>()
+        };
+        let text = Arc::new(Text::new(&source, &other, "txt"));
+        assert_eq!(open(&mut cache, &text, [0, 1]), [0, 14, 44]);
+        cache.reveal(&text, 20);
+        assert_eq!(open(&mut cache, &text, [0, 1]), [0, 44]);
+        assert_eq!(open(&mut cache, &text, [4, 4]), [0, 44]);
+        assert_eq!(open(&mut cache, &text, [0, 0]), [0, 46]);
+        // Two lines above it, and an edit that divides it.
+        let longer = format!("new\nnew\n{}", other.replace("line 25", "edit"));
+        let text = Arc::new(Text::new(&source, &longer, "txt"));
+        cache.follow(|line| Some(line + 2));
+        assert_eq!(open(&mut cache, &text, [0, 1]), [46]);
+    }
+
+    #[test]
+    fn a_fold_names_the_blocks_around_the_next_change() {
+        let filler = "        filler();\n".repeat(12);
+        for (before, after, expected) in [
+            (
+                "impl A {\n    fn a(\n        x: X,\n    ) -> Y {\n",
+                "",
+                &["impl A {", "    fn a("][..],
+            ),
+            (
+                "impl A {\n    fn a() {\n        b();\n    }\n    fn c() {\n",
+                "",
+                &["impl A {", "    fn c() {"],
+            ),
+            (
+                "void a()\n{\n    if (b) {\n        c();\n    } else {\n",
+                "",
+                &["void a()", "    if (b) {"],
+            ),
+            (
+                "fn a() {\n    if b {\n#ifdef C\n// note\n",
+                "",
+                &["fn a() {", "    if b {"],
+            ),
+            (
+                "fn a<T>()\nwhere\n    T: B,\n{\n    if b {\n",
+                "",
+                &["fn a<T>()", "    if b {"],
+            ),
+            (".a {\n    b\n}\n#c {\n", "", &["#c {"]),
+            // What the fold leaves in sight needs no name.
+            (
+                "impl A {\n    fn a() {\n",
+                "    }\n    fn b() {\n",
+                &["impl A {"],
+            ),
+        ] {
+            let text = |edit| format!("{before}{filler}{after}{edit}");
+            let text = Text::new(&text("        old();\n"), &text("        new();\n"), "rs");
+            for split in [false, true] {
+                let folds = folds(&text, split, &[]);
+                let names = folds[0]
+                    .around
+                    .iter()
+                    .map(|&row| text.lines[1][row].raw.as_str());
+                assert_eq!(names.collect::<Vec<_>>(), expected);
+            }
+        }
     }
 
     #[test]
@@ -533,9 +725,29 @@ mod tests {
         for (raw, width, expected) in [
             ("    abcdefghij", 8, vec!["    abcd", "efghij"]),
             ("hello there", 7, vec!["hello ", "there"]),
+            ("ab cd ef", 5, vec!["ab cd ", "ef"]),
             ("x verylong", 7, vec!["x veryl", "ong"]),
             ("[1234,5678]", 8, vec!["[1234,", "5678]"]),
+            (
+                "let a = FileTranslation;",
+                20,
+                vec!["let a = ", "FileTranslation;"],
+            ),
+            ("a.filter(candidate);", 19, vec!["a", ".filter(candidate);"]),
+            (
+                "let bytes = b.to_vec();",
+                22,
+                vec!["let bytes = ", "b.to_vec();"],
+            ),
+            ("one.two::three()", 12, vec!["one.two", "::three()"]),
+            (
+                "fn long(a: A, b: B) {",
+                20,
+                vec!["fn long(a: A, b: ", "B) {"],
+            ),
+            ("// aaaaaaaa", 7, vec!["// aaaa", "aaaa"]),
             ("\t東京a", 6, vec!["\t東", "京a"]),
+            ("a.b東京東京", 7, vec!["a.b東京", "東京"]),
             ("abce\u{301}👩‍💻ab", 4, vec!["abce\u{301}", "👩‍💻ab"]),
             ("", 5, vec![""]),
         ] {

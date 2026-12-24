@@ -895,23 +895,21 @@ impl App {
                     Some((after + hidden, view.pin(&text, line + hidden)?))
                 });
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
-                if !view.updates.is_empty() && before != after.lines[1].len() {
+                if before != after.lines[1].len() {
                     let delta = after.lines[1].len() as isize - before as isize;
-                    view.updates = view
-                        .updates
-                        .iter()
-                        .map(|(&line, &column)| {
-                            let shifted = line.saturating_add_signed(delta);
-                            (
-                                if shifted >= head.0 {
-                                    shifted
-                                } else {
-                                    line.min(head.0)
-                                },
-                                column,
-                            )
-                        })
+                    let follow = |line: usize| {
+                        let shifted = line.saturating_add_signed(delta);
+                        if shifted >= head.0 {
+                            shifted
+                        } else {
+                            line.min(head.0)
+                        }
+                    };
+                    view.updates = std::mem::take(&mut view.updates)
+                        .into_iter()
+                        .map(|(line, column)| (follow(line), column))
                         .collect();
+                    view.layouts.follow(|line| Some(follow(line)));
                 }
                 view.hover = None;
                 view.find.refresh();
