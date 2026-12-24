@@ -20,6 +20,9 @@ pub struct Loaded {
     pub jump: Option<Jump>,
     pub archives: Stack,
     pub bookmark: Option<Arc<Bookmark>>,
+    // The page above when a paged file was read again. At its end, most
+    // of the window can be showing that one.
+    pub above: Option<Arc<Text>>,
 }
 
 pub(super) fn run(mut loader: Decoder, rx: Receiver<(Ticket, Option<Request>)>, emit: Emit) {
@@ -106,9 +109,17 @@ impl Cache {
             None => crate::document::open(&mut request, loader, cancel),
         };
         let mut remap = None;
+        let mut above = None;
         let result = result.and_then(|mut doc| {
             if let Document::Text(text) = &mut doc {
                 remap = self.position(text, &mut request, ticket)?.map(Box::new);
+                if remap.is_some()
+                    && let Some(book) = &text.book
+                    && let Some(page) = text.page.checked_sub(1)
+                {
+                    above = self.page(book, page, ticket).ok();
+                    self.window = above.iter().map(Arc::downgrade).collect();
+                }
                 if let Some(key) = key
                     && text.cacheable()
                 {
@@ -135,6 +146,7 @@ impl Cache {
             jump: request.jump,
             archives: request.archives,
             bookmark: request.bookmark,
+            above,
         }
     }
 

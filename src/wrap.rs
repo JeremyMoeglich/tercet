@@ -20,6 +20,8 @@ enum Placement {
     Restore,
     Jump,
     Step,
+    // Down to this row.
+    Through(usize),
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
@@ -47,6 +49,11 @@ impl Anchor {
 
     pub fn step(&mut self) {
         self.placement = Placement::Step;
+    }
+
+    // Stay here unless this later row would be below the window.
+    pub fn reach(&mut self, row: usize) {
+        self.placement = Placement::Through(row);
     }
 
     pub fn near(row: usize, x: f32) -> Self {
@@ -406,6 +413,11 @@ impl Flow {
         height: f32,
     ) -> Vec2 {
         let mut target = self.resolve(anchor);
+        if let Placement::Through(row) = anchor.placement {
+            let end = self.start(row + 1) as f32 * HEIGHT;
+            target.y = target.y.max(end - height);
+            return target;
+        }
         // Preserve the call site's screen position unless a resize
         // would put it below the new viewport.
         if anchor.placement == Placement::Scroll

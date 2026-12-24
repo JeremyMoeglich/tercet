@@ -267,13 +267,40 @@ impl View {
         } else {
             map.original.point
         };
-        if let Some((row, col, _)) = locate(point.row, point.side, point.column) {
+        if let Some((row, col, deleted)) = locate(point.row, point.side, point.column) {
+            let last = [point.row + 1, row + 1] == [old.len(), new.len()];
+            // Where the added lines start.
+            let above = old[..point.row]
+                .iter()
+                .rposition(|r| r.line(point.side).is_some());
+            let added = match above {
+                Some(above) => locate(above, point.side, 0)
+                    .filter(|&(_, _, deleted)| !deleted)
+                    .map(|(above, ..)| above + 1),
+                None => Some(0),
+            };
+            let caret = self.focus == Some(point.row);
             point.row = row;
             point.column = col;
             self.anchor = point;
             self.offset = None;
+            // Lines added at the end leave what was there in place. A caret
+            // stays behind them, and they scroll once the window is full.
+            if last
+                && before.page == after.page
+                && let Some(added) = added.filter(|&added| added < row)
+            {
+                self.anchor.row = added;
+                if caret {
+                    self.anchor.reach(row);
+                }
+            } else if deleted {
+                // The end of the file can now be further up.
+                self.anchor.restore();
+            }
         } else {
             self.anchor.row = self.anchor.row.min(new.len().saturating_sub(1));
+            self.anchor.restore();
         }
         let selection = self.selection.and_then(|mut s| {
             if s.head_page != before.page || s.anchor_page != before.page {
@@ -655,6 +682,21 @@ impl Reading {
         Some(disk.source_position(1, row, col))
     }
 
+    // The caret is after everything in the file. A small file you can type
+    // into has an empty line there. Its last line of text is like any other.
+    fn at_end(&self) -> bool {
+        let Self { text, point, line } = self;
+        let lines = &text.lines[point.side];
+        let raw = &lines[*line].raw;
+        line + 1 == lines.len()
+            && point.column >= columns(raw)
+            && (!text.editable || raw.is_empty())
+            && text
+                .book
+                .as_ref()
+                .is_none_or(|b| b.at_end(point.side, text.page))
+    }
+
     // All file reads and alignment work stay on the cancellable loader.
     pub fn reload(
         &self,
@@ -662,6 +704,19 @@ impl Reading {
         cancel: impl Fn() -> bool,
     ) -> Result<(Arc<Text>, Remap)> {
         let mut text = first.clone();
+        if self.at_end() {
+            // Follow a log as it grows.
+            if let Some(book) = &first.book {
+                text = Arc::new(book.page(usize::MAX, &cancel)?);
+            }
+            let mut map = Remap::between(self, &text);
+            if let Some(last) = text.lines[self.point.side].len().checked_sub(1) {
+                let row = |n| n as u32..n as u32 + 1;
+                let (before, after) = (row(self.line), row(last));
+                map.moved = Some((self.point.side, Hunk { before, after }));
+            }
+            return Ok((text, map));
+        }
         if let Some(book) = &first.book {
             let page = if book.hex {
                 self.text.page.min(book.count()?.0.saturating_sub(1))
@@ -917,6 +972,66 @@ mod tests {
                 assert_eq!(view.rows(&new)[expected].line(side), Some(3 + side));
             }
         }
+    }
+
+    #[test]
+    fn a_caret_at_the_end_stays_there_and_text_only_scrolls_in_a_full_window() {
+        let writable = |lines: usize| {
+            let data: String = (0..lines).map(|i| format!("{i}\n")).collect();
+            let mut t = Text::single(&data, "txt", 1);
+            t.allow_input(Mode::Current);
+            Arc::new(t)
+        };
+        let flow = Flow::default();
+        let height = 10. * HEIGHT;
+        for (caret, scroll) in [(true, 11.), (false, 0.)] {
+            let mut view = View {
+                focus: caret.then_some(3),
+                ..Default::default()
+            };
+            let mut old = writable(3);
+            let mut top = 0.;
+            for (lines, expected) in [(6, 0.), (0, 0.), (5, 0.), (20, scroll)] {
+                view.reading = flow.pin(vec2(0., top), old.unified.len() - 1, 1, 0);
+                old = reload(&mut view, &old, &writable(lines));
+                // The window can't scroll above the text.
+                top = flow.position(view.anchor, &(0..0), top, height).y.max(0.);
+                assert_eq!(top, expected * HEIGHT);
+                assert_eq!(view.focus, caret.then_some(lines));
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_large_log_is_followed_to_its_next_page() -> Result<()> {
+        let page = |lines: usize| -> Result<_> {
+            let data: String = (0..lines).map(|i| format!("line {i}\n")).collect();
+            let book = Book::new(
+                [None, Some(Source::bytes(data.into_bytes()))],
+                Mode::Current,
+                Default::default(),
+                false,
+                0,
+                "txt".into(),
+            )?;
+            Ok(Arc::new(book.page(0, || false)?))
+        };
+        let old = page(ROWS)?;
+        let mut view = View {
+            selection: Some(Selection::caret(0, None, (ROWS - 1, 9))),
+            ..Default::default()
+        };
+        let row = ROWS - 1;
+        view.reading = Flow::default().pin(vec2(0., row as f32 * HEIGHT), row, 1, 9);
+        let after = reload(&mut view, &old, &page(ROWS + 5)?);
+        assert_eq!((after.page, view.anchor.row), (1, 4));
+        assert_eq!(view.selection.unwrap().head, (4, 9));
+        // Back in the text it stays with its line.
+        view.reading = Flow::default().pin(vec2(0., 0.), 3, 1, 0);
+        view.reading_page = 1;
+        reload(&mut view, &after, &page(ROWS + 9)?);
+        assert_eq!(view.anchor.row, 3);
+        Ok(())
     }
 
     #[test]

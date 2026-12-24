@@ -304,6 +304,7 @@ impl App {
             jump,
             archives,
             bookmark,
+            above,
         } = file;
         // A live refresh may have started before the last move.
         if bookmark != self.session.bookmark {
@@ -342,6 +343,8 @@ impl App {
         let (text, block) = match &doc {
             Document::Text(t) => (Some(t), t.page),
             Document::Images(pics) => (None, pics.position()),
+            // It may come back.
+            Document::Missing => (None, r.block),
             _ => (None, 0),
         };
         let pair = old.zip(text);
@@ -400,8 +403,12 @@ impl App {
         if let Some(t) = text {
             if let Some(jump) = jump {
                 land(&mut r.view, t, jump);
-            } else if r.doc.is_none() {
+            } else if old.is_none() {
                 r.view.resume(t, previous_block);
+                if r.doc.is_some() {
+                    // The file went away and came back, maybe much shorter.
+                    r.view.anchor.restore();
+                }
             }
             self.text_services(t);
         }
@@ -411,6 +418,9 @@ impl App {
             self.jobs.cancel_hover();
         }
         self.session.doc = Some(doc);
+        if let Some(text) = above {
+            self.neighbor(text);
+        }
         self.session.settle_format();
         if undo_changed {
             self.message("File changed at your last edit · Undo no longer available".into());

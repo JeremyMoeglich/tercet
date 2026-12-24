@@ -162,6 +162,8 @@ A file of the project in that window stays in the project. You see its changes, 
 
 **Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
 
+To follow a log of any size as it grows, press **Ctrl+End**. The view stays at the end until you move away from it.
+
 Installing Tercet adds it to **Open with** and leaves your defaults alone. To change one, open such a file and choose **Make Tercet the default for .csv** from the menu beside the filename. Windows asks you to confirm in Settings, which needs the installed version. macOS can't pass files to Tercet from Finder yet. Use the terminal or drop the file on a window.
 
 ## Folders and worktrees

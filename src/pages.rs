@@ -67,6 +67,8 @@ pub struct Source {
     pub path: Option<PathBuf>,
     /// The colors of decoded terminal output.
     pub inks: Option<terminal::SharedInks>,
+    // What an earlier read of the same file found, up to the last block.
+    known: Vec<Block>,
 }
 impl Source {
     // Archive directories and video decoders need random access. Use an
@@ -170,6 +172,7 @@ impl Source {
             path: None,
             packed: None,
             inks: None,
+            known: vec![],
         })
     }
     // Already buffered inputs don't need a second copy of the same bytes.
@@ -182,7 +185,41 @@ impl Source {
             path: None,
             packed: None,
             inks: None,
+            known: vec![],
         }
+    }
+
+    // Following a large log shouldn't read all of it again for each line.
+    // While its last page is still in the same place, assume that it only
+    // grew. Any change that moves lines above moves that page as well.
+    pub fn keep_index(&mut self, last: &Text) -> Result<()> {
+        if let Input::File(file, _) = &self.input
+            && let Some(book) = &last.book
+            && let [None, Some(side)] = &book.sides
+            && !book.hex
+            && book.encoding == UTF_8.name()
+            && book.at_end(1, last.page)
+        {
+            let now = Side {
+                file: file.try_clone()?,
+                direct: None,
+                index: side.index.clone(),
+                inks: None,
+            };
+            // The file may be shorter than before.
+            let same = now
+                .read(last.page, false, &mut vec![])
+                .is_ok_and(|(data, _)| {
+                    let lines = last.lines[1].iter().map(|l| l.raw.as_str());
+                    data.split_inclusive('\n')
+                        .map(|s| crate::document::split_ending(s).0)
+                        .eq(lines)
+                });
+            if same {
+                self.known = side.index.lock().unwrap().blocks[..=last.page].to_vec();
+            }
+        }
+        Ok(())
     }
 
     /// Enough to recognize the file.
@@ -338,7 +375,7 @@ pub fn scratch() -> Result<File> {
     Ok(tempfile::tempfile_in(dir)?)
 }
 impl Side {
-    fn new(source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
+    fn new(mut source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
         if hex && let Input::File(f, _) = &source.input {
             return Ok(Self {
                 file: f.try_clone()?,
@@ -355,15 +392,28 @@ impl Side {
             }
         };
         let inks = source.inks.clone();
-        let index = Arc::new(Mutex::new(Index::default()));
+        let live = file.try_clone()?;
+        let mut start = Block::default();
+        let mut blocks = vec![];
+        if writer.is_none()
+            && let Some(last) = source.known.pop()
+        {
+            start = Block { len: 0, ..last };
+            blocks = std::mem::take(&mut source.known);
+        } else if source.prefix.starts_with(b"\xef\xbb\xbf") {
+            start.offset = 3;
+        }
+        let index = Arc::new(Mutex::new(Index {
+            blocks,
+            ..Default::default()
+        }));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
-            let bom = source.prefix.starts_with(&[0xEF, 0xBB, 0xBF]);
-            let reader = Cursor::new(source.prefix).chain(source.input);
             let result = if let Some(writer) = &mut writer {
+                let reader = Cursor::new(source.prefix).chain(source.input);
                 stream(reader, writer, &weak, hex, encoding)
             } else {
-                index_utf8(reader, &weak, bom)
+                index_utf8(live, &weak, start)
             };
             if let Some(index) = weak.upgrade() {
                 let mut idx = index.lock().unwrap();
@@ -443,14 +493,10 @@ impl Side {
 
 // A live UTF-8 worktree file is already seekable. Index offsets on the
 // original descriptor without writing a second copy, even for sparse files.
-fn index_utf8(mut reader: impl Read, weak: &Weak<Mutex<Index>>, bom: bool) -> Result<()> {
+fn index_utf8(file: File, weak: &Weak<Mutex<Index>>, mut block: Block) -> Result<()> {
+    let mut reader = Input::File(file, block.offset);
     let mut buffer = vec![0; 65536];
-    let mut block = Block::default();
-    if bom {
-        reader.read_exact(&mut [0; 3])?;
-        block.offset = 3;
-    }
-    let (mut line, mut column) = (0, 0);
+    let (mut line, mut column) = block.at;
     while weak.strong_count() > 0 {
         let n = reader.read(&mut buffer)?;
         let Some(index) = weak.upgrade() else { break };
@@ -1408,6 +1454,46 @@ mod tests {
             )?;
             let last = book.page(usize::MAX, || false)?;
             assert_eq!(book.tail_rows(last.page + 1), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_growing_file_keeps_its_index_only_while_the_last_page_is_in_place() -> Result<()> {
+        let text = "\u{feff}".to_owned() + &"line\n".repeat(ROWS * 2) + "last";
+        let (dir, src) = live(text.as_bytes())?;
+        let open = |src| {
+            Book::new(
+                [None, Some(src)],
+                Mode::Current,
+                Default::default(),
+                false,
+                0,
+                Default::default(),
+            )
+        };
+        let last = open(src)?.page(usize::MAX, || false)?;
+        assert_eq!(last.page, 2);
+        let written = |data: &str| -> Result<_> {
+            fs::write(dir.path().join("input"), data)?;
+            let mut src = Source::disk(dir.path(), "input")?;
+            src.keep_index(&last)?;
+            let known = src.known.len();
+            Ok((known, open(src)?.page(usize::MAX, || false)?))
+        };
+        let (known, after) = written(&(text.clone() + " words\n" + &"more\n".repeat(ROWS)))?;
+        assert_eq!((known, after.page), (3, 3));
+        assert_eq!(after.number(1, 0), ROWS * 3);
+        assert_eq!(after.lines[1].len(), 1);
+        for other in [
+            text.replacen("line", "longer line", 1),
+            text.replacen("line\n", "", 1),
+            "short".into(),
+        ] {
+            let (known, after) = written(&other)?;
+            assert_eq!(known, 0);
+            let end = after.number(1, after.lines[1].len() - 1);
+            assert_eq!(end + 1, other.lines().count());
         }
         Ok(())
     }

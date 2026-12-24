@@ -458,6 +458,11 @@ fn text(
         Comparison::Exact
     };
     let t = if paged {
+        if let Some(reading) = &request.reading
+            && let [None, Some(source)] = &mut sources
+        {
+            source.keep_index(&reading.text)?;
+        }
         Book::new(
             sources,
             mode,

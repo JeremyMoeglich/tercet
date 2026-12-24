@@ -114,6 +114,7 @@ impl Source {
             return Ok(Self::bytes(prefix));
         }
         Ok(Self {
+            known: vec![],
             input: Input::Expanded(Box::new(reader)),
             size: prefix.len() as u64,
             prefix,
