@@ -49,6 +49,8 @@ pub const ENCODINGS: &[&str] = &[
 pub enum Format {
     #[default]
     Auto,
+    /// A position was asked for. Show the source if it has lines.
+    Lines,
     Text,
     Hex,
     Compressed,
@@ -79,6 +81,8 @@ pub struct FileInfo {
     pub table: Option<crate::table::Input>,
     pub format: Format,
     pub language: Language,
+    /// Either version can be read and searched by line.
+    pub lines: bool,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
@@ -88,9 +92,20 @@ pub struct Options {
 }
 
 impl Options {
+    // Only the contents can tell whether a file has lines to show.
+    pub fn settle(mut self, detected: FileInfo) -> Self {
+        if self.format == Format::Lines {
+            self.format = if detected.lines {
+                Format::Text
+            } else {
+                Format::Auto
+            };
+        }
+        self
+    }
     pub fn resolve(self, detected: FileInfo) -> Format {
-        match self.format {
-            Format::Auto => detected.automatic(),
+        match self.settle(detected).format {
+            Format::Auto | Format::Lines => detected.automatic(),
             Format::Compressed => Format::Hex,
             format => format,
         }
@@ -133,6 +148,7 @@ impl FileInfo {
                 table: crate::table::Input::detect(path, Format::Text),
                 format: Format::Text,
                 language: Language::detect(path, ""),
+                lines: true,
             };
         };
         let detect = |source: &Source| {
@@ -168,6 +184,7 @@ impl FileInfo {
             table: crate::table::Input::detect(path, format),
             format,
             language,
+            lines: sources.iter().flatten().any(Source::has_lines),
         }
     }
 
@@ -185,6 +202,7 @@ impl From<&str> for FileInfo {
         Self {
             format: Format::Text,
             language: Language::detect(ext, ""),
+            lines: true,
             ..Default::default()
         }
     }
@@ -362,6 +380,12 @@ impl Source {
         let size = lines.next()?.strip_prefix("size ")?.parse().ok()?;
         (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) && lines.next().is_none())
             .then_some(size)
+    }
+
+    // The same files that a text search covers.
+    fn has_lines(&self) -> bool {
+        let b = self.sample();
+        Encoding::for_bom(b).is_some() || utf16(b).is_some() || !b.contains(&0)
     }
 
     pub fn guess(&self) -> Format {
@@ -1558,6 +1582,18 @@ mod tests {
             FileInfo::detect("pair", &[Some(pdf), Some(input(b"plain"))], 0).format,
             Format::Hex
         );
+        // A position in a file only opens the source if there is one.
+        let at = |data: &[u8]| {
+            let options = Options {
+                format: Format::Lines,
+                ..Default::default()
+            };
+            options.resolve(FileInfo::detect("input", &[None, Some(input(data))], 0))
+        };
+        assert_eq!(at(b"<svg></svg>"), Format::Text);
+        assert_eq!(at(b"\x1b[1m\x1b[0m\n"), Format::Text);
+        assert_eq!(at(b"\x7fELF\0\n\xb5\x91\n"), Format::Hex);
+        assert_eq!(at(b"\x89PNG\r\n\x1a\n\0"), Format::Image);
         let json = FileInfo::detect("data.json", &[None, Some(input(b"{}"))], 0);
         assert_eq!(json.format, Format::Text);
         assert_eq!(json.language, Language::JSON);

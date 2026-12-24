@@ -2,6 +2,7 @@
 use super::*;
 
 fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
+    let options = options.settle(file);
     let q = query.trim().trim_start_matches('.').to_lowercase();
     let mut list = Vec::new();
     let mut add = |format, language| {
@@ -234,7 +235,7 @@ impl App {
                         let at = rect.left_center();
                         let icon = at + vec2(16., 0.);
                         let detail = match c.format {
-                            Format::Auto => {
+                            Format::Auto | Format::Lines => {
                                 self.icons.paint(&p, Icon::RefreshCw, icon, 14., ink.dim);
                                 name(file.automatic(), file.language, svg)
                             }

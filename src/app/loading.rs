@@ -400,6 +400,7 @@ impl App {
             self.text_services(t);
         }
         self.session.doc = Some(doc);
+        self.session.settle_format();
         if undo_changed {
             self.message("File changed at your last edit · Undo no longer available".into());
         } else if cleared {

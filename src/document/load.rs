@@ -16,7 +16,7 @@ pub fn open(
     media: &mut media::Decoder,
     cancelled: impl Fn() -> bool,
 ) -> Result<Document> {
-    let options = request.options;
+    let mut options = request.options;
     let root = request.files.root();
     let s = request.files.comparison();
     let path = request.path.as_str();
@@ -95,6 +95,7 @@ pub fn open(
         file_info.language = Language::PLAIN;
         file_info.table = None;
     }
+    options = options.settle(file_info);
     let mut format = options.resolve(file_info);
     if options.format == Format::Auto
         && format == Format::Hex

@@ -296,7 +296,14 @@ impl App {
             return;
         };
         let (line, column) = match &self.session.doc {
-            Some(Document::Text(t)) => {
+            // Rows of hex or formatted JSON aren't lines of the file. Keep
+            // the place in hex if the folder shows the file that way too.
+            Some(Document::Text(t))
+                if match self.session.view.options.format {
+                    Format::JsonFormatted | Format::Compressed => false,
+                    _ => !t.file_info.lines || t.book.as_ref().is_none_or(|b| !b.hex),
+                } =>
+            {
                 self.session
                     .view
                     .capture_reading(t)

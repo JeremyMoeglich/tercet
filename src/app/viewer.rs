@@ -49,6 +49,14 @@ impl Session {
             })
     }
 
+    // Later views of this file start from what was found in it.
+    pub(super) fn settle_format(&mut self) {
+        if let Some(hit) = &self.current {
+            let found = self.display_info(&hit.path).file;
+            self.view.options = self.view.options.settle(found);
+        }
+    }
+
     fn display_info(&self, path: &str) -> DisplayInfo {
         let options = self.view.options;
         let (file, format, encoding) = match &self.doc {
@@ -109,7 +117,7 @@ fn links<'a>(
 
 fn name(format: Format, lang: Language, svg: bool) -> &'static str {
     match format {
-        Format::Auto => "Automatic",
+        Format::Auto | Format::Lines => "Automatic",
         Format::Image if svg => "SVG preview",
         Format::Image => "Image preview",
         Format::Hex => "Hex",
@@ -312,14 +320,17 @@ impl App {
 }
 impl FileInfo {
     fn for_path(path: &str) -> Self {
+        let extension = extension(path);
+        let format = match extension.as_str() {
+            "mp4" | "webm" | "mkv" | "mov" | "avi" | "mpeg" => Format::Video,
+            "pdf" => Format::Pdf,
+            "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
+            _ => Format::Text,
+        };
         Self {
-            format: match extension(path).as_str() {
-                "mp4" | "webm" | "mkv" | "mov" | "avi" | "mpeg" => Format::Video,
-                "pdf" => Format::Pdf,
-                "svg" | "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "ico" => Format::Image,
-                _ => Format::Text,
-            },
+            format,
             language: Language::detect(path, ""),
+            lines: format == Format::Text || extension == "svg",
             ..Default::default()
         }
     }

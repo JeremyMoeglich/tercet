@@ -319,7 +319,10 @@ impl App {
             if options.format == Format::JsonExplorer {
                 options.language = Some(crate::language::Language::JSON);
             }
-            options.format = Format::Text;
+            // Text here is what the reader chose or what the file has.
+            if options.format != Format::Text {
+                options.format = Format::Lines;
+            }
         }
         let split = self.session.view.split;
         let resume = prior.filter(|v| hit.line.is_none() && jump.is_none() && v.viewport.is_some());
