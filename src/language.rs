@@ -23,6 +23,11 @@ pub struct Highlighter {
     styles: HighlightState,
 }
 
+// SAFETY: Only the lexer's capture groups aren't already Send and Sync. They
+// own their arrays behind raw pointers and never write through a shared one.
+unsafe impl Send for Highlighter {}
+unsafe impl Sync for Highlighter {}
+
 impl Highlighter {
     pub fn new(language: Language) -> Self {
         Self {
@@ -300,6 +305,8 @@ impl Language {
         Self(match s.name.as_str() {
             "TypeScriptReact" => "TSX",
             "Bourne Again Shell (bash)" => "Shell Script",
+            // It claims .js. Servers and code fences know the plain name.
+            "JavaScript (Babel)" => "JavaScript",
             name => name,
         })
     }
@@ -432,6 +439,7 @@ mod tests {
             ("app.mts", "TypeScript"),
             ("app.tsx", "TSX"),
             ("app.jsx", "JSX"),
+            ("lib.js", "JavaScript"),
             ("lib.cjs", "JavaScript"),
             ("data.jsonc", "JSON"),
             ("map.geoJSON", "JSON"),

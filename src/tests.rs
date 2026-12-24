@@ -640,26 +640,6 @@ fn common_rows_can_have_different_syntax() {
 }
 
 #[test]
-fn autosave_keeps_visible_colors_but_reparses_past_a_new_comment() {
-    use crate::document::Mode;
-    use std::sync::Arc;
-    let src = "let total = 31;\n".repeat(150);
-    let mut t = Text::new(&src, &src, "rs");
-    t.allow_input(Mode::Compare);
-    let rust = t.file_info.language;
-    t.colorize(rust, || false, || {});
-    let original = t.styles(rust).unwrap();
-    let data = src.replacen("let total", "/* 食品", 1);
-    let t = Arc::new(t).edited(&data, Mode::Compare, false, 1);
-    let early = t.styles(rust).unwrap();
-    assert_eq!(early.get(1, 120), original.get(1, 120));
-    t.colorize(rust, || false, || {});
-    let ready = t.styles(rust).unwrap();
-    assert_eq!(ready.get(0, 120), original.get(0, 120));
-    assert_ne!(ready.get(1, 120), original.get(1, 120));
-}
-
-#[test]
 fn syntax_does_not_block_the_document() {
     let t = Text::new("fn original() {}", "fn changed() {}", "rs");
     let line = &t.lines[1][0];

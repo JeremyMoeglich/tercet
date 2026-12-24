@@ -147,6 +147,7 @@ impl Cache {
             && !Arc::ptr_eq(&reading.text, text)
         {
             let (new, map) = reading.reload(text, cancel)?;
+            map.keep_colors(&new);
             *text = new;
             return Ok(Some(map));
         }

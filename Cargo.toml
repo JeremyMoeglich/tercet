@@ -67,7 +67,7 @@ percent-encoding.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
-two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 rfd = "0.18"
 encoding_rs = "0.8.44"
 pulldown-cmark = { version = "0.13", default-features = false }

@@ -353,9 +353,11 @@ impl Jobs {
         }
     }
     pub fn highlight(&self, t: &Arc<Text>, language: Syntax) {
-        let _ = self
-            .highlight
-            .send((self.active_file.current(), t.clone(), language));
+        if t.start_coloring(language) {
+            let _ = self
+                .highlight
+                .send((self.active_file.current(), t.clone(), language));
+        }
     }
     pub fn changed(&self, root: PathBuf, changes: Changes) {
         self.cancel_hover();

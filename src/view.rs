@@ -555,7 +555,7 @@ impl View {
                     }
                     let line = &t.lines[side][n];
                     let piece = map.piece(i, side, part, line.raw.len());
-                    let spans = styles.as_ref().and_then(|s| s.get(side, n));
+                    let spans = styles.as_ref().and_then(|s| s.show(side, n));
                     let mut clip = r;
                     clip.min.x = (clip.left() + gutter).min(clip.right());
                     let code = painter.with_clip_rect(clip);

@@ -360,7 +360,7 @@ fn remap_column(a: &str, b: &str, col: usize) -> usize {
     }
 }
 
-fn edits(a: &[Line], b: &[Line]) -> Vec<Hunk> {
+pub(crate) fn edits(a: &[Line], b: &[Line]) -> Vec<Hunk> {
     if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.raw == b.raw) {
         return vec![];
     }
@@ -378,6 +378,10 @@ impl Remap {
             edits,
             moved: None,
         }
+    }
+
+    pub fn keep_colors(&self, new: &Text) {
+        new.keep_colors(&self.original.text, &self.edits);
     }
 
     // Return the destination and whether the line was deleted outright.

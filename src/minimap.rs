@@ -110,7 +110,7 @@ impl Overview {
             }
         } else {
             let key = Arc::downgrade(flow);
-            let colored = styles.is_some_and(|s| s.complete(text));
+            let colored = styles.is_some_and(|s| s.complete());
             if !self.flow.ptr_eq(&key) || colored != self.colored || self.count != 0 {
                 *self = Self {
                     flow: key,
