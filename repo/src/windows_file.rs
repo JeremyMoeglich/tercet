@@ -60,7 +60,7 @@ pub fn identity(file: &File) -> anyhow::Result<(u32, u32, u32)> {
 pub fn replace(
     path: &std::path::Path,
     current: File,
-    temp: tempfile::NamedTempFile,
+    temp: tempfile::TempPath,
 ) -> anyhow::Result<()> {
     use anyhow::ensure;
     use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
@@ -75,10 +75,10 @@ pub fn replace(
     drop(current);
     // Supplying a backup name keeps the old contents recoverable even on
     // partial ReplaceFile failures. On success both temporary names go away.
-    let dir = tempfile::tempdir_in(temp.path().parent().unwrap())?;
+    let dir = tempfile::tempdir_in(temp.parent().unwrap())?;
     let new = dir.path().join("new");
     let old = dir.path().join("original");
-    temp.into_temp_path().persist(&new)?;
+    temp.persist(&new)?;
     // SAFETY: the three paths are NUL-terminated and live for this call.
     if unsafe {
         ReplaceFileW(

@@ -648,6 +648,15 @@ impl eframe::App for App {
             if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
                 self.queued_changes = 0;
             }
+            // Text waiting for a jump to land belongs together. Turning to
+            // something else drops all of it and places no caret.
+            if let Some(arrival) = &self.session.pending
+                && !arrival.typed.is_empty()
+                && !raw.events.iter().any(edit::types)
+            {
+                self.session.leave_text();
+                self.message("Click in the file to type".into());
+            }
             // Keep a parked pointer from obscuring keyboard results.
             self.hover_rows = false;
         }
@@ -797,6 +806,10 @@ impl eframe::App for App {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {
             self.modal(&ctx, d);
+            // Its text field would take the keys of one more frame.
+            if self.dialog.is_none() {
+                ctx.memory_mut(|m| m.stop_text_input());
+            }
         }
         self.save_marks();
         self.save_preferences(&ctx);

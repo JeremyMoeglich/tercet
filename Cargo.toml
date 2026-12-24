@@ -84,6 +84,7 @@ windows-sys = { workspace = true, features = ["Win32_System_Com", "Win32_System_
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 wgpu = { version = "30", default-features = false, features = ["gles"] }
 libm = "0.2"
 x11rb = "0.13"

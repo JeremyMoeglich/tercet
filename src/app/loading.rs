@@ -313,7 +313,13 @@ impl App {
         self.session.archive.follow(&archives);
         self.session.archives = archives;
         let loading = self.loading.take().map(|(_, loading)| loading);
-        let arrival = self.session.pending.take();
+        let mut arrival = self.session.pending.take();
+        if let Some(arrival) = &mut arrival
+            && !arrival.typed.is_empty()
+        {
+            self.pending_input.splice(0..0, arrival.typed.drain(..));
+            ctx.request_repaint();
+        }
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.
         if let Some(Loading::Match(page)) = loading {

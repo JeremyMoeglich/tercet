@@ -104,6 +104,10 @@ enum Action {
     Undo(bool),
 }
 
+pub(super) fn types(e: &Input) -> bool {
+    input(e).is_some()
+}
+
 fn input(e: &Input) -> Option<Action> {
     match e {
         Input::Paste(s) if !s.is_empty() => Some(Action::Paste(s.clone())),
@@ -235,9 +239,9 @@ impl Outside {
         }
     }
 
-    // Before the watcher has caught up, only retry if the entire
+    // Before the watcher has caught up, only merge if the entire
     // target plus three lines on either side are unchanged.
-    fn retry(
+    fn merge(
         self,
         old: &str,
         latest: &str,
@@ -478,7 +482,7 @@ impl History {
             _ => None,
         };
         let undone = matches!(actions[0], Action::Undo(false));
-        let (mut selected, mut record, target) = if let Action::Undo(redo) = actions[0] {
+        let (mut selected, mut record, mut target) = if let Action::Undo(redo) = actions[0] {
             let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
             };
@@ -593,26 +597,32 @@ impl History {
             }
             (range, Some(change), at..old.len() - tail)
         };
-        let mut steady = steady(&old, &value, &target);
-        let concurrent = replace(root, &relative, &old, &value, bom)?;
-        let mut outside = None;
-        if let Some(latest) = &concurrent {
-            let update = Outside::between(&old, latest);
-            let offset = update.retry(&old, latest, &mut value, target.clone())?;
-            let start = target.start.saturating_add_signed(offset);
-            steady = steady.map(|(line, _)| (line, line_at(&value, start)));
-            for end in [&mut selected.start, &mut selected.end] {
-                *end = end.saturating_add_signed(offset);
-            }
-            if let Some(ref mut c) = record {
-                c.at = c.at.saturating_add_signed(offset);
-            }
+        let steady = steady(&old, &value, &target);
+        // Agents write to the same file while the reader types. Follow
+        // each write that leaves this place alone, however many there are.
+        let (mut disk, mut outside) = (old, vec![]);
+        let started = Instant::now();
+        while let Some(latest) = replace(root, &relative, &disk, &value, bom)? {
             ensure!(
-                replace(root, &relative, latest, &value, bom)?.is_none(),
-                "File changed again on disk"
+                started.elapsed() < Duration::from_millis(250),
+                "Another program keeps changing this file"
             );
-            outside = Some(update);
+            if latest == disk {
+                continue;
+            }
+            let update = Outside::between(&disk, &latest);
+            let offset = update.merge(&disk, &latest, &mut value, target.clone())?;
+            for at in [&mut target.start, &mut target.end]
+                .into_iter()
+                .chain([&mut selected.start, &mut selected.end])
+                .chain(record.as_mut().map(|c| &mut c.at))
+            {
+                *at = at.saturating_add_signed(offset);
+            }
+            outside.push(update);
+            disk = latest;
         }
+        let steady = steady.map(|(line, _)| (line, line_at(&value, target.start)));
         if let Some(cut) = cut {
             ctx.copy_text(cut);
         }
@@ -624,7 +634,7 @@ impl History {
                 path: root.join(relative),
                 ..Default::default()
             });
-        if let Some(update) = outside {
+        for &update in &outside {
             file.follow(update);
         }
         let record_step = record.is_some();
@@ -653,7 +663,7 @@ impl History {
         let mut edit = Edit::at(&value, selected, bom);
         edit.steady = steady;
         edit.data = Some((value, version));
-        edit.concurrent = concurrent;
+        edit.concurrent = (!outside.is_empty()).then_some(disk);
         Ok(Some(edit))
     }
 }
@@ -669,6 +679,14 @@ impl App {
             return;
         }
         let r = &mut self.session;
+        // The text belongs where the reader is about to land.
+        if let Some(arrival) = &mut r.pending {
+            ctx.input_mut(|i| arrival.typed.extend(i.events.extract_if(.., |e| types(e))));
+            if !arrival.typed.is_empty() {
+                ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            }
+            return;
+        }
         if let Some(Document::Table(table)) = &r.doc
             && ctx.input(|i| {
                 i.events
@@ -902,7 +920,7 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn retry_never_guesses_between_identical_lines() {
+    fn merging_never_guesses_between_identical_lines() {
         let block = "same\n".repeat(12);
         let old = format!("{}\n{block}{}", "top\n".repeat(6), "end\n".repeat(8));
         let at = old.find("same").unwrap() + 25;
@@ -912,13 +930,13 @@ mod tests {
             let replaced = old.replace(&block, &"same\n".repeat(n));
             assert!(
                 Outside::between(&old, &replaced)
-                    .retry(&old, &replaced, &mut typed, at..at)
+                    .merge(&old, &replaced, &mut typed, at..at)
                     .is_err()
             );
         }
         let latest = format!("🍊\n{old}");
         Outside::between(&old, &latest)
-            .retry(&old, &latest, &mut typed, at..at)
+            .merge(&old, &latest, &mut typed, at..at)
             .unwrap();
         let mut expected = latest;
         expected.insert(at + "🍊\n".len(), 'x');

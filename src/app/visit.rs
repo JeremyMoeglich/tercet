@@ -417,9 +417,9 @@ impl App {
                 }))
             })
             .map(|jump| session::Arrival {
-                jump,
                 focus: from.is_none(),
                 from,
+                ..jump.into()
             });
         let r = &mut self.session;
         let same = r.file_mode == visit.mode

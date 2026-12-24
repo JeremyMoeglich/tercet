@@ -8,6 +8,8 @@ pub(super) struct Arrival {
     pub jump: Jump,
     pub focus: bool,
     pub from: Option<crate::track::Reading>,
+    // What the reader typed on the way. It goes in once the caret is there.
+    pub typed: Vec<eframe::egui::Event>,
 }
 
 impl From<Jump> for Arrival {
@@ -16,6 +18,7 @@ impl From<Jump> for Arrival {
             jump,
             focus: true,
             from: None,
+            typed: vec![],
         }
     }
 }
@@ -219,6 +222,7 @@ impl Session {
         self.view.release_cursor();
         if let Some(arrival) = &mut self.pending {
             arrival.focus = false;
+            arrival.typed.clear();
         }
     }
 

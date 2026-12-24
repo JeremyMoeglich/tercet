@@ -137,7 +137,7 @@ Click the filename to copy its path. On Unix, copy a name containing invalid byt
 
 ## Edit a working file
 
-**Typing saves immediately.** A vertical caret means you can type. Click in writable text, or press **Enter** to type at the marked reading position, for example a search result, a Find match or a change. Going to a line with Ctrl+G or Ctrl+P (`src/cart.rs:42`) places the caret at the start of its text. Back and Forward can restore the caret when the text still matches.
+**Typing saves immediately.** A vertical caret means you can type. Click in writable text, or press **Enter** to type at the marked reading position, for example a search result, a Find match or a change. Going to a line with Ctrl+G or Ctrl+P (`src/cart.rs:42`) places the caret at the start of its text. You can start typing before a large file has opened. Back and Forward can restore the caret when the text still matches.
 
 **Tab** indents by the width the file already uses, with a tab if the lines around it do. With a selection it indents those lines, and **Shift+Tab** moves them back. Without a caret, Tab moves between controls. **Home** goes to the start of the text on a line, then to the start of the line. Without a selection, **Ctrl+C** copies the whole line and **Ctrl+X** cuts it. Paste it at the start of another line to put it above.
 
@@ -147,7 +147,7 @@ An underline marks a reading position or text you can't edit. You can navigate, 
 
 **Ctrl+Z** undoes an edit in the current file. **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can visit other files and come back. Undo history is bounded, lives in memory and clears on checkout.
 
-Tercet checks the file before saving. When a separate edit leaves the surrounding text unambiguous, it can retry once against the newer copy. If a save fails, check the message and the updated text before you resume. There is no draft to recover. Avoid editing the same lines in two programs at once.
+Agents can write to the file while you type. Tercet combines its edit with the newest copy on disk as long as the lines around your caret are the ones you see. Otherwise typing stops with a message, and you continue from the updated text. There is no draft to recover. A file that another program keeps open for writing can't be saved. A program that read the file before your edit and writes it back afterwards still overwrites what you typed.
 
 Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
 
