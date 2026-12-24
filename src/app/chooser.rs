@@ -1,6 +1,9 @@
 use super::results::List;
 use super::*;
-use crate::search::{self, Area, Kind};
+use crate::{
+    find::Toggle,
+    search::{self, Area, Kind},
+};
 
 enum Choice {
     Result(usize),
@@ -8,6 +11,10 @@ enum Choice {
     Worktree(PathBuf),
     Branch(String),
     Switch(String),
+}
+
+fn query_id(d: Dialog) -> Id {
+    Id::unique("query").with(d)
 }
 
 impl App {
@@ -63,12 +70,12 @@ impl App {
             .selected_text(active)
             .width(140.)
             .show_ui(ui, |ui| {
-                let item = ui.selectable_value(area, Area::All, all);
+                let item = menu_value(ui, area, Area::All, all);
                 if live && !state.base {
                     item.on_hover_text("Tracked and untracked files. Use All files in the sidebar to include ignored files.");
                 }
-                ui.selectable_value(area, Area::ChangedFiles, "Changed files");
-                ui.selectable_value(area, Area::ChangedLines, lines);
+                menu_value(ui, area, Area::ChangedFiles, "Changed files");
+                menu_value(ui, area, Area::ChangedLines, lines);
             });
         ui.separator();
         ui.selectable_value(&mut state.base, false, after);
@@ -79,22 +86,16 @@ impl App {
     fn search_options(&mut self, ui: &mut Ui) -> bool {
         let state = &mut self.session.search;
         let options = &mut state.options;
-        let mut changed = false;
-        for (flag, icon, name) in [
-            (&mut options.case, Icon::CaseSensitive, "Match case"),
-            (&mut options.word, Icon::WholeWord, "Match whole words"),
-        ] {
-            if self
-                .icons
-                .button(ui, icon, "", *flag)
-                .on_hover_text(name)
-                .clicked()
-            {
-                *flag ^= true;
-                changed = true;
-            }
-        }
+        let mut changed = Toggle::CASE.show(ui, &self.icons, &mut options.case, true);
+        changed |= Toggle::WORD.show(ui, &self.icons, &mut options.word, true);
         let kind = &mut options.kind;
+        if ui.input_mut(|i| keys::consume(i, keys::REGEX)) {
+            *kind = match kind {
+                Kind::Regex => Kind::Literal,
+                _ => Kind::Regex,
+            };
+            changed = true;
+        }
         let title = match kind {
             Kind::Fuzzy => "Fuzzy",
             Kind::Regex => "Regex",
@@ -104,11 +105,11 @@ impl App {
             .selected_text(title)
             .width(106.)
             .show_ui(ui, |ui| {
-                changed |= ui
-                    .selectable_value(kind, Kind::Literal, "Plain text")
-                    .changed();
-                changed |= ui.selectable_value(kind, Kind::Regex, "Regex").changed();
-                changed |= ui.selectable_value(kind, Kind::Fuzzy, "Fuzzy").changed();
+                let key = label(ui.ctx().format_shortcut(&keys::REGEX), DIM);
+                changed |= menu_value(ui, kind, Kind::Literal, "Plain text").changed();
+                changed |=
+                    menu_value(ui, kind, Kind::Regex, ("Regex", Atom::grow(), key)).changed();
+                changed |= menu_value(ui, kind, Kind::Fuzzy, "Fuzzy").changed();
             });
         changed
     }
@@ -117,7 +118,7 @@ impl App {
         let hint = match d {
             Dialog::Paths => "File name, path:line or the name of a function or type",
             Dialog::Commands => "Action or keyboard shortcut",
-            Dialog::Trees => "Filter by local branch or worktree path",
+            Dialog::Trees => "Branch, commit subject or worktree path",
             Dialog::Symbols => "Symbol name, kind or container",
             _ if self.session.search.origin == Origin::References => {
                 "Narrow by function, path or code"
@@ -134,7 +135,7 @@ impl App {
             let room = ui.available_width() - if options { 190. } else { 0. };
             // The rows above come and go without taking the focus along.
             let edit = query_field(&mut self.list_mut().query)
-                .id(Id::unique("query").with(d))
+                .id(query_id(d))
                 .desired_width(room)
                 .hint_text(hint);
             let field = search_field(ui, edit, reset);
@@ -163,7 +164,10 @@ impl App {
                         self.filter_uses()
                     }
                     Dialog::Paths | Dialog::Content => self.search(),
-                    Dialog::Symbols => self.picker.outline.filter(&self.picker.list.query),
+                    Dialog::Symbols => {
+                        self.picker.outline.filter(&self.picker.list.query);
+                        self.choose_symbol_here();
+                    }
                     _ => {}
                 }
             }
@@ -376,25 +380,20 @@ impl App {
             let List { query, chosen, .. } = self.list();
             let mut chosen = *chosen;
             let blank = query.is_empty();
-            let query = query.to_lowercase();
+            let words = Words::new(query);
             let matching: Vec<_> = self
                 .picker
                 .checkouts
                 .trees
                 .iter()
-                .filter(|w| {
-                    query.is_empty()
-                        || format!("{} {}", w.branch, w.root.display())
-                            .to_lowercase()
-                            .contains(&query)
-                })
+                .filter(|w| words.matches([&*w.branch, &w.root.to_string_lossy()]))
                 .collect();
             let branches: Vec<_> = self
                 .picker
                 .checkouts
                 .branches
                 .iter()
-                .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
+                .filter(|(name, subject)| words.matches([&**name, subject]))
                 .collect();
             let home = matching
                 .iter()
@@ -422,7 +421,7 @@ impl App {
                 _ => &self.picker.list.hits,
             };
             let commands = if palette {
-                self.commands(ctx, &query)
+                self.commands(ctx, query)
             } else {
                 vec![]
             };
@@ -450,8 +449,8 @@ impl App {
             let waiting = d != Dialog::Paths || count == 0 || self.picker.list.new_query;
             let keys = self.picker.keys.read(
                 self.picker.searching && waiting,
-                list_step(ui, (room / height) as usize),
-                !Popup::is_any_open(ctx) && ctx.input(keys::enter),
+                picker_step(ui, query_id(d), (room / height) as usize),
+                picker_enter(ui, query_id(d)),
             );
             let message = if !self.picker.error.is_empty() {
                 Some(label(&self.picker.error, MINUS))
@@ -492,10 +491,13 @@ impl App {
                 let last = count.saturating_sub((room / height) as usize);
                 list = list.vertical_scroll_offset(files.min(last) as f32 * height);
             }
+            if std::mem::take(&mut self.picker.center) {
+                let above = ((room / height) as usize).saturating_sub(1) / 2;
+                list = list.vertical_scroll_offset(chosen.saturating_sub(above) as f32 * height);
+            }
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+                    let (rect, response) = picker_row(ui, height);
                     let painter = ui.painter().with_clip_rect(rect);
                     let ink = self.foil.row(
                         &painter,
@@ -505,21 +507,23 @@ impl App {
                         self.hover_rows && response.hovered(),
                     );
                     let painter = painter.with_clip_rect(rect.shrink2(vec2(8., 0.)));
-                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
                     let picked = response.clicked() || (keys.enter && i == chosen);
                     if palette {
-                        let (ref name, shortcut, action) = commands[i];
-                        if picked {
-                            pick = Some(Choice::Command(action));
+                        let command = &commands[i];
+                        if command.available {
+                            response.on_hover_cursor(CursorIcon::PointingHand);
+                            if picked {
+                                pick = Some(Choice::Command(command.action));
+                            }
                         }
                         painter.text(
                             rect.left_center() + vec2(10., 0.),
                             Align2::LEFT_CENTER,
-                            name,
+                            &command.name,
                             FontId::proportional(14.),
-                            ink.fg,
+                            if command.available { ink.fg } else { ink.dim },
                         );
-                        if let Some(key) = shortcut {
+                        if let Some(key) = command.shortcut {
                             painter.text(
                                 rect.right_center() - vec2(12., 0.),
                                 Align2::RIGHT_CENTER,
@@ -530,6 +534,7 @@ impl App {
                         }
                         continue;
                     }
+                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
                     let (top, bottom) = if symbols {
                         let sym = self.picker.outline.get(i);
                         if picked {
@@ -710,6 +715,7 @@ impl App {
                             "Enter   Open existing worktree"
                         }
                         Dialog::Trees => "Enter   View read-only      Shift+Enter   Switch…",
+                        Dialog::Commands if !commands[chosen].available => "Not available here",
                         Dialog::Commands => "Enter   Run",
                         _ => "Enter   Open",
                     };

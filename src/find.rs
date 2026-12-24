@@ -7,6 +7,7 @@ use crate::{
     document::{Row, Text},
     icons::{Icon, Icons},
     jobs::Jobs,
+    keys,
     selection::{Selection, byte_at, columns},
     theme::{DIM, MINUS, label, measure},
 };
@@ -754,6 +755,7 @@ impl Find {
             let counter = counter.max((room - 44.).min(100.));
             let width = (room - counter).clamp(44., 360.);
             let edit = TextEdit::singleline(&mut self.pattern.query)
+                .id(field())
                 .desired_width(width)
                 .hint_text(hint)
                 .return_key(None)
@@ -761,23 +763,18 @@ impl Find {
             let focus = std::mem::take(&mut self.focus);
             let res = crate::theme::search_field(ui, edit, focus);
             let mut changed = res.changed();
-            for (flag, icon, title) in [
-                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
-                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
-                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
+            for (on, toggle) in [
+                (&mut self.pattern.case, Toggle::CASE),
+                (&mut self.pattern.word, Toggle::WORD),
+                (&mut self.pattern.regex, Toggle::REGEX),
             ] {
-                if icons
-                    .button(ui, icon, "", *flag)
-                    .on_hover_text(title)
-                    .clicked()
-                {
-                    *flag = !*flag;
+                if toggle.show(ui, icons, on, res.has_focus()) {
                     changed = true;
                     res.request_focus();
                 }
             }
             let (_, counter) = ui.allocate_space(vec2(counter, 27.));
-            let mut step = ui.input(crate::keys::find_step).filter(|_| res.has_focus());
+            let mut step = ui.input(keys::find_step).filter(|_| res.has_focus());
             for (icon, back, tip) in [
                 (
                     Icon::ChevronUp,
@@ -869,6 +866,43 @@ impl Find {
             input.status(ui, self.position(), self.error.as_deref());
         }
     }
+}
+
+/// A switch beside what to find, with a key that works while typing.
+pub struct Toggle {
+    icon: Icon,
+    name: &'static str,
+    key: KeyboardShortcut,
+}
+
+impl Toggle {
+    pub const CASE: Self = Self::new(Icon::CaseSensitive, "Match case", keys::MATCH_CASE);
+    pub const WORD: Self = Self::new(Icon::WholeWord, "Match whole words", keys::WHOLE_WORD);
+    pub const REGEX: Self = Self::new(Icon::Regex, "Regular expression", keys::REGEX);
+
+    const fn new(icon: Icon, name: &'static str, key: KeyboardShortcut) -> Self {
+        Self { icon, name, key }
+    }
+
+    /// Returns whether it was switched.
+    pub fn show(self, ui: &mut Ui, icons: &Icons, on: &mut bool, typing: bool) -> bool {
+        let key = ui.ctx().format_shortcut(&self.key);
+        let clicked = icons
+            .button(ui, self.icon, "", *on)
+            .on_hover_text(format!("{}   {key}", self.name))
+            .clicked();
+        let switched = clicked || typing && ui.input_mut(|i| keys::consume(i, self.key));
+        *on ^= switched;
+        switched
+    }
+}
+
+fn field() -> Id {
+    Id::unique("find")
+}
+
+pub fn typing(ctx: &Context) -> bool {
+    ctx.memory(|m| m.has_focus(field()))
 }
 
 struct Input {

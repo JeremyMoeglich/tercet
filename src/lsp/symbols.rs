@@ -70,6 +70,18 @@ impl Outline {
         self.matches = scores.into_iter().map(|(_, i)| i).collect();
     }
 
+    /// The last symbol up to this position, or else the first. A line that
+    /// declares something belongs to it from its start.
+    pub fn at(&self, line: usize, column: usize) -> usize {
+        let next = (self.items).partition_point(|s| (s.line, s.column) <= (line, column));
+        let starts = |i: usize| self.items.get(i).is_some_and(|s| s.line == line);
+        match next.checked_sub(1) {
+            Some(last) if starts(last) || !starts(next) => last,
+            _ if starts(next) => next,
+            _ => 0,
+        }
+    }
+
     // The same symbol in another version of the file.
     pub fn locate(&self, sym: &Symbol) -> Option<usize> {
         (0..self.len())
@@ -379,6 +391,32 @@ fn patched<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Symbol> {
     }
     items.truncate(LIMIT);
     items
+}
+
+#[test]
+fn a_position_belongs_to_the_last_symbol_before_it() {
+    let symbol = |(line, column)| Symbol {
+        name: String::new(),
+        detail: String::new(),
+        line,
+        column,
+    };
+    let outline = Outline::new([(4, 7), (9, 5), (9, 12), (20, 3)].map(symbol).into());
+    for (position, expected) in [
+        ((0, 0), 0),
+        ((4, 0), 0),
+        ((8, 9), 0),
+        // Going to a declaration leaves the caret at its start, before
+        // whatever else the line declares.
+        ((9, 0), 1),
+        ((9, 5), 1),
+        ((9, 14), 2),
+        ((19, 0), 2),
+        ((20, 0), 3),
+        ((90, 0), 3),
+    ] {
+        assert_eq!(outline.at(position.0, position.1), expected, "{position:?}");
+    }
 }
 
 #[test]

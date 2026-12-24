@@ -676,7 +676,7 @@ impl App {
                 (Order::Paths, "Flat list by path"),
                 (Order::Size, "Largest changes first"),
             ] {
-                let item = ui.selectable_value(&mut order, choice, label);
+                let item = menu_value(ui, &mut order, choice, label);
                 if choice == Order::Size {
                     item.on_hover_text(
                         "Sort by added and removed lines, code before tests before data",

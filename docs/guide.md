@@ -2,7 +2,7 @@
 
 [Comparisons](#choose-a-comparison) · [Navigation](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Build](#build-from-source)
 
-Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab.
+Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. Matching commands that need something else open follow, dimmed. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab.
 
 ## Choose a comparison
 
@@ -79,7 +79,7 @@ Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, w
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. A name with several definitions, such as a field that every type in a union has, lists them with the type or function around each. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
+Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. A name with several definitions, such as a field that every type in a union has, lists them with the type or function around each. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch. It opens on the one you are in, so Up and Down lead to its neighbors. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
 
 Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text, including logs, comments, strings and Markdown previews. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project or worktree. Positions such as `src/main.rs:12:5`, `src/main.rs:12-20`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder opens in the file manager and a file outside the project opens read-only. In an older revision, a path inside the project links only to a file that revision contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
 
@@ -93,7 +93,7 @@ After a lookup, press **Ctrl+Enter** or click the return arrow to go back withou
 
 **Ctrl+Enter** on the last unreviewed file of a commit opens the list again with the next commit selected. That is the next newer one you haven't reviewed, then any older ones you skipped. Press Enter or Ctrl+Enter to go on. Click the comparison name in the toolbar to return to it.
 
-The field above the list searches messages, authors, dates and commit IDs. From three characters on it also finds commits that **added or removed** that text, which tells you when a function appeared or disappeared. These follow the other matches, name the file and open at the first changed line with the text. This part ignores case and searches the entire history, so it can take a few seconds in a large repository.
+The field above the list searches messages, authors, dates and the start of commit IDs. From three characters on it also finds commits that **added or removed** that text, which tells you when a function appeared or disappeared. These follow the other matches, name the file and open at the first changed line with the text. This part ignores case and searches the entire history, so it can take a few seconds in a large repository.
 
 **Ctrl+Shift+H** follows one file's history across renames in the same kind of list, with the lines changed in that file. **Alt+H** shows the origin of the current line.
 
@@ -125,8 +125,11 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 | Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
 | Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
 | Ctrl+F / F3 / Shift+F3 | Find in the file / next match / previous match |
+| Alt+C / Alt+W / Alt+R | Match case / whole words / a regular expression, while typing what to find or search |
 | Ctrl+Shift+F / F4 / Shift+F4 | Search across files / next result / previous result |
 | Ctrl+Shift+C | Copy the path and line, with any selected code, or a JSON pointer in the explorer |
+
+Lists of commands, branches, commits, uses, reviews and recent places find words in any order. Tab moves from a query to the controls around it, and an arrow key returns to the results.
 
 In **All files**, typing a query searches the directory. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
 
@@ -186,7 +189,7 @@ Start with `/`, `~/` or `./` to open something by its path. The list shows what 
 
 Each worktree remembers its last comparison. **Keep this comparison in the menu** adds a range or commit to the top of that worktree's comparison menu, and branches in it continue to advance. **Pin to recent places** keeps the worktree at the top of the list. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed.
 
-Click the branch beside the folder name or press **Ctrl+W**. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
+Click the branch beside the folder name or press **Ctrl+W**. Search by branch, the subject of its last commit or path. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
 
 | Action | What happens |
 | --- | --- |

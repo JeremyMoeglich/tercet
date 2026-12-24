@@ -72,6 +72,11 @@ pub fn consume(input: &mut InputState, shortcut: KeyboardShortcut) -> bool {
 }
 
 pub const PALETTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
+// These options take precedence over commands while typing what to find.
+pub const MATCH_CASE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
+pub const WHOLE_WORD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::W);
+pub const REGEX: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::R);
+pub const FIND_OPTIONS: [KeyboardShortcut; 3] = [MATCH_CASE, WHOLE_WORD, REGEX];
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 pub const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);

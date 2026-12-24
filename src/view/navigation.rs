@@ -29,16 +29,27 @@ impl View {
     // leads to the next row below it, or above it at the end.
     pub fn line_on(&self, t: &Text, side: usize) -> Option<(usize, usize)> {
         let (text, row, pane, column) = self.cell(t, true)?;
-        let rows = self.rows(text);
-        let current = rows.get(row)?;
-        if let Some(n) = current.line(side) {
-            let here = pane.unwrap_or_else(|| current.side()) == side;
-            return Some(text.source_position(side, n, if here { column } else { 0 }));
-        }
+        let pane = pane.or_else(|| Some(self.rows(text).get(row)?.side()))?;
+        self.nearest(text, row, side, if pane == side { column } else { 0 })
+    }
+
+    // The same for the caret if it is in view, or else the middle of the screen.
+    pub fn reading_on(&self, t: &Arc<Text>, side: usize) -> Option<(usize, usize)> {
+        let reading = self.capture_reading(t)?;
+        let at = reading.point;
+        let column = if at.side == side { at.column } else { 0 };
+        self.nearest(&reading.text, at.row, side, column)
+    }
+
+    fn nearest(&self, t: &Text, row: usize, side: usize, column: usize) -> Option<(usize, usize)> {
+        let rows = self.rows(t);
         let line = |row: &Row| row.line(side);
+        if let Some(n) = line(rows.get(row)?) {
+            return Some(t.source_position(side, n, column));
+        }
         let below = rows[row..].iter().find_map(line);
         let n = below.or_else(|| rows[..row].iter().rev().find_map(line))?;
-        Some(text.source_position(side, n, 0))
+        Some(t.source_position(side, n, 0))
     }
 
     pub(super) fn source_cell<'a>(

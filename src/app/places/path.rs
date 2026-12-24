@@ -200,7 +200,7 @@ impl App {
         self.picker.entered.tab |= ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
         let keys = self.picker.keys.read(
             self.picker.entered.found.is_none(),
-            list_step(ui, (height / ROW) as usize),
+            picker_step(ui, menu::field(), (height / ROW) as usize),
             enter,
         );
         let tab =
@@ -229,8 +229,7 @@ impl App {
         list.show_rows(ui, ROW, found.len() + first, |ui, range| {
             for i in range {
                 let item = i.checked_sub(first).map(|i| &found[i]);
-                let (row, hit) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (row, hit) = picker_row(ui, ROW);
                 let hover = self.hover_rows && ui.rect_contains_pointer(row);
                 let ink = self.foil.row(
                     ui.painter(),
@@ -260,7 +259,7 @@ impl App {
                 if let Some(folder) = item.filter(|f| f.folder && hover) {
                     let rect =
                         Rect::from_center_size(row.right_center() - vec2(17., 0.), vec2(30., 30.));
-                    let action = ui.interact(rect, ui.scope_id().with(("into", i)), Sense::click());
+                    let action = ui.interact(rect, ui.scope_id().with(("into", i)), Sense::CLICK);
                     let title = "List this folder   Tab";
                     if self.icons.row_action(ui, action, Icon::ChevronRight, title) {
                         complete = Some(typed.complete(folder));

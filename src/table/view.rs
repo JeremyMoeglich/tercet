@@ -377,7 +377,7 @@ impl Table {
                                     Some(n) => format!("{}   ·   {n}", s.name),
                                     None => s.name.to_string(),
                                 };
-                                ui.selectable_value(&mut current, i, label(title, color));
+                                menu_value(ui, &mut current, i, label(title, color));
                             }
                         });
                 } else {

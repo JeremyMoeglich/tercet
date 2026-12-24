@@ -103,23 +103,6 @@ pub struct Commit {
     pub line: Option<usize>,
 }
 
-impl Commit {
-    pub fn matches(&self, query: &str) -> bool {
-        query.split_whitespace().all(|word| {
-            [
-                &self.id,
-                &self.author,
-                &self.subject,
-                &self.date.full,
-                &self.body,
-            ]
-            .into_iter()
-            .chain(&self.paths)
-            .any(|s| s.to_lowercase().contains(word))
-        })
-    }
-}
-
 fn capture(command: &mut Command, cancel: &impl Fn() -> bool) -> Result<String> {
     let bytes = git::read(command, 16 << 20, cancel)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())

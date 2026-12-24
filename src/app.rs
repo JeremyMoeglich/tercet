@@ -38,6 +38,7 @@ use crate::{
     theme::*,
     tree::{self, Tree},
     view::*,
+    words::Words,
 };
 use eframe::egui::{Frame, *};
 use places::Switch;
@@ -204,6 +205,36 @@ fn list_step(ui: &Ui, page: usize) -> isize {
     })
 }
 
+// The query has the focus unless the reader moved on to a control beside it.
+// The arrows lead back from there. An open menu takes them itself.
+fn picker_step(ui: &Ui, query: Id, page: usize) -> isize {
+    if Popup::is_any_open(ui.ctx()) {
+        return 0;
+    }
+    let step = list_step(ui, page);
+    // Tab passes through no focus at all on its way around.
+    let tab = ui.input(|i| i.key_pressed(Key::Tab));
+    ui.memory_mut(|m| {
+        let focused = m.focused();
+        if focused.is_none() && !tab || step != 0 && focused != Some(query) {
+            m.request_focus(query);
+            // Or egui moves on from there in the same frame.
+            m.move_focus(FocusDirection::None);
+        }
+    });
+    step
+}
+
+// Enter on a button or in a menu is meant for that alone, even if its click
+// has already returned the focus to the query.
+fn picker_enter(ui: &Ui, query: Id) -> bool {
+    let free = ui.memory(|m| match m.focused() {
+        Some(id) => id == query && m.had_focus_last_frame(query),
+        None => true,
+    });
+    free && !Popup::is_any_open(ui.ctx()) && ui.input(keys::enter)
+}
+
 // Use the full available height in the first frame. Otherwise egui starts
 // from the previous popup size and grows the list a few rows per frame.
 fn picker_scroll(ui: &mut Ui, height: f32, row: f32, reveal: Option<usize>) -> ScrollArea {
@@ -250,6 +281,11 @@ fn cut(ui: &Ui, text: &str, width: f32, size: f32, color: Color32) -> Arc<Galley
     ui.painter().layout_job(job)
 }
 
+// The rows of a picker follow the query. Tab goes on to its controls.
+fn picker_row(ui: &mut Ui, height: f32) -> (Rect, Response) {
+    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::CLICK)
+}
+
 fn picker_list(
     ui: &mut Ui,
     height: f32,
@@ -273,6 +309,8 @@ struct Picker {
     list: results::List,
     keys: ListKeys,
     focus: bool,
+    // Open the list around the chosen row.
+    center: bool,
     searching: bool,
     // The last query had no results. Keep saying so while the next one runs.
     unmatched: bool,
@@ -824,4 +862,45 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
     }
+}
+
+#[test]
+fn a_control_beside_the_query_keeps_enter_and_the_arrows_lead_back() {
+    let ctx = Context::default();
+    let (mut query, mut on) = (String::new(), false);
+    let mut frame = |key: Option<Key>| {
+        let press = |pressed| {
+            key.map(|key| eframe::egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        let input = RawInput {
+            events: [press(true), press(false)].into_iter().flatten().collect(),
+            ..Default::default()
+        };
+        let mut result = (0, false, false);
+        let mut output = ctx.run_ui(input, |ui| {
+            let field = search_field(ui, query_field(&mut query), false);
+            if ui.button("Match case").clicked() {
+                on ^= true;
+                field.request_focus();
+            }
+            result = (picker_step(ui, field.id, 9), picker_enter(ui, field.id), on);
+        });
+        output.textures_delta.clear();
+        result
+    };
+    // Nothing else has the focus, so the query takes it.
+    frame(None);
+    assert_eq!(frame(Some(Key::Enter)), (0, true, false));
+    frame(Some(Key::Tab));
+    assert_eq!(frame(Some(Key::Enter)), (0, false, true));
+    assert_eq!(frame(Some(Key::Enter)), (0, true, true));
+    frame(Some(Key::Tab));
+    assert_eq!(frame(Some(Key::ArrowDown)), (1, false, true));
+    assert_eq!(frame(Some(Key::Enter)), (0, true, true));
 }

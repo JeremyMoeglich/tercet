@@ -105,8 +105,27 @@ impl App {
             } else {
                 picker.keys.enter = false;
             }
+            picker.outline = next;
+        } else {
+            picker.outline = next;
+            self.choose_symbol_here();
         }
-        picker.outline = next;
+    }
+
+    // Without a query, the list starts where the reader is.
+    pub(super) fn choose_symbol_here(&mut self) {
+        if !self.picker.list.query.is_empty() {
+            return;
+        }
+        let r = &self.session;
+        let here = match &r.doc {
+            Some(Document::Markdown(page)) => Some(page.heading_here()),
+            Some(Document::Text(t)) => (r.view.reading_on(t, usize::from(!self.picker.base)))
+                .map(|(line, column)| self.picker.outline.at(line, column)),
+            _ => None,
+        };
+        self.picker.list.chosen = here.unwrap_or(0);
+        self.picker.center = true;
     }
 
     pub(super) fn line_picker(&mut self, ctx: &Context) {
@@ -179,7 +198,7 @@ impl App {
                 ui.label(label(info, if bad { MINUS } else { DIM }));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(valid.is_some(), Button::new("Go")).clicked()
-                        || ui.input(keys::enter)
+                        || picker_enter(ui, field.id)
                     {
                         jump = valid;
                         if jump.is_none() {

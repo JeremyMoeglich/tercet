@@ -284,7 +284,17 @@ pub fn row_list(
 // Opening Find or a picker selects its seed. A quick replacement should
 // work the same from the keyboard in each of these fields.
 pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {
+    // Up and Down belong to the results. The text would jump to its ends.
+    let arrows: Vec<_> = ui.input_mut(|i| {
+        let arrow = |e: &mut Event| {
+            crate::keys::press(e).is_some_and(|(key, modifiers, _)| {
+                matches!(key, Key::ArrowUp | Key::ArrowDown) && modifiers.is_none()
+            })
+        };
+        i.events.extract_if(.., arrow).collect()
+    });
     let mut field = edit.show(ui);
+    ui.input_mut(|i| i.events.extend(arrows));
     let response = field.response.response;
     if focus {
         response.request_focus();
@@ -299,6 +309,26 @@ pub fn search_field(ui: &mut Ui, edit: TextEdit<'_>, focus: bool) -> Response {
         }
     }
     response
+}
+
+/// An entry of a menu to choose one value from. egui closes the menu on a
+/// click, but not on Enter.
+pub fn menu_value<'a, T: PartialEq>(
+    ui: &mut Ui,
+    value: &mut T,
+    this: T,
+    text: impl IntoAtoms<'a>,
+) -> Response {
+    let item = ui.selectable_value(value, this, text);
+    if item.clicked() {
+        ui.close();
+    }
+    // Both are filled. The outline tells the keyboard's entry from the value.
+    if item.has_focus() {
+        let stroke = Stroke::new(1., ACCENT);
+        (ui.painter()).rect_stroke(item.rect, 4, stroke, StrokeKind::Inside);
+    }
+    item
 }
 
 /// Room for the longest of these texts.

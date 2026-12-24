@@ -67,7 +67,14 @@ pub(super) enum Action {
 use Action::*;
 use Dialog::*;
 
-pub(super) type Command<T = &'static str> = (T, Option<KeyboardShortcut>, Action);
+type Command = (&'static str, Option<KeyboardShortcut>, Action);
+
+pub(super) struct Match {
+    pub name: Cow<'static, str>,
+    pub shortcut: Option<KeyboardShortcut>,
+    pub action: Action,
+    pub available: bool,
+}
 
 const COMMANDS: &[Command] = &[
     ("Go to file", Some(keys::FILES), Open(Paths)),
@@ -251,6 +258,7 @@ const COMMANDS: &[Command] = &[
         FileOnDisk(Desktop::DefaultApp),
     ),
     (Desktop::Reveal.label(), None, FileOnDisk(Desktop::Reveal)),
+    #[cfg(not(target_os = "macos"))]
     (
         Desktop::MakeDefault.label(),
         None,
@@ -353,8 +361,7 @@ impl App {
                     && r.can_open_external(&hit.path, r.change())
             }),
             FileOnDisk(Desktop::MakeDefault) => {
-                !cfg!(target_os = "macos")
-                    && r.local()
+                r.local()
                     && !r.archive.inside()
                     && r.current.as_ref().is_some_and(|hit| {
                         !hit.external && Path::new(&hit.path).extension().is_some()
@@ -605,35 +612,46 @@ impl App {
         ui.add(button).clicked()
     }
 
-    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Command<Cow<'static, str>>> {
-        let query = query.trim();
+    pub(super) fn commands(&self, ctx: &Context, query: &str) -> Vec<Match> {
+        let query = &query.trim().to_lowercase();
+        let words = Words::new(query);
         let r = &self.session;
         let mut matches = Vec::new();
         for &(name, key, action) in COMMANDS {
-            if !self.available(action) {
-                continue;
-            }
             let shortcut = key
                 .filter(|_| !query.is_empty())
                 .map(|k| ctx.format_shortcut(&k).to_lowercase())
                 .unwrap_or_default();
-            if !shortcut.is_empty() && (shortcut == query || shortcut.replace('+', " ") == query) {
-                return vec![(self.command_name(action, name), key, action)];
-            }
-            // F3 and F4 can start a search. Until it has matches, only
-            // list the corresponding Find and Search commands.
-            if (matches!(action, StepResult(_)) && r.search.list.hits.is_empty())
-                || (matches!(action, StepMatch(_)) && !r.has_matches())
-            {
+            let exact = !shortcut.is_empty()
+                && (shortcut == *query || shortcut.replace('+', " ") == *query);
+            // F3 and F4 can start a search. Until it has matches, that is
+            // what the Find and Search commands are for.
+            let idle = matches!(action, StepResult(_)) && r.search.list.hits.is_empty()
+                || matches!(action, StepMatch(_)) && !r.has_matches();
+            let available = self.available(action) && (exact || !idle);
+            if !available && query.is_empty() {
                 continue;
             }
-            let name = self.command_name(action, name);
-            let rank = if query.is_empty() {
+            // A name that depends on what is open needs it to be open.
+            let name = if available {
+                self.command_name(action, name)
+            } else {
+                name.into()
+            };
+            let rank = if exact || query.is_empty() {
                 0
             } else {
                 let title = name.to_lowercase();
                 let terms = match action {
                     Open(Paths) => "open file",
+                    Open(Content) => "grep ripgrep global",
+                    Find => "search",
+                    Symbol(Target::Definition) => "declaration follow jump",
+                    Symbol(Target::References) => "references usages callers",
+                    StepChange(_) => "hunk diff",
+                    Mark(_) => "viewed done",
+                    Open(Trees) => "checkout",
+                    Refresh => "reload",
                     Open(Server) => "pr mr remote github gitlab forgejo",
                     SetMode(Mode::Previous) => "before",
                     SetMode(Mode::Current) => "after",
@@ -651,7 +669,8 @@ impl App {
                     EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
                     Revert => "discard restore undo hunk",
-                    Commits => "git history commits",
+                    Commits => "git log history commits",
+                    FileHistory => "git log",
                     OnServer => "browser web page discussion comments checks",
                     Open(Checkout) => "worktree clone edit build",
                     LineOrigin => "git blame",
@@ -672,26 +691,35 @@ impl App {
                     Split => "split unified",
                     _ => "",
                 };
-                if title == query || title.split_whitespace().any(|term| term == query) {
-                    0
-                } else if terms.split_whitespace().any(|term| term == query) {
+                if title.split_whitespace().any(|term| term == query) {
                     1
-                } else if title.starts_with(query) {
+                } else if terms.split_whitespace().any(|term| term == query) {
                     2
-                } else if query.split_whitespace().all(|q| {
-                    title.contains(q)
-                        || shortcut.contains(q)
-                        || terms.split_whitespace().any(|term| term.starts_with(q))
-                }) {
+                } else if title.starts_with(query) {
                     3
+                } else if words.matches([&*title, &shortcut, terms]) {
+                    4
                 } else {
                     continue;
                 }
             };
-            matches.push((rank, (name, key, action)));
+            let found = Match {
+                name,
+                shortcut: key,
+                action,
+                available,
+            };
+            matches.push((rank, found));
         }
-        matches.sort_by_key(|item| item.0);
-        matches.into_iter().map(|(_, cmd)| cmd).collect()
+        matches.sort_by_key(|(rank, found)| (!found.available, *rank));
+        // A whole shortcut means the one command it runs here.
+        if let Some((0, first)) = matches.first()
+            && first.available
+            && !query.is_empty()
+        {
+            matches.truncate(1);
+        }
+        matches.into_iter().map(|(_, found)| found).collect()
     }
 
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
@@ -1009,9 +1037,13 @@ impl App {
     }
 
     fn dispatch_shortcut(&mut self, ctx: &Context) {
+        let finding = crate::find::typing(ctx);
         if let Some((shortcut, action)) = ctx.input(|i| {
             keys::presses(i).find_map(|(key, modifiers, repeat)| {
-                bindings(key, modifiers).find(|(_, action)| {
+                bindings(key, modifiers).find(|(shortcut, action)| {
+                    if finding && keys::FIND_OPTIONS.contains(shortcut) {
+                        return false;
+                    }
                     if let Some(picker) = self.dialog {
                         match action {
                             // The revision picker switches its own endpoints. In

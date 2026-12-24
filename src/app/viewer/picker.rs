@@ -76,6 +76,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     if q.is_empty() {
         return list;
     }
+    let words = Words::new(q);
     let mut ranked = list
         .into_iter()
         .filter(|choice| source.is_none() || choice.format == Format::Text)
@@ -83,13 +84,13 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
             let lang = choice.language.unwrap_or_default();
             let about = choice.format.about();
             let title = choice.format.title(lang).to_lowercase();
-            let [short, detail] = [about.short, about.detail].map(str::to_lowercase);
-            let mut terms = about.extensions.iter().chain(about.words);
+            let short = about.short.to_lowercase();
+            let terms = about.extensions.iter().chain(about.words).copied();
             let score = if title == q {
                 0
             } else if short == q
                 || title.split(' ').any(|word| word == q)
-                || terms.clone().any(|&term| term == q)
+                || terms.clone().any(|term| term == q)
                 || choice
                     .language
                     .is_some_and(|l| l.extensions().any(|e| e.eq_ignore_ascii_case(q)))
@@ -97,8 +98,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                 1
             } else if title.starts_with(q) {
                 2
-            } else if title.contains(q) || detail.contains(q) || terms.any(|term| term.contains(q))
-            {
+            } else if words.matches(terms.chain([&*title, about.detail])) {
                 3
             } else {
                 return None;
@@ -165,7 +165,7 @@ impl App {
                     self.picker.list.chosen = 0;
                 }
                 ui.add_space(3.);
-                let step = list_step(ui, (height / 27.) as usize);
+                let step = picker_step(ui, edit.id, (height / 27.) as usize);
                 let scroll = picker_list(
                     ui,
                     height,
@@ -175,15 +175,14 @@ impl App {
                     first || edit.changed(),
                     step,
                 );
-                if ctx.input(keys::enter) {
+                if picker_enter(ui, edit.id) {
                     picked = Some(choices[self.picker.list.chosen]);
                 }
                 scroll.show_rows(ui, 27., choices.len(), |ui, range| {
                     for i in range {
                         let c = choices[i];
                         let lang = c.language.unwrap_or_default();
-                        let (rect, r) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+                        let (rect, r) = picker_row(ui, 27.);
                         let p = ui.painter().with_clip_rect(rect);
                         let ink = self.foil.row(
                             &p,

@@ -169,11 +169,14 @@ impl Log {
     }
 
     fn list(&mut self, query: &str, start: Option<Start>) -> usize {
-        let q = query.to_lowercase();
+        let words = Words::new(query);
+        let id = query.trim().to_lowercase();
+        let found = |c: &Commit| {
+            let texts = [&c.author, &c.subject, &c.date.full, &c.body];
+            c.id.starts_with(&id) || words.matches(texts.into_iter().chain(&c.paths).map(|s| &**s))
+        };
         let loaded = &self.page.rows;
-        let mut matches: Vec<_> = (0..loaded.len())
-            .filter(|&i| loaded[i].matches(&q))
-            .collect();
+        let mut matches: Vec<_> = (0..loaded.len()).filter(|&i| found(&loaded[i])).collect();
         let listed: HashSet<&str> = matches.iter().map(|&i| loaded[i].id.as_str()).collect();
         let changed = self.changed().iter().enumerate();
         let more: Vec<_> = changed
@@ -670,10 +673,12 @@ impl App {
             });
             ui.add_space(6.);
             let mut reset = std::mem::take(&mut self.picker.focus);
+            let query = Id::unique("log-query");
             if filter {
                 let field = search_field(
                     ui,
                     query_field(&mut self.picker.list.query)
+                        .id(query)
                         .hint_text("Message, changed text, author, date or commit ID"),
                     reset,
                 );
@@ -701,17 +706,15 @@ impl App {
                 (ctx.content_rect().height() - list_top(ctx) - if filter { 190. } else { 140. })
                     .clamp(ROW_HEIGHT, 8. * ROW_HEIGHT);
             let step = if filter {
-                list_step(ui, (available / ROW_HEIGHT) as usize)
+                picker_step(ui, query, (available / ROW_HEIGHT) as usize)
             } else {
                 0
             };
             // Marking the last file leads here. The same key goes on.
-            let enter = ctx.input(|i| {
-                keys::enter(i)
-                    || keys::presses(i).any(|(key, m, repeat)| {
-                        key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
-                    })
-            });
+            let advance = |(key, m, repeat): (Key, Modifiers, bool)| {
+                key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
+            };
+            let enter = picker_enter(ui, query) || ctx.input(|i| keys::presses(i).any(advance));
             let searching = self.picker.searching || log.searching();
             let waiting = count == 0 && searching;
             let keys = self.picker.keys.read(waiting, step, enter);
@@ -928,8 +931,7 @@ impl List<'_> {
         let area = area.auto_shrink([false, false]);
         let visible = area.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
             for i in range.clone() {
-                let (rect, hit) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+                let (rect, hit) = picker_row(ui, ROW_HEIGHT);
                 if hit.clicked() {
                     *chosen = i;
                     inspect |= hit.double_clicked();
@@ -1096,7 +1098,7 @@ impl List<'_> {
         let rows = first.map(|f| (f, true)).chain(rest.map(|f| (f, false)));
         let mut clicked = None;
         for ((path, n), wanted) in rows {
-            let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+            let (r, hit) = ui.allocate_exact_size(size, Sense::CLICK);
             if !ui.is_rect_visible(r) {
                 continue;
             }

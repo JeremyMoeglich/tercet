@@ -51,12 +51,12 @@ impl UsesList {
         list.role = [first, Role::Implement]
             .map(Some)
             .into_iter()
-            .find(|&role| list.count(role, &[]) > 0)
+            .find(|&role| list.count(role, &Words::new("")) > 0)
             .flatten();
         list
     }
 
-    fn matches(&self, index: usize, role: Option<Role>, words: &[String]) -> bool {
+    fn matches(&self, index: usize, role: Option<Role>, words: &Words) -> bool {
         let u = &self.uses.items[index];
         !self.gone.contains(&index)
             && (role.is_none() || u.role == role)
@@ -64,17 +64,17 @@ impl UsesList {
                 Some(m) => u.member == Some(m),
                 None => !u.part,
             }
-            && contains(&u.hit, words)
+            && words.matches(texts(&u.hit))
     }
 
-    fn count(&self, role: Option<Role>, words: &[String]) -> usize {
+    fn count(&self, role: Option<Role>, words: &Words) -> usize {
         (0..self.uses.items.len())
             .filter(|&i| self.matches(i, role, words))
             .count()
     }
 
     fn narrow(&mut self, query: &str) -> Vec<Hit> {
-        let words = words(query);
+        let words = Words::new(query);
         self.shown = (0..self.uses.items.len())
             .filter(|&i| self.matches(i, self.role, &words))
             .collect();
@@ -110,14 +110,9 @@ impl UsesList {
     }
 }
 
-pub(super) fn words(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
-}
-
-pub(super) fn contains(hit: &Hit, words: &[String]) -> bool {
-    let texts = [&hit.within, &hit.path, &hit.preview];
-    let mut words = words.iter();
-    words.all(|w| texts.iter().any(|text| text.to_lowercase().contains(w)))
+// What the query is looked for in.
+pub(super) fn texts(hit: &Hit) -> [&str; 3] {
+    [&hit.within, &hit.path, &hit.preview]
 }
 
 impl App {
@@ -220,7 +215,7 @@ impl App {
         let Some(list) = &mut search.uses else {
             return;
         };
-        let words = words(&search.list.query);
+        let words = Words::new(&search.list.query);
         let was = (list.role, list.member);
         let present: Vec<_> = ROLES
             .into_iter()
@@ -260,10 +255,10 @@ impl App {
                     .width(120.)
                     .height(360.)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut member, None, name(None));
+                        menu_value(ui, &mut member, None, name(None));
                         for m in 0..list.uses.members.len() {
                             let m = Some(m);
-                            ui.selectable_value(&mut member, m, name(m));
+                            menu_value(ui, &mut member, m, name(m));
                         }
                     });
                 list.member = member;

@@ -25,7 +25,9 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
             m.alt
                 && !m.ctrl
                 && !m.command
-                && (!cfg!(target_os = "macos") || commands::bindings(key, m).next().is_some())
+                && (!cfg!(target_os = "macos")
+                    || commands::bindings(key, m).next().is_some()
+                    || keys::FIND_OPTIONS.contains(&KeyboardShortcut::new(m, key)))
         });
         !skip
     });

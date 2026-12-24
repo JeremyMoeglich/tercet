@@ -264,6 +264,15 @@ impl Preview {
         self.heading_pieces().map(symbol).collect()
     }
 
+    /// The heading above what is being read, as an index into the headings.
+    pub fn heading_here(&self) -> usize {
+        let selected = self.selection.map(|[a, b]| a.min(b).piece);
+        let top = || self.layout.position().0;
+        let piece = selected.or(self.here).unwrap_or_else(top);
+        let above = self.heading_pieces().take_while(|(i, _)| *i <= piece);
+        above.count().saturating_sub(1)
+    }
+
     pub fn go_to_heading(&mut self, n: usize) {
         let heading = self.heading_pieces().nth(n).map(|(piece, _)| piece);
         if let Some(piece) = heading {

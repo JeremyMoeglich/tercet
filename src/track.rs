@@ -16,7 +16,7 @@ use std::{
 #[derive(Clone)]
 pub struct Reading {
     pub(crate) text: Arc<Text>,
-    point: crate::wrap::Anchor,
+    pub(crate) point: crate::wrap::Anchor,
     line: usize,
 }
 

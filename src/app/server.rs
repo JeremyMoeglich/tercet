@@ -59,7 +59,7 @@ impl Server {
         } else {
             None
         };
-        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let words = Words::new(query);
         for (i, row) in self.rows.iter().enumerate() {
             if self.direct.as_ref().is_some_and(|r| r.target == row.target)
                 || matches!(&row.target, Target::Branch(name) if name==query)
@@ -68,20 +68,14 @@ impl Server {
                 self.matches.insert(0, i);
                 continue;
             }
-            if !words.is_empty() {
-                let text = match row.target {
-                    Target::Review(n) => format!("{n} {} {}", row.title, row.detail),
-                    _ => format!("{} {}", row.title, row.detail),
-                }
-                .to_lowercase();
-                if !words
-                    .iter()
-                    .all(|q| text.contains(q.trim_start_matches(['!', '#'])))
-                {
-                    continue;
-                }
+            // Both providers' ways to write it.
+            let number = match row.target {
+                Target::Review(n) => format!("#{n} !{n}"),
+                _ => String::new(),
+            };
+            if words.matches([&*number, &row.title, &row.detail]) {
+                self.matches.push(i);
             }
-            self.matches.push(i);
         }
     }
 
@@ -583,8 +577,8 @@ impl App {
         let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 78.).clamp(ROW, 480.);
         let keys = self.picker.keys.read(
             self.picker.searching && count == 0,
-            list_step(ui, (room / ROW) as usize),
-            ui.input(keys::enter),
+            picker_step(ui, field.id, (room / ROW) as usize),
+            picker_enter(ui, field.id),
         );
         let mut target = None;
         let list = picker_list(
@@ -600,8 +594,7 @@ impl App {
         list.show_rows(ui, ROW, count, |ui, range| {
             for i in range {
                 let row = s.row(i);
-                let (rect, hit) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (rect, hit) = picker_row(ui, ROW);
                 if hit.clicked() || (keys.enter && i == self.picker.list.chosen) {
                     target = Some(row.target.clone());
                 }

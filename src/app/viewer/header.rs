@@ -523,9 +523,7 @@ impl App {
                     .max_height(ui.ctx().content_rect().height() - 24.)
                     .show(ui, |ui| {
                         for (i, &enc) in ENCODINGS.iter().enumerate() {
-                            if ui.selectable_value(&mut options.encoding, i, enc).clicked() {
-                                ui.close();
-                            }
+                            menu_value(ui, &mut options.encoding, i, enc);
                         }
                     });
             });

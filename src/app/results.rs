@@ -642,8 +642,8 @@ impl App {
             list.truncate(limit);
             // The reader can narrow the words of a name before they are found.
             if self.session.search.origin != Origin::Search {
-                let words = uses::words(&self.session.search.list.query);
-                list.retain(|h| uses::contains(h, &words));
+                let words = Words::new(&self.session.search.list.query);
+                list.retain(|h| words.matches(uses::texts(h)));
             }
             // The folder reader never waits for Git. Use change metadata
             // only if it is already available when the results arrive.

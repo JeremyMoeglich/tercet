@@ -57,23 +57,17 @@ impl<'a> Row<'a> {
         }
     }
 
-    fn contains(&self, query: &str) -> bool {
-        if query.is_empty() {
-            return true;
-        }
+    fn matches(&self, words: &Words) -> bool {
         let location = &self.entry.location;
-        let mut text = format!(
-            "{} {} {} {}",
-            self.name,
-            self.target,
-            self.detail,
-            location.address()
-        );
-        if let Some(cmp) = location.comparison() {
-            text.push_str(&format!(" {} {} {}", cmp.label(), cmp.base, cmp.target));
-        }
-        let text = text.to_lowercase();
-        query.split_whitespace().all(|q| text.contains(q))
+        let address = location.address();
+        let comparison = location
+            .comparison()
+            .map(|c| (c.label(), &c.base, &c.target));
+        let shown = [&*self.name, &self.target, &self.detail, &address];
+        let compared = comparison
+            .iter()
+            .flat_map(|(label, base, target)| [&**label, base, target]);
+        words.matches(shown.into_iter().chain(compared))
     }
 }
 
@@ -260,7 +254,7 @@ impl App {
         let reset = self.place_filter(ui);
         let exact =
             !self.picker.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
-        let enter = !self.picker.searching && ui.input(keys::enter);
+        let enter = !self.picker.searching && picker_enter(ui, field());
         if !self.picker.error.is_empty() {
             ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
         }
@@ -298,6 +292,7 @@ impl App {
             return self.path_list(ui, &typed, enter, exact).or(pick);
         }
         let query = self.picker.list.query.trim().to_lowercase();
+        let words = Words::new(&query);
         let mut items: Vec<_> = self
             .places
             .0
@@ -313,7 +308,7 @@ impl App {
                 });
                 Row::new(s, tree, session)
             })
-            .filter(|row| row.contains(&query))
+            .filter(|row| row.matches(&words))
             .collect();
         items.sort_by_key(|row| !row.entry.pinned);
         let room = ui.ctx().content_rect().height() - 205.;
@@ -326,10 +321,11 @@ impl App {
             step,
             enter,
             reveal,
-        } = self
-            .picker
-            .keys
-            .read(waiting, list_step(ui, (height / ROW) as usize), enter);
+        } = self.picker.keys.read(
+            waiting,
+            picker_step(ui, field(), (height / ROW) as usize),
+            enter,
+        );
         if waiting && (items.is_empty() || self.picker.keys.enter) {
             ui.label(label("Looking up worktrees…", DIM));
             return pick;
@@ -420,7 +416,7 @@ impl App {
                     continue;
                 }
                 let body = row.with_max_x(row.right() - 66.);
-                let hit = ui.interact(body, ui.scope_id().with(("entry", i)), Sense::click());
+                let hit = ui.interact(body, ui.scope_id().with(("entry", i)), Sense::CLICK);
                 let hover = self.hover_rows && ui.rect_contains_pointer(row);
                 let ink = self.foil.row(
                     ui.painter(),
@@ -481,8 +477,7 @@ impl App {
                         row.right_center() - vec2(offset as f32, 0.),
                         vec2(30., 30.),
                     );
-                    let response =
-                        ui.interact(rect, ui.scope_id().with((i, offset)), Sense::click());
+                    let response = ui.interact(rect, ui.scope_id().with((i, offset)), Sense::CLICK);
                     if icon == Icon::PinOff && !(hover && response.hovered()) {
                         self.icons
                             .paint(ui.painter(), Icon::Pin, rect.center(), 16., ACCENT);

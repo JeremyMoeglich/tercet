@@ -27,6 +27,16 @@ pub(super) struct Picker {
     reset: bool,
 }
 
+// An expression that only Git can read, such as HEAD~2 or :/fix typo.
+fn spells_revision(text: &str) -> bool {
+    text.contains(['^', '~', ':']) || text.contains("@{") || text.starts_with("refs/")
+}
+
+// A name has no spaces, so words that aren't found lead nowhere.
+fn resolvable(text: &str) -> bool {
+    !text.is_empty() && (spells_revision(text) || !text.contains(char::is_whitespace))
+}
+
 impl Picker {
     fn header(&self, ui: &mut Ui, kind: Pick, cmp: &Compare) -> (Pick, Tab) {
         let both = kind == Pick::Range || self.start.is_some();
@@ -102,48 +112,48 @@ impl Picker {
     }
 
     fn filter(&mut self, text: &str) {
-        let q = text.trim().to_lowercase();
+        let text = text.trim();
+        let id = text.to_lowercase();
+        let words = Words::new(text);
         self.matches.clear();
         self.selected = None;
         let rows = &self.history.rows;
         let len = self.history.graph_len();
-        if self.tab != Tab::Graph || !q.is_empty() {
+        if self.tab != Tab::Graph || !words.is_empty() {
             self.matches.extend((len..rows.len()).filter(|&i| {
                 let r = &rows[i];
+                // Next to its branches, the graph lists the commit itself.
+                let subject = match self.tab {
+                    Tab::Graph => "",
+                    _ => &r.subject,
+                };
                 let kind = match self.tab {
                     Tab::Graph => true,
                     Tab::Branches => r.name.starts_with("refs/heads/"),
                     Tab::Fetched => r.name.starts_with("refs/remotes/"),
                     Tab::Tags => r.kind == Kind::Tag,
                 };
-                kind && (q.is_empty() || r.title().to_lowercase().contains(&q))
+                kind && words.matches([r.title(), subject])
             }));
         }
         if self.tab == Tab::Graph {
             self.matches.extend((0..len).filter(|&i| {
                 let r = &rows[i];
-                q.is_empty()
-                    || r.oid.starts_with(&q) && r.kind == Kind::Commit
-                    || r.title().to_lowercase().contains(&q)
-                    || r.author.to_lowercase().contains(&q)
+                r.kind == Kind::Commit && r.oid.starts_with(&id)
+                    || words.matches([r.title(), &r.author])
             }));
         }
-        let text = text.trim();
-        if text.is_empty()
-            || text.contains(['^', '~', ':'])
-            || text.contains("@{")
-            || text.starts_with("refs/")
-        {
+        if text.is_empty() || spells_revision(text) {
             return;
         }
         // Show exactly what Enter will use. A disabled exact match must not
         // silently resolve to a different branch with a similar name.
-        let hex = q.len() >= 4 && q.bytes().all(|b| b.is_ascii_hexdigit());
+        let hex = id.len() >= 4 && id.bytes().all(|b| b.is_ascii_hexdigit());
         self.selected = (0..self.matches.len()).min_by_key(|&i| {
             let row = &rows[self.matches[i]];
             if row.kind != Kind::Commit && row.title() == text {
                 0
-            } else if hex && row.kind == Kind::Commit && row.oid.starts_with(&q) {
+            } else if hex && row.kind == Kind::Commit && row.oid.starts_with(&id) {
                 1
             } else if row.disabled.is_none() {
                 2
@@ -170,7 +180,7 @@ impl Picker {
             return row.disabled.is_none().then(|| row.name.clone());
         }
         let query = query.trim();
-        (!query.is_empty()).then(|| query.to_owned())
+        resolvable(query).then(|| query.to_owned())
     }
 
     fn hint(&self, pick: Pick, hover: Option<usize>, query: &str) -> (String, Color32) {
@@ -184,10 +194,10 @@ impl Picker {
         }
         if (self.matches.is_empty() || row.is_none() && !query.trim().is_empty()) && self.loaded {
             return (
-                if query.trim().is_empty() {
-                    "No matching revisions"
-                } else {
+                if resolvable(query.trim()) {
                     "Press Enter to resolve this revision with Git"
+                } else {
+                    "No matching revisions"
                 }
                 .into(),
                 DIM,
@@ -335,8 +345,7 @@ impl List<'_> {
     // A branch label is its own hit target, even on a disabled commit.
     fn show_row(&self, ui: &mut Ui, index: usize, selected: bool) -> (Option<usize>, bool, bool) {
         let row = &self.history.rows[index];
-        let (r, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+        let (r, response) = picker_row(ui, HEIGHT);
         let p = ui.painter().with_clip_rect(r);
         let source = self.after == Some(&row.name);
         let target = self.through == Some(&row.name);
@@ -660,7 +669,8 @@ impl App {
             Tab::Fetched => "Filter last-fetched branches",
             Tab::Tags => "Filter tags",
         });
-        if search_field(ui, edit, std::mem::take(&mut self.picker.focus)).changed() || changed {
+        let field = search_field(ui, edit, std::mem::take(&mut self.picker.focus));
+        if field.changed() || changed {
             self.reset_revisions();
         }
         let picker = &mut self.picker.revisions;
@@ -670,8 +680,8 @@ impl App {
         }
         let ListKeys { step, enter, .. } = self.picker.keys.read(
             !picker.loaded,
-            list_step(ui, (height / HEIGHT) as usize),
-            ui.input(keys::enter),
+            picker_step(ui, field.id, (height / HEIGHT) as usize),
+            picker_enter(ui, field.id),
         );
         let s = self.session.s.as_deref();
         let (after, through, current) = if let Some((name, oid)) = &picker.start {
