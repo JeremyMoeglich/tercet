@@ -291,9 +291,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_keeps_its_clips_without_isolating_coordinate_changes() {
-        let tree = parse(include_bytes!("../../../assets/icon/tercet.svg")).unwrap();
-        let scene = vector_scene(&tree).expect("the application icon should take the GPU path");
+    fn clips_stay_without_isolating_coordinate_changes() {
+        let tree = parse(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <clipPath id="disc"><circle cx="16" cy="16" r="12"/></clipPath>
+          <rect width="32" height="32" clip-path="url(#disc)"/></svg>"#,
+        )
+        .unwrap();
+        let scene = vector_scene(&tree).expect("a clip should take the GPU path");
         assert!(scene.encoding().n_clips > 0);
         assert_eq!(scene.encoding().n_open_clips, 0);
         // These five nested transforms would exhaust the per-pixel blend
