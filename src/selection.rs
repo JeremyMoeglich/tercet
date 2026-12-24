@@ -1,5 +1,5 @@
 use crate::{
-    document::{Row, Text},
+    document::{Row, Text, size},
     language::Language,
 };
 use eframe::egui::{Id, Key, Modifiers, Pos2, Response};
@@ -597,12 +597,6 @@ impl Selection {
             self.ends(t)?
         } else {
             self.edit_points(t)?
-        };
-        let size = |lines: &[crate::document::Line]| {
-            lines
-                .iter()
-                .map(|l| l.raw.len() + l.ending.len())
-                .sum::<usize>()
         };
         let offset = size(&t.lines[1][..first]);
         Some(offset + start..offset + size(&t.lines[1][first..last]) + end)

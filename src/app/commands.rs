@@ -46,6 +46,7 @@ pub(super) enum Action {
     Find,
     FilterRows,
     Undo(bool),
+    Revert,
     Wrap,
     Whitespace,
     IgnoreSpace,
@@ -115,6 +116,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("Undo edit", Some(keys::UNDO), Undo(false)),
     ("Redo edit", Some(keys::REDO), Undo(true)),
+    ("Revert this change", None, Revert),
     ("Use split diff", Some(keys::SPLIT), Split),
     ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
     ("Wrap long lines", Some(keys::WRAP), Wrap),
@@ -334,6 +336,9 @@ impl App {
             }
             Undo(redo) => self.edits.available(r, redo),
             Open(Server) => r.location.scanned() && r.location.pair().is_none(),
+            Revert => {
+                matches!(&r.doc, Some(Document::Text(t)) if r.view.marked(t).is_some())
+            }
             Open(Places | Commands) => true,
             Sidebar => !single,
             OpenAround => single || r.repository(),
@@ -644,6 +649,7 @@ impl App {
                     OnDisk => "worktree folder on disk",
                     EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
+                    Revert => "discard restore undo hunk",
                     Commits => "git history commits",
                     OnServer => "browser web page discussion comments checks",
                     Open(Checkout) => "worktree clone edit build",
@@ -692,6 +698,13 @@ impl App {
         self.notice = None;
         match action {
             Undo(redo) => self.undo(ctx, redo),
+            Revert => {
+                if let Some(Document::Text(t)) = &self.session.doc
+                    && let Some(row) = self.session.view.marked(t)
+                {
+                    self.revert(ctx, row);
+                }
+            }
             Open(Checkout) => self.update_checkout(),
             Open(d) if self.dialog == Some(d) => self.picker.focus = true,
             Open(d) => self.dialog(d),

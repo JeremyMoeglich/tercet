@@ -66,6 +66,9 @@ pub struct Text {
     pub file_info: FileInfo,
     styles: RwLock<Option<Arc<Styles>>>,
 }
+pub(crate) fn size(lines: &[Line]) -> usize {
+    lines.iter().map(|l| l.raw.len() + l.ending.len()).sum()
+}
 pub fn split_ending(s: &str) -> (&str, &'static str) {
     if let Some(raw) = s.strip_suffix("\r\n") {
         (raw, "\r\n")

@@ -1,12 +1,12 @@
 //! Keep source locations and caret movement independent of painting.
 use super::*;
 use crate::{
-    document::Row,
+    document::{Row, size},
     scroll::{Extent, Position as PagePosition, Target as PageTarget},
     selection::{PageMove, indentation},
     wrap::Flow,
 };
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 // A rendered block, its rows and wrapping, and its vertical origin.
 type Layout<'a> = (&'a Text, &'a [Row], &'a Flow, f32);
@@ -360,7 +360,7 @@ impl View {
 
     // Mark the whole change when navigating without a caret. Only a
     // screenful on either side can be visible, even in a huge rewrite.
-    pub(super) fn focused_change(&self, t: &Text, height: f32) -> std::ops::Range<usize> {
+    pub(super) fn focused_change(&self, t: &Text, height: f32) -> Range<usize> {
         let rows = self.rows(t);
         let Some(i) = self.focus else {
             return 0..0;
@@ -377,6 +377,47 @@ impl View {
             range.end += 1;
         }
         range
+    }
+
+    // What undoes the change around this row: the bytes of the working copy
+    // that it added and the old lines that go there instead.
+    pub fn original(&self, t: &Text, row: usize) -> Option<(Range<usize>, String)> {
+        let rows = self.rows(t);
+        if !t.editable || !rows.get(row)?.changed {
+            return None;
+        }
+        let edge = |r: &Row| !r.changed;
+        let start = rows[..row].iter().rposition(edge).map_or(0, |i| i + 1);
+        let change = &rows[start..];
+        let change = &change[..change.iter().position(edge).unwrap_or(change.len())];
+        let lines = &t.lines[1];
+        let first = start.checked_sub(1).and_then(|i| rows[i].b);
+        let first = first.map_or(0, |n| n + 1);
+        let last = change.iter().rev().find_map(|r| r.b);
+        let at = size(&lines[..first]);
+        let range = at..at + size(&lines[first..last.map_or(first, |n| n + 1)]);
+        // A file converted between LF and CRLF stays that way.
+        let converted = match t.endings {
+            ["LF", "CRLF"] => Some("\r\n"),
+            ["CRLF", "LF"] => Some("\n"),
+            _ => None,
+        };
+        let mut old = String::new();
+        for line in change.iter().filter_map(|r| r.a).map(|n| &t.lines[0][n]) {
+            old += &line.raw;
+            old += converted
+                .filter(|_| !line.ending.is_empty())
+                .unwrap_or(line.ending);
+        }
+        Some((range, old))
+    }
+
+    // The row a command about the change being read refers to.
+    pub fn marked(&self, t: &Text) -> Option<usize> {
+        self.selection
+            .map(|s| s.head.0)
+            .or(self.focus)
+            .filter(|&i| t.editable && self.rows(t).get(i).is_some_and(|r| r.changed))
     }
 
     pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
@@ -677,5 +718,41 @@ impl View {
         self.selection =
             (!implicit || moved || (keys && ui.input(text_menu::select_all))).then_some(cursor);
         moved
+    }
+}
+
+#[test]
+fn reverting_every_change_restores_the_old_file() {
+    let undo = |old: &str, new: &str, split| {
+        let mut t = Text::new(old, new, "rs");
+        t.allow_input(Mode::Compare);
+        let view = View {
+            split,
+            ..Default::default()
+        };
+        // From the last, so that the ranges before it stay valid.
+        let mut text = new.to_owned();
+        let mut done = text.len() + 1;
+        for row in (0..view.rows(&t).len()).rev() {
+            if let Some((range, lines)) = view.original(&t, row)
+                && range.start < done
+            {
+                done = range.start;
+                text.replace_range(range, &lines);
+            }
+        }
+        text
+    };
+    for split in [false, true] {
+        for (old, new) in [
+            ("a\nb\nc\nd\n", "new\na\nB1\nB2\nd\nend"),
+            ("one\r\ntwo\r\nthree", "one\r\nTWO\n"),
+            ("gone\n", ""),
+            ("a\nb", "a"),
+        ] {
+            assert_eq!(undo(old, new, split), old);
+        }
+        let converted = undo("a\nb\nc\nd\n", "a\r\nB\r\nc\r\nd\r\n", split);
+        assert_eq!(converted, "a\r\nb\r\nc\r\nd\r\n");
     }
 }

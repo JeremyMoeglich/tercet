@@ -227,7 +227,7 @@ impl App {
             &mut self.preferences,
         );
         if let Some(action) = action {
-            self.text_action(ui.ctx(), t, hit, action);
+            self.text_action(ui.ctx(), t, action);
         } else {
             self.look_up_hover(ui.ctx(), hit, was_hovering);
         }
@@ -245,7 +245,7 @@ impl App {
         }
     }
 
-    fn text_action(&mut self, ctx: &Context, t: &Arc<Text>, hit: &Hit, action: TextAction) {
+    fn text_action(&mut self, ctx: &Context, t: &Arc<Text>, action: TextAction) {
         self.notice = None;
         match action {
             TextAction::Copy(selection) => self.transfer.start(ctx, t.clone(), selection),
@@ -257,9 +257,7 @@ impl App {
                 ctx.request_repaint();
             }
             TextAction::Origin(side, line) => self.line_origin(side, line),
-            TextAction::CopyHunk(side, line) => {
-                self.copy_patch(ctx, hit.path.clone(), Some((side, line)))
-            }
+            TextAction::Revert(row) => self.revert(ctx, row),
             TextAction::Explore => self.explore_json(),
             TextAction::Navigate(pos, target) => self.navigate_symbol(pos, target),
             TextAction::Follow(link, line) => self.follow(link, line),

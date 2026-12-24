@@ -12,7 +12,7 @@ use crate::{
 pub use load::open;
 use media::{PdfPair, Pictures};
 use std::{path::Path, sync::Arc};
-pub(crate) use text::{Comparison, Line, Row, Spans, Styles, Text, set_lines, split_ending};
+pub(crate) use text::{Comparison, Line, Row, Spans, Styles, Text, set_lines, size, split_ending};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {

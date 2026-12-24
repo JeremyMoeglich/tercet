@@ -72,7 +72,7 @@ When four or more files only repeat the same edit, such as a renamed import, the
 - Within a change, the words that differ are marked, even if a formatter wrapped or joined the statement. When nothing is marked, the lines were either only laid out again or rewritten.
 - If a file was converted between LF and CRLF, only its other edits show as changes. A note above the text names the line endings, unless Git would convert them back in a commit.
 - Code that moved, to another file or within one, has a quiet blue background in both places and is blue in the minimap. − and + still show which end you are reading. A line that was edited on the way keeps its red or green. Code that only changed its indentation, such as a block with a new `if` around it, is marked **Reindented** in the same way. Follow a **Moved to** or **Moved from** link to read the other end. Matches need a few distinctive lines and are approximate.
-- Right-click a changed line or file to copy a patch when available.
+- Right-click a changed file to copy its patch, or press **F1** for the hunk you're reading.
 
 Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, sidebar width, image background and sound volume. A choice applies to every comparison and file. New windows start with the latest choices from any window. Double-click the edge of the sidebar to reset its width. Filters stay with their comparison.
 
@@ -144,6 +144,8 @@ Click the filename to copy its path. On Unix, copy a name containing invalid byt
 In Split, edit the right pane. In Unified, edit context and added lines. A selection crossing a deletion is read-only.
 
 An underline marks a reading position or text you can't edit. You can navigate, select and copy from there. Clicking the sidebar stops typing and keeps the selection available to copy. Double-click selects a word. Triple-click or click a line number for a line. Drag to extend the selection. Other exact matches highlight as you scroll.
+
+**Revert this change** in the context menu of a changed line, or in the commands (**F1**), puts the old lines back in place of the whole block that Alt+Down stops at. It is an edit like any other, available wherever you could type.
 
 **Ctrl+Z** undoes an edit in the current file. **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can visit other files and come back. Undo history is bounded, lives in memory and clears on checkout.
 

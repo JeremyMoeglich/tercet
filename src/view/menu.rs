@@ -8,7 +8,7 @@ pub enum TextAction {
     CopyPath(String),
     Edit(Event),
     Origin(usize, usize),
-    CopyHunk(usize, usize),
+    Revert(usize),
     Explore,
     Navigate(Position, Target),
     Follow(Link, usize),
@@ -96,7 +96,6 @@ impl View {
         (symbol, link): (Option<Position>, Option<links::Target>),
     ) -> Option<TextAction> {
         let ctx = &response.ctx;
-        let change = hit.change(snapshot);
         let rows = self.rows(t);
         let row = rows[i];
         let line = t.number(side, row.line(side)?);
@@ -115,10 +114,6 @@ impl View {
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));
         let writable = side == 1 && self.selection.is_some_and(|s| s.edit_points(t).is_some());
         let origin = git && snapshot.is_some_and(Snapshot::in_git);
-        let patch = git
-            && change.is_some_and(|c| c.has_patch(true))
-            && t.comparison != crate::document::Comparison::Same
-            && (row.changed || self.mode != Mode::Compare);
         let json = self.json_text(t);
         let action = text_menu::show(
             response,
@@ -143,8 +138,8 @@ impl View {
                 &[
                     source.then_some(Action::CopyLocation),
                     (git && hosted.is_some()).then_some(Action::Permalink),
-                    patch.then_some(Action::CopyHunk),
                     origin.then_some(Action::Origin),
+                    (row.changed && t.editable).then_some(Action::Revert),
                 ],
             ],
         )?;
@@ -174,7 +169,7 @@ impl View {
             Action::Copy | Action::CopyLine => return self.copy(t),
             Action::Explore => return Some(TextAction::Explore),
             Action::Origin => return Some(TextAction::Origin(side, line)),
-            Action::CopyHunk => return Some(TextAction::CopyHunk(side, line)),
+            Action::Revert => return Some(TextAction::Revert(i)),
             Action::CopyLocation | Action::Permalink => {
                 let path = hit.path_on_side(snapshot, side == 0);
                 if action == Action::Permalink {

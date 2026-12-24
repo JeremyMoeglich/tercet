@@ -97,6 +97,8 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
 enum Action {
     Insert(String),
     Paste(String),
+    // Put these lines back in place of a range.
+    Revert(Range<usize>, String),
     Delete { back: bool, word: bool },
     Newline,
     Indent { back: bool },
@@ -482,6 +484,7 @@ impl History {
             _ => None,
         };
         let undone = matches!(actions[0], Action::Undo(false));
+        let reverted = matches!(actions[0], Action::Revert(..));
         let (mut selected, mut record, mut target) = if let Action::Undo(redo) = actions[0] {
             let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
@@ -494,7 +497,12 @@ impl History {
                 "File changed on disk"
             );
             value.replace_range(target.clone(), after);
-            let caret = change.at + after.len();
+            // Lines that come back are read from the first of them.
+            let lines = !redo
+                && (change.at == 0 || old[..change.at].ends_with('\n'))
+                && after.ends_with('\n')
+                && !after.trim().is_empty();
+            let caret = change.at + if lines { 0 } else { after.len() };
             (caret..caret, None, target)
         } else {
             let mut at = range.start;
@@ -522,6 +530,10 @@ impl History {
                         } else {
                             s
                         }
+                    }
+                    Action::Revert(_, old) => {
+                        selected = Some(range.start..range.start);
+                        old
                     }
                     Action::Cut => {
                         let line = range.is_empty();
@@ -597,7 +609,7 @@ impl History {
             }
             (range, Some(change), at..old.len() - tail)
         };
-        let steady = steady(&old, &value, &target);
+        let steady = steady(&old, &value, &target).filter(|_| !reverted);
         // Agents write to the same file while the reader types. Follow
         // each write that leaves this place alone, however many there are.
         let (mut disk, mut outside) = (old, vec![]);
@@ -727,6 +739,15 @@ impl App {
         self.apply_edits(ctx, vec![Action::Undo(redo)]);
     }
 
+    // Put back what the change around this row replaced.
+    pub(super) fn revert(&mut self, ctx: &Context, row: usize) {
+        if let Some(Document::Text(t)) = &self.session.doc
+            && let Some((range, old)) = self.session.view.original(t, row)
+        {
+            self.apply_edits(ctx, vec![Action::Revert(range, old)]);
+        }
+    }
+
     fn read_only(r: &Session, t: &Text) -> String {
         if !r.local() {
             "This revision is read-only · Edit files in a working tree"
@@ -762,7 +783,15 @@ impl App {
         {
             return;
         }
-        let caret = r.view.selection.filter(|s| s.kind == SelectionKind::Active);
+        let reverted = match &actions[0] {
+            Action::Revert(range, _) => Some(range.clone()),
+            _ => None,
+        };
+        // A reverted change is marked for reading, like the next one.
+        let caret = r
+            .view
+            .selection
+            .filter(|s| s.kind == SelectionKind::Active && reverted.is_none());
         let shift = matches!(actions[0], Action::Indent { .. });
         if shift {
             // Without a caret, Tab moves on to the next control.
@@ -783,6 +812,7 @@ impl App {
         let range = match caret {
             // Esc clears the caret, but undo still belongs to this file.
             _ if undo => Some(0..0),
+            _ if reverted.is_some() => reverted,
             Some(selection) => selection.editable_range(t, shift),
             None if self.lookup.is_some() => return,
             None => {
