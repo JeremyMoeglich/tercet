@@ -98,11 +98,11 @@ fn rank_paths(
         // Filenames, stems and prefixes beat fuzzy matches. Within each of
         // those, prefer what the reader just had open and then changes, so
         // typing the dot in `lib.rs` doesn't send either down the list.
-        let own = !ignored(path);
         if name == query {
-            return Some((true, own, 0, None, changed, 0));
+            return Some((true, true, 0, None, changed, 0));
         }
         let fuzzy = score(name)?;
+        let own = !ignored(path);
         let file = name.rsplit('/').next().unwrap();
         let exact = if file.eq_ignore_ascii_case(query) {
             3

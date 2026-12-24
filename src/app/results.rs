@@ -494,6 +494,9 @@ impl App {
     }
 
     pub(super) fn refresh_results(&mut self, paths: bool, text: bool) {
+        if paths {
+            self.listing = Default::default();
+        }
         if text && self.dialog != Some(Dialog::Content) {
             self.session.search.changed();
             if matches!(self.lookup, Some((_, Lookup::Step(_)))) {
@@ -505,7 +508,6 @@ impl App {
             Some(Dialog::Content) if text => {}
             _ => return,
         }
-        self.listing = Default::default();
         self.refresh_picker(Duration::from_millis(65));
     }
 
@@ -641,6 +643,8 @@ impl App {
     }
 
     fn update_step(&mut self) {
+        // The results on hand stay outdated until new ones replace them.
+        self.session.search.stale = true;
         let saved = &self.session.search;
         if let Some(files) = self.session.files(saved.disk) {
             let query = self.content_query(saved.query.clone(), Duration::ZERO);
