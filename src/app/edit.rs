@@ -35,6 +35,15 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
     if !pending.is_empty() {
         pending.append(events);
         std::mem::swap(events, pending);
+        // A shortcut that is held down stops when it is released, however
+        // long each step took. A press without a release before it is a
+        // repeat. egui only marks those later.
+        events.dedup_by(|next, last| {
+            keys::press(next).is_some_and(|(key, m, _)| {
+                commands::bindings(key, m).next().is_some()
+                    && keys::press(last).is_some_and(|last| (last.0, last.1) == (key, m))
+            })
+        });
     }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Batch {
@@ -1012,5 +1021,22 @@ mod tests {
         order(&mut events, &mut pending);
         assert!(events.iter().all(|e| input(e).is_none()));
         assert!(matches!(pending.as_slice(), [Input::Text(s)] if s == "¢"));
+    }
+
+    #[test]
+    fn a_held_shortcut_leaves_no_backlog() {
+        let key = |pressed| Input::Key {
+            key: Key::ArrowDown,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        };
+        let (press, release) = (key(true), key(false));
+        let mut events = vec![press.clone(); 3];
+        let mut pending = vec![press.clone(), release.clone(), press.clone(), press.clone()];
+        order(&mut events, &mut pending);
+        assert_eq!(events, [press.clone(), release]);
+        assert_eq!(pending, [press]);
     }
 }

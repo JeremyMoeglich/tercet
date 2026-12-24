@@ -1,7 +1,18 @@
 use super::*;
-use crate::{document::Request, format::FileInfo, repeats::Group};
+use crate::{document::Request, format::FileInfo, git::Counts, repeats::Group};
 use std::collections::VecDeque;
 use tree::Order;
+
+/// Which file comes next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Next {
+    /// In the list on screen.
+    Listed,
+    /// With changes to read that aren't reviewed.
+    Change,
+    /// The same, and after those the ones with nothing to read.
+    Unreviewed,
+}
 
 #[derive(Default)]
 pub(super) struct TreeNav {
@@ -321,8 +332,8 @@ impl Session {
 
     pub(super) fn filtering_changes(&self) -> bool {
         if self.filter.all {
-            !matches!(self.change_order, crate::work::Work::Empty)
-                && self.change_order.get().is_none()
+            self.change_order.get().is_none()
+                && self.s.as_ref().is_some_and(|s| !s.changes.is_empty())
         } else {
             self.filtering
         }
@@ -369,21 +380,31 @@ impl Session {
         }
     }
 
-    pub(super) fn neighbor(&self, back: bool, unreviewed: bool) -> Option<String> {
-        let tree = if unreviewed {
-            self.change_tree()?
-        } else {
+    // A file that only moved, and an empty one that came or went.
+    pub(super) fn nothing_to_read(&self, path: &str) -> bool {
+        let Some(change) = self.s.as_ref().and_then(|s| s.changes.get(path)) else {
+            return true;
+        };
+        let empty = || self.stats.get(path) == Some(&Counts::default());
+        change.moved() || matches!(change.kind, 'A' | 'D') && empty()
+    }
+
+    pub(super) fn neighbor(&self, back: bool, next: Next) -> Option<String> {
+        let listed = next == Next::Listed;
+        let tree = if listed {
             &self.tree
+        } else {
+            self.change_tree()?
         };
         let gap = match self.route {
-            Route::Gap(at) if unreviewed || !self.filter.all => Some(at),
+            Route::Gap(at) if !listed || !self.filter.all => Some(at),
             _ => None,
         };
         let current = self.current.as_ref().map(|h| h.path.as_str());
         // Page shortcuts follow the displayed list. If the file isn't in
         // it, keep our place even after a lookup or a change of filters.
         let at = gap.or_else(|| current.and_then(|p| tree.position(p)));
-        let prior = if at.is_none() && !unreviewed && current.is_some() {
+        let prior = if at.is_none() && listed && current.is_some() {
             self.history
                 .files
                 .iter()
@@ -395,16 +416,22 @@ impl Session {
         let pivot = at.or(prior).unwrap_or(0).min(tree.files.len());
         let prior = prior.map(|i| tree.files[i].as_ref());
         let (before, after) = tree.files.split_at(pivot);
-        let mut files = after.iter().chain(before).map(AsRef::as_ref);
-        let eligible = |&p: &&str| {
-            Some(p) != prior.or(current) && (!unreviewed || !self.marks.active.contains(p))
+        let find = |eligible: &dyn Fn(&str) -> bool| {
+            let mut files = after.iter().chain(before).map(AsRef::as_ref);
+            let eligible = |&p: &&str| Some(p) != prior.or(current) && eligible(p);
+            if back {
+                files.rfind(eligible)
+            } else {
+                files.find(eligible)
+            }
         };
-        if back {
-            files.rfind(eligible)
-        } else {
-            files.find(eligible)
+        let unreviewed = |p: &str| !self.marks.active.contains(p);
+        let change = |p: &str| unreviewed(p) && !self.nothing_to_read(p);
+        match next {
+            Next::Listed => find(&|_| true).or(prior),
+            Next::Change => find(&change),
+            Next::Unreviewed => find(&change).or_else(|| find(&unreviewed)),
         }
-        .or(prior)
         .map(str::to_owned)
     }
 }
@@ -563,19 +590,24 @@ impl App {
         }
     }
 
-    fn next_file(&self, back: bool, unreviewed: bool) -> Option<(Hit, Mode)> {
-        let path = self.session.neighbor(back, unreviewed)?;
-        Some(if unreviewed {
-            (Hit::file(path), Mode::Compare)
-        } else {
+    fn next_file(&self, back: bool, next: Next) -> Option<(Hit, Mode)> {
+        let path = self.session.neighbor(back, next)?;
+        Some(if next == Next::Listed {
             (self.session.tree_hit(&path), self.list_mode())
+        } else {
+            (Hit::file(path), Mode::Compare)
         })
     }
 
     /// The images on both sides of this file, in the order of the next step.
     pub(super) fn images_ahead(&self) -> Vec<Request> {
+        let order = if self.follows_changes() {
+            Next::Change
+        } else {
+            Next::Listed
+        };
         let next = |back| {
-            let (hit, mode) = self.next_file(back, self.follows_changes())?;
+            let (hit, mode) = self.next_file(back, order)?;
             let image = FileInfo::expect(&hit.path).format == Format::Image;
             let files = self.session.files(hit.disk).filter(|_| image)?;
             let mut request = Request::new(files, hit.path, mode);
@@ -586,12 +618,11 @@ impl App {
         [false, true].into_iter().filter_map(next).collect()
     }
 
-    pub(super) fn step_file(&mut self, back: bool, unreviewed: bool) -> bool {
-        let Some((hit, mode)) = self.next_file(back, unreviewed) else {
+    pub(super) fn step_file(&mut self, back: bool, next: Next) -> bool {
+        let Some((hit, mode)) = self.next_file(back, next) else {
             return false;
         };
-        let jump = (unreviewed && mode == Mode::Compare && self.session.only_for(&hit).is_none())
-            .then_some(Jump::Change { back });
+        let jump = (next != Next::Listed).then_some(Jump::Change { back });
         self.open_at(hit, mode, jump);
         true
     }
@@ -654,7 +685,7 @@ impl App {
     }
 
     fn advance(&mut self) {
-        if !self.step_file(false, true) && !self.next_commit() {
+        if !self.step_file(false, Next::Unreviewed) && !self.next_commit() {
             self.message("No other unreviewed files".into());
         }
     }

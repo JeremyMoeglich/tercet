@@ -116,10 +116,20 @@ impl Gutter {
         Arc::weak_count(&self.0) == 0
     }
 
+    pub fn covers(&self, line: usize) -> bool {
+        let edits = self.0.lock().unwrap();
+        let i = edits.partition_point(|e| e.start + e.after <= line);
+        edits.get(i).is_some_and(|e| e.start <= line)
+    }
+
+    /// The line that begins the next change, or on the way back ends one.
     pub fn next(&self, line: usize, back: bool, last: usize) -> Option<usize> {
         let edits = self.0.lock().unwrap();
-        // A deletion at EOF is drawn at the foot of the final visible line.
-        let at = |e: &Edit| e.start.min(last);
+        let at = |e: &Edit| {
+            let rest = if back { e.after.saturating_sub(1) } else { 0 };
+            // A deletion at EOF is drawn at the foot of the final visible line.
+            (e.start + rest).min(last)
+        };
         let target = if back {
             let i = edits.partition_point(|e| at(e) < line);
             edits[..i].last().or_else(|| edits.last())
@@ -221,6 +231,18 @@ mod tests {
         assert_eq!(gutter.next(3, false, 5), Some(5));
         assert_eq!(gutter.next(5, false, 5), Some(0));
         assert_eq!(gutter.next(0, true, 5), Some(5));
+        let long = Edit {
+            start: 2,
+            before: 0,
+            after: 4,
+        };
+        let gutter = Gutter(Arc::new(Mutex::new(vec![long])));
+        assert_eq!(gutter.next(0, false, 9), Some(2));
+        assert_eq!(gutter.next(9, true, 9), Some(5));
+        assert_eq!(
+            [1, 2, 5, 6].map(|line| gutter.covers(line)),
+            [false, true, true, false]
+        );
         assert_eq!(current.unified.len(), 6);
         assert!(current.lines[0].is_empty());
         assert!(current.unified.iter().all(|row| !row.changed));

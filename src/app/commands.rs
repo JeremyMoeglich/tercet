@@ -857,7 +857,7 @@ impl App {
                 if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);
                 } else {
-                    self.step_file(back, false);
+                    self.step_file(back, Next::Listed);
                 }
             }
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
@@ -1071,7 +1071,7 @@ impl App {
                     }
                     if repeat
                         && (matches!(action, Mark(_) | MarkRepeats | ResumeReview | ShowUpdate)
-                            || matches!(action, StepChange(_)) && self.loading.is_some())
+                            || matches!(action, StepChange(_)) && !self.can_step_now())
                     {
                         return false;
                     }

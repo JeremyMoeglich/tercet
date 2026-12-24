@@ -242,7 +242,7 @@ impl App {
         let interrupted = r.interrupted();
         let entry = r.archive.inside();
         let step = self.can_step_change();
-        if !step && interrupted.is_none() && r.change().is_none() && !r.skip_mark() {
+        if interrupted.is_none() && !self.follows_changes() && !r.skip_mark() {
             return None;
         }
         let (advance, icon, color, name) = if entry {
@@ -302,7 +302,7 @@ impl App {
                     }
                     if r.filter.all {
                         ui.weak("Continues through unreviewed files in Changes");
-                    } else if let Some(next) = r.neighbor(false, true) {
+                    } else if let Some(next) = r.neighbor(false, Next::Unreviewed) {
                         ui.label(label(format!("Then open {next}"), DIM));
                     }
                 }

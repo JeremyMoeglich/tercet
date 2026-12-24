@@ -32,6 +32,8 @@ pub struct Anchor {
     pub side: usize,
     pub column: usize,
     offset: Vec2,
+    // The row ends a change that is reached from below.
+    pub above: bool,
 }
 
 impl Anchor {
@@ -46,15 +48,21 @@ impl Anchor {
 
     pub fn restore(&mut self) {
         self.placement = Placement::Restore;
+        self.above = false;
     }
 
     pub fn step(&mut self) {
         self.placement = Placement::Step;
     }
 
+    pub fn same_way(&mut self, other: Self) {
+        self.placement = other.placement;
+    }
+
     // Stay here unless this later row would be below the window.
     pub fn reach(&mut self, row: usize) {
         self.placement = Placement::Through(row);
+        self.above = false;
     }
 
     pub fn near(row: usize, x: f32) -> Self {
@@ -514,6 +522,7 @@ impl Flow {
             column,
             side,
             offset: scroll - vec2(0., visual as f32 * HEIGHT),
+            above: false,
         }
     }
     pub fn resolve(&self, anchor: Anchor) -> Vec2 {
@@ -586,6 +595,7 @@ impl Flow {
             column,
             offset: scroll - vec2(0., y),
             placement: Placement::Scroll,
+            above: false,
         }
     }
 

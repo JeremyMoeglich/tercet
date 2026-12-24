@@ -336,17 +336,21 @@ impl View {
             self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
             self.anchor.column = self.selection.map_or(0, |s| s.head.1);
         } else {
-            self.land_change(t, self.rows(t).iter().position(|r| r.changed));
+            self.land_change(t, self.rows(t).iter().position(|r| r.changed), false);
         }
     }
 
-    fn land_change(&mut self, t: &Text, row: Option<usize>) {
-        self.focus = row;
+    // The first row of a change, or its last row on the way back.
+    fn land_change(&mut self, t: &Text, row: Option<usize>, back: bool) {
+        self.focus = row.filter(|_| !self.whole());
         self.selection = None;
         self.preferred_column = None;
         self.offset = None;
         self.anchor = crate::wrap::Anchor::near(row.unwrap_or(0), 0.);
-        let Some(row) = row else { return };
+        self.anchor.above = back;
+        let Some(row) = row.filter(|_| !back) else {
+            return;
+        };
         // A single line can span many screens. Prefer the actual edit,
         // including a pure insertion marked only on the following + row.
         let rows = self.rows(t);
@@ -429,37 +433,175 @@ impl View {
             .filter(|&i| t.editable && self.rows(t).get(i).is_some_and(|r| r.changed))
     }
 
-    pub fn step(&mut self, t: &Text, back: bool, from_edge: bool) -> bool {
-        let rows = self.rows(t);
-        let mut pos = self.focus.unwrap_or(self.top()).min(rows.len());
-        // We may have landed on an added line after its deleted counterpart.
-        if back
-            && !from_edge
-            && self.selection.is_none()
-            && rows.get(pos).is_some_and(|r| r.changed)
-        {
-            while pos > 0 && rows[pos - 1].changed {
-                pos -= 1;
-            }
+    /// Whether the text on screen is where the last jump or step leads.
+    pub fn settled(&self, t: &Text) -> bool {
+        let paging = &self.paging;
+        self.rows(t).is_empty()
+            || !self.anchor.jumping()
+                && self.offset.is_none()
+                && paging.landing.is_none()
+                && paging.target.is_none()
+    }
+
+    // A file on its own was added or deleted as a whole, unless marks beside
+    // it say what changed.
+    fn whole(&self) -> bool {
+        self.mode != Mode::Compare && self.gutter.is_none()
+    }
+
+    fn changed(&self, t: &Text, row: usize) -> bool {
+        let row = self.rows(t)[row];
+        match &self.gutter {
+            Some(gutter) => row.b.is_some_and(|n| gutter.covers(t.number(1, n))),
+            None => row.changed || self.whole(),
         }
-        let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
-        let start =
-            |&i: &usize| rows[i].changed && if i == 0 { first } else { !rows[i - 1].changed };
-        let row = if back {
-            (0..if from_edge { rows.len() } else { pos })
-                .rev()
-                .find(start)
+    }
+
+    // The next row that begins a change, or on the way back ends one.
+    fn next_change(&self, t: &Text, at: Option<usize>, back: bool) -> Option<usize> {
+        let count = self.rows(t).len();
+        let changed = |i| self.changed(t, i);
+        if back {
+            let ends = |&i: &usize| changed(i) && (i + 1 == count || !changed(i + 1));
+            (0..at.unwrap_or(count)).rev().find(ends)
         } else {
-            ((if from_edge { 0 } else { pos + 1 })..rows.len()).find(start)
+            let first = t.book.as_ref().is_none_or(|b| !b.continued(t.page));
+            let starts = |&i: &usize| changed(i) && if i == 0 { first } else { !changed(i - 1) };
+            (at.map_or(0, |i| i + 1)..count).find(starts)
+        }
+    }
+
+    // The lines that fit completely, counted from the top of this page.
+    fn lines(&self) -> Range<isize> {
+        let bottom = (self.scroll.y + self.height) / HEIGHT;
+        (self.scroll.y / HEIGHT).ceil() as isize..bottom.floor() as isize
+    }
+
+    // Where the next step starts: the marked row, or else the edge of the
+    // window that a reader coming from the other direction has reached.
+    fn standing(&self, t: &Arc<Text>, back: bool) -> usize {
+        let Some(flow) = self.layouts.shown(t) else {
+            return self.focus.unwrap_or(self.top());
         };
-        let Some(row) = row else {
+        let lines = self.lines();
+        let last = self.rows(t).len().saturating_sub(1);
+        let row = |line: isize| flow.row(line.max(0) as usize).min(last);
+        let (first, last) = (self.top().min(last), row(lines.end - 1));
+        self.focus
+            .filter(|row| (first..=last).contains(row))
+            .unwrap_or(if back { last } else { first })
+    }
+
+    /// The line of the newer version where the next step starts.
+    pub fn standing_line(&self, t: &Arc<Text>, back: bool) -> Option<usize> {
+        let row = self.rows(t).get(self.standing(t, back))?;
+        Some(t.number(1, row.b?))
+    }
+
+    // Whether nothing follows this page.
+    fn last_page(&self, t: &Text) -> bool {
+        let side = usize::from(self.mode != Mode::Previous);
+        t.book.as_ref().is_none_or(|b| b.at_end(side, t.page))
+    }
+
+    // Whether there is another page, and the change at the edge of this one
+    // goes on there up to a line counted from the seam.
+    fn crosses(&self, t: &Text, line: isize, back: bool) -> bool {
+        let next = &self.paging.neighbors[usize::from(!back)];
+        let shown = |t| Some((t, self.layouts.shown(t)?));
+        let Some((next, flow)) = next.as_ref().and_then(shown) else {
+            // Not read yet, so nothing of it is on screen.
+            return if back { t.page > 0 } else { !self.last_page(t) };
+        };
+        let count = self.rows(next).len();
+        let line = if back {
+            flow.start(count) as isize + line
+        } else {
+            line
+        };
+        if !(0..flow.start(count) as isize).contains(&line) {
+            return false;
+        }
+        let row = flow.row(line as usize);
+        let mut rest = if back { row..count } else { 0..row + 1 };
+        rest.all(|i| self.changed(next, i))
+    }
+
+    // Turn a page within a change that goes on past the window. Two lines
+    // stay in sight to connect the pages.
+    fn read_on(&mut self, t: &Arc<Text>, back: bool) -> bool {
+        let Some(flow) = self.layouts.shown(t).filter(|_| !t.is_hex()) else {
             return false;
         };
-        self.land_change(t, Some(row));
-        if !from_edge {
+        let lines = self.lines();
+        let count = self.rows(t).len();
+        let total = flow.start(count) as isize;
+        let line = if back { lines.start - 1 } else { lines.end };
+        let inside = (0..total).contains(&line);
+        let edge = match inside {
+            true => flow.row(line as usize),
+            false if back => 0,
+            false => count - 1,
+        };
+        let from = self.standing(t, back);
+        let seam = if back { 0 } else { total };
+        if !(from.min(edge)..=from.max(edge)).all(|i| self.changed(t, i))
+            || !inside && !self.crosses(t, line - seam, back)
+        {
+            return false;
+        }
+        let height = lines.len() as isize;
+        let top = if back {
+            let top = (lines.start + 2 - height).min(lines.start - 1);
+            if t.page == 0 { top.max(0) } else { top }
+        } else {
+            (lines.end - 2).max(lines.start + 1)
+        };
+        let mut y = top as f32 * HEIGHT;
+        if !back && self.last_page(t) {
+            y = y.min(total as f32 * HEIGHT - self.height);
+        }
+        self.focus = (!self.whole()).then_some(edge);
+        self.selection = None;
+        self.preferred_column = None;
+        self.offset = Some(vec2(self.scroll.x, y));
+        true
+    }
+
+    /// Show more of this change or else the next one. False if that isn't on
+    /// this page, or only the marks beside the text know where it is.
+    pub fn step(&mut self, t: &Arc<Text>, back: bool) -> bool {
+        if self.read_on(t, back) {
+            return true;
+        }
+        if self.gutter.is_some() {
+            return false;
+        }
+        let row = self.next_change(t, Some(self.standing(t, back)), back);
+        if row.is_some() {
+            self.land_change(t, row, back);
             self.anchor.step();
         }
-        true
+        row.is_some()
+    }
+
+    // On the way back a change that fits looks the same as on the way there.
+    // A longer one is read from its end.
+    pub(super) fn arrive_above(&mut self, t: &Text, flow: &Flow, height: f32) {
+        let end = self.anchor.row;
+        let fits = |start| (flow.start(end + 1) - flow.start(start)) as f32 * HEIGHT <= height;
+        let mut start = end;
+        while start > 0 && fits(start) && self.changed(t, start - 1) {
+            start -= 1;
+        }
+        if fits(start) {
+            let from = self.anchor;
+            self.land_change(t, Some(start), false);
+            self.anchor.same_way(from);
+        } else {
+            self.anchor.row = start;
+            self.anchor.reach((end + 2).min(self.rows(t).len() - 1));
+        }
     }
 
     pub(super) fn remember_position(
@@ -590,12 +732,12 @@ impl View {
                     self.selection = None;
                 }
             }
-            Jump::Gutter(line) => {
-                self.jump(t, Some(line), false, 0);
+            Jump::Gutter { line, back } => {
+                let row = self.point(t, 1, line, 0).map(|(row, _)| row);
+                self.land_change(t, row, back);
                 if self.reading_page == t.page {
                     self.anchor.step();
                 }
-                self.selection = None;
             }
             Jump::Change { back } => {
                 if let Some((side, line, column, text)) =
@@ -603,21 +745,20 @@ impl View {
                 {
                     self.jump(t, Some(line), side == 0, column);
                     self.mark_result(t, side, line, column, text);
-                } else if !self.step(t, back, true) {
-                    self.jump(t, None, false, 0);
+                } else {
+                    self.land_change(t, self.next_change(t, None, back), back);
                 }
             }
         }
     }
 
-    // Where a change first mentions this text. A file on its own was added
-    // or deleted as a whole.
+    // Where a change first mentions this text.
     fn changed_text<'a>(&self, t: &'a Text, text: &str) -> Option<(usize, usize, usize, &'a str)> {
         let re = regex::RegexBuilder::new(&regex::escape(text))
             .case_insensitive(true)
             .build()
             .ok()?;
-        let whole = self.mode != Mode::Compare;
+        let whole = self.whole();
         let rows = self.rows(t).iter().filter(|row| row.changed || whole);
         rows.flat_map(|row| [0, 1].map(|side| (side, row.line(side))))
             .find_map(|(side, n)| {

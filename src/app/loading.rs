@@ -132,12 +132,10 @@ impl App {
             self.open_at(*hit, mode, jump);
             self.session.leave_text();
         } else if self.session.current.is_none() && !self.session.filter.all {
-            let files = s.changes.iter().filter(|(_, c)| !c.deferred);
-            let first = files.min_by_key(|(p, c)| {
-                let purpose = Purpose::of(p);
-                let modified = c.kind == 'M' && purpose != Purpose::Data;
-                let repeated = self.session.repeats.group(p).is_some();
-                (repeated, !modified, modified.then_some(purpose))
+            let r = &self.session;
+            let first = s.changes.iter().min_by_key(|(p, c)| {
+                let dull = c.deferred || r.nothing_to_read(p) || r.repeats.group(p).is_some();
+                (dull, c.kind == 'D', Purpose::of(p), c.kind != 'M')
             });
             if let Some((p, _)) = first {
                 self.open(Hit::file(p), Mode::Compare);

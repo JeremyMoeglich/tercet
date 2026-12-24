@@ -1157,18 +1157,20 @@ impl Book {
 
     // The target index is published after the corresponding base block.
     // Wait on the loader, never the UI, when alignment is still in flight.
+    // The way back leads to the end of a change.
     pub fn change_page(
         &self,
         start: usize,
         back: bool,
         cancel: impl Fn() -> bool,
     ) -> Result<usize> {
-        let Some(target) = self.sides[1]
-            .as_ref()
-            .filter(|_| self.comparison != Comparison::Same)
-        else {
-            return Ok(start);
+        let [Some(_), Some(target)] = &self.sides else {
+            // One version on its own was added or deleted as a whole.
+            return self.available_page(if back { usize::MAX } else { 0 }, cancel);
         };
+        if self.comparison == Comparison::Same {
+            return Ok(start);
+        }
         if self.hex {
             return self.hex_change(start, back, cancel);
         }
@@ -1183,7 +1185,7 @@ impl Book {
             let pages = &idx.changes;
             let next = if back {
                 let i = pages.partition_point(|m| m.page < start);
-                pages[..i].iter().rfind(|m| m.starts)
+                pages[..i].last()
             } else {
                 let i = pages.partition_point(|m| m.page <= start);
                 pages[i..].iter().find(|m| m.starts)
@@ -1192,11 +1194,7 @@ impl Book {
                 return Ok(m.page);
             }
             if idx.done {
-                let wrap = if back {
-                    pages.iter().rfind(|m| m.starts)
-                } else {
-                    pages.first()
-                };
+                let wrap = if back { pages.last() } else { pages.first() };
                 return Ok(wrap.map_or(start, |m| m.page));
             }
             drop(idx);
@@ -1646,7 +1644,7 @@ fn inserted_lines_do_not_repeat_at_page_boundaries() -> Result<()> {
     assert!(!b.change_at(1, 65, 448));
     assert!(b.continued(1));
     assert_eq!(b.change_page(0, false, || false)?, 0);
-    assert_eq!(b.change_page(6, true, || false)?, 0);
+    assert_eq!(b.change_page(6, true, || false)?, 1);
     assert_eq!(b.page_for(0, (2040, 0), || false)?, 2);
     Ok(())
 }

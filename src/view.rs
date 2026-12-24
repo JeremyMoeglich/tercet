@@ -87,6 +87,7 @@ pub struct View {
     pub split: bool,
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
+    pub height: f32,
     pub paging: crate::scroll::Paging,
     pub focus: Option<usize>,
     // First changed character of each external edit not yet in view.
@@ -353,6 +354,9 @@ impl View {
             };
             self.selection = None;
             self.preferred_column = None;
+        }
+        if self.anchor.above {
+            self.arrive_above(t, &flow, viewport.height());
         }
         let change = self.focused_change(t, viewport.height());
         // Something above the text came or went. It covers lines rather than
@@ -1097,6 +1101,7 @@ impl View {
             }
         });
         self.scroll = vec2(out.state.clamped_offset().x, y);
+        self.height = viewport.height();
         self.anchor = flow.anchor(self.scroll);
         let in_sight = |row: usize| {
             let side = rows.get(row)?.side();

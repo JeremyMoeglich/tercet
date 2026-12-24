@@ -43,6 +43,7 @@ use crate::{
 use eframe::egui::{Frame, *};
 use places::Switch;
 use session::{Recent, Session};
+use sidebar::Next;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -779,10 +780,11 @@ impl eframe::App for App {
         self.edit_input(&ctx);
         self.receive(&ctx);
         self.exchange_places(&ctx);
-        if self.session.filter.all && self.follows_changes() {
+        let queued = self.queued_changes != 0;
+        if self.session.filter.all && (queued || self.follows_changes()) {
             self.session.prepare_changes(&ctx, self.preferences.order);
         }
-        if self.queued_changes != 0 && self.loading.is_none() && !self.session.filtering_changes() {
+        if queued && self.can_step_now() {
             let count = std::mem::take(&mut self.queued_changes);
             self.step_changes(count);
         }
@@ -869,6 +871,9 @@ impl eframe::App for App {
         }
         self.save_marks();
         self.save_preferences(&ctx);
+        if self.queued_changes != 0 && self.loading.is_none() {
+            ctx.request_repaint();
+        }
 
         // Text and images apply the wheel before drawing. An egui scroll
         // area consumes it after layout. Show its new offset now and

@@ -294,7 +294,7 @@ fn seek(
                 side, line, column, ..
             },
         ) => book.page_for(side, (line, column), cancel),
-        Some(Jump::Gutter(first)) => book.page_for(1, (first, 0), cancel),
+        Some(Jump::Gutter { line, .. }) => book.page_for(1, (line, 0), cancel),
         Some(Jump::Lines { side, first, .. }) => book.page_for(side, (first, 0), cancel),
         Some(Jump::Change { back }) => book.change_page(page, back, cancel),
         None if opening => book.available_page(page, cancel),

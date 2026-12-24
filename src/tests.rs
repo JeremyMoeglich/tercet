@@ -410,7 +410,11 @@ fn change_navigation_reaches_edits_inside_a_long_line() {
     let middle = ", value".repeat(512);
     let doc =
         |a: &str, b: &str, more: &str| format!("{prefix}{a}{middle}, {b}\nsame\n{prefix}{more}!\n");
-    let t = Text::new(&doc("red", "old", ""), &doc("blue", "new", "added"), "txt");
+    let t = std::sync::Arc::new(Text::new(
+        &doc("red", "old", ""),
+        &doc("blue", "new", "added"),
+        "txt",
+    ));
     let start = crate::selection::columns(&prefix);
     let last = start + 4 + middle.len() + 2;
     assert_eq!(
@@ -424,10 +428,111 @@ fn change_navigation_reaches_edits_inside_a_long_line() {
         };
         view.jump(&t, None, false, 0);
         assert_eq!(view.anchor.column, start);
-        assert!(view.step(&t, false, false));
+        assert!(view.step(&t, false));
         assert_eq!((view.anchor.side, view.anchor.column), (1, start));
-        assert!(view.step(&t, true, false));
-        assert_eq!(view.anchor.row, 0);
+        assert!(view.step(&t, true));
+        assert!(t.unified[..=view.anchor.row].iter().all(|r| r.changed));
+    }
+}
+
+#[test]
+fn stepping_shows_every_changed_line_in_both_directions() {
+    use crate::{
+        document::{Jump, Mode},
+        search::Hit,
+        view::{HEIGHT, View},
+    };
+    use eframe::egui::{Context, RawInput, Rect, pos2, vec2};
+    let old: String = (0..90)
+        .map(|i| format!("{i} {}\n", "word ".repeat(i % 40)))
+        .collect();
+    let long: String = (0..70)
+        .map(|i| format!("new {i} {}\n", "text ".repeat(i % 50)))
+        .collect();
+    let new = old
+        .replace("3 word word word\n", "edit\n")
+        .replace("7 ", "seven ")
+        .replacen("\n50 ", &format!("\n{long}50 "), 1);
+    let new = format!("{new}{long}");
+    let texts = [
+        (Mode::Compare, Text::new(&old, &new, "txt")),
+        (Mode::Current, Text::single(&new, "txt", 1)),
+        (Mode::Previous, Text::single(&old, "txt", 0)),
+    ];
+    for (mode, text) in texts {
+        let text = std::sync::Arc::new(text);
+        for (split, wrap, height) in [
+            (false, false, 440.),
+            (true, false, 333.),
+            (false, true, 500.),
+            (true, true, 250.),
+            (false, false, 2.5 * HEIGHT),
+        ] {
+            let mut preferences = crate::preferences::Preferences {
+                wrap,
+                ..Default::default()
+            };
+            let ctx = Context::default();
+            let mut view = View {
+                mode,
+                split,
+                ..Default::default()
+            };
+            for back in [false, true] {
+                view.land(&text, Jump::Change { back }, None);
+                let rows = view.rows(&text);
+                let mut unseen = None;
+                let mut steps = 0;
+                loop {
+                    assert!(!view.settled(&text));
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., height))),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| {
+                        let hit = Hit::file("a.txt");
+                        let input = TextInput::Hover;
+                        view.show(ui, &text, &hit, None, NAMES, input, &mut preferences);
+                    })
+                    .drop_without_applying_deltas();
+                    assert!(view.settled(&text));
+                    let flow = view.layouts.shown(&text).unwrap();
+                    let unseen = unseen.get_or_insert_with(|| {
+                        (0..rows.len())
+                            .filter(|&i| rows[i].changed || mode != Mode::Compare)
+                            .flat_map(|i| flow.start(i)..flow.start(i + 1))
+                            .collect::<Vec<_>>()
+                    });
+                    let seen = |line: &usize| {
+                        let top = *line as f32 * HEIGHT - view.scroll.y;
+                        (0. ..=height - HEIGHT).contains(&top)
+                    };
+                    // Nothing is passed. What isn't here yet is still ahead.
+                    let count = unseen.iter().filter(|line| seen(line)).count();
+                    let first = if back { unseen.len() - count } else { 0 };
+                    let read: Vec<_> = unseen.drain(first..first + count).collect();
+                    assert!(
+                        read.iter().all(seen),
+                        "{mode:?} {split} {wrap} {height} {back}"
+                    );
+                    steps += 1;
+                    if !view.step(&text, back) {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    unseen,
+                    Some(vec![]),
+                    "{mode:?} {split} {wrap} {height} {back}"
+                );
+                let lines = view.layouts.shown(&text).unwrap().start(rows.len());
+                let pages = lines as f32 * HEIGHT / (height - 2. * HEIGHT).max(HEIGHT);
+                assert!(
+                    steps as f32 <= pages + 12.,
+                    "{steps} steps for {pages} pages"
+                );
+            }
+        }
     }
 }
 
@@ -472,7 +577,7 @@ fn enter_types_into_the_replacement_of_a_deleted_line() {
             mode: Mode::Compare,
             ..Default::default()
         };
-        view.step(&t, false, true);
+        view.land(&t, crate::document::Jump::Change { back: false }, None);
         let caret = view.reading_caret(&t).unwrap();
         assert_eq!(caret.head, (row, 10));
         assert!(caret.editable_range(&t, false).is_some());

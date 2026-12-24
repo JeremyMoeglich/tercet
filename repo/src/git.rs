@@ -550,6 +550,11 @@ pub struct Change {
 }
 
 impl Change {
+    /// Whether the file is what it was in another place.
+    pub fn moved(&self) -> bool {
+        self.similarity == Some(100) && self.modes[0] == self.modes[1]
+    }
+
     // What a submodule went through, as a comparison inside it. On disk that
     // includes its uncommitted edits. A new one has no earlier commit.
     pub fn submodule(&self, live: bool) -> Option<Compare> {

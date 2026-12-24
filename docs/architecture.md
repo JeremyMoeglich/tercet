@@ -36,7 +36,8 @@ survive new features, with no promise of compatibility for outside callers.
    that travels together when switching comparisons. [Viewer](../src/app/viewer.rs)
    connects that state to the active format. A viewer can move within a file.
    [Review navigation](../src/app/location.rs) decides when to cross into an
-   archive member or another file and when to wrap.
+   archive member or another file and when to wrap. A step through text starts
+   from what the window shows, so it waits until the last one was drawn.
 
 ## Sharing a computer with other windows
 

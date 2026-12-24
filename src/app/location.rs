@@ -225,37 +225,19 @@ impl App {
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.session;
-        if r.navigation().is_some_and(|viewer| viewer.has_changes()) {
-            return true;
-        }
-        if matches!(&r.doc, Some(Document::Images(pics)) if ImageZoom::has_places(pics)) {
-            return true;
-        }
-        if r.interrupted().is_some() {
-            return true;
-        }
-        if r.change().is_some() && r.only().is_none() && matches!(&r.doc, Some(Document::Text(_))) {
-            return true;
-        }
-        if r.archive.entry.is_some() && r.change().is_some() {
-            return true;
-        }
-        if !r.archives.is_empty()
-            && [false, true]
-                .into_iter()
-                .any(|b| r.adjacent_member(b, true).is_some())
-        {
-            return true;
-        }
-        if !self.follows_changes() {
-            return false;
-        }
-        // Accept a step while a large change order is being rebuilt. The
-        // queued step below waits for both that and the file read.
-        r.filtering_changes()
-            || r.change_tree().is_some_and(|tree| {
-                tree.files.len() > 1 + r.marks.active.len() || r.neighbor(false, true).is_some()
-            })
+        r.navigation().is_some_and(|viewer| viewer.has_changes())
+            || matches!(&r.doc, Some(Document::Images(pics)) if ImageZoom::has_places(pics))
+            || r.interrupted().is_some()
+            || r.change().is_some()
+                && (r.archive.entry.is_some() || matches!(&r.doc, Some(Document::Text(_))))
+            || !r.archives.is_empty()
+                && [false, true]
+                    .into_iter()
+                    .any(|back| r.adjacent_member(back, true).is_some())
+            // Accept a step while a large change order is being rebuilt. It
+            // waits for that and the file read.
+            || r.filtering_changes()
+            || r.neighbor(false, Next::Change).is_some()
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
@@ -273,16 +255,23 @@ impl App {
             self.visit_member(Some(name), depth, Jump::Change { back });
             return true;
         }
-        self.follows_changes() && self.step_file(back, true)
+        self.step_file(back, Next::Change)
     }
 
-    // Finish each jump before counting the next one, including when
-    // reaching the next hunk requires another file or a later block.
+    // A step starts from what is on screen. Wait for the file, a later block
+    // or the frame that shows the last one, so that none is passed unseen.
+    pub(super) fn can_step_now(&self) -> bool {
+        let r = &self.session;
+        self.loading.is_none()
+            && !r.filtering_changes()
+            && !matches!(&r.doc, Some(Document::Text(t)) if !r.view.settled(t))
+    }
+
     pub(super) fn step_changes(&mut self, mut count: isize) {
         if count != 0 && self.loading.is_none() && self.resume_review(count) {
             return;
         }
-        while count != 0 && self.loading.is_none() && !self.session.filtering_changes() {
+        while count != 0 && self.can_step_now() {
             self.step_change(count < 0);
             count -= count.signum();
         }
@@ -310,23 +299,30 @@ impl App {
             }
             return;
         }
+        // Added or deleted as a whole.
+        let whole = r.only().or(r.entry_only()).is_some();
+        let marked = r.view.mode != Mode::Current || r.view.gutter.is_some();
         let Some(Document::Text(t)) = r
             .doc
             .as_ref()
-            .filter(|_| r.change().is_some() && r.only().is_none() && r.entry_only().is_none())
+            .filter(|_| r.change().is_some() && (whole || marked))
         else {
             self.cross_file(back);
             return;
         };
         let t = t.clone();
-        let jump = if r.view.mode == Mode::Previous {
+        if r.view.mode == Mode::Previous && !whole {
             // Previous has no gutter. Map the reading position into the
             // diff before advancing so the current file isn't skipped.
             self.choose_mode(Mode::Compare);
             self.queued_changes = if back { -1 } else { 1 };
             return;
-        } else if let Some(gutter) = &r.view.gutter {
-            let Some((_, here)) = r.view.location(&t) else {
+        }
+        if r.view.step(&t, back) {
+            return;
+        }
+        let jump = if let Some(gutter) = &r.view.gutter {
+            let Some(here) = r.view.standing_line(&t, back) else {
                 return;
             };
             let last = if t.book.as_ref().is_none_or(|b| b.at_end(1, t.page)) {
@@ -344,15 +340,13 @@ impl App {
             let Some(line) = next else {
                 return;
             };
-            Jump::Gutter(line)
-        } else if r.view.mode == Mode::Current {
-            self.cross_file(back);
-            return;
-        } else if r.view.step(&t, back, false) {
-            return;
+            Jump::Gutter { line, back }
         } else {
             Jump::Change { back }
         };
+        if whole && self.cross_file(back) {
+            return;
+        }
         if let Some(book) = &t.book {
             let target = Page::Text(book.clone(), t.page);
             self.session.pending = Some(jump.into());
