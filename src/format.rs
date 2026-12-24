@@ -7,6 +7,10 @@ use crate::{
 };
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
 
+// Terminal output needs a copy without its codes. A larger file stays as it is
+// until someone asks for one.
+const OUTPUT: u64 = 64 << 20;
+
 pub struct About {
     pub title: &'static str,
     /// Next to a version, on the switch and in history.
@@ -221,6 +225,15 @@ impl FileInfo {
                 format = Format::Text;
             }
         }
+        // Colors can hide a change, so a comparison starts with the codes.
+        let mut present = sources.iter().flatten();
+        if language.output()
+            && let (Some(only), None) = (present.next(), present.next())
+            && only.size <= OUTPUT
+            && (only.encoding(encoding).decode(only.sample()).0).contains("\x1b[")
+        {
+            language = Language::TERMINAL;
+        }
         let database = |s: &Source| s.prefix.starts_with(table::MAGIC);
         Self {
             bytes,
@@ -299,6 +312,10 @@ impl Options {
     }
     pub fn language_of(self, detected: FileInfo) -> Language {
         self.language.unwrap_or(detected.language)
+    }
+    /// Whether to show what the text looked like in a terminal.
+    pub fn terminal(self, detected: FileInfo) -> bool {
+        self.resolve(detected) == Format::Text && self.language_of(detected) == Language::TERMINAL
     }
 }
 

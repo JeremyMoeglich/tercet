@@ -3,7 +3,7 @@
 use super::{Emit, Event, Ticket};
 use crate::{
     document::{Bookmark, Document, Jump, Mode, Page, Request, Text, media::Decoder},
-    format::Format,
+    format::Options,
     git::Snapshot,
     pages::{Book, archive::Stack},
     track::Remap,
@@ -59,8 +59,7 @@ pub(super) fn run(mut loader: Decoder, rx: Receiver<(Ticket, Option<Request>)>, 
 struct Key {
     path: String,
     mode: Mode,
-    format: Format,
-    encoding: usize,
+    options: Options,
     ignore_space: bool,
 }
 
@@ -84,8 +83,7 @@ impl Cache {
             || Key {
                 path: request.path.clone(),
                 mode: request.mode,
-                format: request.options.format,
-                encoding: request.options.encoding,
+                options: request.options,
                 ignore_space: request.ignore_space,
             },
         )

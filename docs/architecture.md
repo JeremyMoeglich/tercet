@@ -63,6 +63,11 @@ alternative that Alt+P leads to. Keep the detected file type distinct from
 the chosen display, since an XLSX workbook can also be read as a ZIP. A file
 that fails to open keeps what was detected, so its text stays reachable.
 
+What only stands between the bytes and their text belongs to the
+[source](../src/pages.rs). Compression and [terminal output](../src/pages/terminal.rs)
+are undone while it is read, so paging, Find, selection and comparison work
+on the result without knowing.
+
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
 its own Find and change positions. JSON, tables and Markdown implement it. A format
 with a meaningful position can carry a typed bookmark through Back and reload.

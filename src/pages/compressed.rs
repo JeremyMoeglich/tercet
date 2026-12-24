@@ -120,6 +120,7 @@ impl Source {
             original_encoding: None,
             path: None,
             packed: None,
+            inks: None,
         })
     }
 

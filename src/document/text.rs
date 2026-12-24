@@ -4,7 +4,8 @@ mod syntax;
 use super::Mode;
 use crate::{diff::Highlights, format::FileInfo, pages::Book};
 use std::sync::{Arc, RwLock};
-pub(crate) use syntax::{Spans, Styles};
+pub use syntax::Spans;
+pub(crate) use syntax::Styles;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {

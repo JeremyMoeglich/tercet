@@ -92,6 +92,39 @@ pub const CONSTANT: Color32 = rgb(0xff9f74);
 pub const STRING: Color32 = rgb(0xc6e98e);
 pub const PUNCTUATION: Color32 = rgb(0xabb5cd);
 
+/// One of the 256 colors a program can choose from. The first ones are named,
+/// so they take the ink that fits here.
+pub fn terminal(color: u8) -> Color32 {
+    let cube = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
+    match color {
+        0 | 8 => DIM,
+        1 | 9 => MINUS,
+        2 | 10 => PLUS,
+        3 | 11 => TYPE,
+        4 | 12 => MEMBER,
+        5 | 13 => PARAMETER,
+        6 | 14 => FUNCTION,
+        7 | 15 => CODE,
+        16..=231 => {
+            let n = color - 16;
+            legible(Color32::from_rgb(
+                cube(n / 36),
+                cube(n / 6 % 6),
+                cube(n % 6),
+            ))
+        }
+        _ => legible(Color32::from_gray(8 + 10 * (color - 232))),
+    }
+}
+
+/// Lighten a color from elsewhere until it can be read on a dark surface.
+pub fn legible(color: Color32) -> Color32 {
+    (0..=10)
+        .map(|n| color.lerp_to_gamma(FG, n as f32 / 10.))
+        .find(|c| Rgba::from(*c).intensity() > 0.25)
+        .unwrap_or(FG)
+}
+
 pub fn syntax() -> syntect::highlighting::Theme {
     use syntect::highlighting::{Color, StyleModifier, Theme, ThemeItem};
     let syn_color = |c: Color32| Color {
@@ -133,6 +166,10 @@ pub fn syntax() -> syntect::highlighting::Theme {
         ("meta.embedded.line, meta.interpolation", CODE),
         ("constant, support.constant, markup.heading", CONSTANT),
         ("constant.character.escape", KEYWORD),
+        ("markup.inserted", PLUS),
+        ("markup.deleted", MINUS),
+        ("meta.diff.range", FUNCTION),
+        ("meta.diff.header", MEMBER),
     ];
     theme.scopes = palette
         .into_iter()

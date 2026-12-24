@@ -2,6 +2,7 @@
 // diff rows. Live binary files can be read directly by offset.
 pub mod archive;
 mod compressed;
+pub mod terminal;
 use crate::{
     document::{Comparison, Mode, Text},
     format::{self, ENCODINGS, FileInfo},
@@ -64,6 +65,8 @@ pub struct Source {
     pub original_encoding: Option<&'static str>,
     /// Where a live file is, for readers that look beside it.
     pub path: Option<PathBuf>,
+    /// The colors of decoded terminal output.
+    pub inks: Option<terminal::SharedInks>,
 }
 impl Source {
     // Archive directories and video decoders need random access. Use an
@@ -144,6 +147,7 @@ impl Source {
             original_encoding: None,
             path: None,
             packed: None,
+            inks: None,
         })
     }
     // Already buffered inputs don't need a second copy of the same bytes.
@@ -155,6 +159,7 @@ impl Source {
             original_encoding: None,
             path: None,
             packed: None,
+            inks: None,
         }
     }
 
@@ -288,6 +293,7 @@ struct Side {
     file: File,
     direct: Option<u64>,
     index: Arc<Mutex<Index>>,
+    inks: Option<terminal::SharedInks>,
 }
 fn spool(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<File> {
     let mut file = scratch()?;
@@ -316,6 +322,7 @@ impl Side {
                 file: f.try_clone()?,
                 direct: Some(source.size),
                 index: Default::default(),
+                inks: None,
             });
         }
         let (file, mut writer) = match &source.input {
@@ -325,6 +332,7 @@ impl Side {
                 (output.try_clone()?, Some(output))
             }
         };
+        let inks = source.inks.clone();
         let index = Arc::new(Mutex::new(Index::default()));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
@@ -345,6 +353,7 @@ impl Side {
             file,
             direct: None,
             index,
+            inks,
         })
     }
     fn count(&self) -> Result<(usize, bool)> {
@@ -797,6 +806,7 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) -> Result<()> {
             file: side.file.try_clone()?,
             direct: None,
             index: Default::default(),
+            inks: side.inks.clone(),
         };
         Ok(std::mem::replace(side, output))
     };
@@ -1311,6 +1321,13 @@ impl Book {
         t.update_endings();
         t.positions = positions;
         t.page = page;
+        let sides = [0, 1].map(|i| self.input(i));
+        if sides.iter().flatten().any(|side| side.inks.is_some()) {
+            t.color(sides.map(|side| {
+                let side = side?;
+                Some((side.inks.clone()?, side.block(page)?.offset))
+            }));
+        }
         t.book = Some(self.clone());
         t.encoding = self.encoding;
         Ok(t)

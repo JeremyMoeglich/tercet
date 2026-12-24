@@ -219,6 +219,14 @@ A comparison shows both versions of each changed paragraph, list item, table row
 
 Click a link to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML such as `<img>` and centered blocks is laid out, other tags are left out and nothing runs. Previews are read-only and limited to 2 MiB per version.
 
+### Terminal output and patches
+
+A log that a program wrote for a terminal shows its colors instead of the escape codes. A progress bar that rewrote its line appears once, as it ended. Find, links and copying see the plain text. This is a read-only view. Pick **Plain Text** to see and edit what the file really contains.
+
+A comparison starts with the codes, because a change of color alone would be invisible without them. So does a file over 64 MiB. Search for `ansi` in the picker to see either as **Terminal output**. Search across files also reads the codes.
+
+Patches and `diff` code blocks color added and removed lines.
+
 ### JSON and schemas
 
 Use **Formatted JSON** to read minified data. **F12** or **Explorer** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.

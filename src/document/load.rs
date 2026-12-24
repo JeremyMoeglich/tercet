@@ -426,6 +426,15 @@ fn text(
     let options = request.options;
     let mode = request.mode;
     let path = &request.path;
+    let terminal = options.terminal(file_info);
+    if terminal {
+        sources = sources.map(|source| {
+            source.map(|source| {
+                let encoding = source.encoding(options.encoding);
+                source.terminal(encoding)
+            })
+        });
+    }
     let mut data = [String::new(), String::new()];
     let mut encoding = "";
     let mut paged = format == Format::Hex
@@ -479,7 +488,8 @@ fn text(
                 .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
         // Re-read both sources on a refresh. If their decoded contents
         // match exactly, keep the diff, syntax spans and view layout.
-        if let Some(old) = request.reading.as_ref().map(|r| &r.text)
+        if !terminal
+            && let Some(old) = request.reading.as_ref().map(|r| &r.text)
             && old.book.is_none()
             && old.file_info == file_info
             && old.encoding == encoding
@@ -491,7 +501,13 @@ fn text(
         }
         let mut text = Text::from_sides(&data, mode, comparison, file_info);
         text.encoding = encoding;
-        if format == Format::Text
+        if terminal {
+            let same = comparison == Comparison::Same;
+            text.color([0, 1].map(|i| {
+                let source = sources[if same { 1 } else { i }].as_ref()?;
+                Some((source.inks.clone()?, 0))
+            }));
+        } else if format == Format::Text
             && file_info.source_lines()
             && request.files.comparison().is_none_or(|s| s.right.is_none())
         {

@@ -80,6 +80,10 @@ impl Gutter {
             {
                 return;
             }
+            if options.terminal(text.file_info) {
+                let encoding = source.encoding(options.encoding);
+                source = source.terminal(encoding);
+            }
             let _ = compare(
                 source,
                 &text,

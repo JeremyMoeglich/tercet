@@ -1,6 +1,9 @@
 //! Background syntax coloring. Each published line is ready to paint.
 use super::{Text, split_ending};
-use crate::language::{Highlighter, Language};
+use crate::{
+    language::{Highlighter, Language},
+    pages::terminal::SharedInks,
+};
 use eframe::egui::Color32;
 use imara_diff::Hunk;
 use std::sync::{
@@ -8,7 +11,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
-pub(crate) type Spans = Vec<(usize, Color32)>;
+pub type Spans = Vec<(usize, Color32)>;
 
 // Share a block at a time rather than allocating and counting references
 // for every token or line.
@@ -107,6 +110,24 @@ impl Text {
             draft,
         }));
         true
+    }
+
+    /// Terminal output brings its own colors. Take them from the byte where
+    /// each side starts.
+    pub fn color(&mut self, inks: [Option<(SharedInks, u64)>; 2]) {
+        let styles = Styles {
+            language: Language::TERMINAL,
+            sides: self.lines.each_ref().map(|lines| blocks(lines.len())),
+            draft: None,
+        };
+        for (side, inks) in inks.into_iter().enumerate() {
+            let Some((inks, start)) = inks else { continue };
+            let lines = inks.lock().unwrap().spans(start, &self.lines[side]);
+            for (n, spans) in lines.into_iter().enumerate() {
+                store(&styles.sides[side], n, spans);
+            }
+        }
+        *self.styles.get_mut().unwrap() = Some(styles.into());
     }
 
     /// Keep the colors of this text in the one it turns into, before the

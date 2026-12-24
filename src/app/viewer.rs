@@ -286,6 +286,18 @@ impl App {
                     None
                 }
             }
+            // Without its codes, a line has other columns.
+            Document::Text(t)
+                if view.options.resolve(t.file_info) == Format::Text
+                    && target == Format::Text
+                    && view.options.terminal(t.file_info) != options.terminal(t.file_info) =>
+            {
+                let moved = view.selection.is_some() || view.scroll != Vec2::ZERO;
+                moved
+                    .then(|| view.reading_position(t))
+                    .flatten()
+                    .map(|(side, line, _)| (side, line, 0))
+            }
             Document::Table(_) if target == Format::Archive => None,
             Document::Archive(_) if target == Format::Table => None,
             Document::Text(t)

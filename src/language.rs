@@ -21,6 +21,9 @@ pub struct Highlighter {
     language: Language,
     lexer: ParseState,
     styles: HighlightState,
+    // The Markdown grammar knows many languages in a code block, but no diff.
+    // Keep how far the block is indented as well.
+    patch: Option<(usize, Box<Self>)>,
 }
 
 // SAFETY: Only the lexer's capture groups aren't already Send and Sync. They
@@ -34,6 +37,7 @@ impl Highlighter {
             language,
             lexer: ParseState::new(language.syntax()),
             styles: HighlightState::new(&STYLES, ScopeStack::new()),
+            patch: None,
         }
     }
 
@@ -50,6 +54,24 @@ impl Highlighter {
         let Ok(mut ops) = self.lexer.parse_line(text, &SYNTAX) else {
             return emit(text, theme::CODE);
         };
+        if self.language == Language::MARKDOWN {
+            // Nothing inside an unknown block has a scope until its end.
+            if ops.is_empty()
+                && let Some((indent, patch)) = &mut self.patch
+            {
+                let blank = |c: char| c == ' ' || c == '\t';
+                let room = text.len() - text.trim_start_matches(blank).len();
+                let (margin, rest) = text.split_at(room.min(*indent));
+                emit(margin, theme::CODE);
+                return patch.line(rest, emit);
+            }
+            let fence = text.trim_start();
+            let tag = fence.trim_start_matches(['`', '~']);
+            self.patch = (!ops.is_empty() && tag.trim() == "diff" && tag != fence).then(|| {
+                let indent = text.len() - fence.len();
+                (indent, Box::new(Self::new(Language("Diff"))))
+            });
+        }
         if matches!(self.language.0, "TypeScript" | "TSX") && text.contains("type") {
             type_imports(text, &mut ops);
         }
@@ -213,6 +235,8 @@ const JSON_EXTENSIONS: &[&str] = &[
 
 impl Language {
     pub const PLAIN: Self = Self("Plain Text");
+    /// Plain text with the colors that a program printed.
+    pub const TERMINAL: Self = Self("Terminal output");
     pub const XML: Self = Self("XML");
     pub const JSON: Self = Self("JSON");
     pub const MARKDOWN: Self = Self("Markdown");
@@ -289,6 +313,12 @@ impl Language {
             )
     }
 
+    /// What a program prints rather than what someone writes, so it can hold
+    /// codes for a terminal.
+    pub fn output(self) -> bool {
+        matches!(self.0, "Plain Text" | "log" | "Diff")
+    }
+
     /// The language named after the opening fence of a code block.
     pub fn fence(tag: &str) -> Option<Self> {
         let name = tag.trim_start().split([',', ' ', '\t', '{']).next()?;
@@ -360,6 +390,7 @@ impl Language {
                 .map(Language::from_syntax)
                 .collect::<Vec<_>>();
             list.push(Language("JSX"));
+            list.push(Language::TERMINAL);
             list.sort_by_key(|l| l.0.to_lowercase());
             list.dedup();
             list
@@ -371,6 +402,7 @@ impl Language {
         let extra: &[&str] = match self.0 {
             "JavaScript" => &["cjs", "mjs"],
             "JSX" => &["jsx"],
+            "Terminal output" => &["ansi"],
             "Shell Script" => &[".envrc"],
             "JSON" => JSON_EXTENSIONS,
             _ => &[],
@@ -432,6 +464,28 @@ mod tests {
         }
         assert_eq!(colors("len"), [theme::FUNCTION]);
     }
+
+    #[test]
+    fn patches_tell_added_from_removed_lines() {
+        let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
+        for (language, text) in [
+            ("Diff", patch.to_owned()),
+            (
+                "Markdown",
+                format!(
+                    "  ```diff\n  {}\n  ```\n",
+                    patch.trim().replace('\n', "\n  ")
+                ),
+            ),
+        ] {
+            let colors = token_colors(language, &text);
+            assert_eq!(colors("---"), [theme::MEMBER], "{language}");
+            assert_eq!(colors("@@"), [theme::FUNCTION; 2], "{language}");
+            assert_eq!(colors("-"), [theme::MINUS], "{language}");
+            assert_eq!(colors("+"), [theme::PLUS], "{language}");
+        }
+    }
+
     #[test]
     fn native_languages_and_special_names() {
         for (path, expected) in [
@@ -490,7 +544,8 @@ mod tests {
         assert_eq!(Language("Rust").identifier("a-b", 1), None);
         for lang in Language::all() {
             assert!(
-                lang == &Language::PLAIN || lang.syntax().name != "Plain Text",
+                matches!(*lang, Language::PLAIN | Language::TERMINAL)
+                    || lang.syntax().name != "Plain Text",
                 "{lang:?}"
             );
         }
