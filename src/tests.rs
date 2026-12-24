@@ -1814,3 +1814,63 @@ fn a_removed_line_leads_to_the_next_line_of_the_new_version() {
         assert_eq!(view.line_on(&t, 1), Some(at));
     }
 }
+
+#[test]
+fn two_folders_can_be_searched_and_patched_like_revisions() -> Result<()> {
+    use search::{Area, Options};
+    let dir = tempfile::tempdir()?;
+    let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+    for (root, line, only) in [(&old, "one", "gone"), (&new, "two", "added")] {
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("src/a b.rs"), format!("item kept\nitem {line}\n"))?;
+        fs::write(root.join("same"), "item\n")?;
+        fs::write(root.join(only), format!("item in {only}\n"))?;
+    }
+    let (location, _) = crate::open::pair(
+        &crate::open::Name::from(old.clone()),
+        &crate::open::Name::from(new.clone()),
+    )?;
+    let mut scanner = crate::pair::Scanner::new(location.pair().unwrap().clone());
+    let s = scanner.scan(&mut crate::watch::Changes::All, &|| false)?;
+    let s = s.unwrap();
+    let find = |base, area| -> Result<Vec<_>> {
+        let options = Options {
+            area,
+            ..Options::default()
+        };
+        let hits = search::grep(&s, "item", base, &options, || false)?;
+        assert!(hits.iter().all(|hit| hit.base == base && !hit.disk));
+        Ok(hits
+            .into_iter()
+            .map(|hit| format!("{}:{}", hit.path, hit.line.unwrap() + 1))
+            .collect())
+    };
+    assert_eq!(
+        find(true, Area::All)?,
+        ["gone:1", "same:1", "src/a b.rs:1", "src/a b.rs:2"]
+    );
+    assert_eq!(find(true, Area::ChangedLines)?, ["gone:1", "src/a b.rs:2"]);
+    assert_eq!(
+        find(false, Area::ChangedFiles)?,
+        ["added:1", "src/a b.rs:1", "src/a b.rs:2"]
+    );
+
+    // The patch names files as they are in either folder.
+    let mut patch = Vec::new();
+    for path in s.changes.keys() {
+        git::patch::write(&s, path, None, &mut patch, || false)?;
+    }
+    run(&old, &["init"]);
+    fs::write(dir.path().join("patch"), &patch)?;
+    run(&old, &["apply", "../patch"]);
+    assert_eq!(
+        fs::read(old.join("src/a b.rs"))?,
+        fs::read(new.join("src/a b.rs"))?
+    );
+    assert!(old.join("added").exists() && !old.join("gone").exists());
+
+    for file in [new.join("same"), crate::pair::ABSENT.into()] {
+        assert!(crate::open::pair(&file.into(), &new.clone().into()).is_err());
+    }
+    Ok(())
+}

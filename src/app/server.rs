@@ -204,7 +204,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|r| r.project == remote.project)
             && (s.right.as_ref() == Some(id)
-                || &s.left == id && s.path_key(&source.path, true).is_some())
+                || s.revision(true) == Some(id) && s.path_key(&source.path, true).is_some())
         {
             self.read_source(source, s.right.as_ref() != Some(id));
             return;

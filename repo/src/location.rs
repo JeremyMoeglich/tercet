@@ -2,6 +2,7 @@
 //! a location reads those commits and never runs a checkout.
 use crate::{
     git::Compare,
+    pair::Pair,
     remote::{Remote, Target},
 };
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ pub enum Location {
     File {
         file: PathBuf,
     },
+    Pair(Pair),
 }
 
 // Where a location is, whatever comparison it shows there. One window owns
@@ -39,6 +41,7 @@ pub enum Place {
     Folder(PathBuf),
     File(PathBuf),
     Hosted(Remote),
+    Pair(Pair),
 }
 
 impl Place {
@@ -48,6 +51,7 @@ impl Place {
             Self::Folder(path) => key((0, path)),
             Self::File(path) => key((1, path)),
             Self::Hosted(remote) => key((2, remote.url())),
+            Self::Pair(pair) => key((5, pair)),
         }
     }
 }
@@ -126,6 +130,7 @@ impl Location {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Place::Folder(root.clone()),
             Self::Remote { remote } => Place::Hosted(remote.clone()),
             Self::File { file } => Place::File(file.clone()),
+            Self::Pair(pair) => Place::Pair(pair.clone()),
         }
     }
     // A file is read through its folder, which is never listed.
@@ -133,6 +138,7 @@ impl Location {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Some(root),
             Self::File { file } => file.parent(),
+            Self::Pair(pair) => Some(pair.root()),
             Self::Remote { .. } => None,
         }
     }
@@ -177,19 +183,32 @@ impl Location {
             _ => None,
         }
     }
+    pub fn pair(&self) -> Option<&Pair> {
+        match self {
+            Self::Pair(pair) => Some(pair),
+            _ => None,
+        }
+    }
+    // The newer one of two files. Neither has a list beside it.
     pub fn single_file(&self) -> Option<&Path> {
         match self {
             Self::File { file } => Some(file),
+            Self::Pair(pair) => pair.file(),
             _ => None,
         }
     }
     // Everything else opens straight from disk.
     pub fn scanned(&self) -> bool {
-        self.comparison().is_some() || self.preview()
+        self.comparison().is_some() || self.preview() || self.pair().is_some()
+    }
+    // Worth finding again in the recent places.
+    pub fn listed(&self) -> bool {
+        !matches!(self, Self::File { .. } | Self::Pair(_))
     }
     pub fn exists(&self) -> bool {
         match self {
             Self::File { file } => file.is_file(),
+            Self::Pair(pair) => pair.missing().is_none(),
             _ => self.root().is_none_or(Path::is_dir),
         }
     }
@@ -219,6 +238,7 @@ impl Location {
                 .to_string_lossy(),
             Self::Remote { remote } => remote.project.name().into(),
             Self::File { file } => file.file_name().unwrap_or_default().to_string_lossy(),
+            Self::Pair(pair) => pair.names().join(" → ").into(),
         }
     }
     pub fn address(&self) -> Cow<'_, str> {
@@ -226,6 +246,9 @@ impl Location {
             Self::Local { root, .. } | Self::Checkout { root, .. } => root.to_string_lossy(),
             Self::Remote { remote } => remote.project.url().into(),
             Self::File { file } => file.to_string_lossy(),
+            Self::Pair(pair) => {
+                format!("{}\n{}", pair.before.display(), pair.after.display()).into()
+            }
         }
     }
     pub fn label(&self) -> String {
@@ -247,6 +270,7 @@ impl Location {
                 .as_ref()
                 .map_or_else(|| "Folder".to_owned(), Compare::label),
             Self::File { .. } => "File".into(),
+            Self::Pair(_) => "Comparison".into(),
         }
     }
 }

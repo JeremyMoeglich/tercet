@@ -45,6 +45,10 @@ impl Changes {
             || before.right != after.right
             || before.changes.get(path) != after.changes.get(path)
             || self.touches(&after.root.join(crate::files::relative(path)))
+            || after.folder(true).is_some_and(|folder| {
+                let old = crate::files::relative(after.path_on_side(path, true));
+                self.touches(&folder.join(old))
+            })
     }
 }
 
@@ -143,6 +147,10 @@ impl Observer {
         Ok(())
     }
 
+    pub fn watches(&self, dirs: &HashSet<PathBuf>) -> bool {
+        dirs.is_subset(&self.dirs)
+    }
+
     pub fn due(&mut self) -> Option<Changes> {
         let mut batch = self.changes.lock().unwrap();
         let pending = batch.as_ref()?;
@@ -176,8 +184,8 @@ impl Observer {
 // the folders Git identified and check the remaining children in batches,
 // pruning ignored output before descending. Returns the repositories met on
 // the way instead of entering them.
-fn include_empty(
-    s: &Snapshot,
+pub(crate) fn include_empty(
+    root: &Path,
     dirs: &mut HashSet<PathBuf>,
     mut visit: Vec<PathBuf>,
     cancel: &dyn Fn() -> bool,
@@ -197,16 +205,16 @@ fn include_empty(
                 }
                 let path = entry.path();
                 if !dirs.contains(&path) {
-                    children.push(path.strip_prefix(&s.root)?.to_owned());
+                    children.push(path.strip_prefix(root)?.to_owned());
                 }
             }
         }
-        let ignored = git::ignored(&s.root, children.iter().map(|p| p.as_path().into()), cancel)?;
+        let ignored = git::ignored(root, children.iter().map(|p| p.as_path().into()), cancel)?;
         for child in children {
             if ignored.contains(child.as_os_str().as_encoded_bytes()) {
                 continue;
             }
-            let path = s.root.join(child);
+            let path = root.join(child);
             if path.join(".git").exists() {
                 nested.push(path);
                 continue;
@@ -365,7 +373,7 @@ impl<'a> Watch<'a> {
         if !worktree.is_empty() {
             self.observer.subscribe(dirs.clone())?;
             self.nested.clear();
-            for folder in include_empty(s, &mut dirs, worktree, self.cancel)? {
+            for folder in include_empty(&s.root, &mut dirs, worktree, self.cancel)? {
                 let Ok(dir) = git::git_dir(&folder, self.cancel) else {
                     continue;
                 };

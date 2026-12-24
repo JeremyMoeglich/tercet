@@ -43,7 +43,7 @@ pub struct Gutter(Arc<Mutex<Vec<Edit>>>);
 impl Gutter {
     pub fn start(
         ctx: &Context,
-        s: &Snapshot,
+        s: &Arc<Snapshot>,
         path: &str,
         text: &Arc<Text>,
         options: Options,
@@ -52,17 +52,15 @@ impl Gutter {
         if change.kind == 'A' || text.is_hex() {
             return None;
         }
-        let root = s.root.clone();
-        let base = s.left.clone();
+        let s = s.clone();
         let path = change.old.as_deref().unwrap_or(path).to_owned();
         let text = text.clone();
         let ctx = ctx.clone();
         let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
         let weak = Arc::downgrade(&edits);
         std::thread::spawn(move || {
-            let Ok(mut source) =
-                Source::from_git(&root, Some(&base), &path, || weak.strong_count() == 0)
-                    .and_then(|src| src.decompress(|| weak.strong_count() == 0))
+            let Ok(mut source) = Source::version(&s, true, &path, || weak.strong_count() == 0)
+                .and_then(|src| src.decompress(|| weak.strong_count() == 0))
             else {
                 return;
             };

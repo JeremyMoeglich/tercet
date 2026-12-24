@@ -40,7 +40,9 @@ impl App {
             && resolved.view.live()
         {
             r.default_branch = (resolved.view.base != "HEAD")
-                .then(|| (resolved.view.base.clone(), s.left.clone()));
+                .then(|| s.revision(true))
+                .flatten()
+                .map(|fork| (resolved.view.base.clone(), fork.to_owned()));
         }
         let renamed = tree_changed && r.follow_renames(&s);
         if renamed {
@@ -62,7 +64,7 @@ impl App {
         }
         let count = r.marks.active.len();
         if let Some(check) = r.marks.refresh(&s, &changes) {
-            self.jobs.check_marks(s.root.clone(), check);
+            self.jobs.check_marks(s.clone(), check);
         }
         let marks_changed = count != r.marks.active.len();
         // The disk behind a fixed version isn't watched. Another version is
@@ -124,6 +126,8 @@ impl App {
             });
             if let Some((p, _)) = first {
                 self.open(Hit::file(p), Mode::Compare);
+            } else if s.changes.is_empty() && self.session.location.single_file().is_some() {
+                self.open_pair(Default::default());
             }
         } else if reload {
             let r = &mut self.session;

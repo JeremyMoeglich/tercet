@@ -103,15 +103,15 @@ pub fn dir() -> PathBuf {
 }
 
 impl Check {
-    pub fn run(mut self, root: &Path, cancel: &dyn Fn() -> bool) -> Self {
+    pub fn run(mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) -> Self {
         for (path, digest) in &mut self.files {
             if cancel() {
                 break;
             }
-            // Never chase a link or expand compressed data for a review
+            // Never expand compressed data for a review
             // mark. Above the limit, a write invalidates the mark.
             const LIMIT: u64 = 8 << 20;
-            if let Ok(mut src) = Source::disk(root, path)
+            if let Ok(mut src) = Source::version(s, false, path, cancel)
                 && src.size <= LIMIT
                 && src.buffer_up_to(LIMIT).is_ok()
                 && src.size <= LIMIT
@@ -433,11 +433,11 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     // A refresh cancels that check. Only the next one learns about b.
     let quiet = || Changes::Paths(Default::default());
     let check = marks.refresh(&s, &quiet()).unwrap();
-    marks.checked(check.run(root, &|| false));
+    marks.checked(check.run(&s, &|| false));
     assert!(marks.refresh(&s, &quiet()).is_none());
     fs::write(root.join("b"), "other")?;
     let check = marks.refresh(&s, &Changes::All).unwrap();
-    assert!(marks.checked(check.run(root, &|| false)));
+    assert!(marks.checked(check.run(&s, &|| false)));
     assert_eq!(marks.reviewed(&s, &files), Some(false));
     assert!(marks.changed("b"));
 
@@ -452,7 +452,7 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     });
     let repeats = Repeats::find(&edits);
     let check = marks.set(&s, &files[..2], true, None, &repeats).unwrap();
-    assert!(marks.checked(check.run(root, &|| false)));
+    assert!(marks.checked(check.run(&s, &|| false)));
     assert!(marks.active.contains("a") && marks.changed("b"));
     Ok(())
 }

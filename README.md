@@ -23,6 +23,7 @@ tercet . --commit HEAD         # Inspect the latest commit
 tercet . --target feature      # Read a local branch without checking it out
 tercet --folder ./assets       # Browse a directory on disk
 tercet prices.csv              # Open one file in its own window
+tercet old/ new/               # Compare two folders, or two files, outside Git
 ```
 
 1. **Pick a comparison.** Start with **Branch changes**, or choose **Uncommitted**, **Staged** or **Unstaged**. Ctrl+W lists worktrees and local branches. Ctrl+Shift+R opens GitHub, GitLab and Forgejo reviews.

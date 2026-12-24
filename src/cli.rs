@@ -1,6 +1,12 @@
 //! Reads the command line. A summary is printed here. Anything else says
 //! which place to open and what to show in it.
-use crate::{claim::Request, git, location::Location, open::Name, remote, tree};
+use crate::{
+    claim::Request,
+    git,
+    location::Location,
+    open::{self, Name},
+    remote, tree,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::OsString,
@@ -11,12 +17,14 @@ use std::{
 const HELP: &str = "\
 tercet [DIRECTORY] [VIEW] [--inspect]
 tercet FILE[:LINE[:COLUMN]] [VIEW]
+tercet BEFORE AFTER [--inspect]
 tercet URL [--instance-path /gitlab] [--inspect]
 
 Open a project, a single file or a hosted review. A directory remembers its
 last comparison. Choose a view to override it, or to see a file in it. A window
 that already has the same thing open comes to the front, or gives it up if it
-is on another display.
+is on another display. Two files or two folders are compared with each other,
+inside or outside Git.
 
   --folder          Browse this directory, even inside a Git worktree
   --snapshot REF    Browse the files at a branch, tag or commit
@@ -39,6 +47,8 @@ that branch's committed changes without switching the checkout.
 struct Options {
     // A file, folder or review, as it was typed.
     name: Option<OsString>,
+    // What to compare it with.
+    other: Option<OsString>,
     folder: bool,
     direct: bool,
     inspect: bool,
@@ -86,14 +96,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Option<(Location, Request)>> {
             Some("--direct") => o.direct = true,
             Some("--inspect") => o.inspect = true,
             Some(flag) if flag.starts_with('-') => bail!("Unknown option {flag}"),
-            _ if o.name.is_some() => bail!("Expected one file, folder or review URL"),
-            _ => o.name = Some(arg),
+            _ if o.name.is_none() => o.name = Some(arg),
+            _ if o.other.is_none() => o.other = Some(arg),
+            _ => bail!("Expected at most two files or folders"),
         }
     }
     let url = o.name.as_ref().and_then(|name| name.to_str());
     if let Some(url) = url.filter(|s| s.starts_with("https://")) {
         ensure!(
-            !o.folder && !o.revisions(),
+            !o.folder && !o.revisions() && o.other.is_none(),
             "Use a review, branch or commit URL on its own"
         );
         return o.hosted(remote::Link::parse(url)?);
@@ -155,7 +166,11 @@ impl Options {
             s.changes.len(),
             counts.len()
         );
-        println!("{} → {}", s.left, s.right.as_deref().unwrap_or_default());
+        println!(
+            "{} → {}",
+            s.revision(true).unwrap_or_default(),
+            s.right.as_deref().unwrap_or_default()
+        );
         for (p, c) in &s.changes {
             println!("{}  {p}", c.kind);
         }
@@ -164,11 +179,21 @@ impl Options {
 
     fn on_disk(self) -> Result<Option<(Location, Request)>> {
         let here = std::env::current_dir();
-        let name = match &self.name {
-            Some(name) => Name::new(name, &here.unwrap_or_default()),
-            None => Name::new("", &here.context("The current folder is not available")?),
+        let (name, here) = match &self.name {
+            Some(name) => (name.clone(), here.unwrap_or_default()),
+            None => (
+                OsString::new(),
+                here.context("The current folder is not available")?,
+            ),
         };
-        let (location, file) = if self.revisions() {
+        let name = Name::new(name, &here);
+        let (location, file) = if let Some(other) = &self.other {
+            ensure!(
+                !self.folder && !self.revisions(),
+                "Two paths are compared as they are on disk, without other options"
+            );
+            open::pair(&name, &Name::new(other, &here))?
+        } else if self.revisions() {
             // Supplying a revision must be reproducible, independent of the
             // comparison or hosted checkout last opened in this directory.
             ensure!(
@@ -248,6 +273,21 @@ impl Options {
 }
 
 fn inspect(location: &Location) -> Result<()> {
+    if let Some(pair) = location.pair() {
+        let start = Instant::now();
+        let mut scanner = crate::pair::Scanner::new(pair.clone());
+        let s = scanner.scan(&mut crate::watch::Changes::All, &|| false)?;
+        let s = s.context("Nothing to compare")?;
+        println!(
+            "{} files, {} changes in {:.2?}",
+            s.files.len(),
+            s.changes.len(),
+            start.elapsed()
+        );
+        let stats = scanner.count(&s, crate::diff::counts, &|| false);
+        println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
+        return Ok(());
+    }
     let repo = location.root().unwrap();
     let start = Instant::now();
     let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});

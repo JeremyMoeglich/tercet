@@ -139,14 +139,10 @@ impl Location {
                     .all()?
             }
             Self::Local(path) => {
-                let root = files.root();
-                let rev = files.comparison().and_then(|s| {
-                    if side == 0 {
-                        Some(s.left.as_str())
-                    } else {
-                        s.right.as_deref()
-                    }
-                });
+                let s = files.comparison();
+                let rev = s.and_then(|s| s.revision(side == 0));
+                let root = s.and_then(|s| s.folder(side == 0));
+                let root = root.unwrap_or(files.root());
                 if let Some(rev) = rev {
                     match git::blob(root, rev, path, LIMIT, cancel)? {
                         git::Blob::Bytes(bytes) => bytes,

@@ -36,23 +36,21 @@ pub fn open(
         && let Some(s) = s
     {
         ensure!(
-            !((read_old && s.left == crate::git::INDEX)
-                || (read_new && s.right.as_deref() == Some(crate::git::INDEX))),
+            !((read_old && s.revision(true) == Some(crate::git::INDEX))
+                || (read_new && s.revision(false) == Some(crate::git::INDEX))),
             "There is no single staged version of this file until the conflict is resolved."
         );
     }
     let modes = ch.map_or([0; 2], |c| c.modes);
-    let source = |side: usize, rev: Option<&str>, name: &str| {
-        if s.is_none() {
-            Source::disk(root, name)
-        } else if modes[side] == crate::git::GITLINK {
-            Source::gitlink(root, rev, name)
-        } else {
-            Source::from_git(root, rev, name, &cancelled)
+    let source = |side: usize, name: &str| match s {
+        None => Source::disk(root, name),
+        Some(s) if modes[side] == crate::git::GITLINK => {
+            Source::gitlink(root, s.revision(side == 0), name)
         }
+        Some(s) => Source::version(s, side == 0, name, &cancelled),
     };
-    let read = |side, rev, name| {
-        source(side, rev, name)
+    let read = |side, name| {
+        source(side, name)
             .context("Cannot read file")
             .context(Side(side))
     };
@@ -77,12 +75,8 @@ pub fn open(
         &cancelled,
         || {
             Ok([
-                read_old
-                    .then(|| read(0, s.map(|s| s.left.as_str()), old))
-                    .transpose()?,
-                read_new
-                    .then(|| read(1, s.and_then(|s| s.right.as_deref()), path))
-                    .transpose()?,
+                read_old.then(|| read(0, old)).transpose()?,
+                read_new.then(|| read(1, path)).transpose()?,
             ])
         },
     )?;
@@ -151,11 +145,12 @@ pub fn open(
     if format == Format::Markdown {
         let mut images = Images::default();
         let mut picture = |side: usize, url: &str| {
+            let folder = s.map_or(Some(root), |s| s.folder(side == 0));
+            let root = folder.unwrap_or(root);
             let place = place(root, [old, path][side], url).filter(|_| member.is_none())?;
-            let rev = s.map(|s| [Some(s.left.as_str()), s.right.as_deref()][side]);
             let source = if let Ok(inside) = place.strip_prefix(root) {
-                source(side, rev.flatten(), &crate::files::display(inside)?)
-            } else if rev.flatten().is_none() {
+                source(side, &crate::files::display(inside)?)
+            } else if folder.is_some() {
                 Source::disk(
                     place.parent()?,
                     &crate::files::display(place.file_name()?.as_ref())?,
@@ -480,12 +475,13 @@ fn text(
             && sources[1]
                 .as_ref()
                 .is_some_and(|src| src.writable(&data[1]))
-            && !request
-                .files
-                .root()
-                .join(crate::files::relative(path))
-                .components()
-                .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
+            && {
+                let file = request.files.root().join(crate::files::relative(path));
+                !file.is_symlink()
+                    && !file
+                        .components()
+                        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+            };
         // Re-read both sources on a refresh. If their decoded contents
         // match exactly, keep the diff, syntax spans and view layout.
         if !terminal

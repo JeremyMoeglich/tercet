@@ -54,7 +54,7 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
     let (next, lines) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let done = Mutex::new(vec![]);
     let run = || -> Result<()> {
-        let mut blobs = Objects::new(&s.root)?;
+        let mut blobs = s.in_git().then(|| Objects::new(&s.root)).transpose()?;
         let mut files = vec![];
         while !cancel() {
             let i = next.fetch_add(1, Ordering::Relaxed);
@@ -62,7 +62,9 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
                 break;
             };
             let left = MAX_LINES.saturating_sub(lines.load(Ordering::Relaxed));
-            if let Some((count, moved, repeated)) = file(&mut blobs, s, key, change, &hash, left)? {
+            if let Some((count, moved, repeated)) =
+                file(blobs.as_mut(), s, key, change, &hash, left)?
+            {
                 lines.fetch_add(count, Ordering::Relaxed);
                 files.push((i, moved, repeated));
             }
@@ -92,7 +94,7 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
 type File<'a> = (usize, moves::File<'a>, Option<repeats::File<'a>>);
 
 fn file<'a>(
-    blobs: &mut Objects,
+    mut blobs: Option<&mut Objects>,
     s: &Snapshot,
     key: &'a str,
     change: &'a Change,
@@ -102,17 +104,15 @@ fn file<'a>(
     let path = [change.old.as_deref().unwrap_or(key), key];
     let mut lines = [vec![], vec![]];
     let mut bytes = [vec![], vec![]];
-    for (side, rev) in [Some(s.left.as_str()), s.right.as_deref()]
-        .into_iter()
-        .enumerate()
-    {
+    for side in 0..2 {
         if change.kind == ['A', 'D'][side] {
             continue;
         }
-        let source = if let Some(rev) = rev {
+        let base = side == 0;
+        let source = if let (Some(blobs), Some(rev)) = (&mut blobs, s.revision(base)) {
             blobs.read(rev, path[side], MAX_INPUT)?.map(Source::bytes)
         } else {
-            Source::disk(&s.root, path[side]).ok()
+            Source::version(s, base, path[side], || false).ok()
         };
         // Both sides must be accounted for before calling a move.
         let Some(mut source) = source.filter(|s| s.size <= MAX_INPUT) else {

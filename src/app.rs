@@ -389,7 +389,7 @@ impl App {
         cc.egui_ctx.set_zoom_factor(preferences.zoom.clamp(0.2, 5.));
         crate::document::media::audio::set_volume(preferences.volume.clamp(1, 100));
         let mut a = Self {
-            place_pending: location.single_file().is_none(),
+            place_pending: location.listed(),
             session: Session::new(location),
             recent: Default::default(),
             edits: Default::default(),
@@ -589,9 +589,10 @@ pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }
     if s.exact {
-        text.push_str(
-            "\nOnly identical files are shown as renamed. This clone lacks some contents.",
-        );
+        text.push_str("\nOnly identical files are shown as renamed.");
+        if s.in_git() {
+            text.push_str(" This clone lacks some contents.");
+        }
     }
     text
 }
@@ -707,15 +708,12 @@ impl eframe::App for App {
             self.step_changes(count);
         }
         let dropped = self.drops.take(&ctx);
-        if !self.transfer.modal()
-            && !self.picker.destination.applying
-            && let Some(path) = dropped
-        {
+        if !self.transfer.modal() && !self.picker.destination.applying && !dropped.is_empty() {
             // The welcome screen shows progress in its own picker.
             if !self.session.location.empty() {
                 self.close();
             }
-            self.open_folder(Folder::Open(path.into()));
+            self.open_folder(Folder::Dropped(dropped));
         }
         self.transfer.receive(&ctx);
         self.shortcuts(&ctx);

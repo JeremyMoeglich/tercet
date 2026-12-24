@@ -105,6 +105,8 @@ pub enum Folder {
     Choose(PathBuf),
     ChooseFile(PathBuf),
     Open(Name),
+    // Everything dropped on the window at once.
+    Dropped(Vec<PathBuf>),
     Exact(Name),
     Worktree(PathBuf),
     // The project of a single file, at the same line.
@@ -300,9 +302,9 @@ impl Jobs {
     ) {
         self.scan.submit(location, previous, preview);
     }
-    pub fn check_marks(&self, root: PathBuf, check: marks::Check) {
+    pub fn check_marks(&self, s: Arc<Snapshot>, check: marks::Check) {
         self.background(self.scan.generation.current(), move |cancel| {
-            Event::Marks(check.run(&root, cancel))
+            Event::Marks(check.run(&s, cancel))
         })
     }
 
@@ -583,6 +585,7 @@ impl Jobs {
                         return choose(start, |d| d.set_title("Open file").pick_file());
                     }
                     Folder::Open(name) => Some(name.open()),
+                    Folder::Dropped(paths) => Some(open::dropped(paths)),
                     Folder::Exact(name) => Some(name.folder()),
                     Folder::Worktree(root) => {
                         Some(Ok((crate::location::Location::worktree(root), None)))

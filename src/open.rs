@@ -1,7 +1,12 @@
 //! Turns what someone named into a place and a position in it. The command
 //! line, the picker, a dialog and a drop all come through here.
-use crate::{claim::Position, files, git, links, location::Location};
-use anyhow::{Result, anyhow, bail};
+use crate::{
+    claim::Position,
+    files, git, links,
+    location::Location,
+    pair::{self, Pair},
+};
+use anyhow::{Result, anyhow, bail, ensure};
 use std::{
     ffi::OsString,
     io,
@@ -137,6 +142,61 @@ impl Name {
             .and_then(|rest| within(&root, &folder.join(rest), line, column));
         Ok((root, position))
     }
+}
+
+/// Two files or two folders, the older one first. A position is in the newer.
+pub fn pair(before: &Name, after: &Name) -> Result<Opened> {
+    let absent = |name: &Name| name.text == pair::ABSENT;
+    let side = |name: &Name| -> Result<_> {
+        if absent(name) {
+            return Ok((PathBuf::from(pair::ABSENT), false, None));
+        }
+        let (location, position) = if name.locate().0.is_dir() {
+            name.folder()?
+        } else {
+            name.open()?
+        };
+        let file = location.single_file().map(Path::to_owned);
+        let path = file.clone().or(location.root().map(Path::to_owned));
+        Ok((path.unwrap_or_default(), file.is_none(), position))
+    };
+    ensure!(!absent(before) || !absent(after), "Name a file or folder");
+    let (before, folders, _) = side(before)?;
+    let (after, other, position) = side(after)?;
+    if folders != other {
+        let [folder, file] = if folders {
+            [before, after]
+        } else {
+            [after, before]
+        };
+        bail!(
+            "Can’t compare a folder with a file\n{}\n{}",
+            folder.display(),
+            file.display()
+        );
+    }
+    let pair = Pair {
+        before,
+        after,
+        folders,
+    };
+    Ok((Location::Pair(pair), position))
+}
+
+/// Two things dropped together are compared. A drop has no reliable order, so
+/// the one written last is the newer. Of anything else the first opens.
+pub fn dropped(mut paths: Vec<PathBuf>) -> Result<Opened> {
+    if let [a, b] = paths.as_mut_slice()
+        && a.is_dir() == b.is_dir()
+    {
+        let written = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+        if written(a) > written(b) {
+            std::mem::swap(a, b);
+        }
+        return pair(&Name::from(a.clone()), &Name::from(b.clone()));
+    }
+    let first = paths.into_iter().next().unwrap_or_default();
+    Name::from(first).open()
 }
 
 fn project(path: &Path) -> Result<Location> {

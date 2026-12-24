@@ -717,7 +717,7 @@ impl App {
         } else if r.view.options.format == Format::JsonFormatted {
             "Formatted preview is read-only · Switch to JSON source to edit"
         } else if r.view.mode == Mode::Previous {
-            "Select only text in the working tree to edit"
+            "Only the newer version can be edited"
         } else if t.encoding != "UTF-8" {
             "Only UTF-8 files can be edited"
         } else {
@@ -793,7 +793,7 @@ impl App {
             }
         };
         let Some(range) = range else {
-            self.message("Select only text in the working tree to edit".into());
+            self.message("Only the newer version can be edited".into());
             return;
         };
         match self.edits.apply(ctx, r, t, range, actions) {

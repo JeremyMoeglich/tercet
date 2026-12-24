@@ -1,8 +1,11 @@
 //! Copy a file or one Git hunk. Let Git quote names and preserve original
 //! encodings, line endings, mode bits and missing-newline markers.
-use super::{Snapshot, git, raw, stream, worktree_index};
+use super::{Change, Snapshot, git, raw, stream, worktree_index};
 use anyhow::{Context, Result, ensure};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    path::Path,
+};
 
 pub fn write(
     s: &Snapshot,
@@ -40,10 +43,16 @@ pub fn write(
     if hunk.is_none() {
         cmd.arg("--binary");
     }
-    super::diff_sides(&mut cmd, &s.left, s.right.as_deref());
-    cmd.arg(crate::files::native(path))
-        .args(change.old.as_deref().map(crate::files::native));
-    let _index = if s.right.is_none() {
+    let _dir = if let Some(left) = s.revision(true) {
+        super::diff_sides(&mut cmd, left, s.right.as_deref());
+        cmd.arg(crate::files::native(path))
+            .args(change.old.as_deref().map(crate::files::native));
+        None
+    } else {
+        ensure!(change.kind != 'R', "This file moved without a change");
+        Some(folders(s, path, change, &mut cmd)?)
+    };
+    let _index = if s.in_git() && s.right.is_none() {
         let path = path.to_owned();
         let added = (s.bulk || matches!(change.kind, 'A' | 'R')).then_some(&path);
         let (dir, _) = worktree_index(&s.root, added.as_slice(), &cancel)?;
@@ -52,7 +61,8 @@ pub fn write(
     } else {
         None
     };
-    stream(&mut cmd, cancel, false, |input| {
+    // Outside a repository Git exits with 1 if the files differ.
+    stream(&mut cmd, cancel, !s.in_git(), |input| {
         let mut reader = BufReader::new(input);
         // A pathspec can also match a directory replacing the file. Verify
         // the NUL-delimited raw record before copying any patch bytes.
@@ -69,9 +79,9 @@ pub fn write(
         let files = raw(&prefix, s.right.is_some())?;
         ensure!(
             files.len() == 1
-                && files
-                    .get(path)
-                    .is_some_and(|c| c.kind == change.kind && c.old == change.old),
+                && files.iter().all(|(name, c)| {
+                    c.kind == change.kind && (!s.in_git() || name == path && c.old == change.old)
+                }),
             "Git returned a different set of changes. Refresh the comparison."
         );
         if let Some((side, line)) = hunk {
@@ -82,6 +92,34 @@ pub fn write(
             Ok(((), false))
         }
     })
+}
+
+// Git writes the names it was given. Give both folders the names a and b, so
+// that the patch applies in either.
+fn folders(
+    s: &Snapshot,
+    path: &str,
+    change: &Change,
+    cmd: &mut std::process::Command,
+) -> Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as symlink;
+    let dir = tempfile::Builder::new().prefix("tercet-").tempdir()?;
+    cmd.current_dir(dir.path())
+        .args(["--no-prefix", "--no-index", "--"]);
+    let old = change.old.as_deref().unwrap_or(path);
+    for (base, side, name, gone) in [(true, "a", old, 'A'), (false, "b", path, 'D')] {
+        if change.kind == gone {
+            cmd.arg("/dev/null");
+            continue;
+        }
+        let folder = s.folder(base).context("Not a folder on disk")?;
+        symlink(folder, dir.path().join(side)).context("Could not link to the folder")?;
+        cmd.arg(Path::new(side).join(crate::files::relative(name)));
+    }
+    Ok(dir)
 }
 
 // @@ -old,count +new,count @@ uses one-based positions. A single line

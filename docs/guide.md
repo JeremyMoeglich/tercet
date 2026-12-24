@@ -28,6 +28,14 @@ Tercet looks for the repository's default branch, falling back to `main` or `mas
 - Selecting a **branch** as the start follows its branch point with the end. Selecting the commit at its tip uses that exact revision. **Last fetched** lists the remote-tracking refs in this clone.
 - Selecting a **branch** as the end follows new commits. Pick a commit ID to fix the end. A merge commit opened on its own compares against its first parent. A root commit compares against an empty tree.
 
+### Two files or two folders
+
+`tercet old/ new/` compares two folders and `tercet yesterday.db game.db` two files, inside or outside Git. So does dropping two of them on a window, where the one written last counts as the newer. Everything reads like a comparison in a repository, including search, review marks and edits in the newer version. There is no history, and the older side is read-only.
+
+Both sides are read from disk and followed as they change, also when a program deletes a folder and writes it again. A link to a file counts as that file and is read-only. Changed permissions don't count. If a folder is a repository, files that Git ignores are left out. A file is shown as renamed only if it is identical.
+
+To use this from Git, run `git config --global difftool.tercet.cmd 'tercet "$LOCAL" "$REMOTE"'`. Then `git difftool -t tercet` opens one file after another and `git difftool -d -t tercet` all of them together.
+
 ### Command line
 
 Revision options override the remembered comparison. For example, to see the net effect of the last three commits along the first-parent chain, use `tercet . --base HEAD~3 --target HEAD`. This leaves local edits out.
@@ -146,7 +154,7 @@ Right-click a path for **Show in file manager**. **Open with default app** hands
 
 ## Open a file
 
-Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file or folder dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back. If you drop several, the first one opens. Dropping doesn't work on GNOME with Wayland.
+Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file or folder dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back. [Two together](#two-files-or-two-folders) are compared. Of more, the first one opens. Dropping doesn't work on GNOME with Wayland.
 
 A file of the project in that window stays in the project. You see its changes, or the file in **All files**. A snapshot gives way to the files on disk, and Back returns to it.
 
@@ -297,7 +305,7 @@ The slider beside the speaker sets the volume, as do Up and Down. When both vers
 
 ## Storage and network access
 
-- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
+- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
 - **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 

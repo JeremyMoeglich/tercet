@@ -611,6 +611,20 @@ pub fn grep(
     let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
+    if let Some(root) = s.folder(base).filter(|_| !s.in_git()) {
+        let re = options.matcher(&expr)?;
+        let area = options.area;
+        let compared = Compared { s, base, area };
+        let hits = disk_matches(
+            root,
+            re,
+            options,
+            Project::default(),
+            Some(&compared),
+            cancel,
+        )?;
+        return Ok(finish(hits, query, options, None));
+    }
     // Git finds the lines that contain a text. What a regular expression, a
     // word or a capital é means there depends on its build and the locale,
     // so the matcher of every other search decides those.
@@ -690,16 +704,17 @@ pub fn grep(
             Some(reader) => reader,
             None => blobs.insert(git::Objects::new(&s.root)?),
         };
-        let mut source = |rev: Option<&str>, file: &str| {
-            if let Some(rev) = rev
+        let mut source = |base: bool| {
+            let file = s.path_on_side(path, base);
+            if let Some(rev) = s.revision(base)
                 && let Some(data) = reader.read(rev, file, SMALL_FILE)?
             {
                 return Ok(Source::bytes(data));
             }
-            Source::from_git(&s.root, rev, file, &cancel)
+            Source::version(s, base, file, &cancel)
         };
-        let old = source(Some(&s.left), change.old.as_deref().unwrap_or(path))?;
-        let new = source(s.right.as_deref(), path)?;
+        let old = source(true)?;
+        let new = source(false)?;
         let edits = ChangedLines::new(old, new, usize::from(!base))?;
         current.insert((path, edits)).1.contains(line, &cancel)
     };
@@ -824,25 +839,56 @@ fn finish(
     results
 }
 
+// Lines of one side of a comparison that Git can't search.
+struct Compared<'a> {
+    s: &'a Snapshot,
+    base: bool,
+    area: Area,
+}
+
+impl Compared<'_> {
+    // The names on this side, with the name of each file in the comparison.
+    fn files(&self) -> std::collections::BTreeMap<&str, &str> {
+        let kept = self.s.files.iter().filter(|_| self.area == Area::All);
+        kept.chain(self.s.changes.keys())
+            .filter(|path| {
+                let change = self.s.changes.get(*path);
+                change.is_none_or(|c| c.kind != if self.base { 'A' } else { 'D' })
+            })
+            .map(|path| (self.s.path_on_side(path, self.base), path.as_str()))
+            .collect()
+    }
+
+    fn edits(&self, name: &str, cancel: &dyn Fn() -> bool) -> Result<Option<ChangedLines>> {
+        let path = self.s.path_key(name, self.base).unwrap_or(name);
+        let change = self.s.changes.get(path);
+        let Some(change) = change.filter(|_| self.area == Area::ChangedLines) else {
+            return Ok(None);
+        };
+        if matches!(change.kind, 'A' | 'D') {
+            return Ok(None);
+        }
+        let read = |base| Source::version(self.s, base, self.s.path_on_side(path, base), cancel);
+        ChangedLines::new(read(true)?, read(false)?, usize::from(!self.base)).map(Some)
+    }
+}
+
 struct DiskSearch<'a> {
     re: regex::bytes::Regex,
     project: Project<'a>,
     kind: Kind,
+    compared: Option<&'a Compared<'a>>,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl DiskSearch<'_> {
-    fn file(
-        &self,
-        path: &str,
-        file: &Path,
-        line: &mut Vec<u8>,
-        hits: &mut Matches,
-    ) -> io::Result<()> {
+    fn file(&self, path: &str, file: &Path, line: &mut Vec<u8>, hits: &mut Matches) -> Result<()> {
         let mut reader = BufReader::new(std::fs::File::open(file)?);
         if reader.fill_buf()?.contains(&0) {
             return Ok(());
         }
+        // Diff the two versions once a line matches.
+        let mut edits = None;
         for n in 0.. {
             if (self.cancel)() || reader.fill_buf()?.is_empty() {
                 return Ok(());
@@ -851,6 +897,17 @@ impl DiskSearch<'_> {
                 continue;
             };
             if let Some(span) = line_match(self.kind, &self.re, path, text) {
+                if let Some(compared) = self.compared {
+                    let edits = match &mut edits {
+                        Some(edits) => edits,
+                        None => edits.insert(compared.edits(path, self.cancel)?),
+                    };
+                    if let Some(edits) = edits
+                        && !edits.contains(n, &self.cancel)?
+                    {
+                        continue;
+                    }
+                }
                 if let Some(n) = hits.counting(path) {
                     *n += 1;
                     if *n > LIMIT {
@@ -859,8 +916,9 @@ impl DiskSearch<'_> {
                     continue;
                 }
                 let mut hit = Hit {
-                    disk: true,
-                    ignored: !self.project.has(path),
+                    disk: self.compared.is_none(),
+                    base: self.compared.is_some_and(|c| c.base),
+                    ignored: self.compared.is_none() && !self.project.has(path),
                     line: Some(n),
                     ..Hit::file(path)
                 };
@@ -905,7 +963,8 @@ pub fn disk_grep(
         return Ok(vec![]);
     };
     let re = options.matcher(&expr)?;
-    let hits = disk_matches(root, re, options, disk.project(root, &cancel), cancel)?;
+    let project = disk.project(root, &cancel);
+    let hits = disk_matches(root, re, options, project, None, cancel)?;
     Ok(finish(hits, query, options, None))
 }
 
@@ -914,6 +973,7 @@ fn disk_matches(
     re: regex::bytes::Regex,
     options: &Options,
     project: Project,
+    compared: Option<&Compared>,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     use std::sync::{
@@ -936,6 +996,7 @@ fn disk_matches(
                 re: re.clone(),
                 kind: options.kind,
                 project,
+                compared,
                 cancel: &stopped,
             };
             scope.spawn(move || {
@@ -982,27 +1043,44 @@ fn disk_matches(
         };
         // The declarations of a name are those in the project's own code.
         let named = options.kind == Kind::Declaration(None);
-        let warning = files::walk_first(root, first, stopped, |path, ty, file| {
-            if named && !first(path, ty) {
+        let mut submit = |path: &str, file: PathBuf| {
+            if named && Purpose::of(path) == Purpose::Data {
                 return Walk::Skip;
             }
-            if ty.is_dir() && filter.enters(&format!("{path}/")) {
-                return Walk::Descend;
-            }
-            if !ty.is_file()
-                || !filter.matches(path, None)
-                || named && Purpose::of(path) == Purpose::Data
-            {
-                return Walk::Skip;
-            }
-            batch.push((path.to_owned(), file.to_owned()));
+            batch.push((path.to_owned(), file));
             n += 1;
             // Start with individual files for small folders or big logs.
             if n > 16 && batch.len() < 96 {
                 return Walk::Skip;
             }
             advance(std::mem::take(&mut batch))
-        });
+        };
+        let warning = if let Some(compared) = compared {
+            for (name, path) in compared.files() {
+                let file = root.join(files::relative(name));
+                let old = Some(compared.s.path_on_side(path, true));
+                if filter.matches(path, old)
+                    && file.is_file()
+                    && matches!(submit(name, file), Walk::Stop)
+                {
+                    break;
+                }
+            }
+            None
+        } else {
+            files::walk_first(root, first, stopped, |path, ty, file| {
+                if named && !first(path, ty) {
+                    return Walk::Skip;
+                }
+                if ty.is_dir() && filter.enters(&format!("{path}/")) {
+                    return Walk::Descend;
+                }
+                if !ty.is_file() || !filter.matches(path, None) {
+                    return Walk::Skip;
+                }
+                submit(path, file.to_owned())
+            })
+        };
         if !batch.is_empty() && !stopped() {
             advance(batch);
         }

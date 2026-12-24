@@ -516,7 +516,9 @@ impl App {
                 .session
                 .s
                 .as_ref()
-                .map_or_else(|| "HEAD".into(), |s| s.left.clone());
+                .and_then(|s| s.revision(true))
+                .unwrap_or("HEAD")
+                .into();
         }
         Some(cmp)
     }
@@ -685,7 +687,7 @@ impl App {
             let after = if cmp.base == crate::git::INDEX {
                 Some(crate::git::INDEX)
             } else {
-                s.map(|s| s.left.as_str())
+                s.and_then(|s| s.revision(true))
             };
             let through = match cmp.target.as_str() {
                 name @ ("" | crate::git::INDEX) => Some(name),

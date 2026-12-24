@@ -44,7 +44,10 @@ impl View {
             (side, lines) = (e.side, e.lines);
         }
         let path = hit.path_on_side(snapshot, side == 0);
-        let mut out = format!("{}:{}", crate::files::clipboard(path, None), lines.0 + 1);
+        // The older of two folders has no other name than its path.
+        let folder = snapshot.and_then(|s| s.folder(true));
+        let folder = folder.filter(|_| side == 0 && hit.in_comparison(snapshot));
+        let mut out = format!("{}:{}", crate::files::clipboard(path, folder), lines.0 + 1);
         if lines.1 > lines.0 {
             out += &format!("-{}", lines.1 + 1);
         }
@@ -111,6 +114,7 @@ impl View {
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));
         let writable = side == 1 && self.selection.is_some_and(|s| s.edit_points(t).is_some());
+        let origin = git && snapshot.is_some_and(Snapshot::in_git);
         let patch = git
             && change.is_some_and(|c| c.has_patch(true))
             && t.comparison != crate::document::Comparison::Same
@@ -140,7 +144,7 @@ impl View {
                     source.then_some(Action::CopyLocation),
                     (git && hosted.is_some()).then_some(Action::Permalink),
                     patch.then_some(Action::CopyHunk),
-                    git.then_some(Action::Origin),
+                    origin.then_some(Action::Origin),
                 ],
             ],
         )?;
@@ -208,7 +212,7 @@ impl View {
 fn a_reference_names_the_version_and_carries_the_selection() {
     let t = Text::new("one\ntwo\nend\n", "one\nTWO\nend\n", "rs");
     let s = Snapshot {
-        left: "814f4a422927b82f5f8a43f8fab6d3839e3983f2".into(),
+        left: crate::git::Left::Revision("814f4a422927b82f5f8a43f8fab6d3839e3983f2".into()),
         ..Default::default()
     };
     let hit = Hit::file("a.rs");

@@ -102,7 +102,7 @@ pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -
         };
     }
     let Some(cmp) = resolved(location, s) else {
-        return ["Base", "On disk"];
+        return ["Before", "After"];
     };
     // Keep version controls compact even for generated branch names.
     let before = match cmp.base.as_str() {
@@ -249,6 +249,21 @@ impl Session {
         } else {
             "Open folder"
         }
+    }
+
+    // Where a file is on disk. The older of two folders still has the files
+    // that are missing in the newer one.
+    pub fn folder(&self, path: &str, base: bool) -> Option<&Path> {
+        self.s
+            .as_ref()
+            .filter(|s| base || s.changes.get(path).is_some_and(|c| c.kind == 'D'))
+            .and_then(|s| s.folder(true))
+            .or_else(|| self.location.root())
+    }
+
+    // Whether Git can say more about this comparison.
+    pub fn in_git(&self) -> bool {
+        self.s.as_ref().is_some_and(|s| s.in_git())
     }
 
     // Whether the open file is the one on disk, or can be opened as such.
@@ -455,7 +470,7 @@ mod tests {
         ));
         let s = Arc::new(Snapshot {
             root: root.into(),
-            left: "base".into(),
+            left: crate::git::Left::Revision("base".into()),
             right: None,
             branch: "topic".into(),
             files: vec!["src/main.rs".into()],

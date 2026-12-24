@@ -237,7 +237,7 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
     let range = load(&s, Request::Range, 10, || false)?.rows;
     assert_eq!(range.len(), 2);
     assert_eq!(range[0].base, range[1].id);
-    assert_eq!(range[1].base, s.left);
+    assert_eq!(range[1].base, s.revision(true).unwrap());
     // A commit that races a request belongs to the next scan.
     fs::write(root.join(RENAMED), "other contents")?;
     commit(root);
@@ -351,11 +351,11 @@ fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> 
     let preview = git::index(root, &Compare::through("refs/heads/feature".into()))?;
     assert_eq!(preview.left, before);
     assert_eq!(preview.right, Some(git::resolve(root, "feature")?));
-    assert_eq!(pending.left, git::resolve(root, remote)?);
+    assert_eq!(pending.revision(true).unwrap(), git::resolve(root, remote)?);
     assert_eq!(pending.changes.keys().collect::<Vec<_>>(), ["topic"]);
     assert_eq!(
-        git::index(root, &Compare::since("refs/heads/main"))?.left,
-        git::resolve(root, "main")?
+        git::index(root, &Compare::since("refs/heads/main"))?.revision(true),
+        Some(git::resolve(root, "main")?.as_str())
     );
     let historical = Compare {
         base: remote.into(),
@@ -398,7 +398,7 @@ fn picker_distinguishes_a_branch_from_its_tip_and_checks_both_ends() -> Result<(
     assert_eq!(cmp.target, "refs/heads/feature~1");
     cmp.check(root)?;
     let index = git::index(root, &cmp)?;
-    assert_eq!(index.left, start);
+    assert_eq!(index.revision(true).unwrap(), start);
     assert_eq!(index.right.as_ref(), Some(&first));
     assert_eq!(index.changes.keys().collect::<Vec<_>>(), ["feature"]);
     let mut sources = History::load(root, &cmp, true, &|| false)?;
@@ -576,7 +576,7 @@ fn branch_comparisons_follow_both_refs_without_watching_the_checkout() -> Result
     assert!(!changed(".git/index"));
     assert!(!changed("src/lib.rs"));
     let fixed = Compare {
-        base: s.left.clone(),
+        base: s.revision(true).unwrap().into(),
         target: s.right.clone().unwrap(),
     };
     let mut watch = None;
@@ -863,7 +863,7 @@ fn a_partial_clone_lists_changes_and_names_what_it_lacks() -> Result<()> {
     let stats = git::stats(&s)?;
     assert_eq!((stats["kept"].plus, stats["new"].plus), (1, 4));
     let error = |path| {
-        git::blob(root, &s.left, path, 100, || false)
+        git::blob(root, s.revision(true).unwrap(), path, 100, || false)
             .err()
             .unwrap()
             .to_string()
@@ -926,8 +926,8 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
     let opened = plan.apply(&dest)?;
     assert_eq!(opened.comparison(), Some(&Compare::branch()));
     assert_eq!(
-        git::index(root, opened.comparison().unwrap())?.left,
-        git::resolve(root, "main")?
+        git::index(root, opened.comparison().unwrap())?.revision(true),
+        Some(git::resolve(root, "main")?.as_str())
     );
     assert_eq!(fs::read(root.join("extra"))?, b"untracked");
     assert_eq!(fs::read(root.join("file"))?, b"feature");

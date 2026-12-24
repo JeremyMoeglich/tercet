@@ -117,9 +117,10 @@ impl Search {
         if self.disk {
             return false;
         }
-        let left_changed = old.left != next.left || next.left == crate::git::INDEX;
-        let right_changed = matches!(next.right.as_deref(), None | Some(crate::git::INDEX))
-            || old.right != next.right;
+        // Files on disk and in the index change under the same name.
+        let moving = |base| matches!(next.revision(base), None | Some(crate::git::INDEX));
+        let left_changed = old.left != next.left || moving(true);
+        let right_changed = old.right != next.right || moving(false);
         let side_changed = if self.base {
             left_changed
         } else {

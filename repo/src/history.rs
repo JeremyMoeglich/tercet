@@ -256,8 +256,11 @@ fn read(
                 return Ok(Page::default());
             };
             command.arg(count).arg(target);
-            if matches!(request, Request::Range) && s.left != git::empty_tree(&s.root)? {
-                command.arg(format!("^{}", s.left));
+            if matches!(request, Request::Range)
+                && let Some(left) = s.revision(true)
+                && left != git::empty_tree(&s.root)?
+            {
+                command.arg(format!("^{left}"));
             }
             command.arg("--");
         }

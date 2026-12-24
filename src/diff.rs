@@ -46,6 +46,14 @@ fn crlf(data: &[u8]) -> Option<bool> {
     (lines != 0).then_some(crlf * 2 > lines)
 }
 
+pub fn counts(old: &[u8], new: &[u8]) -> crate::git::Counts {
+    let diff = Comparison::Exact.diff(old, new);
+    crate::git::Counts {
+        plus: diff.count_additions() as usize,
+        minus: diff.count_removals() as usize,
+    }
+}
+
 impl Comparison {
     // Normalize only diff tokens. Keep one token per source line, even
     // when an unterminated last line consists entirely of whitespace.

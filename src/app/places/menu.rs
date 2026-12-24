@@ -187,7 +187,7 @@ impl App {
                 .location
                 .remote()
                 .map_or("Pull requests", |r| r.project.provider.review_name());
-            if self.session.location.scanned()
+            if self.available(commands::Action::Open(Dialog::Server))
                 && self
                     .icons
                     .button(ui, Icon::Cloud, &format!("{reviews} & branches…"), false)

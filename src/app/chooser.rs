@@ -16,6 +16,7 @@ impl App {
             session::side_labels(&self.session.location, self.session.s.as_deref());
         let snapshot = self.session.snapshot_only();
         let live = !self.session.snapshot();
+        let in_git = self.session.in_git();
         let state = &mut self.session.search;
         let source = if state.disk {
             "On disk"
@@ -42,7 +43,7 @@ impl App {
             return false;
         }
         let was = (state.options.area, state.base);
-        let all = if !state.base && live {
+        let all = if live && (!state.base || !in_git) {
             "Project files"
         } else {
             "Entire revision"

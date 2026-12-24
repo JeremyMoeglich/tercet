@@ -255,10 +255,11 @@ impl Session {
         } else if let Some(cmp) = self.comparison() {
             if cmp.live() || cmp.target == INDEX {
                 cmp.base != INDEX
-                    && self
-                        .s
-                        .as_ref()
-                        .is_some_and(|s| s.head.as_ref().is_some_and(|head| head != &s.left))
+                    && self.s.as_ref().is_some_and(|s| {
+                        s.head
+                            .as_ref()
+                            .is_some_and(|head| s.revision(true) != Some(head))
+                    })
             } else {
                 cmp.base != PARENT
             }

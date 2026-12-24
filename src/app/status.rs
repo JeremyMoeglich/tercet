@@ -80,7 +80,14 @@ impl App {
                 Action::Open(Dialog::Revisions(Pick::Range)),
             ),
             Issue::Removed => (
-                "Worktree no longer available".into(),
+                match r.location.pair().and_then(|pair| pair.missing()) {
+                    Some(gone) => format!(
+                        "{} no longer exists",
+                        gone.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                    .into(),
+                    None => "Worktree no longer available".into(),
+                },
                 "Open…",
                 Action::Open(Dialog::Places),
             ),

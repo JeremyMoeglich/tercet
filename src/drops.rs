@@ -21,7 +21,8 @@ impl Drops {
         }
     }
 
-    pub fn take(&self, ctx: &Context) -> Option<PathBuf> {
+    /// Everything dropped since the last frame.
+    pub fn take(&self, ctx: &Context) -> Vec<PathBuf> {
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         let dropped = dropped.into_iter().map(|file| file.path().to_owned());
         #[cfg(target_os = "linux")]
@@ -31,9 +32,7 @@ impl Drops {
                 .flat_map(|w| w.drops.try_iter())
                 .flatten(),
         );
-        // Several may be waiting. Leave none for a later frame.
-        let dropped: Vec<_> = dropped.collect();
-        dropped.into_iter().next()
+        dropped.collect()
     }
 }
 

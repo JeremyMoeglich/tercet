@@ -16,11 +16,16 @@ impl Session {
             };
             ui.label(label(format!("{name}    {value}"), DIM));
         };
+        let value = |base| match self.location.pair() {
+            Some(pair) if base => pair.before.to_str(),
+            Some(pair) => pair.after.to_str(),
+            None => s.revision(base),
+        };
         if mode != Mode::Current && !self.snapshot_only() {
-            show(before, Some(&s.left));
+            show(before, value(true));
         }
         if mode != Mode::Previous {
-            show(after, s.right.as_deref());
+            show(after, value(false));
         }
     }
 }
@@ -253,29 +258,33 @@ impl App {
                 .frame_when_inactive(false);
             ui.add_enabled(enabled, button)
         };
-        let response = control(ui, enabled, icon, color).on_hover_ui(|ui| {
-            ui.label(hint(ui, name, key));
-            if let Some(v) = interrupted.filter(|_| !entry) {
-                ui.label(v.hit.location(r.s.as_deref()));
-                ui.weak("Returns without marking any file");
-            } else if advance == ShowUpdate {
-                ui.weak("This file changed outside the visible lines");
-            } else if advance == Mark(true) {
-                if r.skip_mark() {
-                    ui.weak("Continues without marking this file");
-                } else if r.marks.changed(&hit.path) {
-                    ui.label(label("Changed since reviewed", ACCENT));
+        let mut action = None;
+        // A file on its own has no others to continue with.
+        if entry || r.location.single_file().is_none() {
+            let response = control(ui, enabled, icon, color).on_hover_ui(|ui| {
+                ui.label(hint(ui, name, key));
+                if let Some(v) = interrupted.filter(|_| !entry) {
+                    ui.label(v.hit.location(r.s.as_deref()));
+                    ui.weak("Returns without marking any file");
+                } else if advance == ShowUpdate {
+                    ui.weak("This file changed outside the visible lines");
+                } else if advance == Mark(true) {
+                    if r.skip_mark() {
+                        ui.weak("Continues without marking this file");
+                    } else if r.marks.changed(&hit.path) {
+                        ui.label(label("Changed since reviewed", ACCENT));
+                    }
+                    if r.filter.all {
+                        ui.weak("Continues through unreviewed files in Changes");
+                    } else if let Some(next) = r.neighbor(false, true) {
+                        ui.label(label(format!("Then open {next}"), DIM));
+                    }
                 }
-                if r.filter.all {
-                    ui.weak("Continues through unreviewed files in Changes");
-                } else if let Some(next) = r.neighbor(false, true) {
-                    ui.label(label(format!("Then open {next}"), DIM));
-                }
+            });
+            if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
+                action = Some(advance);
             }
-        });
-        let mut action =
-            (response.clicked() && !response.double_clicked() && !response.triple_clicked())
-                .then_some(advance);
+        }
         for (back, icon, name, key) in [
             (false, Icon::ArrowDown, "Next change", keys::NEXT_CHANGE),
             (
@@ -376,7 +385,8 @@ impl App {
         // layout and caret but make the change in status explicit.
         let unchanged = r.file_mode == Mode::Compare
             && r.change().is_none()
-            && matches!(&r.doc,Some(Document::Text(t)) if t.comparison == crate::document::Comparison::Same);
+            && (r.location.pair().is_some()
+                || matches!(&r.doc,Some(Document::Text(t)) if t.comparison == crate::document::Comparison::Same));
         let entry = r.entry_only();
         let selectable = r.only().is_none() && entry.is_none();
         let version = match r.change().map(|c| c.kind) {

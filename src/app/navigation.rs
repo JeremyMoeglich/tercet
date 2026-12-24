@@ -76,15 +76,23 @@ impl App {
             self.history_button(ui, true);
             self.history_button(ui, false);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let folder = self.session.location.root().unwrap_or(Path::new(""));
-                let path = folder.to_string_lossy();
-                let short = dirs::home_dir()
-                    .and_then(|home| folder.strip_prefix(home).ok())
-                    .map_or_else(
-                        || path.to_string(),
-                        |rest| Path::new("~").join(rest).display().to_string(),
-                    );
-                let title = fit(ui, &short, ui.available_width() - 60.);
+                let location = &self.session.location;
+                let folder = location.root().unwrap_or(Path::new(""));
+                let room = ui.available_width() - 60.;
+                let (title, path) = if let Some(pair) = location.pair() {
+                    let [before, after] = pair.names();
+                    let title = fit_pair(ui, &before, " → ", &after, room);
+                    (title, location.address())
+                } else {
+                    let path = folder.to_string_lossy();
+                    let short = dirs::home_dir()
+                        .and_then(|home| folder.strip_prefix(home).ok())
+                        .map_or_else(
+                            || path.to_string(),
+                            |rest| Path::new("~").join(rest).display().to_string(),
+                        );
+                    (fit(ui, &short, room), path)
+                };
                 let open = self.dialog == Some(Dialog::Places);
                 let button = self
                     .icons
@@ -120,7 +128,7 @@ impl App {
         let labels = room - 2. * dropdown;
         let width = if self.session.inspection.is_some() {
             room * 0.25
-        } else if location.folder() {
+        } else if location.folder() || location.pair().is_some() {
             room * 0.72
         } else if hosted {
             labels * 0.43 + if branch.is_some() { 30. } else { 0. }
@@ -167,7 +175,10 @@ impl App {
             }
             project
         } else {
-            let repo = if location.preview() && self.session.inspection.is_none() {
+            let repo = if let Some(pair) = location.pair() {
+                let [before, after] = pair.names();
+                fit_pair(ui, &before, " → ", &after, width)
+            } else if location.preview() && self.session.inspection.is_none() {
                 fit_pair(ui, &name, "   ·   ", "Preview", width)
             } else {
                 fit(ui, &name, width)
@@ -191,14 +202,19 @@ impl App {
             return open;
         }
         let Some(cmp) = cmp else {
+            // For two folders, what they have in common.
+            let other = location.pair().map(|pair| pair.before.as_path());
             if let Some(root) = location.root()
-                && let Some(parent) = root.parent()
+                && let Some(parent) = root
+                    .ancestors()
+                    .skip(1)
+                    .find(|dir| other.is_none_or(|other| other.starts_with(dir)))
             {
                 ui.label(label(
                     fit(ui, &parent.to_string_lossy(), ui.available_width() - 12.),
                     DIM,
                 ))
-                .on_hover_text(root.display().to_string());
+                .on_hover_text(location.address());
             }
             return open;
         };

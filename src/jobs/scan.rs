@@ -1,5 +1,5 @@
 use super::*;
-use crate::{location::Location, remote};
+use crate::{location::Location, pair, remote};
 use std::sync::{Mutex, mpsc::SyncSender};
 
 struct Scan {
@@ -150,6 +150,7 @@ impl Worker {
             emit(Event::Qualified(location.clone()));
         }
         let mut watch: Option<Watch> = None;
+        let mut pair = location.pair().map(|pair| pair::Scanner::new(pair.clone()));
         let mut missed_edits = false;
         let mut changes = Changes::All;
         while !stale() {
@@ -170,21 +171,27 @@ impl Worker {
                     root,
                     comparison: Some(cmp),
                 } => git::scan(root, cmp, &stale).map(Some),
+                Location::Pair(_) if let Some(pair) = &mut pair => {
+                    let s = pair.scan(&mut changes, &stale);
+                    s.map(|s| s.map(Into::into))
+                }
                 _ => return,
             };
             if stale() {
                 return;
             }
             let refresh_refs = watch.as_ref().is_none_or(Watch::needs_update);
+            let structural = changes.structural();
             let mut issue = None;
             match result {
+                Ok(None) if pair.is_some() => {}
                 Ok(None) => emit(Event::Current),
                 Ok(Some(s)) => {
                     let tree_changed = previous
                         .as_ref()
                         .is_none_or(|old| old.files != s.files || old.changes != s.changes);
                     eprintln!(
-                        "{} changes · {} files · Git scan in {:.2?}",
+                        "{} changes · {} files · Scan in {:.2?}",
                         s.changes.len(),
                         s.files.len(),
                         start.elapsed()
@@ -230,8 +237,12 @@ impl Worker {
                     };
                     // Line counts and watcher setup are independent. In
                     // particular, slow ignore rules must not stall the diff.
+                    let mut count = || match &mut pair {
+                        Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
+                        None => git::scan_stats(&s, &stale),
+                    };
                     thread::scope(|scope| {
-                        scope.spawn(|| match git::scan_stats(&s, &stale) {
+                        scope.spawn(|| match count() {
                             Ok(stats) => emit(Event::Stats(stats)),
                             Err(e) => {
                                 emit(Event::Stats(Default::default()));
@@ -251,6 +262,7 @@ impl Worker {
                     let cause = if location
                         .root()
                         .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+                        || location.pair().is_some_and(|p| p.missing().is_some())
                     {
                         Issue::Removed
                     } else if e.is::<git::Unavailable>() {
@@ -265,6 +277,13 @@ impl Worker {
                     issue = Some((cause, format!("{e:#}")));
                 }
             }
+            if let Some(pair) = &mut pair {
+                let watching = pair.watch(structural, &stale);
+                let unlisted = pair.unlisted.clone();
+                issue = issue
+                    .or(unlisted.map(|e| (Issue::Folder, e)))
+                    .or(watching.err().map(|e| (Issue::Watch, format!("{e:#}"))));
+            }
             emit(Event::Done(issue));
             // Other comparisons use the default branch only as a menu
             // shortcut. Refresh it after the diff, on Git metadata updates.
@@ -278,14 +297,19 @@ impl Worker {
             {
                 emit(Event::DefaultBranch(git::working_base(root, &stale)));
             }
-            let (Some(watch), Some(s)) = (&mut watch, &previous) else {
-                return;
+            let mut due = || match (&mut pair, &mut watch, &previous) {
+                (Some(pair), ..) => Some(pair.due()),
+                (_, Some(watch), Some(s)) => Some(watch.due(s)),
+                _ => None,
             };
             changes = loop {
                 match cancel.recv_timeout(Duration::from_millis(120)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Some(changes) = watch.due(s) {
-                            break changes;
+                        match due() {
+                            Some(Some(changes)) => break changes,
+                            Some(None) => {}
+                            // Nothing here can change.
+                            None => return,
                         }
                     }
                     _ => return,

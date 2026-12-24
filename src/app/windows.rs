@@ -232,6 +232,7 @@ impl App {
                 Place::Folder(root) => places::remembered(root),
                 Place::File(file) => Location::file(file),
                 Place::Hosted(remote) => Location::Remote { remote },
+                Place::Pair(pair) => Location::Pair(pair),
             });
             if !self.open_place(ctx, location, Switch::Recent, None) {
                 return;
@@ -281,6 +282,7 @@ impl App {
         let here = &self.session.location;
         let inside = location
             .single_file()
+            .filter(|_| location.pair().is_none())
             .filter(|_| !here.empty() && here.single_file().is_none())
             .zip(here.root())
             .and_then(|(path, root)| {
@@ -311,12 +313,17 @@ impl App {
     // Open a file in the comparison being shown, at its changes if it has
     // any.
     pub(super) fn open_position(&mut self, file: Position) {
-        if self.session.location.single_file().is_some() {
+        let single = self.session.location.single_file().is_some();
+        if single && !self.session.location.scanned() {
             self.open_single_file(Some(file));
             return;
         }
         if self.session.location.scanned() && self.session.s.is_none() {
             self.focus_after_scan = Some(Focus::Position(file));
+            return;
+        }
+        if single {
+            self.open_pair(file);
             return;
         }
         let mut hit = Hit {
@@ -336,11 +343,28 @@ impl App {
         self.session.leave_text();
     }
 
+    // Two files, which can be the same.
+    pub(super) fn open_pair(&mut self, position: Position) {
+        let Some(s) = &self.session.s else { return };
+        let Some(path) = s.changes.keys().chain(&s.files).next() else {
+            return;
+        };
+        let hit = Hit {
+            line: position.line,
+            column: position.column,
+            ..Hit::file(path)
+        };
+        self.open(hit, Mode::Compare);
+        // Equal files become a diff as soon as one of them changes.
+        self.session.file_mode = Mode::Compare;
+        self.session.leave_text();
+    }
+
     pub(super) fn open_single_file(&mut self, position: Option<Position>) {
-        let Some(name) = self
-            .session
-            .location
+        let location = &self.session.location;
+        let Some(name) = location
             .single_file()
+            .filter(|_| !location.scanned())
             .and_then(|file| crate::files::display(Path::new(file.file_name()?)))
         else {
             return;

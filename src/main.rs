@@ -52,8 +52,8 @@ use std::{io::IsTerminal, process::ExitCode, sync::Arc};
 #[cfg(windows)]
 use tercet_repo::windows_file;
 use tercet_repo::{
-    checkout, claim, files, git, history, location, process, process::command, remote, revisions,
-    watch,
+    checkout, claim, files, git, history, location, pair, process, process::command, remote,
+    revisions, watch,
 };
 
 // A terminal on Windows doesn't connect a graphical program by itself. Do it

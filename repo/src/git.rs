@@ -582,12 +582,27 @@ pub struct Counts {
     pub minus: usize,
 }
 pub type Stats = HashMap<String, Counts>;
-#[derive(Debug)]
-#[cfg_attr(any(test, feature = "fixtures"), derive(Default))]
+
+/// The older side of a comparison. A folder is read as it is on disk now and
+/// belongs to no repository, so nothing about it can be asked of Git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Left {
+    Revision(String),
+    Folder(PathBuf),
+}
+
+impl Default for Left {
+    fn default() -> Self {
+        Self::Revision(String::new())
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct Snapshot {
     pub remote: Option<Box<crate::remote::Fetched>>,
     pub root: PathBuf,
-    pub left: String,
+    pub left: Left,
+    // None is the root as it is on disk now.
     pub right: Option<String>,
     pub head: Option<String>,
     pub branch: String,
@@ -605,12 +620,27 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// None if this side is read from disk.
     pub fn revision(&self, base: bool) -> Option<&str> {
-        if base {
-            Some(&self.left)
-        } else {
-            self.right.as_deref()
+        match &self.left {
+            _ if !base => self.right.as_deref(),
+            Left::Revision(rev) => Some(rev),
+            Left::Folder(_) => None,
         }
+    }
+
+    /// The folder this side is read from. Only a side without a revision is.
+    pub fn folder(&self, base: bool) -> Option<&Path> {
+        match &self.left {
+            _ if !base => self.right.is_none().then_some(self.root.as_path()),
+            Left::Revision(_) => None,
+            Left::Folder(folder) => Some(folder),
+        }
+    }
+
+    /// Whether both sides are versions of one repository.
+    pub fn in_git(&self) -> bool {
+        matches!(self.left, Left::Revision(_))
     }
 
     pub fn path_on_side<'a>(&'a self, key: &'a str, base: bool) -> &'a str {
@@ -630,7 +660,8 @@ impl Snapshot {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<String>> {
         let rev = self.revision(base);
-        let name = self.path_on_side(key, base || self.left == INDEX);
+        let left = self.revision(true);
+        let name = self.path_on_side(key, base || left == Some(INDEX));
         if rev.is_some_and(|r| r != INDEX) {
             return Ok(Some(name.into()));
         }
@@ -640,7 +671,7 @@ impl Snapshot {
         if size(&self.root, Some(head), name).is_ok() {
             return Ok(Some(name.into()));
         }
-        if self.left == head
+        if left == Some(head)
             && let Some(old) = self.changes.get(key).and_then(|c| c.old.clone())
         {
             return Ok(Some(old));
@@ -701,7 +732,9 @@ impl Snapshot {
     }
 
     pub fn indexed(&self) -> bool {
-        self.left == INDEX || self.right.as_deref() == Some(INDEX)
+        [true, false]
+            .map(|base| self.revision(base))
+            .contains(&Some(INDEX))
     }
 }
 
@@ -714,6 +747,12 @@ pub struct Index {
 impl Index {
     pub fn committed(snapshot: Arc<Snapshot>) -> Self {
         debug_assert!(snapshot.right.as_deref().is_some_and(oid));
+        snapshot.into()
+    }
+}
+
+impl From<Arc<Snapshot>> for Index {
+    fn from(snapshot: Arc<Snapshot>) -> Self {
         Self {
             snapshot,
             temp: None,
@@ -1221,7 +1260,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
             snapshot: Arc::new(Snapshot {
                 remote: None,
                 root: root.into(),
-                left,
+                left: Left::Revision(left),
                 right,
                 head,
                 branch,
@@ -1594,7 +1633,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
     while !remaining.is_empty() {
         let mut c = diff(
             &s.root,
-            &s.left,
+            s.revision(true).context("Not a Git comparison")?,
             s.right.as_deref(),
             s.exact,
             &["--numstat"],

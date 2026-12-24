@@ -312,13 +312,28 @@ impl Session {
 impl App {
     pub(super) fn available(&self, action: Action) -> bool {
         let r = &self.session;
+        let single = r.location.single_file().is_some();
 
         match action {
+            // Two files have no list to search, arrange or work through.
+            Filter
+            | StepResult(_)
+            | Open(Paths | Content)
+            | List(_)
+            | Sort(_)
+            | Fold(_)
+            | StepFile(_)
+            | Mark(_)
+            | ShowUpdate
+                if single =>
+            {
+                false
+            }
             Undo(redo) => self.edits.available(r, redo),
-            Open(Server) => r.location.scanned(),
+            Open(Server) => r.location.scanned() && r.location.pair().is_none(),
             Open(Places | Commands) => true,
-            Sidebar => r.location.single_file().is_none(),
-            OpenAround => r.location.single_file().is_some() || r.repository(),
+            Sidebar => !single,
+            OpenAround => single || r.repository(),
             PreviousPlace => self.has_previous(),
             OnDisk => r.location.comparison().is_some() && (r.snapshot() || self.unavailable()),
             ReopenPlace => self.forgotten.is_some(),
@@ -343,8 +358,7 @@ impl App {
             }
             FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && r.local(),
             CopyPath(false) | Locate
-                if r.location.single_file().is_some()
-                    || r.current.as_ref().is_some_and(|h| h.external) =>
+                if single || r.current.as_ref().is_some_and(|h| h.external) =>
             {
                 false
             }
@@ -352,7 +366,7 @@ impl App {
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
             }
-            FileHistory => r.in_comparison(),
+            FileHistory => r.in_comparison() && r.in_git(),
             List(all) => r.has_comparison() && all != r.filter.all,
             Sort(order) => {
                 !r.filter.all && self.preferences.order != order && !r.tree.files.is_empty()
@@ -369,7 +383,7 @@ impl App {
             CopyHunk => {
                 r.change().is_some_and(|c| c.has_patch(true)) && self.available(CopyLocation)
             }
-            LineOrigin if !r.in_comparison() => false,
+            LineOrigin if !r.in_comparison() || !r.in_git() => false,
             CopyLocation | LineOrigin if r.view.options.format == Format::JsonFormatted => false,
             LineOrigin | CopyLocation => {
                 matches!(&r.doc, Some(Document::Text(t)) if t.file_info.source_lines() && !t.is_hex() && r.view.location(t).is_some())
@@ -472,10 +486,10 @@ impl App {
                 .is_some_and(|c| *c != layer.comparison()),
             Open(Revisions(_) | Trees) => r.location.comparison().is_some(),
             Refresh => !r.location.empty(),
-            PinPlace => !r.location.empty() && r.location.single_file().is_none(),
+            PinPlace => !r.location.empty() && r.location.listed(),
             SaveComparison => r.location.custom() && r.s.is_some(),
             Saved(_) => true,
-            Commits => r.s.is_some(),
+            Commits => r.in_git(),
             CommitDetails => r.toolbar_commit().is_some(),
             Open(Log | Definition(_) | Checkout) => false,
         }
@@ -851,8 +865,10 @@ impl App {
             ResetZoom => ctx.set_zoom_factor(1.),
             SetMode(mode) => self.choose_mode(mode),
             FileOnDisk(action) => {
-                if let Some(hit) = &self.session.current
-                    && let Some(root) = self.session.location.root()
+                let r = &self.session;
+                let base = r.view.mode == Mode::Previous && !r.in_git();
+                if let Some(hit) = &r.current
+                    && let Some(root) = r.folder(&hit.path, base)
                 {
                     if let Some((parent, name)) = hit.external_file() {
                         self.jobs.desktop(
@@ -861,8 +877,9 @@ impl App {
                             crate::files::relative(name).into_owned(),
                         );
                     } else {
-                        self.jobs
-                            .desktop(action, root.into(), hit.relative().into_owned());
+                        let path = hit.path_on_side(r.s.as_deref(), base);
+                        let path = crate::files::relative(path).into_owned();
+                        self.jobs.desktop(action, root.into(), path);
                     }
                 }
             }
@@ -875,8 +892,9 @@ impl App {
                 if !absolute && let Some(name) = r.archive.name() {
                     self.copy_path(ctx, name.to_owned());
                 } else {
-                    let path = hit.path_on_side(r.s.as_deref(), r.active_base());
-                    let root = r.location.root().filter(|_| absolute);
+                    let base = r.active_base();
+                    let path = hit.path_on_side(r.s.as_deref(), base);
+                    let root = r.folder(&hit.path, base).filter(|_| absolute);
                     self.copy_path(ctx, crate::files::clipboard(path, root));
                 }
             }

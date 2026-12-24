@@ -19,7 +19,7 @@ const RECENT: &str = "Recent";
 
 // The files Git lists for a folder on disk, in order. The rest are
 // ignored or newer than the listing. Without one, nothing is set apart.
-#[derive(Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct Project<'a>(&'a [String]);
 
 impl Project<'_> {

@@ -190,7 +190,7 @@ impl Session {
                 Some((INDEX, "")) => return ("No unstaged changes".into(), all),
                 Some(("HEAD", ""))
                     if let Some((other, id)) = &self.default_branch
-                        && *id != s.left =>
+                        && s.revision(true) != Some(id) =>
                 {
                     return (
                         "No uncommitted changes".into(),
@@ -579,7 +579,7 @@ impl App {
             read = t.version.map(|v| (hit.path.as_str(), v));
         }
         if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
-            self.jobs.check_marks(s.root.clone(), check);
+            self.jobs.check_marks(s.clone(), check);
         }
         if r.filter.hides_reviewed() {
             self.filter();
@@ -1165,7 +1165,7 @@ impl App {
                 Action::Patch => self.copy_patch(ui.ctx(), p, None),
                 Action::Open(mode) => self.open(self.session.tree_hit(&p), mode),
                 Action::FileOnDisk(kind) => {
-                    if let Some(root) = self.session.location.root() {
+                    if let Some(root) = self.session.folder(&p, false) {
                         let relative = crate::files::relative(&p);
                         self.jobs.desktop(kind, root.into(), relative.into_owned());
                     }
@@ -1458,7 +1458,8 @@ impl Session {
         {
             action(ui, "Open repository", Action::OpenFolder);
         }
-        if !row.folder && self.tree_hit(&row.path).in_comparison(self.s.as_deref()) {
+        if !row.folder && self.in_git() && self.tree_hit(&row.path).in_comparison(self.s.as_deref())
+        {
             action(ui, "File history", Action::History);
         }
         if local {
@@ -1479,7 +1480,7 @@ impl Session {
         if ch.is_some_and(|c| c.has_patch(false)) {
             action(ui, "Copy file patch", Action::Patch);
         }
-        let root = self.location.root().filter(|_| local);
+        let root = self.folder(&row.path, false).filter(|_| local);
         for (name, key, absolute) in [
             ("Copy relative path", Some(row.path.as_ref()), false),
             ("Copy absolute path", root.map(|_| row.path.as_ref()), true),

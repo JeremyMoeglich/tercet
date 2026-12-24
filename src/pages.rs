@@ -82,7 +82,26 @@ impl Source {
         Ok(file)
     }
 
-    pub fn from_git(
+    /// One side of a comparison.
+    pub fn version(
+        s: &git::Snapshot,
+        base: bool,
+        path: &str,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Self> {
+        match s.folder(base) {
+            Some(folder) if !s.in_git() => {
+                // A link stands for the file it leads to.
+                let file = folder.join(crate::files::relative(path));
+                if file.is_symlink() && file.is_file() {
+                    return Self::live(file.canonicalize()?);
+                }
+                Self::disk(folder, path)
+            }
+            _ => Self::from_git(&s.root, s.revision(base), path, cancel),
+        }
+    }
+    fn from_git(
         root: &Path,
         rev: Option<&str>,
         path: &str,
@@ -123,6 +142,9 @@ impl Source {
             ));
         }
         ensure!(ty.is_file(), "Not a regular file");
+        Self::live(path)
+    }
+    fn live(path: PathBuf) -> Result<Self> {
         let file = File::open(&path)?;
         let size = file.metadata()?.len();
         Ok(Self {

@@ -396,7 +396,7 @@ impl App {
         } else {
             None
         };
-        self.place_pending = !matches!(how, Switch::Inspect) && location.single_file().is_none();
+        self.place_pending = !matches!(how, Switch::Inspect) && location.listed();
         self.edits.leave_file();
         let reset = project || !location.scanned();
         self.jobs.reset_review(reset);
@@ -459,7 +459,7 @@ impl App {
             .iter()
             .map(Session::origin)
             .filter_map(|location| {
-                if location.single_file().is_some() {
+                if !location.listed() {
                     Some(location)
                 } else {
                     Some(&self.places.get(&location.place())?.location)
