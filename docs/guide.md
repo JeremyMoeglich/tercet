@@ -2,7 +2,7 @@
 
 [Comparisons](#choose-a-comparison) · [Navigation](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Build](#build-from-source)
 
-Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt.
+Press **F1** or **Ctrl+Shift+P** for commands available where you are. Search by action, shortcut or an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab.
 
 ## Choose a comparison
 
@@ -184,7 +184,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 Syntax highlighting works offline. **Ctrl+Shift+L** opens the language and viewer picker. Automatic uses the name, first line and byte signature. This includes Nix, CSS, HTML, YAML, XML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
 
-For type hovers, definitions and uses in a working file, install the appropriate server on PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
+For type hovers, definitions and uses in a working file, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
 | Language | Server | Starts |
 | --- | --- | --- |

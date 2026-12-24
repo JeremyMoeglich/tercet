@@ -109,7 +109,8 @@ pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key:
 pub const ROWS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::F);
 pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
 pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
-pub const PREVIOUS_PLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);
+// Command+Tab belongs to the macOS app switcher.
+pub const PREVIOUS_PLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
 pub const REOPEN_PLACE: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
 pub const PLACES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);

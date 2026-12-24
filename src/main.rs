@@ -91,6 +91,8 @@ fn position(input: PathBuf) -> (PathBuf, Option<usize>, usize) {
 }
 
 fn main() -> Result<()> {
+    #[cfg(unix)]
+    process::complete_path();
     let mut directory = None;
     let mut folder = false;
     let mut prefix = String::new();

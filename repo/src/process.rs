@@ -54,6 +54,34 @@ fn npm_launcher_uses_windows_shim() -> Result<()> {
     Ok(())
 }
 
+/// An app opened from a dock or menu may get only the system's PATH. Add the
+/// folders people install programs in, so it finds what a terminal would.
+/// Call this before starting a thread.
+#[cfg(unix)]
+pub fn complete_path() {
+    let Some(path) = std::env::var_os("PATH") else {
+        return;
+    };
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut dirs: Vec<_> = std::env::split_paths(&path).collect();
+    for name in [
+        ".local/bin",
+        ".cargo/bin",
+        "go/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ] {
+        let dir = home.join(name);
+        // Without a home this would be relative to the reviewed project.
+        if dir.is_absolute() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(dirs) {
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())

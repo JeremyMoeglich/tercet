@@ -49,14 +49,8 @@ impl std::fmt::Display for Problem {
 }
 
 fn program(name: &str) -> Result<PathBuf> {
-    let path = process::on_path(name);
-    #[cfg(target_os = "macos")]
-    let path = path.or_else(|| {
-        ["/opt/homebrew/bin", "/usr/local/bin"]
-            .iter()
-            .find_map(|dir| process::launcher(PathBuf::from(dir).join(name)))
-    });
-    path.context("Install FFmpeg with ffmpeg and ffprobe on PATH to play this file")
+    process::on_path(name)
+        .context("Install FFmpeg with ffmpeg and ffprobe on PATH to play this file")
 }
 
 pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
