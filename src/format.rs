@@ -52,12 +52,13 @@ formats! {
     Text: "", "Source", CodeXml, "", [], [];
     Hex: "Hex", "Hex", Binary, "Binary", [], ["bytes"];
     Compressed: "Compressed bytes", "Compressed", Binary, "Binary", [], ["raw", "gzip", "zstd", "xz", "bzip2"];
+    // A .dds is as often the source of a display file as a texture.
     Image: "Image preview", "Preview", Image, "",
         [
             "png", "jpeg", "jpg", "svg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif",
-            "jxl", "tiff", "tif", "exr", "hdr", "qoi", "tga", "dds", "psd", "jp2", "ppm", "pgm",
+            "jxl", "tiff", "tif", "exr", "hdr", "qoi", "tga", "psd", "jp2", "ppm", "pgm",
             "pnm",
-        ], ["photo", "picture", "texture"];
+        ], ["photo", "picture", "texture", "dds"];
     Pdf: "PDF pages", "PDF", FileText, "", ["pdf"], [];
     Video: "Video", "Video", Play, "FFmpeg",
         ["mp4", "mkv", "webm", "mov", "avi", "mpeg"], ["h264", "hevc", "vp9", "av1", "movie"];
@@ -235,7 +236,8 @@ impl FileInfo {
         }
         // Colors can hide a change, so a comparison starts with the codes.
         let mut present = sources.iter().flatten();
-        if language.output()
+        if format == Format::Text
+            && language.output()
             && let (Some(only), None) = (present.next(), present.next())
             && only.size <= OUTPUT
             && (only.encoding(encoding).decode(only.sample()).0).contains("\x1b[")
@@ -417,6 +419,8 @@ mod tests {
         assert_eq!(at(b"<svg></svg>"), Format::Text);
         assert_eq!(at(b"\x01\x02\x03\n"), Format::Text);
         assert_eq!(at(b"\x7fELF\0\n\xb5\x91\n"), Format::Hex);
-        assert_eq!(at(b"\x89PNG\r\n\x1a\n\0"), Format::Image);
+        let png = b"\x89PNG\r\n\x1a\n\0\x1b[";
+        assert_eq!(at(png), Format::Image);
+        assert_eq!(detect("a.png", [None, Some(png)]).language, Language::PLAIN);
     }
 }
