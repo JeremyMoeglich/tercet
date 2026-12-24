@@ -391,6 +391,11 @@ impl App {
             }
             self.text_services(t);
         }
+        if !same {
+            // What the pointer found while loading belongs to the old text.
+            self.session.view.hover = None;
+            self.jobs.cancel_hover();
+        }
         self.session.doc = Some(doc);
         self.session.settle_format();
         if undo_changed {
