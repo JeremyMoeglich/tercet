@@ -1,6 +1,6 @@
 //! A short-lived outline of one side of the open file.
 use super::{Language, Session};
-use crate::{document::Text, language::SYNTAX};
+use crate::{document::Text, files::Files, language::SYNTAX};
 use anyhow::{Context, Result, ensure};
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use serde_json::{Value, json};
@@ -62,15 +62,16 @@ impl Outline {
 impl Session {
     pub fn outline(
         &mut self,
-        live: Option<(PathBuf, PathBuf)>,
+        source: Option<(Files, PathBuf)>,
         language: Language,
         text: &Text,
         base: bool,
         cancel: impl Fn() -> bool,
     ) -> Result<Outline> {
         let mut items = vec![];
-        if let Some((root, path)) = live
-            && let Ok(server) = self.document(&root, &path, language, false, &cancel)
+        if let Some((files, path)) = source
+            && self.agree(&files, &path, language, base, &cancel).is_ok()
+            && let Ok(server) = self.document(files.root(), &path, language, false, &cancel)
         {
             let uri = server.file.as_ref().unwrap().uri.clone();
             let params = json!({"textDocument":{"uri": uri}});

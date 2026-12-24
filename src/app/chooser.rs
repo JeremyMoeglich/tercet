@@ -177,7 +177,9 @@ impl App {
 
     fn result_tag(&self, hit: &Hit) -> String {
         if hit.lines == 0 {
-            return String::new();
+            // A use in a file that differs from the version being read.
+            let apart = hit.disk && !self.session.search.disk;
+            return if apart { "On disk" } else { "" }.to_owned();
         }
         let mut tag = hit
             .result_change(self.session.s.as_deref())

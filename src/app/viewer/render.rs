@@ -192,19 +192,23 @@ impl App {
         {
             self.hover_rows = false;
         }
+        let names = self.session.project().is_some();
         let action = self.session.view.show(
             ui,
             t,
             hit,
             self.session.s.as_deref(),
-            super::links(
-                self.session
-                    .moves
-                    .as_ref()
-                    .filter(|_| t.file_info.source_lines()),
-                hit,
-                detected,
-            ),
+            Leads {
+                moves: super::links(
+                    self.session
+                        .moves
+                        .as_ref()
+                        .filter(|_| t.file_info.source_lines()),
+                    hit,
+                    detected,
+                ),
+                names,
+            },
             if !active {
                 TextInput::Blocked
             } else if self.hover_rows {
@@ -267,15 +271,11 @@ impl App {
             self.jobs.cancel_hover();
         }
         let origin = self.link_origin();
+        let project = self.session.project();
         let Some(hover) = &mut self.session.view.hover else {
             return;
         };
-        let live = hit.disk || self.session.s.as_ref().is_some_and(|s| s.right.is_none());
-        if hover.requested
-            || self.loading.is_some()
-            || self.lookup.is_some()
-            || (!live && matches!(hover.target, HoverTarget::Symbol(_)))
-        {
+        if hover.requested || self.loading.is_some() || self.lookup.is_some() {
             return;
         }
         // A link is only looked up once asked for with a key or the menu.
@@ -288,8 +288,8 @@ impl App {
         hover.requested = true;
         match &hover.target {
             HoverTarget::Symbol(pos) => {
-                if let Some(root) = self.session.location.root() {
-                    self.jobs.hover(root.into(), pos.clone());
+                if let Some(files) = project {
+                    self.jobs.hover(files, pos.clone());
                 }
             }
             HoverTarget::Links(_, candidates) => {

@@ -363,10 +363,10 @@ impl Jobs {
         self.cancel_hover();
         let _ = self.language.send(Language::Changed(root, changes));
     }
-    pub fn prepare(&self, s: PathBuf, path: PathBuf, syntax: Syntax) {
+    pub fn prepare(&self, files: Files, path: PathBuf, syntax: Syntax) {
         let _ = self.language.send(Language::Prepare(
             self.active_file.current(),
-            s,
+            files,
             path,
             syntax,
         ));
@@ -392,9 +392,9 @@ impl Jobs {
             request,
         ));
     }
-    pub fn hover(&self, s: PathBuf, pos: Position) {
+    pub fn hover(&self, files: Files, pos: Position) {
         let id = self.hovers.start();
-        let _ = self.language.send(Language::Hover(id, s, pos));
+        let _ = self.language.send(Language::Hover(id, files, pos));
     }
     pub fn find_link(&self, origin: links::Origin, candidates: Candidates) {
         self.background(self.hovers.start(), move |stale| {
@@ -430,7 +430,7 @@ impl Jobs {
     }
     pub fn outline(
         &self,
-        live: Option<(PathBuf, PathBuf)>,
+        source: Option<(Files, PathBuf)>,
         language: Syntax,
         text: Arc<Text>,
         base: bool,
@@ -438,7 +438,7 @@ impl Jobs {
         let id = self.query.start();
         let _ = self
             .language
-            .send(Language::Outline(id, live, language, text, base));
+            .send(Language::Outline(id, source, language, text, base));
     }
     pub fn navigate(&self, s: Files, pos: Position, target: Target) {
         let id = self.query.start();

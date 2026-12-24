@@ -1,5 +1,4 @@
 use super::*;
-use crate::{files, search::Hit};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -39,18 +38,31 @@ pub(super) fn location(root: &Path, loc: &Value, target: Target) -> Option<Hit> 
 impl Session {
     pub fn lookup(
         &mut self,
-        root: &Path,
+        files: &Files,
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<Option<Hit>> {
-        ensure!(!pos.base, "Historical source");
-        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
+        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
+        let mut found = self.definition(files.root(), pos, &cancel)?;
+        if let Some(hit) = &mut found {
+            self.place(files, hit);
+        }
+        Ok(found)
+    }
+
+    pub(super) fn definition(
+        &mut self,
+        root: &Path,
+        pos: &Position,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Option<Hit>> {
+        let server = self.document(root, &pos.path, pos.language, false, cancel)?;
         let mut import: Option<Hit> = None;
         for attempt in 0..2 {
             let (line, column) = import
                 .as_ref()
                 .map_or((pos.line, pos.column), |h| (h.line.unwrap(), h.column));
-            let v = server.query("textDocument/definition", line, column, &cancel)?;
+            let v = server.query("textDocument/definition", line, column, cancel)?;
             let locations = v
                 .as_array()
                 .map(Vec::as_slice)
@@ -85,8 +97,9 @@ impl Session {
                 break;
             }
         }
-        // An empty answer is authoritative. Only a failed request should
-        // fall back to looking for a similar name in project text.
+        // An empty answer is authoritative once the project has loaded. Only a
+        // failure should fall back to looking for a similar name in its text.
+        ensure!(import.is_some() || !server.failed, FAILED);
         Ok(import)
     }
 }

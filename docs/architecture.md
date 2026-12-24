@@ -67,7 +67,14 @@ position across revisions.
 
 ## Answering questions about code
 
-A language server resolves names. [Usage](../src/usage.rs) parses the source
+A language server resolves names. It reads the project from disk, so
+[one check](../src/lsp.rs) decides for every kind of question whether the
+version on screen is what the server sees, and which of the places it returns
+are in that version. Each question makes that check again, because nothing
+watches the disk behind a fixed version. The window only knows whether there is
+a project to ask about.
+
+[Usage](../src/usage.rs) parses the source
 around each reference to say what it does there, and never resolves anything
 itself. [Uses](../src/lsp/uses.rs) joins the two and asks for the fields of a
 type one by one. Supporting another language means adding its grammar and the

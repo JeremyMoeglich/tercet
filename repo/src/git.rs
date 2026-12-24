@@ -685,6 +685,21 @@ impl Snapshot {
         })
     }
 
+    // Tracked files whose working copy isn't the version on the right. This
+    // leaves out deliberate conversions, such as line endings.
+    pub fn unlike_disk(&self, cancel: &dyn Fn() -> bool) -> Result<HashSet<String>> {
+        let Some(right) = &self.right else {
+            return Ok(HashSet::new());
+        };
+        let format = ["--name-only", "--no-renames", "--ignore-submodules=all"];
+        let mut cmd = diff(&self.root, right, None, true, &format);
+        let (index, _) = worktree_index(&self.root, &[], cancel)?;
+        use_index(&mut cmd, &index);
+        Ok(paths(scan_output(cancel, &mut cmd, None)?)?
+            .into_iter()
+            .collect())
+    }
+
     pub fn indexed(&self) -> bool {
         self.left == INDEX || self.right.as_deref() == Some(INDEX)
     }

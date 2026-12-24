@@ -5,6 +5,7 @@ use crate::{
     document::{Request, Text},
     jobs::Loaded,
     language::Purpose,
+    watch::Changes,
 };
 
 impl Session {
@@ -27,7 +28,7 @@ impl App {
         &mut self,
         ctx: &Context,
         s: Arc<Snapshot>,
-        changes: crate::watch::Changes,
+        changes: Changes,
         tree_changed: bool,
     ) {
         self.activate_place();
@@ -52,26 +53,19 @@ impl App {
             || r.current
                 .as_ref()
                 .is_some_and(|hit| old.is_none_or(|old| changes.affects(old, &s, &hit.path)));
+        let same_version = old.is_some_and(|old| old.right == s.right);
         let text_changed = old.is_none_or(|old| r.search.affected(old, &s, tree_changed));
         if let Some(Document::Json(explorer)) = &mut r.doc {
             explorer.refresh_schema(|path| old.is_none_or(|old| changes.affects(old, &s, path)));
-        }
-        if s.right.is_some()
-            && r.view
-                .hover
-                .as_ref()
-                .is_some_and(|h| matches!(h.target, HoverTarget::Field(..)))
-        {
-            r.view.hover = None;
         }
         let count = r.marks.active.len();
         if let Some(check) = r.marks.refresh(&s, &changes) {
             self.jobs.check_marks(s.root.clone(), check);
         }
         let marks_changed = count != r.marks.active.len();
-        if s.right.is_none() {
-            self.sources_changed(changes);
-        }
+        // The disk behind a fixed version isn't watched. Another version is
+        // the time to make up for that.
+        self.sources_changed(if same_version { changes } else { Changes::All });
         if tree_changed {
             // Preserve the last counts and the size order until Git
             // returns the replacements. A failed count clears them.
@@ -266,12 +260,9 @@ impl App {
             && r.view.mode != Mode::Previous
             && crate::lsp::primary(lang)
             && let Some(hit) = &r.current
-            && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
-            && r.location.single_file().is_none()
-            && let Some(root) = r.location.root()
+            && let Some(files) = r.project()
         {
-            self.jobs
-                .prepare(root.into(), hit.relative().into_owned(), lang);
+            self.jobs.prepare(files, hit.relative().into_owned(), lang);
         }
     }
 

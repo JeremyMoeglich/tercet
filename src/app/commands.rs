@@ -282,7 +282,7 @@ impl Session {
         matches!(&self.doc, Some(Document::Text(t)) if t.file_info.repository)
     }
     pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
-        !self.snapshot()
+        self.local()
             && ch.is_none_or(|c| {
                 c.kind != 'D' && !matches!(c.modes[1], crate::git::SYMLINK | crate::git::GITLINK)
             })
@@ -325,14 +325,14 @@ impl App {
             }),
             FileOnDisk(Desktop::MakeDefault) => {
                 !cfg!(target_os = "macos")
-                    && !r.snapshot()
+                    && r.local()
                     && r.archive.path.is_empty()
                     && r.current.as_ref().is_some_and(|hit| {
                         !hit.external && Path::new(&hit.path).extension().is_some()
                     })
                     && !matches!(r.doc, None | Some(Document::Missing | Document::Error(_)))
             }
-            FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && !r.snapshot(),
+            FileOnDisk(Desktop::Reveal) | CopyPath(true) => r.current.is_some() && r.local(),
             CopyPath(false) | Locate
                 if r.location.single_file().is_some()
                     || r.current.as_ref().is_some_and(|h| h.external) =>
@@ -409,7 +409,7 @@ impl App {
             Symbol(target) => {
                 self.loading.is_none()
                     && (target == Target::References || !self.available(ExploreJson))
-                    && r.location.single_file().is_none()
+                    && r.project().is_some()
                     && r.symbol().is_some()
             }
             ExploreJson => {
@@ -460,6 +460,15 @@ impl App {
             CommitDetails => r.toolbar_commit().is_some(),
             Open(Log | Definition | Checkout) => false,
         }
+    }
+
+    // The way on from a file opened on its own is in the toolbar.
+    fn needs_project(&self, action: Action) -> bool {
+        let r = &self.session;
+        matches!(action, Symbol(_))
+            && self.loading.is_none()
+            && r.location.single_file().is_some()
+            && r.symbol().is_some()
     }
 
     fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
@@ -753,11 +762,12 @@ impl App {
             }
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
+            Symbol(_) if self.needs_project(action) => self.message(format!(
+                "Definitions and uses need the project · {}",
+                self.session.around()
+            )),
             Symbol(target) => {
-                let symbol = self
-                    .session
-                    .symbol()
-                    .filter(|_| self.session.location.single_file().is_none());
+                let symbol = self.session.symbol();
                 if target == Target::Definition
                     && let Some(links) = self.session.links()
                 {
@@ -941,7 +951,7 @@ impl App {
                     {
                         return false;
                     }
-                    self.available(*action)
+                    self.available(*action) || self.needs_project(*action)
                 })
             })
         }) && (!matches!(action, Symbol(_))

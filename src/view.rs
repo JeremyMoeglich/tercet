@@ -27,6 +27,12 @@ pub enum TextInput {
     Hover,
 }
 
+/// What the text can lead to, other than paths and web links.
+pub struct Leads<'a> {
+    pub moves: &'a [Link],
+    pub names: bool,
+}
+
 #[derive(PartialEq, Eq)]
 pub enum HoverTarget {
     Symbol(Position),
@@ -189,7 +195,7 @@ impl View {
         t: &std::sync::Arc<Text>,
         hit: &Hit,
         snapshot: Option<&crate::git::Snapshot>,
-        links: &[Link],
+        leads: Leads,
         input: TextInput,
         prefs: &mut Preferences,
     ) -> Option<TextAction> {
@@ -485,7 +491,9 @@ impl View {
                     let link = n
                         .filter(|_| row.changed || self.mode != Mode::Compare)
                         .map(|n| t.number(side, n))
-                        .and_then(|line| moves::at(links, side, line).map(|link| (link, line)));
+                        .and_then(|line| {
+                            moves::at(leads.moves, side, line).map(|link| (link, line))
+                        });
                     // Preserve normal diff colors. For a file displayed on its own,
                     // distinguish lines carried over intact from edits within a move.
                     let edited = link.is_some_and(|(l, line)| l.edited_at(line));
@@ -775,7 +783,7 @@ impl View {
                                     }
                                     pointed = Some(field);
                                 }
-                            } else {
+                            } else if leads.names {
                                 symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
                             }
                             if cmd && response.clicked() && symbol.is_some() {

@@ -65,7 +65,7 @@ Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, w
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists [its uses](#find-what-uses-a-name). **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only.
+Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists [its uses](#find-what-uses-a-name). **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
 
 Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text file, including logs, comments and strings. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project. Positions such as `src/main.rs:12:5`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder opens in the file manager and a file outside the project opens read-only. An older revision links only to files it contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
 
@@ -184,7 +184,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. Colors stay when another program edits the file. **Ctrl+Shift+L** opens the language and viewer picker. Automatic uses the name, first line and byte signature. This includes Nix, PowerShell, CSS, HTML, YAML, XML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. The view menu also has an encoding override.
 
-For type hovers, definitions and uses in a working file, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
+For type hovers, definitions and uses, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
 | Language | Server | Starts |
 | --- | --- | --- |
@@ -199,7 +199,7 @@ Press F12, Shift+F12 or Ctrl+Shift+O to start an on-demand server. Tercet reques
 
 To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
 
-Historical revisions and files without a server use labelled text matches. Verify the destination when several symbols share a name. Paged files skip automatic startup.
+A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as in your working copy. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches. Verify the destination when several symbols share a name. Paged files skip automatic startup.
 
 ## File viewers
 

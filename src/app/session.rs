@@ -217,13 +217,36 @@ impl Session {
 
     pub fn files(&self, disk: bool) -> Option<crate::files::Files> {
         if disk {
-            if self.location.empty() || self.snapshot() {
+            if self.location.empty() {
                 return None;
             }
             Some(crate::files::Files::Folder(self.location.root()?.into()))
         } else {
             self.s.clone().map(crate::files::Files::Comparison)
         }
+    }
+
+    // Where the names in the open file lead. A file on its own has no project
+    // to look in. An external source belongs to the comparison that led there.
+    pub fn project(&self) -> Option<crate::files::Files> {
+        if self.location.single_file().is_some() {
+            return None;
+        }
+        let hit = self.current.as_ref()?;
+        self.files(hit.disk && !(hit.external && self.s.is_some()))
+    }
+
+    pub fn around(&self) -> &'static str {
+        if self.in_worktree {
+            "Open worktree"
+        } else {
+            "Open folder"
+        }
+    }
+
+    // Whether the open file is the one on disk, or can be opened as such.
+    pub fn local(&self) -> bool {
+        self.disk() || !self.snapshot()
     }
 
     pub fn disk(&self) -> bool {
@@ -500,6 +523,15 @@ mod tests {
             &Switch::Open,
         );
         assert_eq!(active.filter.query, "tests");
+    }
+
+    #[test]
+    fn a_file_on_its_own_has_no_project_to_ask_about() {
+        let mut r = session("repo");
+        assert!(r.project().is_some());
+        r.location = Location::file("repo/src/main.rs".into());
+        r.current.as_mut().unwrap().disk = true;
+        assert!(r.project().is_none());
     }
 
     #[test]

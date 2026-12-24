@@ -2,12 +2,10 @@
 //! fields and variants, which also find literals that never name the type.
 use super::{navigation::preview, *};
 use crate::{
-    files,
     language::Purpose,
-    search::Hit,
     usage::{Kind, Member, Role, Source},
 };
-use std::{collections::HashSet, io::Read};
+use std::io::Read;
 
 const LIMIT: usize = 20_000;
 const MEMBERS: usize = 200;
@@ -34,12 +32,20 @@ pub struct Uses {
 }
 
 impl Session {
-    pub fn uses(&mut self, root: &Path, pos: &Position, cancel: impl Fn() -> bool) -> Result<Uses> {
-        ensure!(!pos.base, "Historical source");
+    pub fn uses(
+        &mut self,
+        files: &Files,
+        pos: &Position,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Uses> {
+        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
+        let root = files.root();
         // A partial list would look complete.
-        self.document(root, &pos.path, pos.language, false, &cancel)?
-            .settle(&cancel)?;
-        let declared = self.lookup(root, pos, &cancel)?;
+        let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
+        let end = Instant::now() + patience("textDocument/references");
+        server.settle(end, &cancel)?;
+        ensure!(!server.failed, FAILED);
+        let declared = self.definition(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let direct = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
         let places = server.query("textDocument/definition", pos.line, pos.column, &cancel)?;
@@ -175,6 +181,9 @@ impl Session {
             }
         }
         items.sort_by_key(|u| u.test);
+        for item in &mut items {
+            self.place(files, &mut item.hit);
+        }
         Ok(Uses {
             kind,
             members,

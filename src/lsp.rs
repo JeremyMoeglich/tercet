@@ -1,15 +1,23 @@
-//! Local language servers for the working tree. A worker owns the processes.
+//! Local language servers, which read the project from disk. A worker owns the
+//! processes. An answer also holds for a version from Git where both agree.
 //! Their readers also handle server requests and progress while the UI is idle.
 mod hover;
 mod navigation;
 mod symbols;
 mod uses;
-use crate::language::Language;
-use crate::process::{launcher, on_path};
+use crate::{
+    files::{self, Files},
+    git::Snapshot,
+    language::Language,
+    process::{launcher, on_path},
+    search::Hit,
+    watch::Changes,
+};
 use anyhow::{Context, Result, bail, ensure};
 pub use navigation::Target;
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
@@ -18,7 +26,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 pub use symbols::Outline;
 use url::Url;
@@ -244,7 +252,7 @@ fn read_message(r: &mut impl BufRead) -> Result<Value> {
 
 enum Incoming {
     Response(Value),
-    Indexing(bool),
+    // Whether the project is loaded, or failed to.
     Settled { ready: bool, failed: bool },
 }
 
@@ -253,7 +261,7 @@ fn listen(
     stdin: Arc<Writer>,
     tx: mpsc::Sender<Incoming>,
     mut progress: Progress,
-    rust: bool,
+    server: &str,
 ) -> Result<()> {
     loop {
         let v = read_message(&mut r)?;
@@ -261,22 +269,18 @@ fn listen(
             Some("$/progress") => {
                 let idle = progress.tasks.is_empty();
                 progress.update(&v["params"]);
-                if !rust && idle != progress.tasks.is_empty() {
-                    tx.send(Incoming::Indexing(!progress.tasks.is_empty()))?;
-                }
-                // rust-analyzer can answer local queries as soon as the
-                // source roots are loaded, before the larger indexing pass.
-                if rust
-                    && v["params"]["token"] == "rustAnalyzer/Roots Scanned"
-                    && v["params"]["value"]["kind"] == "end"
-                {
-                    tx.send(Incoming::Indexing(false))?;
+                // rust-analyzer reports its status instead. nixd evaluates
+                // packages, independent of local bindings and their uses.
+                if !matches!(server, RA | NIX) && idle != progress.tasks.is_empty() {
+                    tx.send(Incoming::Settled {
+                        ready: !idle,
+                        failed: false,
+                    })?;
                 }
             }
             Some("experimental/serverStatus") => {
                 progress.starting = v["params"]["quiescent"] == false;
                 progress.publish();
-                tx.send(Incoming::Indexing(progress.starting))?;
                 tx.send(Incoming::Settled {
                     ready: !progress.starting,
                     failed: v["params"]["health"] == "error",
@@ -295,7 +299,7 @@ fn listen(
             }
             Some(_) => (),
             None => {
-                if v["id"] == 1 && !rust {
+                if v["id"] == 1 && server != RA {
                     progress.starting = false;
                     progress.publish();
                 }
@@ -310,7 +314,13 @@ struct OpenFile {
     uri: String,
     text: String,
     version: i32,
-    stamp: (u64, Option<std::time::SystemTime>),
+    stamp: Stamp,
+}
+
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp(meta: &std::fs::Metadata) -> Stamp {
+    (meta.len(), meta.modified().ok())
 }
 
 struct Server {
@@ -319,8 +329,9 @@ struct Server {
     stdin: Arc<Writer>,
     rx: mpsc::Receiver<Incoming>,
     id: u32,
-    indexing: bool,
-    // rust-analyzer answers early, before it has resolved everything.
+    // Until it replies to initialize.
+    starting: Option<Instant>,
+    // A server answers early, before it has resolved everything.
     settled: bool,
     // It couldn't load the project, so it finds nothing outside this file.
     failed: bool,
@@ -338,15 +349,9 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn start(
-        root: &Path,
-        name: &'static str,
-        report: Report,
-        cancel: &impl Fn() -> bool,
-    ) -> Result<Self> {
-        let program = executable(name).context("No installed server")?;
+    fn start(root: &Path, name: &'static str, program: &Path, report: Report) -> Result<Self> {
         let label = program.file_stem().unwrap_or_default().to_string_lossy();
-        let mut cmd = crate::command(&program);
+        let mut cmd = crate::command(program);
         match name {
             "clangd" => {
                 cmd.args(["--background-index=false", "--enable-config=false"]);
@@ -388,7 +393,7 @@ impl Server {
         };
         progress.publish();
         std::thread::spawn(move || {
-            let _ = listen(r, writer, tx, progress, name == RA);
+            let _ = listen(r, writer, tx, progress, name);
         });
         let mut s = Server {
             name,
@@ -396,7 +401,7 @@ impl Server {
             stdin,
             rx,
             id: 0,
-            indexing: false,
+            starting: Some(Instant::now()),
             settled: name != RA,
             failed: false,
             incremental: false,
@@ -415,7 +420,7 @@ impl Server {
         } else {
             Value::Null
         };
-        let result = s.call("initialize",json!({
+        s.request("initialize", &json!({
             "processId":std::process::id(), "rootUri":uri.as_str(),
             "capabilities":{
                 "window":{"workDoneProgress":true},
@@ -432,15 +437,51 @@ impl Server {
                 }
             },
             "workspaceFolders":[{"name":"review","uri":uri.as_str()}],"initializationOptions":init
-        }), cancel)?;
-        let sync = &result["capabilities"]["textDocumentSync"];
-        s.incremental = sync == 2 || sync["change"] == 2;
-        s.mutable = result
-            .pointer("/capabilities/semanticTokensProvider/legend/tokenModifiers")
+        }))?;
+        Ok(s)
+    }
+
+    fn alive(&mut self) -> bool {
+        !self.stdin.failed.load(Ordering::Relaxed)
+            && matches!(self.child.try_wait(), Ok(None))
+            && self.starting.is_none_or(|t| t.elapsed() < STARTUP)
+    }
+
+    // The start belongs to the project. A question that gives up waiting
+    // leaves the server to the next one.
+    fn ready(&mut self, cancel: &impl Fn() -> bool) -> Result<()> {
+        if self.starting.is_none() {
+            return Ok(());
+        }
+        let result = self.reply(Instant::now() + patience("initialize"), cancel)?;
+        if !result["error"].is_null() {
+            self.stdin.failed.store(true, Ordering::Relaxed);
+            bail!("{}", result["error"]);
+        }
+        let result = &result["result"]["capabilities"];
+        let sync = &result["textDocumentSync"];
+        self.incremental = sync == 2 || sync["change"] == 2;
+        self.mutable = result
+            .pointer("/semanticTokensProvider/legend/tokenModifiers")
             .and_then(Value::as_array)
             .and_then(|names| names.iter().position(|n| n == "mutable"));
-        s.notify("initialized", json!({}))?;
-        Ok(s)
+        self.starting = None;
+        self.notify("initialized", json!({}))
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Result<()> {
+        self.id += 1;
+        self.stdin
+            .send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}))
+    }
+
+    fn reply(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<Value> {
+        loop {
+            let v = self.receive(end, cancel)?;
+            if v["id"] == self.id {
+                return Ok(v);
+            }
+        }
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<()> {
@@ -451,16 +492,9 @@ impl Server {
     fn receive(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<Value> {
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || cancel() {
-                let _ = self.notify("$/cancelRequest", json!({"id":self.id}));
-                bail!("Cancelled or timed out")
-            }
+            ensure!(!left.is_zero() && !cancel(), "Cancelled or timed out");
             match self.rx.recv_timeout(left.min(Duration::from_millis(32))) {
                 Ok(Incoming::Response(v)) => return Ok(v),
-                Ok(Incoming::Indexing(active)) => {
-                    self.indexing = active;
-                    return Ok(Value::Null);
-                }
                 Ok(Incoming::Settled { ready, failed }) => {
                     self.settled = ready;
                     self.failed = failed;
@@ -476,35 +510,29 @@ impl Server {
         let end = Instant::now() + patience(method);
         for attempt in 0..3 {
             ensure!(!cancel(), "Cancelled");
-            self.id += 1;
-            self.stdin
-                .send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":self.id}))?;
-            loop {
-                let v = self.receive(end, cancel)?;
-                if v["id"] != self.id {
-                    continue;
+            self.request(method, &params)?;
+            let v = match self.reply(end, cancel) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = self.notify("$/cancelRequest", json!({"id":self.id}));
+                    return Err(e);
                 }
-                // Rust's initial project reload can invalidate a request
-                // already in flight, even when the file itself didn't change.
-                if method != "initialize"
-                    && attempt < 2
-                    && matches!(v["error"]["code"].as_i64(), Some(-32801 | -32802))
-                {
-                    break;
-                }
-                ensure!(v["error"].is_null(), "{}", v["error"]);
-                return Ok(v["result"].clone());
+            };
+            // Rust's initial project reload can invalidate a request
+            // already in flight, even when the file itself didn't change.
+            if attempt < 2 && matches!(v["error"]["code"].as_i64(), Some(-32801 | -32802)) {
+                continue;
             }
+            ensure!(v["error"].is_null(), "{}", v["error"]);
+            return Ok(v["result"].clone());
         }
         bail!("Language server busy")
     }
 
-    fn settle(&mut self, cancel: &impl Fn() -> bool) -> Result<()> {
-        let end = Instant::now() + Duration::from_secs(60);
+    fn settle(&mut self, end: Instant, cancel: &impl Fn() -> bool) -> Result<()> {
         while !self.settled {
             self.receive(end, cancel)?;
         }
-        ensure!(!self.failed, "The project did not load");
         Ok(())
     }
 
@@ -524,7 +552,7 @@ impl Server {
             .to_string();
         let meta = path.symlink_metadata()?;
         ensure!(meta.is_file(), "Not a regular file");
-        let stamp = (meta.len(), meta.modified().ok());
+        let stamp = stamp(&meta);
         if !force
             && self.file.as_ref().is_some_and(|f| {
                 f.uri == uri && f.language == language && f.stamp == stamp && stamp.1.is_some()
@@ -595,25 +623,24 @@ impl Server {
         if references {
             params["context"] = json!({"includeDeclaration":false});
         }
-        let result = self.call(method, params.clone(), cancel)?;
-        // During startup rust-analyzer can return nothing and vtsls
-        // can resolve to the import itself or a provisional "any" type.
-        // nixd reports package evaluation as progress, independent
-        // of local bindings and their references.
-        if self.indexing
-            && self.name != NIX
-            && (references
-                || self.name == TS
-                || result.is_null()
-                || result.as_array().is_some_and(Vec::is_empty))
-        {
-            let end = Instant::now() + patience(method);
-            while self.indexing {
-                self.receive(end, cancel)?;
+        let end = Instant::now() + patience(method);
+        let whole = references || self.name == TS;
+        loop {
+            let result = self.call(method, params.clone(), cancel)?;
+            // During startup rust-analyzer can return nothing and vtsls
+            // can resolve to the import itself or a provisional "any" type.
+            let empty = result.is_null() || result.as_array().is_some_and(Vec::is_empty);
+            if self.settled || !(whole || empty) {
+                return Ok(result);
             }
-            return self.call(method, params, cancel);
+            if whole {
+                self.settle(end, cancel)?;
+            } else if let Err(e) = self.settle(Instant::now() + RETRY, cancel)
+                && (cancel() || Instant::now() >= end)
+            {
+                return Err(e);
+            }
         }
-        Ok(result)
     }
 }
 
@@ -627,6 +654,14 @@ fn patience(method: &str) -> Duration {
     })
 }
 
+// A name can resolve long before the whole project is loaded.
+const RETRY: Duration = Duration::from_millis(500);
+
+const FAILED: &str = "The project did not load";
+
+// A cold disk or a busy machine can hold up a server for a long time.
+const STARTUP: Duration = Duration::from_secs(60);
+
 fn end_position(text: &str) -> Value {
     json!({"line":text.matches('\n').count(),"character":text.rsplit('\n').next().unwrap().encode_utf16().count()})
 }
@@ -635,6 +670,8 @@ pub struct Session {
     root: PathBuf,
     servers: Vec<Server>,
     failed_start: Option<(&'static str, Instant)>,
+    // Files that differed from the version asked about last, as they were then.
+    unlike: HashMap<String, Option<Stamp>>,
     report: Report,
 }
 
@@ -644,6 +681,7 @@ impl Session {
             root: PathBuf::new(),
             servers: vec![],
             failed_start: None,
+            unlike: HashMap::new(),
             report,
         }
     }
@@ -653,17 +691,19 @@ impl Session {
         self.failed_start = None;
     }
 
-    pub fn changed(&mut self, root: &Path, changes: crate::watch::Changes) -> Result<()> {
+    pub fn changed(&mut self, root: &Path, changes: Changes) -> Result<()> {
         // tsrs relies on the client for file events on some platforms. Reuse
         // the worktree watcher so imported types stay live too.
         if self.root != root {
             return Ok(());
         }
-        let crate::watch::Changes::Paths(paths) = changes else {
+        let Changes::Paths(paths) = changes else {
             // The watcher may have missed arbitrary changes. Rust Analyzer
             // watches its own workspace. clangd can reparse on demand.
-            self.servers
-                .retain_mut(|s| s.name == RA || s.name == "clangd" && s.close_file().is_ok());
+            // One that is still starting hasn't read anything yet.
+            self.servers.retain_mut(|s| {
+                s.name == RA || s.starting.is_some() || s.name == "clangd" && s.close_file().is_ok()
+            });
             return Ok(());
         };
         // clangd can keep an old preamble after a header changed on disk.
@@ -680,7 +720,8 @@ impl Session {
         {
             server.close_file()?;
         }
-        let Some(server) = self.servers.iter().find(|s| s.name == TS) else {
+        let started = |s: &&Server| s.name == TS && s.starting.is_none();
+        let Some(server) = self.servers.iter().find(started) else {
             return Ok(());
         };
         let files = paths
@@ -706,6 +747,67 @@ impl Session {
         Ok(())
     }
 
+    // The one answer to whether a server may be asked about a file. What it
+    // reads on disk has to be the version on screen.
+    fn agree(
+        &mut self,
+        files: &Files,
+        path: &Path,
+        language: Language,
+        base: bool,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<()> {
+        ensure!(!base && supported(language), "No server");
+        if let Some(s) = files.comparison()
+            && s.right.is_some()
+        {
+            let unlike = s.unlike_disk(cancel)?;
+            self.catch_up(s, unlike)?;
+            let same = files::display(path).is_some_and(|name| !self.unlike.contains_key(&*name));
+            ensure!(same, "This version is not on disk");
+        }
+        Ok(())
+    }
+
+    // A place a server names can also be in the version it was asked about.
+    // Any other can only open from disk.
+    fn place(&self, files: &Files, hit: &mut Hit) {
+        hit.disk |= files.comparison().is_none_or(|s| {
+            s.right.is_some()
+                && (self.unlike.contains_key(&hit.path) || s.path_key(&hit.path, false).is_none())
+        });
+    }
+
+    // Nothing watches the disk behind a fixed version. Since the last question
+    // only files that differ from it now, or did then, can have changed.
+    fn catch_up(&mut self, s: &Snapshot, unlike: HashSet<String>) -> Result<()> {
+        let on_disk = |name: &str| s.root.join(files::relative(name));
+        let now: HashMap<_, _> = unlike
+            .into_iter()
+            .map(|name| {
+                let meta = on_disk(&name).symlink_metadata();
+                (name, meta.ok().map(|meta| stamp(&meta)))
+            })
+            .collect();
+        let before = std::mem::replace(&mut self.unlike, now);
+        let paths: HashMap<_, _> = before
+            .keys()
+            .chain(self.unlike.keys())
+            .filter(|name| before.get(*name) != self.unlike.get(*name))
+            .map(|name| {
+                let absent = before.get(name).map_or_else(
+                    || s.path_key(name, false).is_none(),
+                    |stamp| stamp.is_none(),
+                );
+                (on_disk(name), absent)
+            })
+            .collect();
+        if !paths.is_empty() {
+            self.changed(&s.root, Changes::Paths(paths))?;
+        }
+        Ok(())
+    }
+
     fn document(
         &mut self,
         root: &Path,
@@ -725,10 +827,13 @@ impl Session {
             meta.is_file() && meta.len() <= 16 << 20,
             "Use snapshot search for large sources"
         );
+        let failed_start = &mut self.failed_start;
         self.servers.retain_mut(|s| {
-            (matches!(s.name, RA | TS) || s.name == name)
-                && !s.stdin.failed.load(Ordering::Relaxed)
-                && matches!(s.child.try_wait(), Ok(None))
+            let alive = s.alive();
+            if !alive && s.starting.is_some() {
+                *failed_start = Some((s.name, Instant::now()));
+            }
+            alive && (matches!(s.name, RA | TS) || s.name == name)
         });
         if !self.servers.iter().any(|s| s.name == name) {
             // Prepare, hover and F12 often arrive together. Do not spend
@@ -739,35 +844,39 @@ impl Session {
             {
                 bail!("Language server failed to start");
             }
-            let started = Server::start(root, name, self.report.clone(), cancel);
-            if started.is_err() && !cancel() {
+            let started = executable(name)
+                .context("No installed server")
+                .and_then(|program| Server::start(root, name, &program, self.report.clone()));
+            if started.is_err() {
                 self.failed_start = Some((name, Instant::now()));
             }
             self.servers.push(started?);
         }
         let server = self.servers.iter_mut().find(|s| s.name == name).unwrap();
+        server.ready(cancel)?;
         server.open(&path, language, force)?;
         Ok(server)
     }
 
     pub fn prepare(
         &mut self,
-        root: &Path,
+        files: &Files,
         path: &Path,
         language: Language,
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
-        self.document(root, path, language, true, &cancel)
+        self.agree(files, path, language, false, &cancel)?;
+        self.document(files.root(), path, language, true, &cancel)
             .map(|_| ())
     }
 
     pub fn hover(
         &mut self,
-        root: &Path,
+        files: &Files,
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<eframe::egui::text::LayoutJob> {
-        ensure!(!pos.base, "Historical source");
+        let root = files.root();
         // Auxiliary servers start only on an explicit navigation request.
         if !primary(pos.language) {
             let (name, _) = server(pos.language).context("No server")?;
@@ -776,6 +885,7 @@ impl Session {
                 "Language server is not running"
             );
         }
+        self.agree(files, &pos.path, pos.language, pos.base, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
         hover::render(&result["contents"], pos.language).context("No hover")
@@ -793,6 +903,75 @@ mod tests {
         for path in ["x.tsx", "x.mts", "x.cts", "x.jsx", "x.rs"] {
             assert!(primary(Language::detect(path, "")));
         }
+    }
+
+    // A stand-in that says everything at once, after a slow start.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_neither_ends_a_start_nor_trusts_an_early_empty_answer() -> Result<()> {
+        use std::{cell::Cell, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir()?;
+        let mut script = String::from("#!/bin/sh\nsleep 0.3\n");
+        let progress =
+            |kind| json!({"method":"$/progress","params":{"token":1,"value":{"kind":kind}}});
+        for message in [
+            json!({"id":1,"result":{}}),
+            progress("begin"),
+            json!({"id":2,"result":[]}),
+            progress("end"),
+            json!({"id":3,"result":["found"]}),
+        ] {
+            let text = message.to_string();
+            let len = text.len();
+            script += &format!("printf 'Content-Length: {len}\\r\\n\\r\\n%s' '{text}'\n");
+        }
+        script += "cat >/dev/null\n";
+        let program = dir.path().join("server");
+        std::fs::write(&program, script)?;
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700))?;
+        let mut s = Server::start(dir.path(), "gopls", &program, Arc::new(|_, _| {}))?;
+        let asked = Cell::new(0);
+        let moved_on = || asked.replace(asked.get() + 1) > 0;
+        assert!(s.ready(&moved_on).is_err() && s.alive());
+        s.ready(&|| false)?;
+        s.open(&program, "go", false)?;
+        let found = s.query("textDocument/definition", 0, 0, &|| false)?;
+        assert_eq!(found, json!(["found"]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_answers_for_a_commit_where_the_disk_agrees() -> Result<()> {
+        use crate::git::{Compare, index};
+        use tercet_repo::fixtures::{commit, init};
+        let dir = init();
+        let root = dir.path();
+        for name in ["same.rs", "edited.rs", "gone.rs"] {
+            std::fs::write(root.join(name), "one\n")?;
+        }
+        commit(root);
+        let snapshot = index(root, &Compare::commit("HEAD".into()))?.snapshot;
+        std::fs::write(root.join("edited.rs"), "two\n")?;
+        std::fs::remove_file(root.join("gone.rs"))?;
+        std::fs::write(root.join("new.rs"), "new\n")?;
+        let files = Files::Comparison(snapshot);
+        let rust = Language::detect("a.rs", "");
+        let mut session = Session::new(Arc::new(|_, _| {}));
+        let mut ask = |name: &str, base| {
+            let answer = session.agree(&files, Path::new(name), rust, base, &|| false);
+            answer.is_ok()
+        };
+        assert!(ask("same.rs", false));
+        assert!(!ask("same.rs", true));
+        assert!(!ask("edited.rs", false));
+        assert!(!ask("gone.rs", false));
+        let on_disk = ["same.rs", "edited.rs", "new.rs"].map(|name| {
+            let mut hit = Hit::file(name);
+            session.place(&files, &mut hit);
+            hit.disk
+        });
+        assert_eq!(on_disk, [false, true, true]);
+        Ok(())
     }
 
     #[test]

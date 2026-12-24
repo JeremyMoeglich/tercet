@@ -78,17 +78,11 @@ impl App {
             return;
         };
         let language = r.view.options.language.unwrap_or(t.file_info.language);
-        let live = (!self.go_base
-            && t.file_info.source_lines()
-            && (hit.disk || r.s.as_ref().is_some_and(|s| s.right.is_none()))
-            && crate::lsp::supported(language))
-        .then(|| {
-            r.location
-                .root()
-                .map(|root| (root.into(), hit.relative().into_owned()))
-        })
-        .flatten();
-        self.jobs.outline(live, language, t.clone(), self.go_base);
+        let source = r
+            .project()
+            .filter(|_| t.file_info.source_lines())
+            .map(|files| (files, hit.relative().into_owned()));
+        self.jobs.outline(source, language, t.clone(), self.go_base);
         self.outline = Default::default();
         self.chosen = 0;
         self.searching = true;

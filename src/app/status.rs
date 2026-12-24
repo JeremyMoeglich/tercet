@@ -180,7 +180,7 @@ impl App {
         let progress = self
             .progress
             .iter()
-            .find(|(_, (since, _))| !self.session.snapshot() && ready(since, 750));
+            .find(|(_, (since, _))| ready(since, 750));
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),

@@ -710,7 +710,7 @@ impl App {
     }
 
     fn read_only(r: &Session, t: &Text) -> String {
-        if r.snapshot() {
+        if !r.local() {
             "This revision is read-only · Edit files in a working tree"
         } else if t.book.is_some() {
             "Paged files are read-only"

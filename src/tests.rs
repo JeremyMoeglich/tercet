@@ -1,13 +1,20 @@
 use crate::{
     document::Text,
+    files,
     git::{self, Compare},
     lsp, search,
     tree::Filter,
-    view::TextInput,
+    view::{Leads, TextInput},
 };
 use anyhow::Result;
+use files::Files;
 use std::{fs, path::Path};
 use tercet_repo::fixtures::*;
+
+const NAMES: Leads = Leads {
+    moves: &[],
+    names: true,
+};
 
 #[test]
 fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()> {
@@ -455,6 +462,7 @@ fn semantic_navigation() -> Result<()> {
         "#include \"sum.h\"\nint main(){return sum(3,4);}\n",
     )?;
     commit(root);
+    let files = Files::Folder(root.into());
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
         language: crate::language::Language::detect("main.cpp", ""),
@@ -464,8 +472,8 @@ fn semantic_navigation() -> Result<()> {
         word: "sum".into(),
         base: false,
     };
-    let jump = client.lookup(root, &pos, || false)?.unwrap();
-    let hover = client.hover(root, &pos, || false)?;
+    let jump = client.lookup(&files, &pos, || false)?.unwrap();
+    let hover = client.hover(&files, &pos, || false)?;
     assert!(hover.text.contains("sum"), "{}", hover.text);
     assert_eq!(jump.path, "sum.h");
     assert_eq!(jump.line, Some(0));
@@ -491,6 +499,7 @@ fn rust_definition_across_modules() -> Result<()> {
         "pub fn sum(a:i32,b:i32)->i32 { a+b }\n",
     )?;
     commit(root);
+    let files = Files::Folder(root.into());
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
         language: crate::language::Language::detect("src/lib.rs", ""),
@@ -501,20 +510,20 @@ fn rust_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(root, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(root, &pos, || false)?.unwrap();
+    client.prepare(&files, &pos.path, pos.language, || false)?;
+    let jump = client.lookup(&files, &pos, || false)?.unwrap();
     eprintln!("rust cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(root, &pos, || false)?.unwrap(), jump);
+    assert_eq!(client.lookup(&files, &pos, || false)?.unwrap(), jump);
     eprintln!("rust warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),
         column: 29,
         ..pos
     };
-    let hint = client.hover(root, &var, || false)?.text;
+    let hint = client.hover(&files, &var, || false)?.text;
     assert!(hint.contains("i32"), "{hint}");
     assert!(!root.join("Cargo.lock").exists());
     Ok(())
@@ -535,6 +544,7 @@ fn ts_definition_across_modules() -> Result<()> {
         "export function sum(a:number,b:number) { return a+b; }\n",
     )?;
     commit(root);
+    let files = Files::Folder(root.into());
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let pos = lsp::Position {
         language: crate::language::Language::detect("main.ts", ""),
@@ -545,20 +555,20 @@ fn ts_definition_across_modules() -> Result<()> {
         base: false,
     };
     let start = std::time::Instant::now();
-    client.prepare(root, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(root, &pos, || false)?.unwrap();
+    client.prepare(&files, &pos.path, pos.language, || false)?;
+    let jump = client.lookup(&files, &pos, || false)?.unwrap();
     eprintln!("ts cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "math.ts");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(root, &pos, || false)?.unwrap(), jump);
+    assert_eq!(client.lookup(&files, &pos, || false)?.unwrap(), jump);
     eprintln!("ts warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),
         column: 6,
         ..pos
     };
-    let hint = client.hover(root, &var, || false)?.text;
+    let hint = client.hover(&files, &var, || false)?.text;
     assert!(hint.contains("number"), "{hint}");
     let dependency = root.join("math.ts");
     fs::write(
@@ -569,14 +579,14 @@ fn ts_definition_across_modules() -> Result<()> {
         root,
         crate::watch::Changes::Paths([(dependency, false)].into()),
     )?;
-    let hint = client.hover(root, &var, || false)?.text;
+    let hint = client.hover(&files, &var, || false)?.text;
     assert!(hint.contains("string"), "{hint}");
     fs::write(
         root.join(&var.path),
         "import {sum} from './math';\nconst n = 'changed';\n",
     )?;
-    client.prepare(root, &var.path, var.language, || false)?;
-    let hint = client.hover(root, &var, || false)?.text;
+    client.prepare(&files, &var.path, var.language, || false)?;
+    let hint = client.hover(&files, &var, || false)?.text;
     assert!(
         hint.contains("changed") || hint.contains("string"),
         "{hint}"
@@ -683,7 +693,6 @@ fn single_revision_skips_other_side_and_alignment() {
 
 #[test]
 fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
-    use crate::files::Files;
     let t = sample();
     let root = t.path();
     fs::remove_file(root.join("src/same.rs"))?;
@@ -883,7 +892,10 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
                     &t,
                     &Hit::file("active.rs"),
                     None,
-                    links,
+                    Leads {
+                        moves: links,
+                        names: true,
+                    },
                     TextInput::Blocked,
                     &mut Default::default(),
                 );
@@ -961,7 +973,7 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
                 &text,
                 &Hit::file("new.rs"),
                 Some(&snapshot),
-                &[],
+                NAMES,
                 TextInput::Hover,
                 &mut Default::default(),
             );
@@ -1039,7 +1051,7 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
                 &text,
                 &Hit::file("example.txt"),
                 None,
-                &[],
+                NAMES,
                 TextInput::Hover,
                 &mut Preferences {
                     wrap,
@@ -1098,7 +1110,7 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
                     &text,
                     &Hit::file("file.txt"),
                     None,
-                    &[],
+                    NAMES,
                     TextInput::Hover,
                     &mut Default::default(),
                 );
@@ -1270,10 +1282,10 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     assert!(tree.warning.is_none());
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
-    let lookup = |scope: &files::Files, name: &str| {
+    let lookup = |scope: &Files, name: &str| {
         search::paths::lookup(scope, name, false, &[], &Default::default(), || false)
     };
-    let folder = files::Files::Folder(root.into());
+    let folder = Files::Folder(root.into());
     for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {
         fs::write(root.join(name), "")?;
         let hits = lookup(&folder, name)?;
@@ -1284,7 +1296,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     run(root, &["init", "-b", "main"]);
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
-    let snapshot = files::Files::Comparison(s.snapshot.clone());
+    let snapshot = Files::Comparison(s.snapshot.clone());
     for (name, data) in names {
         let options = Default::default();
         let disk = search::disk_grep(root, data, &options, &Default::default(), || false)?;
@@ -1337,8 +1349,9 @@ fn all_uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<(Vec<Strin
         word: word.into(),
         base: false,
     };
+    let files = Files::Folder(root.into());
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
-    let uses = client.uses(root, &pos, || false)?;
+    let uses = client.uses(&files, &pos, || false)?;
     let items = uses
         .items
         .iter()

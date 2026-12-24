@@ -225,8 +225,7 @@ impl App {
         pos: crate::lsp::Position,
         target: crate::lsp::Target,
     ) {
-        let disk = self.session.disk() && !(pos.path.is_absolute() && self.session.s.is_some());
-        let Some(s) = self.session.files(disk) else {
+        let Some(files) = self.session.project() else {
             return;
         };
         let v = &mut self.session.view;
@@ -247,7 +246,7 @@ impl App {
             self.searching = true;
             self.session.search = Search {
                 base: pos.base,
-                disk,
+                disk: files.comparison().is_none(),
                 options: crate::search::Options::WORD,
                 origin: Origin::References,
                 symbol: pos.word.clone(),
@@ -256,7 +255,7 @@ impl App {
         } else {
             self.lookup = Some((Instant::now(), Lookup::Definition(pos.word.clone())));
         }
-        self.jobs.navigate(s, pos, target);
+        self.jobs.navigate(files, pos, target);
     }
 
     // Where a path in the current text can start and what it can reach.
@@ -277,7 +276,7 @@ impl App {
         Some(links::Origin {
             files,
             folders,
-            live: !r.snapshot(),
+            live: r.local(),
         })
     }
 

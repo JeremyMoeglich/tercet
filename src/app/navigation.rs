@@ -59,11 +59,12 @@ impl App {
             {
                 action = Some(Open(Dialog::Commands));
             }
-            let (icon, title) = if self.session.in_worktree {
-                (Icon::GitBranch, "Open worktree")
+            let icon = if self.session.in_worktree {
+                Icon::GitBranch
             } else {
-                (Icon::FolderOpen, "Open folder")
+                Icon::FolderOpen
             };
+            let title = self.session.around();
             if self
                 .icons
                 .button(ui, icon, title, false)
