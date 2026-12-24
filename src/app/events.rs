@@ -66,7 +66,7 @@ impl App {
                                 .is_some_and(|root| changes.touches(&root.join(h.relative())))
                     });
                     let paths = r.disk_list() && changes.structural();
-                    self.refresh_results(paths, r.search.disk);
+                    self.refresh_results(true, paths, r.search.disk);
                     if paths {
                         self.filter();
                     }
@@ -200,6 +200,7 @@ impl App {
                 Event::Results(hits, origin) => {
                     self.search_results(ctx, origin, hits);
                 }
+                Event::Definitions(hits) => self.definitions_found(ctx, hits),
                 Event::Uses(uses) => self.show_uses(uses),
                 Event::Prepared(result) => self.checkout_ready(ctx, result),
                 Event::CheckedOut(result) => self.checkout_finished(ctx, result),

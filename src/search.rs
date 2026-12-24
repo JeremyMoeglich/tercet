@@ -3,7 +3,7 @@ pub mod paths;
 use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
-    language::Language,
+    language::{Language, Purpose},
     pages::{ChangedLines, SMALL_FILE, Source},
     tree::PathFilter,
 };
@@ -143,7 +143,8 @@ fn declaration(word: &str) -> String {
     let named = format!(
         r"(?:^|[\]\s;){{}}/])(?:{keyword}|func\s*\([^)]*\))\s+(?:mut\s+)?({w})(?:[^\w$]|$)"
     );
-    let typed = format!(r"^\s*(?:[[:alnum:]_<>:,*&]+\s+)+({w})\s*\([^;]*\)[^;]*(?:$|\{{)");
+    let typed =
+        format!(r"^\s*(?:[[:alnum:]_<>:,*&]*[[:alnum:]_>*&]\s+)+({w})\s*\([^;]*\)[^;]*(?:$|\{{)");
     let binding = format!(r"^\s*({w})\s*(?::(?:[^:]|$)|=(?:[^=>]|$)|\(.*\)\s*\{{)");
     format!("{named}|{typed}|{binding}")
 }
@@ -164,7 +165,11 @@ fn line_match(
     // Discard unrelated languages before the result limit. Generated
     // bindings can otherwise hide every declaration in the caller's code.
     let language = Language::detect(path, "");
-    if !crate::lsp::compatible(source, language) {
+    let relevant = match source {
+        Some(source) => crate::lsp::compatible(source, language),
+        None => Purpose::of(path) != Purpose::Data,
+    };
+    if !relevant {
         return None;
     }
     let captures = re.captures(line)?;
@@ -195,6 +200,24 @@ fn line_match(
             return None;
         }
     }
+    // Asked for by name alone, a local or a field only counts if it is a
+    // function, as in `const save = () => {` inside a component.
+    let first = prefix.split_whitespace().next().unwrap_or_default();
+    if source.is_none()
+        && line[0].is_ascii_whitespace()
+        && matches!(first, "" | "let" | "const" | "var")
+    {
+        let rest = std::str::from_utf8(&line[name.end()..]).ok()?.trim();
+        let value = rest.split_once('=').map_or("", |(_, value)| value.trim());
+        let value = value.strip_prefix("async ").unwrap_or(value);
+        if !(rest.starts_with('(')
+            || value == "("
+            || value.starts_with("function")
+            || value.contains("=>"))
+        {
+            return None;
+        }
+    }
     Some(name.range())
 }
 
@@ -204,7 +227,8 @@ pub enum Kind {
     Literal,
     Regex,
     Fuzzy,
-    Declaration(Language),
+    // In code the given language can use, or anywhere in the project.
+    Declaration(Option<Language>),
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,7 +259,7 @@ impl Options {
     };
     pub fn definition(language: Language) -> Self {
         Self {
-            kind: Kind::Declaration(language),
+            kind: Kind::Declaration(Some(language)),
             case: true,
             ..Self::default()
         }
@@ -539,6 +563,33 @@ pub fn content(
         Files::Comparison(s) => grep(s, query, base, options, cancel),
         Files::Folder(root) => disk_grep(root, query, options, disk, cancel),
     }
+}
+
+/// Where a name such as `lower` or `Session::lower()` is declared, for a
+/// reader who has seen no more than that. Code comes before its tests.
+pub fn definitions(
+    source: &Files,
+    query: &str,
+    disk: &DiskPaths,
+    cancel: impl Fn() -> bool + Sync,
+) -> Result<Vec<Hit>> {
+    let name = query.trim_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"'));
+    let name = name.strip_suffix("()").unwrap_or(name);
+    let name = name.rsplit("::").next().unwrap();
+    if name.starts_with(|c: char| c.is_ascii_digit())
+        || name.is_empty()
+        || !name.chars().all(|c| Language::PLAIN.name_char(c))
+    {
+        return Ok(vec![]);
+    }
+    let options = Options {
+        kind: Kind::Declaration(None),
+        case: true,
+        ..Options::default()
+    };
+    let mut hits = content(source, name, false, &options, disk, cancel)?;
+    hits.sort_by_cached_key(|h| Purpose::of(&h.path));
+    Ok(hits)
 }
 
 pub fn grep(
@@ -920,11 +971,19 @@ fn disk_matches(
                 project.has(path)
             }
         };
+        // The declarations of a name are those in the project's own code.
+        let named = options.kind == Kind::Declaration(None);
         let warning = files::walk_first(root, first, stopped, |path, ty, file| {
+            if named && !first(path, ty) {
+                return Walk::Skip;
+            }
             if ty.is_dir() && filter.enters(&format!("{path}/")) {
                 return Walk::Descend;
             }
-            if !ty.is_file() || !filter.matches(path, None) {
+            if !ty.is_file()
+                || !filter.matches(path, None)
+                || named && Purpose::of(path) == Purpose::Data
+            {
                 return Walk::Skip;
             }
             batch.push((path.to_owned(), file.to_owned()));

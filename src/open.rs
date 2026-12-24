@@ -1,6 +1,6 @@
 //! Turns what someone named into a place and a position in it. The command
 //! line, the picker, a dialog and a drop all come through here.
-use crate::{claim::Position, files, git, location::Location, search::paths};
+use crate::{claim::Position, files, git, links, location::Location};
 use anyhow::{Result, anyhow, bail};
 use std::{
     ffi::OsString,
@@ -79,13 +79,14 @@ impl Name {
                 _ => self.from.join(path),
             })
         };
-        paths::readings(text)
+        links::readings(text)
             .into_iter()
+            .filter(|(name, ..)| !name.is_empty())
             .filter_map(|(name, line, column)| Some((full(&name)?, line, column)))
             .find(|(path, line, _)| path.is_file() || line.is_none() && path.exists())
             .unwrap_or_else(|| {
-                let (name, line, column) = paths::location(text);
-                (full(name).unwrap_or(literal), line, column)
+                let (name, line, column) = links::place(text);
+                (full(&name).unwrap_or(literal), line, column)
             })
     }
 

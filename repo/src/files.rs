@@ -26,6 +26,7 @@ pub fn raw_version(bytes: &[u8]) -> u64 {
     version(data.unwrap_or(bytes), data.is_some())
 }
 
+#[derive(Clone)]
 pub enum Files {
     Comparison(Arc<Snapshot>),
     Folder(PathBuf),
@@ -37,6 +38,11 @@ impl Files {
             Self::Comparison(s) => &s.root,
             Self::Folder(root) => root,
         }
+    }
+
+    /// It includes what is on disk now, unlike an older revision.
+    pub fn live(&self) -> bool {
+        self.comparison().is_none_or(|s| s.right.is_none())
     }
 
     pub fn missing(&self, path: &str) -> bool {

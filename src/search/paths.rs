@@ -1,89 +1,18 @@
-//! Resolve literal paths and rank Go to file results. Disk results stay
+//! Rank the files that match a name in Go to file. Disk results stay
 //! independent of the comparison, even when it can supply change labels.
 use super::{Hit, fuzzy};
 use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
+    links,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use std::{
-    borrow::Cow,
     path::Path,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-
-// A numeric suffix may be part of a filename. Try the literal name
-// before interpreting one or two suffixes as line and column.
-pub fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usize)> {
-    std::iter::successors(Some((input, None, 0)), |(name, line, _)| {
-        let (prefix, n) = name.rsplit_once(':')?;
-        // A range opens at its first line.
-        let n = match n.split_once('-') {
-            Some((first, last)) if last.parse::<usize>().is_ok() => first,
-            _ => n,
-        };
-        Some((
-            prefix,
-            Some(n.parse::<usize>().ok()?.saturating_sub(1)),
-            line.unwrap_or(0),
-        ))
-    })
-    .take(3)
-}
-
-pub fn location(input: &str) -> (&str, Option<usize>, usize) {
-    match bracket(input) {
-        // A lone number is more often a copy, such as report(1).
-        Some((name, line, Some(column))) => (name, Some(line), column),
-        _ => locations(input).last().unwrap(),
-    }
-}
-
-fn number(text: &str) -> Option<usize> {
-    Some(text.trim().parse::<usize>().ok()?.saturating_sub(1))
-}
-
-// Some compilers write main.ts(12,5) or main.cpp(12).
-fn bracket(text: &str) -> Option<(&str, usize, Option<usize>)> {
-    let (name, at) = text.strip_suffix(')')?.rsplit_once('(')?;
-    Some(match at.split_once(',') {
-        Some((line, column)) => (name, number(line)?, Some(number(column)?)),
-        None => (name, number(at)?, None),
-    })
-}
-
-// The ways to read a path with a position, the literal name first. Web
-// links write guide.md#L12.
-pub fn readings(text: &str) -> Vec<(Cow<'_, str>, Option<usize>, usize)> {
-    let mut list: Vec<_> = locations(text)
-        .map(|(name, line, column)| (Cow::Borrowed(name), line, column))
-        .collect();
-    if let Some((name, line, column)) = bracket(text) {
-        list.push((name.into(), Some(line), column.unwrap_or(0)));
-    }
-    if let Some((name, anchor)) = text.split_once('#') {
-        let line = anchor.strip_prefix('L').and_then(|n| number(digits(n)));
-        list.push((name.into(), line, 0));
-    }
-    for i in 0..list.len() {
-        let (name, line, column) = &list[i];
-        if name.contains('%')
-            && let Ok(decoded) = percent_encoding::percent_decode_str(name).decode_utf8()
-        {
-            let decoded = Cow::Owned(decoded.into_owned());
-            list.push((decoded, *line, *column));
-        }
-    }
-    list.retain(|(name, ..)| !name.is_empty());
-    list
-}
-
-pub fn digits(text: &str) -> &str {
-    let end = text.find(|c: char| !c.is_ascii_digit());
-    &text[..end.unwrap_or(text.len())]
-}
 
 pub const LIMIT: usize = 200;
 const RECENT: &str = "Recent";
@@ -120,7 +49,8 @@ fn rank_paths(
     recent: &[String],
     visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
 ) -> Vec<Hit> {
-    let (query, line, column) = location(query);
+    let (query, line, column) = links::place(query);
+    let query = query.as_ref();
     let ignored = |path: &str| disk.is_some_and(|project| !project.has(path));
     // The latest first.
     let visited = |path: &str| recent.iter().rev().position(|p| p == path);
@@ -321,7 +251,7 @@ pub fn disk_files(
     let project = disk.project(root, &cancel);
     let comparison = disk.comparison.as_deref();
     let hits = rank_paths(query, Some(project), comparison, recent, |add| {
-        if location(query).0.is_empty() {
+        if links::place(query).0.is_empty() {
             warning = suggestions(root, project, &cancel, |path| add(path, None));
             return;
         }
@@ -367,54 +297,6 @@ pub fn disk_files(
     Ok(hits)
 }
 
-pub fn literal(source: &Files, name: &str, changes: bool) -> Option<Hit> {
-    match source {
-        Files::Folder(root) => files::listed_file(root, name).then(|| Hit {
-            disk: true,
-            ..Hit::file(name)
-        }),
-        Files::Comparison(s) => Some(Hit {
-            base: [false, true]
-                .into_iter()
-                .find(|&base| (!base || changes) && s.path_key(name, base).is_some())?,
-            ..Hit::file(name)
-        }),
-    }
-}
-
-fn resolve_path(source: &Files, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
-    let real;
-    let path = if !path.is_absolute() {
-        path.strip_prefix(".").unwrap_or(path)
-    } else if let Ok(inside) = path.strip_prefix(source.root()) {
-        inside
-    } else {
-        // The way here can lead through a link.
-        real = path.canonicalize().unwrap_or_default();
-        let Ok(inside) = real.strip_prefix(source.root()) else {
-            return Ok(files::display(path)
-                .filter(|_| real.is_file())
-                .map(|name| Hit {
-                    disk: true,
-                    external: true,
-                    ..Hit::file(name)
-                }));
-        };
-        inside
-    };
-    let key = files::display(path).context("Invalid file path")?;
-    // A literal backslash takes priority over a displayed byte escape.
-    let mut hit = literal(source, &key, changes);
-    if !quoted
-        && hit.is_none()
-        && let Some(name) = path.to_str()
-        && files::native(name).to_str().is_none()
-    {
-        hit = literal(source, name, changes);
-    }
-    Ok(hit)
-}
-
 pub fn lookup(
     source: &Files,
     query: &str,
@@ -423,26 +305,13 @@ pub fn lookup(
     disk: &DiskPaths,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
-    let path = Path::new(query);
-    let quoted = query.starts_with('"');
-    let explicit = quoted || path.is_absolute() || path.starts_with(".");
+    let origin = links::Origin {
+        files: source.clone(),
+        folders: vec![source.root().to_owned()],
+    };
     // On disk an exact match also avoids walking the dependency tree.
-    if explicit || query.contains(['/', ':', '\\']) {
-        for (name, line, column) in readings(query) {
-            let Some(path) = files::unquote(&name) else {
-                continue;
-            };
-            if let Some(hit) = resolve_path(source, &path, changes, quoted)? {
-                return Ok(vec![Hit {
-                    line,
-                    column,
-                    ..hit
-                }]);
-            }
-        }
-        if explicit {
-            return Ok(vec![]);
-        }
+    if let Some(hit) = origin.file(query, &cancel) {
+        return Ok(vec![hit]);
     }
     #[cfg(windows)]
     let query = &query.replace('\\', "/");

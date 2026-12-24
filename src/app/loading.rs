@@ -77,7 +77,7 @@ impl App {
         } else if tree_changed || (marks_changed && self.session.filter.hides_reviewed()) {
             self.filter();
         }
-        self.refresh_results(tree_changed && !self.session.disk_list(), text_changed);
+        self.refresh_results(false, tree_changed, text_changed);
         // A fresh review worktree has no changes yet. Carry the
         // selected file across so the first edit can start there.
         let focus = self.focus_after_scan.take();

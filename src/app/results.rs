@@ -278,11 +278,7 @@ impl App {
             let above = above.take_while(|p| p.starts_with(top));
             folders.extend(above.map(Path::to_owned));
         }
-        Some(links::Origin {
-            files,
-            folders,
-            live: r.local(),
-        })
+        Some(links::Origin { files, folders })
     }
 
     pub(super) fn look_for_link(
@@ -444,7 +440,8 @@ impl App {
         self.jobs.cancel();
         self.searching = false;
         let q = if self.dialog == Some(Dialog::Paths) {
-            if let ("", Some(line), column) = search::paths::location(&self.query)
+            if let (name, Some(line), column) = links::place(&self.query)
+                && name.is_empty()
                 && let Some(file) = &self.session.current
             {
                 let base = self.session.active_base();
@@ -497,8 +494,11 @@ impl App {
         self.hits = hits;
     }
 
-    pub(super) fn refresh_results(&mut self, paths: bool, text: bool) {
-        if paths {
+    // The files on disk and those of the comparison report their changes
+    // separately. Text means the text covered by the last content search.
+    pub(super) fn refresh_results(&mut self, disk: bool, paths: bool, text: bool) {
+        let listed = self.session.disk_list() == disk;
+        if paths && listed {
             self.listing = Default::default();
         }
         if text && self.dialog != Some(Dialog::Content) {
@@ -508,7 +508,8 @@ impl App {
             }
         }
         match self.dialog {
-            Some(Dialog::Paths) if paths => {}
+            // An edit can move a definition without changing any path.
+            Some(Dialog::Paths) if listed => {}
             Some(Dialog::Content) if text => {}
             _ => return,
         }
@@ -536,7 +537,7 @@ impl App {
         self.chosen = index;
         if self.dialog == Some(Dialog::Paths)
             && let Some(n) = hit.line
-            && search::paths::location(&self.query).0.is_empty()
+            && links::place(&self.query).0.is_empty()
             && matches!(self.session.doc, Some(Document::Text(_)))
         {
             self.seek(hit.base, n, hit.column);
@@ -552,6 +553,7 @@ impl App {
                 }
             }
             Some(Dialog::Definition) => self.open_definition(hit),
+            _ if hit.mark.is_some() => self.open_definition(hit),
             _ => {
                 let mode = if hit.base {
                     Mode::Previous
@@ -569,7 +571,8 @@ impl App {
         origin: Origin,
         mut hits: Result<Vec<Hit>, String>,
     ) {
-        self.searching = false;
+        // Definitions of the same name come right after the files.
+        self.searching = self.dialog == Some(Dialog::Paths);
         // The extra row distinguishes an exact fit from a partial list.
         if (self.dialog == Some(Dialog::Content)
             || matches!(self.lookup, Some((_, Lookup::Step(_)))))
@@ -600,6 +603,11 @@ impl App {
             search.origin = origin;
         }
         if self.dialog.is_some() {
+            if self.dialog == Some(Dialog::Paths)
+                && let Ok(hits) = &mut hits
+            {
+                hits.extend(self.hits.extract_if(.., |h| h.mark.is_some()));
+            }
             match hits {
                 Ok(h) => self.results(ctx, h),
                 Err(e) => {
@@ -643,6 +651,21 @@ impl App {
                 }
             },
             Some((_, Lookup::Link(..))) | None => (),
+        }
+    }
+
+    // Files never wait for the definitions or move because of them.
+    pub(super) fn definitions_found(&mut self, ctx: &Context, found: Result<Vec<Hit>, String>) {
+        self.searching = false;
+        match found {
+            Ok(found) => {
+                let mut hits = self.hits.clone();
+                hits.retain(|h| h.mark.is_none());
+                hits.extend(found);
+                self.results(ctx, hits);
+            }
+            Err(e) if self.hits.is_empty() && self.search_error.is_empty() => self.search_error = e,
+            Err(_) => {}
         }
     }
 

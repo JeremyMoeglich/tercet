@@ -119,7 +119,7 @@ impl App {
 
     fn picker_input(&mut self, ui: &mut Ui, d: Dialog, mut changed: bool) -> bool {
         let hint = match d {
-            Dialog::Paths => "File name or path, optionally :line or :line:column",
+            Dialog::Paths => "File name, path:line or the name of a function or type",
             Dialog::Commands => "Action or keyboard shortcut",
             Dialog::Trees => "Filter by local branch or worktree path",
             Dialog::Symbols => "Symbol name, kind or container",
@@ -193,6 +193,29 @@ impl App {
             tag.push_str(&format!("{}{more} lines", hit.lines.min(search::LIMIT)));
         }
         tag
+    }
+
+    fn definition_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit) {
+        let r = response.rect;
+        let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
+        let icon = r.left_center() + vec2(19., 0.);
+        self.icons.file(&p, &hit.path, icon, ink.dim);
+        let line = hit.line.map_or(0, |n| n + 1);
+        let place = format!("{}:{line}", hit.path);
+        let shown = fit_at(ui, &place, r.width() * 0.45, 12.);
+        let clipped = shown != place;
+        let end = p.text(
+            r.right_center() - vec2(12., 0.),
+            Align2::RIGHT_CENTER,
+            shown,
+            FontId::proportional(12.),
+            ink.dim,
+        );
+        let code = r.with_min_x(r.left() + 36.).with_max_x(end.left() - 12.);
+        code_line(ui, &p, code, hit, ink.fg);
+        if clipped && self.hover_rows && response.hovered() {
+            response.clone().on_hover_text(place);
+        }
     }
 
     fn path_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit, path: &str) {
@@ -425,8 +448,14 @@ impl App {
             };
             let room = (ctx.content_rect().height() - list_top(ctx) - 186.)
                 .clamp(0., if definitions { 240. } else { 480. });
+            // Definitions are listed after the files.
+            let files = match d {
+                Dialog::Paths => self.hits.partition_point(|h| h.mark.is_none()),
+                _ => count,
+            };
+            // The files are final while their list waits for definitions.
             let keys = self.picker_keys.read(
-                self.searching,
+                self.searching && (d != Dialog::Paths || count == 0),
                 list_step(ui, (room / height) as usize),
                 !Popup::is_any_open(ctx) && ctx.input(keys::enter),
             );
@@ -449,7 +478,7 @@ impl App {
                 None
             };
             // Keep the search field stationary while async results change.
-            let list = picker_list(
+            let mut list = picker_list(
                 ui,
                 room,
                 height,
@@ -459,6 +488,11 @@ impl App {
                 keys.step,
             )
             .auto_shrink([false, false]);
+            if keys.reveal && self.chosen == files {
+                // Bring up as many definitions as fit, not only the first.
+                let last = count.saturating_sub((room / height) as usize);
+                list = list.vertical_scroll_offset(files.min(last) as f32 * height);
+            }
             list.show_rows(ui, height, count, |ui, range| {
                 for i in range {
                     let (rect, response) =
@@ -582,6 +616,10 @@ impl App {
                         if chosen {
                             pick = Some(Choice::Result(i));
                         }
+                        if d == Dialog::Paths && h.mark.is_some() {
+                            self.definition_row(ui, &response, &ink, h);
+                            continue;
+                        }
                         // Search hits still carry their revision's original path.
                         let name = h.location(None);
                         if d == Dialog::Paths {
@@ -605,32 +643,16 @@ impl App {
                     };
                     let pos = rect.left_top() + vec2(10., 14.);
                     if matches!(d, Dialog::Content | Dialog::Definition)
-                        && let Some(mark) = &self.hits[i].mark
-                        && !mark.is_empty()
+                        && self.hits[i].mark.as_ref().is_some_and(|m| !m.is_empty())
                     {
-                        let mut job = text::LayoutJob::default();
-                        // Fit the context to the actual picker, reserving room
-                        // for the match and the start of its arguments.
-                        let width = rect.width() - 20.;
-                        job.wrap = text::TextWrapping::truncate_at_width(width);
-                        let marked = &top[mark.clone()];
-                        let used = measure_font(ui, marked, font.clone());
-                        let room = (width - used - 60.).max(0.);
-                        let prefix = fit_font(ui, &top[..mark.start], room, font.clone());
-                        let normal = TextFormat::simple(font, color);
-                        job.append(&prefix, 0., normal.clone());
-                        job.append(
-                            marked,
-                            0.,
-                            TextFormat {
-                                background: MATCH_EDGE,
-                                color: BG,
-                                ..normal.clone()
-                            },
+                        let line = Rect::from_min_size(rect.min, vec2(rect.width(), 28.));
+                        code_line(
+                            ui,
+                            &painter,
+                            line.shrink2(vec2(10., 0.)),
+                            &self.hits[i],
+                            color,
                         );
-                        job.append(&top[mark.end..], 0., normal);
-                        let galley = painter.layout_job(job);
-                        painter.galley(pos - vec2(0., galley.size().y / 2.), galley, color);
                     } else {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, color);
                     }
@@ -665,7 +687,7 @@ impl App {
                 let counter = if d == Dialog::Content {
                     self.session.search.counter(&self.hits, self.chosen)
                 } else {
-                    let limited = (d == Dialog::Paths && count == search::paths::LIMIT)
+                    let limited = (d == Dialog::Paths && files >= search::paths::LIMIT)
                         || (symbols && self.outline.limited());
                     let more = if limited { "+" } else { "" };
                     format!("{} of {count}{more}", self.chosen + 1)
@@ -673,6 +695,22 @@ impl App {
                 ui.add_space(7.);
                 ui.horizontal(|ui| {
                     ui.label(label(counter, DIM));
+                    if self.chosen < files && files < count && count as f32 * height > room {
+                        ui.add_space(8.);
+                        let text = match count - files {
+                            1 => "Definition below".to_owned(),
+                            n => format!("{n} definitions below"),
+                        };
+                        let link = Label::new(label(text, ACCENT)).selectable(false);
+                        let link = ui
+                            .add(link.sense(Sense::click()))
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        if link.clicked() {
+                            self.chosen = files;
+                            self.picker_keys.reveal = true;
+                            self.focus = true;
+                        }
+                    }
                     let help = match d {
                         Dialog::Trees if returning && Some(self.chosen) == home => {
                             "Enter   Return to previous comparison"
@@ -727,6 +765,38 @@ impl App {
             }
         }
     }
+}
+
+// Fit a line of code to its row, reserving room for the match and the
+// start of its arguments.
+fn code_line(ui: &Ui, painter: &Painter, rect: Rect, hit: &Hit, color: Color32) {
+    let Some(mark) = &hit.mark else { return };
+    // Tabs are as long as the spaces that replace them.
+    let text = hit.preview.replace('\t', " ");
+    let font = FontId::monospace(13.);
+    let marked = &text[mark.clone()];
+    let used = measure_font(ui, marked, font.clone());
+    let room = (rect.width() - used - 60.).max(0.);
+    let prefix = fit_font(ui, &text[..mark.start], room, font.clone());
+    let normal = TextFormat::simple(font, color);
+    let mut job = text::LayoutJob {
+        wrap: text::TextWrapping::truncate_at_width(rect.width()),
+        ..Default::default()
+    };
+    job.append(&prefix, 0., normal.clone());
+    job.append(
+        marked,
+        0.,
+        TextFormat {
+            background: MATCH_EDGE,
+            color: BG,
+            ..normal.clone()
+        },
+    );
+    job.append(&text[mark.end..], 0., normal);
+    let galley = painter.layout_job(job);
+    let pos = rect.left_center() - vec2(0., galley.size().y / 2.);
+    painter.galley(pos, galley, color);
 }
 
 fn switch_button(ui: &mut Ui, area: Rect, color: Color32) -> bool {

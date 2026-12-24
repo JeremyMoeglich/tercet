@@ -507,10 +507,7 @@ fn text(
                 let source = sources[if same { 1 } else { i }].as_ref()?;
                 Some((source.inks.clone()?, 0))
             }));
-        } else if format == Format::Text
-            && file_info.source_lines()
-            && request.files.comparison().is_none_or(|s| s.right.is_none())
-        {
+        } else if format == Format::Text && file_info.source_lines() && request.files.live() {
             text.version = sources[1]
                 .as_ref()
                 .map(|src| crate::files::raw_version(&src.prefix));

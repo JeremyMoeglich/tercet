@@ -132,6 +132,52 @@ fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier()
 }
 
 #[test]
+fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::create_dir(root.join("vendor"))?;
+    fs::create_dir(root.join("src"))?;
+    for (path, text) in [
+        (".gitignore", "vendor/"),
+        ("notes.md", "The function load reads a page.\n"),
+        ("src/load.test.ts", "function load() {}\n"),
+        (
+            "src/page.ts",
+            "class Page {\n\tload(n: number) {\n\t\tconst load = 1;\n\t\treturn {\n\t\t\tload: load(n),\n\t\t};\n\t}\n\tonClick: () => void;\n\tsave() {\n\t\tconst onClick = async () => {};\n",
+        ),
+        (
+            "src/pages.rs",
+            "    pub(super) fn load(&self) {\n        let load = 1;\n",
+        ),
+        ("vendor/load.ts", "export function load() {}\n"),
+    ] {
+        fs::write(root.join(path), text)?;
+    }
+    commit(root);
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+    for source in [
+        crate::files::Files::Comparison(s.snapshot),
+        crate::files::Files::Folder(root.into()),
+    ] {
+        let find = |query| -> Result<Vec<_>> {
+            let hits = search::definitions(&source, query, &Default::default(), || false)?;
+            Ok(hits.iter().map(|h| h.location(None)).collect())
+        };
+        let all = [
+            "src/page.ts:2:2",
+            "src/pages.rs:1:19",
+            "src/load.test.ts:1:10",
+        ];
+        assert_eq!(find("load")?, all);
+        assert_eq!(find("`Page::load()`")?, all);
+        assert_eq!(find("onClick")?, ["src/page.ts:10:9"]);
+        assert!(find("page.ts")?.is_empty());
+        assert!(find("loa")?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let t = sample();
     let root = t.path();

@@ -1,11 +1,12 @@
-//! Web links and file paths in text. Text alone can't tell a path from a
-//! fraction, so candidates are generous and only become links if a file or
-//! folder is there.
+//! Web links and file paths in text, whether it is on screen or typed into
+//! Go to file. Text alone can't tell a path from a fraction, so candidates
+//! are generous and only count if a file or folder is there.
 use crate::{
     files::{self, Files},
-    search::{Hit, paths},
+    search::Hit,
 };
 use std::{
+    borrow::Cow,
     ops::Range,
     path::{Component, Path, PathBuf},
 };
@@ -36,9 +37,10 @@ pub struct Origin {
     pub files: Files,
     /// Folders a relative path can start from, nearest first.
     pub folders: Vec<PathBuf>,
-    /// The text is current, so files outside the comparison count as well.
-    pub live: bool,
 }
+
+/// A name with the line and column that follow it, counted from zero.
+type Reading<'a> = (Cow<'a, str>, Option<usize>, usize);
 
 fn web(text: &str) -> Option<Url> {
     Url::parse(text)
@@ -161,7 +163,7 @@ pub fn at(line: &str, at: usize, prose: bool) -> Option<Candidates> {
             && let Some(end) = line[at..].find(quote).map(|i| at + i)
         {
             let rest = line[end + 1..].strip_prefix(", line ").unwrap_or("");
-            add(start + 1..end, paths::digits(rest));
+            add(start + 1..end, digits(rest));
         }
     }
     let bracket =
@@ -179,6 +181,104 @@ pub fn at(line: &str, at: usize, prose: bool) -> Option<Candidates> {
     (!list.is_empty()).then_some(Candidates(list))
 }
 
+fn digits(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_ascii_digit());
+    &text[..end.unwrap_or(text.len())]
+}
+
+// The ways to split off a position. The literal name comes first, because
+// any of this can be part of a filename.
+fn positions(text: &str) -> Vec<Reading<'_>> {
+    let number = |s: &str| s.parse::<usize>().ok().map(|n| n.saturating_sub(1));
+    let mut list: Vec<Reading> = vec![(text.into(), None, 0)];
+    let (mut name, mut line) = (text, None);
+    for _ in 0..2 {
+        let Some((rest, n)) = name.rsplit_once(':') else {
+            break;
+        };
+        // A range opens at its first line.
+        let n = match n.split_once('-') {
+            Some((first, last)) if number(last).is_some() => first,
+            _ => n,
+        };
+        let Some(n) = number(n) else { break };
+        list.push((rest.into(), Some(n), line.unwrap_or(0)));
+        (name, line) = (rest, Some(n));
+    }
+    if let Some((name, at)) = text.strip_suffix(')').and_then(|t| t.rsplit_once('('))
+        // A lone number is more often a copy, such as report(1).
+        && (at.contains(',') || name.contains('.'))
+    {
+        let (line, column) = at.split_once(',').unwrap_or((at, "1"));
+        if let (Some(line), Some(column)) = (number(line.trim()), number(column.trim())) {
+            list.push((name.into(), Some(line), column));
+        }
+    }
+    if let Some((name, anchor)) = text.rsplit_once('#') {
+        let at = anchor.strip_prefix('L').unwrap_or("");
+        let line = digits(at);
+        let column = at[line.len()..].strip_prefix('C').map_or("", digits);
+        list.push((name.into(), number(line), number(column).unwrap_or(0)));
+    }
+    list
+}
+
+/// The ways to read a path with a position, the most literal first.
+pub fn readings(text: &str) -> Vec<Reading<'_>> {
+    let mut list = positions(text);
+    for i in 0..list.len() {
+        let (name, line, column) = list[i].clone();
+        if name.contains('%')
+            && let Ok(decoded) = percent_encoding::percent_decode_str(&name).decode_utf8()
+        {
+            list.push((decoded.into_owned().into(), line, column));
+        }
+        // Git puts these in front of the two sides of a patch.
+        if let Some(name) = name.strip_prefix("a/").or(name.strip_prefix("b/")) {
+            list.push((name.to_owned().into(), line, column));
+        }
+        // The address of a file on GitHub or GitLab, after the revision.
+        if name.starts_with("https://")
+            && let Some((_, name)) = name.split_once("/blob/")
+            && let Some((_, name)) = name.split_once('/')
+        {
+            list.push((name.replace("?plain=1", "").into(), line, column));
+        }
+    }
+    list
+}
+
+// The possible paths in a line that an agent or a compiler printed.
+fn mentions(text: &str) -> impl Iterator<Item = String> {
+    let text = &text[..text.floor_char_boundary(REACH)];
+    let word = char::is_alphanumeric;
+    text.char_indices()
+        .filter(move |&(i, c)| word(c) && !text[..i].ends_with(word))
+        .filter_map(|(i, _)| at(text, i, true))
+        .flat_map(|found| found.0)
+        .map(|(_, text)| text)
+}
+
+/// The name to look for if there is no such path from the top of the project.
+/// A position sets it apart from the words around it.
+pub fn place(text: &str) -> Reading<'_> {
+    fn positioned(text: &str) -> Option<Reading<'_>> {
+        let mut list = positions(text).into_iter().rev();
+        list.find(|(_, line, _)| line.is_some())
+    }
+    let edge = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '-');
+    // The start of a position that is still being typed isn't in the name.
+    let text = text.trim_matches(edge).trim_end_matches([':', '(', '#']);
+    positioned(text)
+        .or_else(|| {
+            mentions(text).find_map(|text| {
+                let (name, line, column) = positioned(&text)?;
+                Some((name.into_owned().into(), line, column))
+            })
+        })
+        .unwrap_or((text.into(), None, 0))
+}
+
 impl Origin {
     fn find(&self, name: &str, line: Option<usize>, column: usize) -> Option<Target> {
         // Asking Windows about a network path signs in to that server.
@@ -191,7 +291,7 @@ impl Origin {
         }
         let path = match name.strip_prefix("~/") {
             Some(rest) => dirs::home_dir()?.join(rest),
-            None => PathBuf::from(name),
+            None => files::unquote(name)?.into_owned(),
         };
         let place = |target| match target {
             Target::File(hit) => Target::File(Hit {
@@ -202,15 +302,15 @@ impl Origin {
             target => target,
         };
         if path.is_absolute() {
-            return self.locate(&path).map(place);
+            return self.locate(&path, true).map(place);
         }
         self.folders
             .iter()
-            .find_map(|folder| self.locate(&folder.join(&path)))
+            .find_map(|folder| self.locate(&folder.join(&path), false))
             .map(place)
     }
 
-    fn locate(&self, path: &Path) -> Option<Target> {
+    fn locate(&self, path: &Path, absolute: bool) -> Option<Target> {
         let mut full = PathBuf::new();
         for part in path.components() {
             match part {
@@ -221,22 +321,28 @@ impl Origin {
                 part => full.push(part),
             }
         }
-        if let Ok(relative) = full.strip_prefix(self.files.root())
-            && let Some(key) = files::display(relative)
-            && !key.is_empty()
+        let root = self.files.root();
+        // The way to the project can lead through a link.
+        if !full.starts_with(root)
+            && let Some(real) = full.canonicalize().ok().filter(|p| p.starts_with(root))
         {
-            if let Some(hit) = paths::literal(&self.files, &key, true) {
+            full = real;
+        }
+        if let Ok(relative) = full.strip_prefix(root) {
+            // A literal backslash takes priority over a displayed byte escape.
+            let escaped = relative
+                .to_str()
+                .filter(|name| files::native(name).to_str().is_none());
+            let keys = [files::display(relative), escaped.map(Cow::Borrowed)];
+            if let Some(hit) = keys.iter().flatten().find_map(|key| self.listed(key)) {
                 return Some(Target::File(hit));
             }
-            if self.live && files::listed_file(self.files.root(), &key) {
-                return Some(Target::File(Hit {
-                    disk: true,
-                    ..Hit::file(key)
-                }));
-            }
         }
-        // An older revision can't vouch for what is on disk now.
-        let kind = full.metadata().ok().filter(|_| self.live)?;
+        // An older revision can't vouch for what the project has on disk.
+        if !self.files.live() && !(absolute && !full.starts_with(root)) {
+            return None;
+        }
+        let kind = full.metadata().ok()?;
         if kind.is_dir() {
             return Some(Target::Folder(full));
         }
@@ -246,6 +352,42 @@ impl Origin {
             external: true,
             ..Hit::file(key)
         }))
+    }
+}
+
+impl Origin {
+    fn listed(&self, key: &str) -> Option<Hit> {
+        if let Files::Comparison(s) = &self.files
+            && let Some(base) = [false, true]
+                .into_iter()
+                .find(|&base| s.path_key(key, base).is_some())
+        {
+            return Some(Hit {
+                base,
+                ..Hit::file(key)
+            });
+        }
+        (self.files.live() && files::listed_file(self.files.root(), key)).then(|| Hit {
+            disk: true,
+            ..Hit::file(key)
+        })
+    }
+
+    /// The file a typed or pasted line stands for, or the first one in it.
+    /// A name without a folder or position is a search instead.
+    pub fn file(&self, text: &str, cancel: impl Fn() -> bool) -> Option<Hit> {
+        std::iter::once(text.trim().to_owned())
+            .chain(mentions(text))
+            .filter(|text| text.contains(['/', '\\', ':', '(', '#']))
+            .take_while(|_| !cancel())
+            .find_map(|text| {
+                readings(&text).iter().find_map(|(name, line, column)| {
+                    match self.find(name, *line, *column) {
+                        Some(Target::File(hit)) => Some(hit),
+                        _ => None,
+                    }
+                })
+            })
     }
 }
 
@@ -267,7 +409,7 @@ impl Candidates {
             let target = if let Some(url) = web(text) {
                 Some(Target::Url(url))
             } else {
-                paths::readings(text)
+                readings(text)
                     .iter()
                     .take_while(|_| !cancel())
                     .find_map(|(name, line, column)| origin.find(name, *line, *column))
@@ -283,8 +425,9 @@ impl Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::Snapshot;
     use anyhow::Result;
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     // The part of the text between the bars holds the pointer.
     fn point(text: &str) -> (String, usize) {
@@ -327,20 +470,21 @@ mod tests {
             fs::write(root.join(name), "")?;
         }
         fs::write(dir.path().join("outside.log"), "")?;
-        let origin = |live| Origin {
-            files: Files::Folder(root.clone()),
+        let origin = |files| Origin {
+            files,
             folders: vec![root.join("app/src"), root.join("app"), root.clone()],
-            live,
+        };
+        let folder = || origin(Files::Folder(root.clone()));
+        let place = |hit: Hit| match hit.line {
+            _ if hit.external => "outside".into(),
+            Some(n) => format!("{}:{}:{}", hit.path, n + 1, hit.column + 1),
+            None => hit.path,
         };
         let find = |text: &str, prose| {
             let (line, i) = point(text);
-            let link = at(&line, i, prose)?.resolve(&origin(true), || false)?;
+            let link = at(&line, i, prose)?.resolve(&folder(), || false)?;
             Some(match link.target {
-                Target::File(hit) if hit.external => "outside".into(),
-                Target::File(hit) => match hit.line {
-                    Some(n) => format!("{}:{}:{}", hit.path, n + 1, hit.column + 1),
-                    None => hit.path,
-                },
+                Target::File(hit) => place(hit),
                 Target::Folder(path) => format!("{}/", path.file_name()?.display()),
                 Target::Url(url) => url.into(),
             })
@@ -370,10 +514,62 @@ mod tests {
         assert_eq!(find("top.t|xt", false), None);
         assert!(find("./top.t|xt", false).is_some());
         let (line, i) = point("../../../out|side.log");
-        let old = at(&line, i, true)
-            .unwrap()
-            .resolve(&origin(false), || false);
+        let old = Files::Comparison(Arc::new(Snapshot {
+            root: root.clone(),
+            right: Some("HEAD".into()),
+            ..Default::default()
+        }));
+        let old = at(&line, i, true).unwrap().resolve(&origin(old), || false);
         assert!(old.is_none());
+
+        // Go to file reads the same places, alone or in a pasted line.
+        let origin = Origin {
+            folders: vec![root.clone()],
+            ..folder()
+        };
+        let outside = dir.path().join("outside.log:3");
+        for (text, expected) in [
+            ("app/src/main.rs#L12-L20", "app/src/main.rs:12:1"),
+            ("app/src/main.rs#L12C5-L20C10", "app/src/main.rs:12:5"),
+            (" `app/src/main.rs(3,7)` ", "app/src/main.rs:3:7"),
+            ("b/app/src/main.rs", "app/src/main.rs"),
+            ("app/[id]/a b.ts:4", "app/[id]/a b.ts:4:1"),
+            (
+                "app/src/main.rs(3,7): error TS1: No.",
+                "app/src/main.rs:3:7",
+            ),
+            (" --> app/src/main.rs:12:5", "app/src/main.rs:12:5"),
+            ("- [g](docs/guide.md#L4): 1/2", "docs/guide.md:4:1"),
+            (
+                r#"File "app/src/main.rs", line 9, in f"#,
+                "app/src/main.rs:9:1",
+            ),
+            (
+                "https://github.com/o/r/blob/main/docs/guide.md?plain=1#L4",
+                "docs/guide.md:4:1",
+            ),
+            (outside.to_str().unwrap(), "outside"),
+        ] {
+            let found = origin.file(text, || false).map(place);
+            assert_eq!(found.as_deref(), Some(expected), "{text}");
+        }
+        // These name a folder or could be any of several files.
+        for text in ["docs/", "top.txt", "a/c", "src/main.rs"] {
+            assert!(origin.file(text, || false).is_none(), "{text}");
+        }
+        for (text, expected) in [
+            ("main.rs:12:5", ("main.rs", Some(11), 4)),
+            ("`main.rs`", ("main.rs", None, 0)),
+            ("main.rs:", ("main.rs", None, 0)),
+            ("--> src/main.rs:12:5", ("src/main.rs", Some(11), 4)),
+            ("at f (main.ts:12:5)", ("main.ts", Some(11), 4)),
+            ("report(1)", ("report(1)", None, 0)),
+            ("main.cpp(12)", ("main.cpp", Some(11), 0)),
+            ("#L12", ("", Some(11), 0)),
+        ] {
+            let (name, line, column) = super::place(text);
+            assert_eq!((name.as_ref(), line, column), expected, "{text}");
+        }
         Ok(())
     }
 }

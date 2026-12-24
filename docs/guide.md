@@ -69,7 +69,7 @@ Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, w
 
 Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists [its uses](#find-what-uses-a-name). **Ctrl+Shift+O** lists the symbols in this file, or the headings of a Markdown document. A definition in a dependency outside the folder opens read-only. A file opened on its own has no project to look in, so **Open worktree** or **Open folder** comes first.
 
-Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text, including logs, comments, strings and Markdown previews. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project or worktree. Positions such as `src/main.rs:12:5`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder opens in the file manager and a file outside the project opens read-only. An older revision links only to files it contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
+Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text, including logs, comments, strings and Markdown previews. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project or worktree. Positions such as `src/main.rs:12:5`, `src/main.rs:12-20`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder opens in the file manager and a file outside the project opens read-only. In an older revision, a path inside the project links only to a file that revision contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
 
 **Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
@@ -94,7 +94,7 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 
 | Key | Action |
 | --- | --- |
-| Ctrl+P | Find a file by name or path. Append `:line:column` or a range like `:40-52`. An absolute path can lead outside the project |
+| Ctrl+P | Go to a file, a place such as `src/cart.rs:42`, or a definition by its name |
 | Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or a hex offset |
 | Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
 | Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
@@ -103,6 +103,10 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 | Ctrl+Shift+C | Copy the path and line, with any selected code, or a JSON pointer in the explorer |
 
 In **All files**, typing a query searches the directory. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
+
+Paste a place into Ctrl+P the way an agent, a compiler or a web page printed it. It takes every form that [works as a link](#read-a-change), with or without quotes, plus the paths in a patch (`b/src/cart.rs`) and the address of a file on GitHub or GitLab. The line around a path may come along, as in `src/cart.ts(12,5): error TS2322`. If the path doesn't exist from the top of the project, Tercet looks for files whose path resembles it. A file that Git ignores opens as well, and so does an absolute path outside the project, read-only.
+
+Type a whole name such as `addItem`, `addItem()` or `Cart::add` to go to its definition. Definitions are listed below the files. They are found in the text of the project's own code, tests last, so several can share a name. Fields and local values are left out.
 
 Text search covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
 
@@ -134,7 +138,7 @@ Open a file from your file manager or a terminal and it gets a window of its own
 
 A file of the project in that window stays in the project. You see its changes, or the file in **All files**. A snapshot gives way to the files on disk, and Back returns to it.
 
-**Ctrl+O**, **Ctrl+P** and the command line all take a path as a compiler or an agent prints it, such as `/work/shop/cart.rs:42:7` or `cart.ts(42,7)`.
+**Ctrl+O** and the command line also take a path with a position, such as `/work/shop/cart.rs:42:7` or `cart.ts(42,7)`.
 
 **Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
 

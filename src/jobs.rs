@@ -79,6 +79,8 @@ pub enum Event {
     File(Loaded),
     Neighbor(Arc<Text>),
     Results(Result<Vec<Hit>, String>, Origin),
+    // Always follows the files found for a query, even if it isn't a name.
+    Definitions(Result<Vec<Hit>, String>),
     Uses(lsp::Uses),
     Hover(Arc<egui::text::LayoutJob>),
     // Under the pointer, or to open.
@@ -197,18 +199,20 @@ impl Jobs {
                 if cancel() {
                     continue;
                 }
+                let readable = |hits: anyhow::Result<_>| hits.map_err(|e| format!("{e:#}"));
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
-                        search::paths::lookup(&s, &q, changes, &recent, &disk, cancel)
+                        let hits = search::paths::lookup(&s, &q, changes, &recent, &disk, cancel);
+                        emit(Some(&id), Event::Results(readable(hits), Origin::Search));
+                        let hits = search::definitions(&s, &q, &disk, cancel);
+                        emit(Some(&id), Event::Definitions(readable(hits)));
+                        continue;
                     }
                     Query::Content(p, options, base, disk, _) => {
                         search::content(&s, &p, base, &options, &disk, cancel)
                     }
                 };
-                emit(
-                    Some(&id),
-                    Event::Results(hits.map_err(|e| format!("{e:#}")), Origin::Search),
-                );
+                emit(Some(&id), Event::Results(readable(hits), Origin::Search));
             }
         });
         let hovers = Generation::default();
