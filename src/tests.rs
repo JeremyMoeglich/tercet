@@ -1205,7 +1205,8 @@ fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+// macOS refuses to create names that are not valid UTF-8.
+#[cfg(target_os = "linux")]
 #[test]
 fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() -> Result<()> {
     use crate::{files, pages::Source, tree::Expansion};
