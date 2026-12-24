@@ -429,6 +429,7 @@ struct Find {
 }
 
 /// A condition being typed. It applies on Enter.
+#[derive(Default)]
 struct Draft {
     sheet: usize,
     text: String,
@@ -451,7 +452,7 @@ pub struct Table {
     anchor: Point,
     reveal: bool,
     find: Find,
-    draft: Option<Draft>,
+    draft: Draft,
     follow: Option<(Instant, crate::work::Work<Result<Point, String>>)>,
     updated: bool,
     offset: (f32, f64),
@@ -473,7 +474,7 @@ impl crate::document::Navigation for Table {
     }
 
     fn handles_escape(&self) -> bool {
-        self.find.open || self.draft.is_some()
+        self.find.open || self.can_filter()
     }
     fn find(&mut self) {
         if !self.find.open {
@@ -581,7 +582,7 @@ impl Table {
             anchor: Point::default(),
             reveal: true,
             find: Find::default(),
-            draft: None,
+            draft: Draft::default(),
             follow: None,
             updated: true,
             offset: Default::default(),
@@ -626,13 +627,17 @@ impl Table {
     }
     /// Show every row of this table again, or only those that meet a condition.
     fn filter(&mut self, sheet: usize, condition: Option<&str>) {
+        self.draft = Draft {
+            sheet,
+            text: condition.unwrap_or("").to_owned(),
+            focus: false,
+        };
         if self.sheets[sheet].rows.filter() == condition {
             return;
         }
         let sheets = self.sheets.iter().cloned().enumerate();
         let sheets = sheets.map(|(i, s)| if i == sheet { s.filtered(condition) } else { s });
         self.sheets = sheets.collect();
-        self.draft = None;
         self.find.lookup.restart();
         if self.selection.sheet == sheet {
             self.offset.1 = 0.;
@@ -647,16 +652,7 @@ impl Table {
     }
 
     pub fn edit_filter(&mut self) {
-        let sheet = self.selection.sheet;
-        let text = match self.draft.take().filter(|d| d.sheet == sheet) {
-            Some(draft) => draft.text,
-            None => self.sheets[sheet].rows.filter().unwrap_or("").to_owned(),
-        };
-        self.draft = Some(Draft {
-            sheet,
-            text,
-            focus: true,
-        });
+        self.draft.focus = true;
     }
 
     fn link(&self, p: Point) -> Option<&Arc<Link>> {

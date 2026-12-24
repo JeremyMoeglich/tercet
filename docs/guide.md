@@ -223,7 +223,7 @@ Comparison uses paths, sizes, CRC32, link targets and executable flags. Repackin
 
 Underlined values refer to another table. Press Enter, double-click or Ctrl+click one to go to its row, and **Alt+Left** to come back. If there is no such row, Tercet says so.
 
-**Alt+F** or the filter button shows only the rows that meet an SQL condition, such as `total > 100 AND status = 'open'`. Any condition that can follow `WHERE` works, including `LIKE` and subqueries on other tables. Enter applies it and Esc shows all rows again. Tables with changes in a comparison can't be filtered.
+Type an SQL condition into the field beside the table's name (**Alt+F**) to show only the rows that meet it, such as `total > 100 AND status = 'open'`. Any condition that can follow `WHERE` works, including `LIKE` and subqueries on other tables. Enter applies it and Esc shows all rows again. Tables with changes in a comparison can't be filtered.
 
 A comparison pairs rows by primary key and columns by name. Tables without a primary key are paired by their contents. Views aren't compared. Past 200,000 cells, a table lists only its changed rows. Tercet never writes to a database, runs its triggers or creates files beside it. While another program has the database open, its latest saved changes appear too. A database in Git or an archive can be up to 256 MiB.
 

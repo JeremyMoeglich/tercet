@@ -1,4 +1,4 @@
-use super::{Action, Cell, Cells, Field, Input, Kind, Point, Row, Sheet, Table, between};
+use super::{Action, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Sheet, Table, between};
 use crate::{
     icons::{Icon, Icons},
     theme::*,
@@ -176,6 +176,55 @@ impl Sheet {
     }
 }
 
+impl Draft {
+    /// Returns the condition to apply. An empty one shows all rows.
+    fn show(&mut self, ui: &mut Ui, icons: &Icons, active: bool) -> Option<String> {
+        let id = ui.scope_id().with("filter");
+        let edit = TextEdit::singleline(&mut self.text)
+            .id(id)
+            .desired_width((ui.available_width() * 0.4).clamp(100., 520.))
+            .background_color(ui.visuals().widgets.inactive.weak_bg_fill)
+            .font(FontId::monospace(13.))
+            .hint_text(label("Rows where…", DIM).font(FontId::monospace(13.)))
+            .return_key(None)
+            .margin(Margin::symmetric(29, 6));
+        let field = search_field(ui, edit, std::mem::take(&mut self.focus));
+        let end = |x| Rect::from_center_size(pos2(x, field.rect.center().y), Vec2::splat(16.));
+        let icon = end(field.rect.left() + 15.);
+        icons.image(Icon::ListFilter, DIM).paint_at(ui, icon);
+        // Escape has already taken the focus.
+        let escape = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+        let mut clear = active
+            && field.lost_focus()
+            && ui.input_mut(|i| i.key_pressed(Key::Escape) && crate::keys::consume(i, escape));
+        if !self.text.is_empty() {
+            let icon = end(field.rect.right() - 15.);
+            let button = ui
+                .interact(icon.expand(5.), id.with("clear"), Sense::click())
+                .on_hover_cursor(CursorIcon::Default)
+                .on_hover_text("Show all rows   Esc");
+            let color = if button.hovered() { FG } else { DIM };
+            icons.image(Icon::X, color).paint_at(ui, icon);
+            clear |= button.clicked();
+        }
+        if clear {
+            return Some(String::new());
+        }
+        let enter = KeyboardShortcut::new(Modifiers::NONE, Key::Enter);
+        let apply = active && field.has_focus() && ui.input_mut(|i| crate::keys::consume(i, enter));
+        field.on_hover_text(
+            "Filter with an SQL condition, such as  total > 100 AND status = 'open'",
+        );
+        if !apply {
+            return None;
+        }
+        ui.memory_mut(|m| m.surrender_focus(id));
+        let text = self.text.trim().trim_end_matches(';').trim_end();
+        let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
+        Some(text[start.map_or(0, str::len)..].trim().to_owned())
+    }
+}
+
 impl Table {
     fn search(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
         let f = &mut self.find;
@@ -216,53 +265,7 @@ impl Table {
         }
     }
 
-    fn filter_bar(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
-        let sheet = self.selection.sheet;
-        if self.draft.as_ref().is_none_or(|d| d.sheet != sheet) {
-            self.draft = None;
-            if self.sheets[sheet].rows.filter().is_none() {
-                return;
-            }
-            self.edit_filter();
-            self.draft.as_mut().unwrap().focus = false;
-        }
-        let draft = self.draft.as_mut().unwrap();
-        let mut close = false;
-        let mut apply = false;
-        ui.horizontal(|ui| {
-            ui.add_space(10.);
-            ui.spacing_mut().item_spacing.x = 3.;
-            let width = (ui.available_width() - 48.).clamp(44., 720.);
-            let edit = TextEdit::singleline(&mut draft.text)
-                .desired_width(width)
-                .font(FontId::monospace(13.))
-                .hint_text("Rows where…   total > 100 AND status = 'open'")
-                .return_key(None)
-                .margin(Margin::symmetric(8, 5));
-            let input = search_field(ui, edit, std::mem::take(&mut draft.focus));
-            // Escape has already taken the focus.
-            close = active && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
-            apply = active && input.has_focus() && ui.input(crate::keys::enter);
-            if apply {
-                input.surrender_focus();
-            }
-            close |= icons
-                .button(ui, Icon::X, "", false)
-                .on_hover_text("Show all rows   Esc")
-                .clicked();
-        });
-        if close {
-            self.draft = None;
-            self.filter(sheet, None);
-        } else if apply {
-            let text = draft.text.trim().trim_end_matches(';').trim_end();
-            let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
-            let text = text[start.map_or(0, str::len)..].trim().to_owned();
-            self.filter(sheet, Some(text.as_str()).filter(|t| !t.is_empty()));
-        }
-    }
-
-    fn bar(&mut self, ui: &mut Ui, icons: &Icons) {
+    fn bar(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
         let sheeted = !self.kind.delimited();
         if !self.compare && !sheeted {
             return;
@@ -270,7 +273,12 @@ impl Table {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let mut current = p.sheet;
-        let mut edit = false;
+        let mut draft = std::mem::take(&mut self.draft);
+        if draft.sheet != p.sheet {
+            draft.sheet = p.sheet;
+            draft.text = s.rows.filter().unwrap_or("").to_owned();
+        }
+        let mut filter = None;
         ui.horizontal(|ui| {
             ui.set_height(31.);
             ui.add_space(8.);
@@ -303,6 +311,9 @@ impl Table {
                     ui.label(label(title, FG)).on_hover_text(s.name.as_ref());
                     ui.separator();
                 }
+            }
+            if s.rows.pager().is_some() {
+                filter = draft.show(ui, icons, active);
             }
             let count = self.edits.len();
             let database = self.kind == Input::Database;
@@ -350,17 +361,6 @@ impl Table {
                 Input::Database => "Tables open read-only, in the order of their keys.",
                 _ => "Cells only. See Source for delimiters, quoting and line endings.",
             });
-            if s.rows.pager().is_some()
-                && icons
-                    .button(ui, Icon::ListFilter, "", self.draft.is_some())
-                    .on_hover_ui(|ui| {
-                        let keys = ui.ctx().format_shortcut(&crate::keys::ROWS);
-                        ui.label(format!("Filter rows   {keys}"));
-                    })
-                    .clicked()
-            {
-                edit = true;
-            }
             if ui.available_width() > 98.
                 && let (Some(row), Some(col)) = (s.rows.get(p.row), s.columns.get(p.col))
             {
@@ -388,10 +388,12 @@ impl Table {
                 }
             }
         });
+        self.draft = draft;
+        if let Some(condition) = filter {
+            self.filter(p.sheet, Some(condition.as_str()).filter(|c| !c.is_empty()));
+        }
         if current != p.sheet {
             self.open_sheet(current);
-        } else if edit {
-            self.edit_filter();
         }
     }
 
@@ -461,8 +463,7 @@ impl Table {
         active: bool,
     ) -> Option<Action> {
         let mut enter = false;
-        self.bar(ui, icons);
-        self.filter_bar(ui, icons, active);
+        self.bar(ui, icons, active);
         self.search(ui, icons, active);
         let s = &self.sheets[self.selection.sheet];
         let error = s.rows.pager().and_then(|pager| pager.error());
