@@ -72,37 +72,11 @@ pub(super) struct Places(Vec<Entry>);
 
 impl Places {
     fn read(dir: &Path) -> Result<Self> {
-        fn read(path: PathBuf) -> Result<Option<Vec<Entry>>> {
-            match fs::read(path) {
-                Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.into()),
-            }
+        match fs::read(dir.join("places.json")) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
         }
-        if let Some(list) = read(dir.join("places.json"))? {
-            return Ok(Self(list));
-        }
-        // Earlier versions listed every comparison on its own. The first
-        // is the latest. Pinned ones become kept comparisons.
-        let mut list: Vec<Entry> = vec![];
-        for old in read(dir.join("scopes.json"))?.unwrap_or_default() {
-            let Some(entry) = list.iter_mut().find(|e| e.is(&old.location.place())) else {
-                let mut entry = Entry::new(old.location.clone());
-                entry.pinned = old.pinned;
-                if old.pinned && old.location.custom() {
-                    entry.saved.push(old.location);
-                }
-                list.push(entry);
-                continue;
-            };
-            entry.pinned |= old.pinned;
-            if matches!(old.location, Location::Checkout { .. })
-                || old.pinned && old.location.custom()
-            {
-                entry.saved.push(old.location);
-            }
-        }
-        Ok(Self(list))
     }
 
     pub fn load() -> Self {
@@ -628,17 +602,6 @@ impl App {
 
 #[test]
 fn a_place_keeps_its_comparisons_together() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let dir = dir.path();
-    // The previous format gave every comparison a row.
-    fs::write(
-        dir.join("scopes.json"),
-        r#"[{"root":"shop","comparison":{"base":"HEAD"}},
-            {"root":"shop","comparison":{"base":"v1"},"pinned":true},
-            {"root":"notes"},
-            {"root":"shop","comparison":{"base":"old"}}]"#,
-    )?;
-    let mut list = Places::read(dir)?.0;
     let view = |base: &str| {
         Location::local(
             "shop".into(),
@@ -648,19 +611,14 @@ fn a_place_keeps_its_comparisons_together() -> Result<()> {
             }),
         )
     };
-    assert_eq!(list.len(), 2);
-    assert!(list[0].pinned && !list[1].pinned);
-    assert_eq!(list[0].location, view("HEAD"));
-    assert_eq!(list[0].saved, [view("v1")]);
-
+    let mut list = vec![];
+    Places::activate(&mut list, view("HEAD"));
+    list[0].saved.push(view("v1"));
     Places::activate(&mut list, Location::local("notes".into(), None));
     Places::activate(&mut list, view("main"));
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].location, view("main"));
     assert_eq!(list[0].saved, [view("v1")]);
-    let json = serde_json::to_vec(&list)?;
-    fs::write(dir.join("places.json"), &json)?;
-    assert_eq!(Places::read(dir)?.0, list);
 
     // Local edits are a detour from a checked-out review.
     let review = |id: &str| Location::Checkout {
