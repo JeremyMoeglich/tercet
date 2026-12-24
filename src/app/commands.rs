@@ -300,6 +300,10 @@ impl Session {
     pub(super) fn repository(&self) -> bool {
         matches!(&self.doc, Some(Document::Text(t)) if t.file_info.repository)
     }
+    // Two versions to look at. Sound has only one layout.
+    fn pictures(&self) -> bool {
+        matches!(&self.doc, Some(Document::Images(pics)) if pics.format() != Format::Audio)
+    }
     pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
         self.local()
             && ch.is_none_or(|c| {
@@ -490,7 +494,10 @@ impl App {
                     && r.can_ignore_space()
                     && matches!(&r.doc, Some(Document::Text(t)) if t.book.is_none())
             }
-            Split => r.view.mode == Mode::Compare && matches!(&r.doc, Some(Document::Text(_))),
+            Split => {
+                r.view.mode == Mode::Compare
+                    && (matches!(&r.doc, Some(Document::Text(_))) || r.pictures())
+            }
             BranchChanges => {
                 r.default_branch.is_some()
                     && r.location.comparison().is_some_and(|c| !c.auto_worktree())
@@ -558,6 +565,8 @@ impl App {
             Whitespace if p.whitespace => "Hide whitespace",
             IgnoreSpace if p.ignore_space => "Include whitespace in diff",
             Minimap if p.minimap => "Hide minimap",
+            Split if r.pictures() && p.wipe => "Compare side by side",
+            Split if r.pictures() => "Compare with wipe",
             Split if p.split => "Use unified diff",
             Collapse if p.collapse => "Show unchanged lines",
             ResumeReview if r.archive.entry.is_some() => "Return to table",
@@ -688,7 +697,7 @@ impl App {
                     ResetZoom => "normal text font size scale",
                     Collapse => "show collapse",
                     SetMode(Mode::Compare) => "unified split compare",
-                    Split => "split unified",
+                    Split => "split unified side by side wipe",
                     _ => "",
                 };
                 if title.split_whitespace().any(|term| term == query) {
@@ -901,6 +910,7 @@ impl App {
                 self.load(None);
             }
             Minimap => self.preferences.minimap ^= true,
+            Split if self.session.pictures() => self.preferences.wipe ^= true,
             Split => self.preferences.split ^= true,
             Wrap => {
                 self.preferences.wrap ^= true;

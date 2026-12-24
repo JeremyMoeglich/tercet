@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    document::media::{Pagination, Pictures},
+    document::media::{Pagination, Pictures, difference::order},
     icons::{Icon, Icons},
 };
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,16 @@ pub struct ImageZoom {
     // Physical display pixels per source pixel. None tracks the available pane.
     scale: Option<f32>,
     pan: Vec2,
+    // The difference last stepped to. It stays marked, and is where the next
+    // step starts, wherever the reader goes from there.
+    place: Option<Rect>,
+    // Go there once the size of the pane is known.
+    approach: bool,
+}
+
+// How far to zoom in from the whole picture to look at one place.
+fn closer(place: &Rect, size: Vec2) -> f32 {
+    0.4 * (size / place.size()).min_elem()
 }
 
 impl ImageZoom {
@@ -63,6 +73,41 @@ impl ImageZoom {
         let new = (old * factor).clamp(fit.min(1.) / 8., fit.max(128.));
         self.pan = anchor + (self.pan - anchor) * (new / old);
         self.scale = Some(new);
+    }
+
+    fn fit(&mut self) {
+        self.scale = None;
+        self.pan = Vec2::ZERO;
+    }
+
+    // Leave out a place that fills most of the picture. Going there would show
+    // the same thing again.
+    fn places(images: &Pictures) -> impl DoubleEndedIterator<Item = &Rect> {
+        let size = images.size();
+        let places = images.difference().map(|d| &d.places[..]);
+        places
+            .unwrap_or_default()
+            .iter()
+            .filter(move |place| closer(place, size) > 1.)
+    }
+
+    pub fn has_places(images: &Pictures) -> bool {
+        Self::places(images).next().is_some()
+    }
+
+    /// Go to the next place where the two pictures differ, if there is one.
+    pub fn step(&mut self, images: &Pictures, back: bool, wrap: bool) -> bool {
+        let here = self.place.filter(|_| !wrap);
+        let here = here.as_ref().map(order);
+        let mut places = Self::places(images);
+        let next = if back {
+            places.rfind(|place| here.is_none_or(|here| order(place) < here))
+        } else {
+            places.find(|place| here.is_none_or(|here| order(place) > here))
+        };
+        self.place = next.copied().or(self.place);
+        self.approach |= next.is_some();
+        next.is_some()
     }
 
     // The image can go anywhere as long as an edge of it stays in reach.
@@ -127,7 +172,7 @@ impl ImageZoom {
                     .on_hover_text("Fit image · double-click")
                     .clicked()
                 {
-                    *self = Self::default();
+                    self.fit();
                 }
                 if let Some(background) = background {
                     background.controls(ui, icons);
@@ -192,6 +237,20 @@ impl ImageView<'_> {
         (page != target + 1).then_some(page - 1)
     }
 
+    // Two pictures that were compared have the same dimensions, so the second
+    // caption has room for this instead.
+    fn result(&self) -> Option<String> {
+        let difference = self.images.difference()?;
+        let mut pics = self.images.pics.iter().flatten();
+        Some(match difference.places.len() {
+            0 if pics.any(|pic| pic.reduced().is_some()) => "looks the same".into(),
+            0 => "same pixels".into(),
+            _ if difference.faint => "differs faintly".into(),
+            1 => "1 difference".into(),
+            n => format!("{n} differences"),
+        })
+    }
+
     fn bar(
         &self,
         ui: &mut Ui,
@@ -251,6 +310,7 @@ impl ImageView<'_> {
             }
         } else {
             let both = self.images.pics.iter().all(Option::is_some);
+            let result = self.result();
             let mut left = margin;
             left.max.x = controls.left() - 6.;
             for (i, pic) in self.images.pics.iter().enumerate() {
@@ -262,15 +322,19 @@ impl ImageView<'_> {
                 }
                 let name = self.names[i];
                 let size = size_label(n);
-                let info = format!("{dimensions}    {size}");
+                let end = both && i == 1;
+                let fact = result.as_ref().filter(|_| end).unwrap_or(&dimensions);
+                let info = format!("{fact}    {size}");
                 let title = format!("{name}    {info}");
-                let variants = [title.as_str(), &info, &dimensions, &size];
+                let variants = [title.as_str(), &info, fact, &size];
                 let mut detail = format!("{name}    {dimensions}   ·   {n} bytes");
+                if let Some(result) = result.as_ref().filter(|_| end) {
+                    detail += &format!("   ·   {result}");
+                }
                 if let Some(size) = pic.reduced() {
                     let (w, h) = (size.x, size.y);
                     detail += &format!("\nReduced to {w} × {h} to fit in graphics memory");
                 }
-                let end = both && i == 1;
                 caption(
                     ui,
                     if end { right } else { left },
@@ -319,16 +383,22 @@ impl ImageView<'_> {
         let split_at = divider_position(r, prefs.divider);
         let cell = |i| if split { pane(r, split_at, i) } else { r };
         let width = cell(0).width().min(cell(1).width());
-        let size = pics
-            .iter()
-            .flatten()
-            .map(|pic| pic.size)
-            .fold(Vec2::ZERO, Vec2::max);
+        let size = self.images.size();
         if size.x <= 0. || size.y <= 0. {
             return Ok(None);
         }
         let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
         let zoom = &mut view.zoom;
+        if std::mem::take(&mut zoom.approach)
+            && let Some(place) = zoom.place
+        {
+            zoom.fit();
+            let scale = (fit * closer(&place, size)).min(4. * ppp);
+            if scale > fit {
+                zoom.scale = Some(scale);
+                zoom.pan = (size * 0.5 - place.center().to_vec2()) * scale / ppp;
+            }
+        }
         let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
         if let Some(pos) = response.hover_pos() {
             let factor = ui.input(|i| {
@@ -342,7 +412,7 @@ impl ImageView<'_> {
             }
         }
         if response.double_clicked() {
-            *zoom = ImageZoom::default();
+            zoom.fit();
         } else if response.dragged() {
             zoom.pan += response.drag_delta();
         }
@@ -386,7 +456,7 @@ impl ImageView<'_> {
             let clip = if wipe { pane(cell, x, i) } else { cell };
             let layer = p.with_clip_rect(clip);
             if crop.is_positive() {
-                if matches!(images.media, crate::document::media::Media::Image) {
+                if matches!(images.media, crate::document::media::Media::Image(_)) {
                     prefs.background.paint(&layer, icons, crop, 20.);
                 }
                 match frames.draw(i, pic, image, crop, ppp) {
@@ -402,6 +472,26 @@ impl ImageView<'_> {
                             FontId::proportional(13.),
                             MINUS,
                         );
+                    }
+                }
+            }
+            if let Some(difference) = images.difference() {
+                let ink = if difference.faint {
+                    DIM
+                } else {
+                    [MINUS, PLUS][i]
+                };
+                for place in &difference.places {
+                    let corner = |at: Pos2| image.min + at.to_vec2() * scale;
+                    let area = Rect::from_min_max(corner(place.min), corner(place.max)).expand(3.);
+                    // Stay visible however small the place is on screen, and
+                    // whatever color is behind it.
+                    let area =
+                        Rect::from_center_size(area.center(), area.size().max(Vec2::splat(12.)));
+                    let width = if zoom.place == Some(*place) { 2. } else { 1. };
+                    let edge = Stroke::new(width + 2., Color32::from_black_alpha(150));
+                    for stroke in [edge, Stroke::new(width, ink)] {
+                        layer.rect_stroke(area, 2, stroke, StrokeKind::Middle);
                     }
                 }
             }
@@ -421,8 +511,9 @@ impl ImageView<'_> {
                 ui.ctx().request_repaint();
             }
             p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
+            // Out of the way of a difference in the middle.
             p.rect_filled(
-                Rect::from_center_size(pos2(x, r.center().y), vec2(6., 30.)),
+                Rect::from_center_size(pos2(x, r.bottom() - 36.), vec2(6., 30.)),
                 3,
                 ACCENT,
             );
@@ -580,4 +671,40 @@ fn image_zoom_keeps_the_source_point_under_the_pointer() {
     let source = (anchor - zoom.pan) / zoom.scale.unwrap();
     zoom.change(fit, 1.25, anchor);
     assert_eq!((anchor - zoom.pan) / zoom.scale.unwrap(), source);
+}
+
+#[test]
+fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
+    use crate::document::media::{Media, Picture, Pixels, difference::Difference};
+    let place = |x: f32, y: f32, size: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(size));
+    let compare = |places| {
+        let picture = || Picture {
+            size: Vec2::splat(100.),
+            pixels: Pixels::Vector(Default::default()),
+        };
+        Pictures {
+            pics: [Some(picture().into()), Some(picture().into())],
+            file_info: Default::default(),
+            media: Media::Image(Some(Difference {
+                places,
+                faint: false,
+            })),
+        }
+    };
+    let (first, second, third) = (place(50., 0., 5.), place(0., 20., 5.), place(9., 60., 5.));
+    let mut zoom = ImageZoom::default();
+    // One in the middle that fills the picture.
+    let images = compare(vec![first, place(0., 10., 90.), second]);
+    assert!(zoom.step(&images, false, false));
+    assert_eq!(zoom.place, Some(first));
+    assert!(zoom.step(&images, false, false));
+    assert_eq!(zoom.place, Some(second));
+    assert!(!zoom.step(&images, false, false));
+
+    let images = compare(vec![first, place(0., 21., 5.), third]);
+    assert!(zoom.step(&images, true, false));
+    assert_eq!(zoom.place, Some(first));
+    assert!(!zoom.step(&images, true, false));
+    assert!(zoom.step(&images, true, true));
+    assert_eq!(zoom.place, Some(third));
 }

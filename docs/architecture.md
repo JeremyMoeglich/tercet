@@ -95,7 +95,9 @@ Finding it again can take long, so do that on the reader, which can tell when
 nobody waits any more. On the window's thread, leave it for later.
 Keep specialized actions such as copying a JSON pointer local to that format.
 Text has its own paging and selection rules. Media shares a playback or page
-position across revisions.
+position across revisions. [Difference](../src/document/media/difference.rs)
+finds where two images differ while they are loaded. The view remembers which
+place it last went to, so a reload keeps it.
 
 ## Answering questions about code
 

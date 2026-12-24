@@ -228,6 +228,9 @@ impl App {
         if r.navigation().is_some_and(|viewer| viewer.has_changes()) {
             return true;
         }
+        if matches!(&r.doc, Some(Document::Images(pics)) if ImageZoom::has_places(pics)) {
+            return true;
+        }
         if r.interrupted().is_some() {
             return true;
         }
@@ -294,6 +297,16 @@ impl App {
                 && let Some(viewer) = self.session.navigation_mut()
             {
                 viewer.step_change(back, true);
+            }
+            return;
+        }
+        if let Some(Document::Images(pics)) = &r.doc {
+            if !r.view.zoom.step(pics, back, false)
+                && !self.cross_file(back)
+                && let r = &mut self.session
+                && let Some(Document::Images(pics)) = &r.doc
+            {
+                r.view.zoom.step(pics, back, true);
             }
             return;
         }

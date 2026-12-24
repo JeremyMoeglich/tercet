@@ -1,8 +1,8 @@
 //! Draws the visible part of a picture at the resolution of the display.
 //! egui then shows the result pixel for pixel.
-use super::{Picture, Pixels, svg::MAX_EDGE};
+use super::{Cancel, Picture, Pixels, svg::MAX_EDGE};
 use crate::paint::pipeline;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use eframe::{
     egui::{self, TextureId, Vec2, vec2},
     egui_wgpu::RenderState,
@@ -72,6 +72,65 @@ fn texture(
         view_formats: &[],
         usage: TextureUsages::TEXTURE_BINDING | usage,
     })
+}
+
+/// Hand out both bitmaps a few rows at a time, with the number of bytes from
+/// one row to the next. They have the same size.
+pub(super) fn read(
+    gpu: &RenderState,
+    pair: [&Bitmap; 2],
+    cancel: Cancel,
+    mut compare: impl FnMut([&[u8]; 2], usize),
+) -> Result<()> {
+    const ROWS: u32 = 256;
+    let (width, height) = (pair[0].texture.width(), pair[0].texture.height());
+    let stride = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let half = u64::from(stride * ROWS);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Image rows"),
+        size: half * 2,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    for y in (0..height).step_by(ROWS as usize) {
+        ensure!(!cancel(), "Cancelled");
+        let rows = ROWS.min(height - y);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (i, bitmap) in pair.into_iter().enumerate() {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                    ..bitmap.texture.as_image_copy()
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: half * i as u64,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let (send, mapped) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| _ = send.send(result));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        mapped.recv()??;
+        {
+            let bytes = buffer.get_mapped_range(..)?;
+            let (before, after) = bytes.split_at(half as usize);
+            let used = (stride * rows) as usize;
+            compare([&before[..used], &after[..used]], stride as usize);
+        }
+        buffer.unmap();
+    }
+    Ok(())
 }
 
 fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
@@ -172,7 +231,8 @@ impl Textures {
 
     /// An empty bitmap to write video frames to.
     pub fn blank(&self, w: u32, h: u32, smooth: bool) -> Bitmap {
-        let usage = TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+        let usage =
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT;
         Bitmap {
             texture: texture(&self.gpu, w, h, TextureFormat::Rgba8UnormSrgb, usage),
             smooth,

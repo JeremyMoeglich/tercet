@@ -1,6 +1,7 @@
 //! GPU-backed previews. Keep texture registration, playback and decoder
 //! lifetimes out of file selection and text loading.
 pub mod audio;
+pub mod difference;
 mod frame;
 pub mod raster;
 pub mod svg;
@@ -11,6 +12,7 @@ use crate::{
     pages::Source,
 };
 use anyhow::{Context, Result, ensure};
+use difference::Difference;
 use eframe::{egui, egui_wgpu::RenderState};
 pub use frame::{Bitmap, Frames, Texture, Textures};
 use hayro_svg::hayro_syntax::Pdf;
@@ -22,7 +24,8 @@ pub struct Pictures {
     pub media: Media,
 }
 pub enum Media {
-    Image,
+    /// With how two of the same size compare.
+    Image(Option<Difference>),
     Pdf(Pagination),
     Video(Box<video::Player>),
 }
@@ -34,9 +37,20 @@ impl Pictures {
             None
         }
     }
+    /// The larger of both in each direction.
+    pub fn size(&self) -> egui::Vec2 {
+        let sizes = self.pics.iter().flatten().map(|pic| pic.size);
+        sizes.fold(egui::Vec2::ZERO, egui::Vec2::max)
+    }
+    pub fn difference(&self) -> Option<&Difference> {
+        match &self.media {
+            Media::Image(difference) => difference.as_ref(),
+            _ => None,
+        }
+    }
     pub fn format(&self) -> Format {
         match self.media {
-            Media::Image => Format::Image,
+            Media::Image(_) => Format::Image,
             Media::Pdf(_) => Format::Pdf,
             Media::Video(ref v) if !v.visual => Format::Audio,
             Media::Video(_) => Format::Video,
@@ -44,7 +58,7 @@ impl Pictures {
     }
     pub fn position(&self) -> usize {
         match &self.media {
-            Media::Image => 0,
+            Media::Image(_) => 0,
             Media::Pdf(p) => p.page,
             Media::Video(v) => v.position(),
         }
@@ -168,6 +182,21 @@ impl Decoder {
         Ok(pics)
     }
 
+    // Pictures decoded earlier are only left on the graphics card, so both are
+    // read back from there.
+    fn difference(&self, pics: &[Option<Arc<Picture>>; 2], cancel: Cancel) -> Option<Difference> {
+        let [Some(before), Some(after)] = pics else {
+            return None;
+        };
+        let (Pixels::Bitmap(a), Pixels::Bitmap(b)) = (&before.pixels, &after.pixels) else {
+            return None;
+        };
+        if before.size != after.size {
+            return None;
+        }
+        Difference::between(&self.textures.gpu, [a, b], before.size, cancel)
+    }
+
     pub fn clear(&mut self) {
         self.cache = Default::default();
     }
@@ -234,10 +263,11 @@ impl Decoder {
             }
             self.pdf_page(&Arc::new(pair), page, cancel)
         } else {
+            let pics = self.pictures(files, cancel)?;
             Ok(Document::Images(Pictures {
-                pics: self.pictures(files, cancel)?,
+                media: Media::Image(self.difference(&pics, cancel)),
+                pics,
                 file_info,
-                media: Media::Image,
             }))
         }
     }
