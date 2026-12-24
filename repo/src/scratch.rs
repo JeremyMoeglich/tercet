@@ -1,16 +1,18 @@
 //! Temporary folders. A killed process can't remove its own, so each holds a
 //! lock that the system releases, and the next window removes what is left.
 use anyhow::Result;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const PREFIX: &str = "tercet-";
 const LOCK: &str = "in-use";
 
-// The lock is released first, since Windows keeps open files in their folder.
 #[derive(Debug)]
 pub struct Scratch {
-    _lock: fs::File,
-    dir: tempfile::TempDir,
+    lock: Option<fs::File>,
+    dir: PathBuf,
 }
 
 impl Scratch {
@@ -31,12 +33,31 @@ impl Scratch {
         // Named once it is locked, so that a sweep never finds it free.
         let lock = tempfile::NamedTempFile::new_in(&dir)?;
         lock.as_file().lock()?;
-        let _lock = lock.persist(dir.path().join(LOCK))?;
-        Ok(Self { _lock, dir })
+        let lock = Some(lock.persist(dir.path().join(LOCK))?);
+        Ok(Self {
+            lock,
+            dir: dir.keep(),
+        })
     }
 
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        &self.dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Windows keeps open files in their folder.
+        self.lock = None;
+        remove(&self.dir);
+    }
+}
+
+// A program may outlive its window for a moment and still write here. Leave
+// what couldn't be removed to a later sweep, which looks for a lock.
+fn remove(dir: &Path) {
+    if fs::remove_dir_all(dir).is_err() {
+        let _ = fs::File::create(dir.join(LOCK));
     }
 }
 
@@ -53,7 +74,7 @@ fn sweep_in(parent: &Path) {
         let dir = entry.path();
         let lock = fs::File::options().write(true).open(dir.join(LOCK));
         if lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
-            let _ = fs::remove_dir_all(dir);
+            remove(&dir);
         }
     }
 }
@@ -71,5 +92,21 @@ fn a_sweep_removes_only_what_nobody_uses() -> Result<()> {
     fs::write(left.join(LOCK), "")?;
     sweep_in(parent.path());
     assert!(used.path().exists() && other.exists() && !left.exists());
+
+    // Someone still works in a folder that is no longer needed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let busy = used.path().join("busy");
+        let allow = |mode| fs::set_permissions(&busy, fs::Permissions::from_mode(mode));
+        fs::create_dir(&busy)?;
+        fs::write(busy.join("file"), "")?;
+        allow(0o500)?;
+        drop(used);
+        allow(0o700)?;
+        assert!(busy.exists());
+        sweep_in(parent.path());
+        assert!(!busy.exists());
+    }
     Ok(())
 }
