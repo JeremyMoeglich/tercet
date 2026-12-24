@@ -423,7 +423,7 @@ impl App {
                 }
             });
         let mut picked = None;
-        menu_at(&menu, 267., |ui| {
+        menu_at(&menu, 300., |ui| {
             if selectable {
                 let mut choose = |name: &str, choice: Mode, flag: bool| {
                     let selected = mode == choice && (choice != Mode::Compare || paired == flag);
@@ -472,11 +472,14 @@ impl App {
             language,
             file.format == Format::Image && file.language == Language::XML,
         );
+        // Shorten the name rather than wrap the row.
+        let shortcut = ui.ctx().format_shortcut(&keys::VIEWER);
+        let font = TextStyle::Button.resolve(ui.style());
+        let around = measure_font(ui, &format!("Open as    …{shortcut}"), font.clone())
+            + 2. * (ui.spacing().button_padding.x + ui.spacing().icon_spacing);
+        let title = fit_font(ui, title, ui.available_width() - around, font);
         if ui
-            .add(
-                Button::new(format!("Open as    {}…", fit(ui, title, 113.)))
-                    .shortcut_text(ui.ctx().format_shortcut(&keys::VIEWER)),
-            )
+            .add(Button::new(format!("Open as    {title}…")).shortcut_text(shortcut))
             .clicked()
         {
             *action = Some(Action::Open(Dialog::Viewer));
@@ -515,7 +518,9 @@ impl App {
             }
         } else if let Some((_, title, kind, language)) =
             super::alternative(&self.session, file, format, *options)
-            && ui.button(title).clicked()
+            && ui
+                .add(Button::new(title).shortcut_text(ui.ctx().format_shortcut(&keys::SWITCH_VIEW)))
+                .clicked()
         {
             options.format = kind;
             options.language = language;
