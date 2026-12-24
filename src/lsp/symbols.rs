@@ -1,10 +1,14 @@
 //! A short-lived outline of one side of the open file.
 use super::{Language, Session};
-use crate::{document::Text, files::Files, language::SYNTAX};
+use crate::{
+    document::Text,
+    files::{self, Files},
+    language::SYNTAX,
+};
 use anyhow::{Context, Result, ensure};
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 use two_face::re_exports::syntect::{
     easy::ScopeRangeIterator,
     parsing::{ParseState, Scope, ScopeStack},
@@ -208,6 +212,9 @@ fn declarations<'a>(
     lines: impl Iterator<Item = &'a str>,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Symbol>> {
+    if language.0 == "Diff" {
+        return Ok(patched(lines));
+    }
     let mut parse = ParseState::new(language.syntax());
     let mut stack = ScopeStack::new();
     let entity = Scope::new("entity.name")?;
@@ -218,9 +225,10 @@ fn declarations<'a>(
         "DotENV" => Some(Scope::new("variable.other.env")?),
         _ => None,
     };
-    let mut items = vec![];
+    let mut items: Vec<Symbol> = vec![];
+    let mut end = (0, 0);
     let mut line = String::new();
-    for (n, raw) in lines.enumerate() {
+    'lines: for (n, raw) in lines.enumerate() {
         ensure!(!cancel(), "Cancelled");
         if raw.len() > 4096 {
             continue;
@@ -254,11 +262,23 @@ fn declarations<'a>(
             } else {
                 scope.split('.').nth(2).unwrap_or("symbol")
             };
-            if matches!(kind, "tag" | "attribute" | "label") {
+            // Code quoted in a document isn't part of it.
+            let quoted = language == Language::MARKDOWN && kind != "section";
+            if matches!(kind, "tag" | "attribute" | "label")
+                || quoted
+                || !declares(&scope, &line[..r.start])
+            {
+                continue;
+            }
+            // The name of a TOML table can contain dots and strings.
+            let stop = match kind {
+                "table" => line[r.start..].find(']').map_or(r.end, |i| r.start + i),
+                _ => r.end,
+            };
+            if end.0 == n && r.start < end.1 {
                 continue;
             }
             let name = match kind {
-                "section" | "table" => line[r.start..].trim_end_matches(['\n', ']', ' ']),
                 // Only declarations, never interpolations or individual
                 // components of a dotted Nix attribute path.
                 "key" if language.0 == "DotENV" && !line[r.end..].trim_start().starts_with('=') => {
@@ -269,35 +289,138 @@ fn declarations<'a>(
                     .split(|c| c != '.' && !language.name_char(c))
                     .next()
                     .unwrap_or_default(),
-                _ => line[r.clone()].trim(),
+                _ => &line[r.start..stop],
             };
-            if name.is_empty()
-                || (matches!(kind, "section" | "table")
-                    && items.last().is_some_and(|s: &Symbol| s.line == n))
-            {
+            // Grammars also color the parts of a name, as in `# Use *this*`.
+            let parts = std::mem::replace(&mut end, (n, stop)) == (n, r.start);
+            if let Some(whole) = items.last_mut().filter(|s| parts && s.detail == kind) {
+                whole.name.push_str(name);
                 continue;
             }
             items.push(Symbol {
-                name: name.chars().take(256).collect(),
+                name: name.into(),
                 detail: kind.into(),
                 line: n,
                 column: line[..r.start].encode_utf16().count(),
             });
             if items.len() == LIMIT {
-                return Ok(items);
+                break 'lines;
             }
         }
     }
+    for item in &mut items {
+        item.name = item.name.trim().chars().take(256).collect();
+    }
+    items.retain(|s| !s.name.is_empty());
     Ok(items)
 }
 
+// Some grammars give every type or called function the scope of a declaration.
+fn declares(scope: &str, before: &str) -> bool {
+    let after = |words: &[&str]| {
+        let word = before.split_whitespace().next_back();
+        word.is_some_and(|w| words.contains(&w))
+    };
+    match scope {
+        "entity.name.type.ts" | "entity.name.type.tsx" => false,
+        "entity.name.type.module.ts" | "entity.name.type.module.tsx" => {
+            after(&["namespace", "module"])
+        }
+        _ if scope.ends_with(".wgsl") => after(&["fn", "struct", "alias", "const", "override"]),
+        _ => !scope.ends_with(".jsdoc"),
+    }
+}
+
+// A patch consists of files. Only `diff --git` is there for renames and binary
+// files, and only `+++` in the output of plain `diff -u`.
+fn patched<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Symbol> {
+    let mut items: Vec<Symbol> = vec![];
+    let mut git = false;
+    let mut before = "";
+    for (n, line) in lines.enumerate() {
+        let name = if let Some(names) = line.strip_prefix("diff --git ") {
+            git = true;
+            // Git quotes a name with unusual characters.
+            if let Some((_, name)) = names.rsplit_once(" \"b/") {
+                files::unquote(&format!("\"{name}"))
+                    .and_then(|path| Some(files::display(&path)?.into_owned().into()))
+            } else {
+                let names = names.rsplit_once(" b/").or(names.rsplit_once(' '));
+                names.map(|(_, name)| Cow::Borrowed(name))
+            }
+        } else if let Some(name) = line.strip_prefix("diff --cc ") {
+            git = true;
+            Some(name.into())
+        } else if !git
+            && let Some(old) = before.strip_prefix("--- ")
+            && let Some(new) = line.strip_prefix("+++ ")
+        {
+            // A date can follow the name.
+            let [old, new] = [old, new].map(|s| s.split('\t').next().unwrap_or(s));
+            Some(match new {
+                "/dev/null" => old.strip_prefix("a/").unwrap_or(old).into(),
+                _ => new.strip_prefix("b/").unwrap_or(new).into(),
+            })
+        } else {
+            None
+        };
+        before = line;
+        items.extend(name.map(|name| Symbol {
+            name: name.chars().take(256).collect(),
+            detail: "file".into(),
+            line: n,
+            column: 0,
+        }));
+    }
+    items.truncate(LIMIT);
+    items
+}
+
 #[test]
-fn snapshot_symbols_skip_calls_and_use_utf16_positions() -> Result<()> {
-    let ts =
-        "// function decoy() {}\nclass Test {\n  /*🦀*/ run() { hello(); }\n}\nfunction hello() {}";
-    let items = declarations(Language("TypeScript"), ts.lines(), || false)?;
-    let names: Vec<_> = items.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["Test", "run", "hello"]);
-    assert_eq!((items[1].line, items[1].column), (2, 9));
+fn snapshot_symbols_are_declarations_with_whole_names() -> Result<()> {
+    let names = |language, text: &str| -> Result<Vec<String>> {
+        let items = declarations(Language(language), text.lines(), || false)?;
+        let place = |s: Symbol| format!("{} {}:{}", s.name, s.line, s.column);
+        Ok(items.into_iter().map(place).collect())
+    };
+    for (language, text, expected) in [
+        (
+            "TypeScript",
+            "// function decoy() {}\nclass Test {\n  /*🦀*/ run(a: N.IR): Set<IR> { hello(); }\n}\nfunction hello() {}",
+            "Test 1:6, run 2:9, hello 4:9",
+        ),
+        (
+            "WGSL",
+            "struct Ray { o: vec3<f32> }\nfn hit(r: Ray) -> bool { return miss(r); }",
+            "Ray 0:7, hit 1:3",
+        ),
+        (
+            "YAML",
+            "info: {title: Shop, version: 1}",
+            "info 0:0, title 0:7, version 0:20",
+        ),
+        (
+            "Markdown",
+            "# Use *this* now\n```rust\nfn quoted() {}\n```",
+            "Use *this* now 0:2",
+        ),
+        (
+            "TOML",
+            "[target.\"cfg(unix)\".dependencies] # x",
+            "target.\"cfg(unix)\".dependencies 0:1",
+        ),
+        (
+            "Diff",
+            "diff --git a/a b.rs b/a b.rs\n@@ -1 +1 @@ fn quoted() {\n--- lua\n+++ i\ndiff --git a/o \"b/\\303\\266\"\nrename from o",
+            "a b.rs 0:0, ö 4:0",
+        ),
+        (
+            "Diff",
+            "--- old/x\t2026\n+++ new/x\t2026\n@@ -1 +1 @@\n--- a/y\n+++ /dev/null",
+            "new/x 1:0, y 4:0",
+        ),
+    ] {
+        assert_eq!(names(language, text)?.join(", "), expected, "{language}");
+    }
     Ok(())
 }
