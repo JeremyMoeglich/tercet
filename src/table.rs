@@ -1,6 +1,8 @@
 //! A read-only view over records. Keep original row and column coordinates,
 //! even across embedded newlines or large gaps in a sparse worksheet.
 mod compare;
+mod database;
+mod pager;
 mod read;
 mod view;
 
@@ -10,10 +12,13 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use compare::Headers;
+use database::Cut;
 use indexmap::IndexMap;
+use pager::{Reader, Rows};
 use std::{collections::BTreeMap, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
+pub use database::MAGIC;
 pub use read::{NotWorkbook, SIZE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +26,7 @@ pub enum Input {
     Csv,
     Tsv,
     Workbook,
+    Database,
 }
 impl Input {
     pub fn of(info: FileInfo) -> Self {
@@ -37,6 +43,10 @@ impl Input {
             (Format::Archive, "xlsx" | "xlsm" | "xltx" | "xltm") => Some(Self::Workbook),
             _ => None,
         }
+    }
+    /// Read from text that has a view of its own.
+    fn delimited(self) -> bool {
+        matches!(self, Self::Csv | Self::Tsv)
     }
 }
 
@@ -55,6 +65,8 @@ enum Kind {
     Date,
     Bool,
     Error,
+    Null,
+    Blob,
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -157,7 +169,33 @@ pub struct Location {
     field: Option<Box<str>>,
     compare: bool,
     side: usize,
-    offset: eframe::egui::Vec2,
+    offset: (f32, f64),
+}
+
+/// What a database says about a column.
+#[derive(Clone)]
+struct Field {
+    name: Arc<str>,
+    kind: String,
+    required: bool,
+    /// Position in the primary key, from one.
+    key: u32,
+    link: Option<String>,
+    /// The only version with this column.
+    side: Option<usize>,
+}
+
+impl Field {
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            kind: String::new(),
+            required: false,
+            key: 0,
+            link: None,
+            side: None,
+        }
+    }
 }
 
 struct Column {
@@ -168,28 +206,54 @@ struct Column {
 
 struct Sheet {
     name: Arc<str>,
-    rows: Vec<Row>,
+    rows: Rows,
     columns: Vec<Column>,
     frozen: usize,
     headers: Option<Headers>,
+    /// The only version with this sheet.
     change: Option<usize>,
+    fields: Vec<Field>,
+    note: Option<String>,
+    /// The whole sheet counts as one change.
+    stop: bool,
 }
 
 impl Sheet {
-    fn key(&self) -> u16 {
-        self.headers.as_ref().map_or(0, |h| h.slots[0])
+    fn plain(name: String, rows: Rows, fields: Vec<Field>) -> Self {
+        let first = rows.pager().map(|pager| pager.first());
+        let shown = first.as_deref().unwrap_or(rows.loaded());
+        let (columns, frozen) = Self::layout(shown, &fields);
+        Self {
+            name: name.into(),
+            rows,
+            columns,
+            frozen,
+            headers: None,
+            change: None,
+            fields,
+            note: None,
+            stop: false,
+        }
     }
 
-    fn heading(&self, side: usize) -> Option<&Row> {
-        self.rows[..self.frozen]
-            .iter()
-            .find(|r| !r.paired || r.side == side)
+    fn key(&self) -> u16 {
+        let key = self.fields.iter().position(|f| f.key == 1);
+        key.map_or(0, |i| i as u16)
+            .max(self.headers.as_ref().map_or(0, |h| h.slots[0]))
+    }
+
+    fn heading(&self, side: usize, col: u16) -> Option<&str> {
+        if let Some(field) = self.fields.get(usize::from(col)) {
+            return Some(&field.name);
+        }
+        let mut rows = self.rows.loaded()[..self.frozen].iter();
+        rows.find(|r| !r.paired || r.side == side)?.label(col)
     }
 
     // Prefer the old address, then an unambiguous record or heading.
     fn locate(&self, location: &Location) -> (usize, usize) {
-        let mut row = self
-            .rows
+        let rows = self.rows.loaded();
+        let mut row = rows
             .iter()
             .position(|r| r.number == location.row && (!r.changed || r.side == location.side))
             .unwrap_or_default();
@@ -200,22 +264,27 @@ impl Sheet {
             .unwrap_or_default();
         let key = self.key();
         if let Some(record) = location.record.as_deref()
-            && self.rows.get(row).and_then(|r| r.label(key)) != Some(record)
-            && let Some(i) = unique(self.rows.iter().enumerate().filter_map(|(i, r)| {
+            && rows.get(row).and_then(|r| r.label(key)) != Some(record)
+            && let Some(i) = unique(rows.iter().enumerate().filter_map(|(i, r)| {
                 ((!r.paired || r.side == location.side) && r.label(key) == Some(record))
                     .then_some(i)
             }))
         {
             row = i;
         }
+        if let Some(pager) = self.rows.pager() {
+            row = (location.row as usize).saturating_sub(1);
+            pager.prepare(row);
+            row = row.min(self.rows.len().saturating_sub(1));
+        }
+        let heading = |c: &Column| self.heading(location.side, c.index);
         if let Some(field) = location.field.as_deref()
-            && let Some(heading) = self.heading(location.side)
-            && self.columns.get(col).and_then(|c| heading.label(c.index)) != Some(field)
+            && self.columns.get(col).and_then(heading) != Some(field)
             && let Some(i) = unique(
                 self.columns
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, c)| (heading.label(c.index) == Some(field)).then_some(i)),
+                    .filter_map(|(i, c)| (heading(c) == Some(field)).then_some(i)),
             )
         {
             col = i;
@@ -223,8 +292,12 @@ impl Sheet {
         (row, col)
     }
 
-    fn layout(rows: &[Row]) -> (Vec<Column>, usize) {
+    fn layout(rows: &[Row], fields: &[Field]) -> (Vec<Column>, usize) {
         let mut widths = BTreeMap::<u16, usize>::new();
+        for (i, f) in fields.iter().enumerate() {
+            let width = f.name.width() + f.kind.width() + 2;
+            widths.insert(i as u16, width.clamp(7, 38));
+        }
         for row in rows {
             for c in &row.cells {
                 let text = c.display();
@@ -251,7 +324,11 @@ impl Sheet {
                 col
             })
             .collect::<Vec<_>>();
-        let frozen = rows.iter().take_while(|r| r.number == 1).count();
+        let frozen = if fields.is_empty() {
+            rows.iter().take_while(|r| r.number == 1).count()
+        } else {
+            0
+        };
         (columns, frozen)
     }
 }
@@ -266,6 +343,8 @@ struct Find {
     open: bool,
     focus: bool,
     case: bool,
+    /// Where the reader was. The first match follows it.
+    from: Point,
     lookup: crate::find::Lookup<Point>,
 }
 
@@ -275,15 +354,19 @@ pub struct Table {
     sheets: Arc<[Sheet]>,
     edits: Vec<Point>,
     compare: bool,
-    workbook: bool,
+    pub kind: Input,
     parts: usize,
     macros: bool,
+    /// Recent changes in a log beside the database can't be read.
+    hidden: bool,
+    reader: Option<Reader>,
     selection: Point,
     anchor: Point,
     reveal: bool,
     find: Find,
     updated: bool,
-    offset: eframe::egui::Vec2,
+    offset: (f32, f64),
+    paging: crate::scroll::Paging,
 }
 
 impl crate::document::Navigation for Table {
@@ -304,6 +387,9 @@ impl crate::document::Navigation for Table {
         self.find.open
     }
     fn find(&mut self) {
+        if !self.find.open {
+            self.find.from = self.selection;
+        }
         self.find.open = true;
         self.find.focus = true;
     }
@@ -330,6 +416,14 @@ impl Table {
         let mut encoding_name = "";
         let mut sheets = IndexMap::<String, [Option<Vec<Row>>; 2]>::new();
         let mut parts = read::Parts::default();
+        if kind == Input::Database {
+            let contents = database::load(inputs, cancel)?;
+            return Ok(Self {
+                hidden: contents.hidden,
+                reader: Some(Reader::new()),
+                ..Self::new(info, kind, compare, contents.sheets)
+            });
+        }
         for side in [1, 0] {
             let Some(s) = &mut inputs[side] else { continue };
             ensure!(s.size <= read::SIZE, "Input exceeds 32 MiB");
@@ -358,10 +452,24 @@ impl Table {
             }
         }
         ensure!(!sheets.is_empty(), "No worksheets found");
-        let sheets: Arc<[Sheet]> = sheets
+        let sheets = sheets
             .into_iter()
             .map(|(name, data)| Sheet::new(name, data, compare, workbook))
             .collect();
+        parts.retain(|_, [a, b]| a != b);
+        Ok(Self {
+            macros: parts.keys().any(|name| {
+                name.rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("vbaProject.bin"))
+            }),
+            parts: parts.len(),
+            encoding: encoding_name,
+            ..Self::new(info, kind, compare, sheets)
+        })
+    }
+
+    fn new(info: FileInfo, kind: Input, compare: bool, sheets: Vec<Sheet>) -> Self {
         let mut edits = Vec::new();
         if compare {
             for (i, s) in sheets.iter().enumerate() {
@@ -369,29 +477,27 @@ impl Table {
             }
             edits.dedup();
         }
-        parts.retain(|_, [a, b]| a != b);
         let mut table = Self {
-            macros: parts.keys().any(|name| {
-                name.rsplit('/')
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("vbaProject.bin"))
-            }),
-            parts: parts.len(),
+            macros: false,
+            parts: 0,
             info,
             edits,
-            encoding: encoding_name,
-            sheets,
+            encoding: "",
+            sheets: sheets.into(),
             compare,
-            workbook,
+            kind,
+            hidden: false,
+            reader: None,
             selection: Point::default(),
             anchor: Point::default(),
             reveal: true,
             find: Find::default(),
             updated: true,
             offset: Default::default(),
+            paging: Default::default(),
         };
         table.edge(false);
-        Ok(table)
+        table
     }
 
     fn sheet_edits(&self, sheet: usize) -> &[Point] {
@@ -402,7 +508,7 @@ impl Table {
     fn edit_key(&self) -> Point {
         let mut p = self.selection;
         let s = &self.sheets[p.sheet];
-        if s.change.is_some() {
+        if s.stop {
             p.row = 0;
             p.col = 0;
         } else if let Some(r) = s.rows.get(p.row)
@@ -454,25 +560,25 @@ impl Table {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let r = s.rows.get(p.row);
-        let side = r.map_or(1, |r| r.side);
+        let side = r.as_ref().map_or(1, |r| r.side);
         let col = s.columns.get(p.col).map_or(0, |c| c.index);
         Some(Location {
             sheet: s.name.clone(),
-            row: r.map_or(0, |r| r.number),
+            row: r.as_ref().map_or(p.row as u32 + 1, |r| r.number),
             side,
             col,
-            record: r.and_then(|r| r.label(s.key())).map(Into::into),
-            field: s.heading(side).and_then(|r| r.label(col)).map(Into::into),
+            record: r.as_ref().and_then(|r| r.label(s.key())).map(Into::into),
+            field: s.heading(side, col).map(Into::into),
             compare: self.compare,
             offset: self.offset,
         })
     }
 
     pub fn source(&self) -> Option<(usize, usize, usize)> {
-        if self.workbook {
+        if !self.kind.delimited() {
             return None;
         }
-        let row = self.sheets[0].rows.get(self.selection.row)?;
+        let row = self.sheets[0].rows.loaded().get(self.selection.row)?;
         let at = row
             .cells
             .partition_point(|c| usize::from(c.col) < self.selection.col);
@@ -492,10 +598,11 @@ impl Table {
                 | Jump::Restore {
                     side, line, column, ..
                 },
-            ) if !self.workbook => {
+            ) if self.kind.delimited() => {
                 let at = (line as u32, column as u32);
                 if let Some((row, r)) = self.sheets[0]
                     .rows
+                    .loaded()
                     .iter()
                     .enumerate()
                     .rev()
@@ -541,48 +648,85 @@ pub struct Cells {
 }
 
 impl Cells {
-    fn value(&self, row: usize, col: usize) -> &str {
-        let s = &self.sheets[self.a.sheet];
-        s.rows[row]
-            .cell(s.columns[col].index)
-            .map_or("", Cell::display)
+    fn sheet(&self) -> &Sheet {
+        &self.sheets[self.a.sheet]
     }
+    fn value<'a>(&self, row: &'a Row, col: usize) -> &'a str {
+        let col = self.sheet().columns[col].index;
+        row.cell(col).map_or("", Cell::display)
+    }
+    /// One cell that is ready to copy. Database rows on screen are cut short.
     pub fn single(&self) -> Option<&str> {
-        (self.a == self.b).then(|| self.value(self.a.row, self.a.col))
+        let row = self.sheet().rows.loaded().get(self.a.row)?;
+        (self.a == self.b).then(|| self.value(row, self.a.col))
     }
     pub fn write(&self, out: &mut impl std::io::Write, cancel: impl Fn() -> bool) -> Result<()> {
-        if let Some(value) = self.single() {
-            return Ok(out.write_all(value.as_bytes())?);
-        }
         let rows = between(self.a.row, self.b.row);
         let cols = between(self.a.col, self.b.col);
         ensure!(
             rows.clone().count().saturating_mul(cols.clone().count()) <= 1_000_000,
             "Select at most a million cells to copy"
         );
-        for r in rows {
-            ensure!(!cancel(), "Cancelled");
-            if r != self.a.row.min(self.b.row) {
+        let first = *rows.start();
+        let mut write = |i: usize, row: &Row| {
+            if i != first {
                 out.write_all(b"\n")?
             }
             for c in cols.clone() {
                 if c != *cols.start() {
                     out.write_all(b"\t")?
                 }
-                let v = self.value(r, c);
-                if v.contains(['\t', '\n', '\r', '"']) {
+                let v = self.value(row, c);
+                if self.a != self.b && v.contains(['\t', '\n', '\r', '"']) {
                     write!(out, "\"{}\"", v.replace('"', "\"\""))?;
                 } else {
                     out.write_all(v.as_bytes())?;
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        self.sheet()
+            .rows
+            .each(rows, Cut::Whole, &cancel, &mut write)
     }
 }
 
 fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
     a.min(b)..=a.max(b)
+}
+
+// Any more are not worth stepping through.
+const HITS: usize = 100_000;
+
+// A database is read from disk as it is searched.
+fn search_database(
+    ctx: &eframe::egui::Context,
+    sheets: Arc<[Sheet]>,
+    query: &str,
+    case: bool,
+) -> crate::work::Work<Vec<Point>> {
+    let Some(re) = crate::find::pattern(query, case) else {
+        return crate::work::Work::Ready(vec![]);
+    };
+    crate::work::Work::thread(ctx, move |cancel| {
+        let mut found = vec![];
+        for (sheet, s) in sheets.iter().enumerate() {
+            let mut visit = |row: usize, r: &Row| {
+                for cell in r.cells.iter().filter(|c| re.is_match(&c.value.text)) {
+                    let col = s.columns.partition_point(|c| c.index < cell.col);
+                    ensure!(found.len() < HITS, "Too many matches");
+                    found.push(Point { sheet, row, col });
+                }
+                Ok(())
+            };
+            // A table that can't be read says so in place.
+            let _ = s.rows.each(0..=usize::MAX, Cut::Text, cancel, &mut visit);
+            if found.len() == HITS || cancel() {
+                break;
+            }
+        }
+        found
+    })
 }
 
 fn search(
@@ -594,7 +738,7 @@ fn search(
     let (mut sheet, mut row, mut index) = (0, 0, 0);
     crate::find::Lookup::scan(ctx, query, case, move |found, re, slice| {
         while let Some(s) = sheets.get(sheet) {
-            while let Some(r) = s.rows.get(row) {
+            while let Some(r) = s.rows.loaded().get(row) {
                 while let Some(cell) = r.cells.get(index) {
                     let v = &cell.value;
                     if slice.checkpoint(index, || {

@@ -599,10 +599,10 @@ impl App {
                     .any(|e| matches!(e, Input::Text(_) | Input::Cut | Input::Paste(_)))
             })
         {
-            let text = if table.info.format == Format::Archive {
-                "Workbook preview is read-only"
-            } else {
-                "Table is read-only · Enter opens this field in Source"
+            let text = match table.kind {
+                crate::table::Input::Workbook => "Workbook preview is read-only",
+                crate::table::Input::Database => "Databases are read-only",
+                _ => "Table is read-only · Enter opens this field in Source",
             };
             self.message(text.into());
             return;

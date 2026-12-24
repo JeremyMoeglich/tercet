@@ -1,8 +1,9 @@
 //! Keep physical coordinates and pair only comparable cells across versions.
-use super::{Change, Kind, Point, Row, Sheet, Value};
+use super::{Cell, Change, Field, Kind, Point, Row, Sheet, Value, pager::Rows};
 use crate::diff;
 use imara_diff::InternedInput;
 use indexmap::IndexSet;
+use std::collections::HashMap;
 impl Row {
     fn mark(&mut self, other: Option<&Row>) {
         self.changed = true;
@@ -207,21 +208,24 @@ impl Sheet {
         } else {
             rows = records.into_iter().flatten().collect();
         }
-        let (columns, frozen) = Self::layout(&rows);
+        let (columns, frozen) = Self::layout(&rows, &[]);
         Self {
             name: name.into(),
-            rows,
+            rows: Rows::Loaded(rows),
             columns,
             headers,
             change,
             frozen,
+            fields: vec![],
+            note: None,
+            stop: change.is_some(),
         }
     }
 
     // One stop per changed cell, shared by its before and after rows.
     // A wholly added or removed row or worksheet only needs one stop.
     pub(super) fn edits(&self, sheet: usize, out: &mut Vec<Point>) {
-        if self.change.is_some() {
+        if self.stop {
             out.push(Point {
                 sheet,
                 ..Point::default()
@@ -238,12 +242,21 @@ impl Sheet {
                 out.push(Point { sheet, row: 0, col });
             }
         }
-        for (row, r) in self.rows.iter().enumerate().filter(|(_, r)| r.changed) {
+        let rows = self.rows.loaded();
+        let start = out.len();
+        // An added first row already stops there.
+        if rows.first().is_none_or(|r| !r.changed || r.paired) {
+            let sides = self.fields.iter().enumerate();
+            for (col, _) in sides.filter(|(_, f)| f.side.is_some()) {
+                out.push(Point { sheet, row: 0, col });
+            }
+        }
+        for (row, r) in rows.iter().enumerate().filter(|(_, r)| r.changed) {
             if !r.paired {
                 out.push(Point { sheet, row, col: 0 });
             } else if r.side == 0 {
                 let start = out.len();
-                for c in r.cells.iter().chain(&self.rows[row + 1].cells).filter(|c| {
+                for c in r.cells.iter().chain(&rows[row + 1].cells).filter(|c| {
                     c.change.is_some() && self.headers.as_ref().is_none_or(|h| !h.extra(c.col))
                 }) {
                     let col = self.columns.partition_point(|v| v.index < c.col);
@@ -252,5 +265,93 @@ impl Sheet {
                 out[start..].sort_unstable();
             }
         }
+        out[start..].sort_unstable();
     }
+}
+
+// Emit both versions of a database row, or one if it reads the same. A
+// column in only one version is no reason to mark every row.
+fn emit(pair: [Option<Row>; 2], fields: &[Field], out: &mut Vec<Row>) {
+    let shared = |c: &Cell| fields[usize::from(c.col)].side.is_none();
+    let [mut old, mut new] = pair;
+    if let (Some(a), Some(b)) = (&mut old, &mut new) {
+        let mut cells = a.cells.iter().filter(|c| shared(c));
+        if b.cells.iter().filter(|c| shared(c)).eq(cells.by_ref()) {
+            b.cells.extend(a.cells.extract_if(.., |c| !shared(c)));
+            b.cells.sort_by_key(|c| c.col);
+            return out.extend(new);
+        }
+    }
+    let whole = old.is_none() || new.is_none();
+    if let Some(r) = &mut old {
+        r.mark(new.as_ref());
+    }
+    if let Some(r) = &mut new {
+        r.mark(old.as_ref());
+    }
+    for r in [&mut old, &mut new].into_iter().flatten() {
+        for c in r.cells.iter_mut().filter(|c| !whole && !shared(c)) {
+            c.change = None;
+        }
+    }
+    out.extend(old);
+    out.extend(new);
+}
+
+/// Pair rows by their key, in the new order.
+pub(super) fn keyed([old, new]: [Vec<Row>; 2], key: &[usize], fields: &[Field]) -> Vec<Row> {
+    let name = |r: &Row| -> Vec<(bool, Box<str>)> {
+        let cells = key.iter().map(|&col| r.cell(col as u16));
+        let cells = cells.map(|c| c.map(|c| (c.value.kind == Kind::Number, c.value.text.clone())));
+        cells.map(Option::unwrap_or_default).collect()
+    };
+    let places: HashMap<_, _> = old.iter().enumerate().map(|(i, r)| (name(r), i)).collect();
+    let pairs: Vec<_> = new.iter().map(|r| places.get(&name(r)).copied()).collect();
+    let mut kept = vec![false; old.len()];
+    for &i in pairs.iter().flatten() {
+        kept[i] = true;
+    }
+    let mut old: Vec<_> = old.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(new.len());
+    let mut at = 0;
+    for (row, pair) in new.into_iter().zip(pairs) {
+        // Removed rows stay in place, before any that were added there.
+        while pair.map_or(kept.get(at) == Some(&false), |i| at < i) {
+            if !kept[at] {
+                emit([old[at].take(), None], fields, &mut out);
+            }
+            at += 1;
+        }
+        at = at.max(pair.map_or(0, |i| i + 1));
+        emit(
+            [pair.and_then(|i| old[i].take()), Some(row)],
+            fields,
+            &mut out,
+        );
+    }
+    for (row, _) in old.into_iter().zip(kept).skip(at).filter(|(_, kept)| !kept) {
+        emit([row, None], fields, &mut out);
+    }
+    out
+}
+
+/// Without a key, rows can only be told apart by their contents.
+pub(super) fn unkeyed(rows: [Vec<Row>; 2], fields: &[Field]) -> Vec<Row> {
+    let cells = |r: &Row| {
+        let shared = r
+            .cells
+            .iter()
+            .filter(|c| fields[usize::from(c.col)].side.is_none());
+        let mut hash = std::hash::DefaultHasher::new();
+        shared.for_each(|c| std::hash::Hash::hash(c, &mut hash));
+        std::hash::Hasher::finish(&hash)
+    };
+    let hunks = compare(rows[0].iter().map(cells), rows[1].iter().map(cells));
+    let gaps = hunks.hunks().filter(|h| h.before.len() != h.after.len());
+    let gaps = gaps.collect();
+    let mut out = vec![];
+    for (_, pair) in diff::align(rows, gaps) {
+        emit(pair, fields, &mut out);
+    }
+    out
 }

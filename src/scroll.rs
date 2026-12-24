@@ -194,6 +194,35 @@ impl Paging {
         y
     }
 
+    /// A bar for content without pages. Returns where a drag moves its top.
+    pub fn whole(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        total: f64,
+        visible: f32,
+        y: f64,
+    ) -> Option<f64> {
+        let room = total - f64::from(visible);
+        if room <= 0. {
+            return None;
+        }
+        let extent = Extent {
+            page: 0,
+            count: 1,
+            tail_rows: 0,
+            height: room as f32 + HEIGHT,
+            visible,
+            previous: None,
+        };
+        let track = Rect::from_min_max(pos2(area.right() - 13., area.top()), area.max);
+        self.bar(ui, track, None, extent, y as f32);
+        match self.target.take()?.position {
+            Position::Fraction(fraction) => Some(fraction * room),
+            _ => None,
+        }
+    }
+
     pub fn bar(&mut self, ui: &mut Ui, track: Rect, map: Option<Rect>, extent: Extent, y: f32) {
         let len = map.unwrap_or(track).height();
         if len <= 0. || extent.visible >= extent.total() {

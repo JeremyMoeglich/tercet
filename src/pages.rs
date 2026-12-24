@@ -14,7 +14,7 @@ use std::{
     fmt::Write as _,
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -117,7 +117,7 @@ impl FileInfo {
     // Keep quoting, delimiters and line endings visible in CSV diffs.
     pub fn automatic(self) -> Format {
         match self.table {
-            Some(crate::table::Input::Workbook) => Format::Table,
+            Some(crate::table::Input::Workbook | crate::table::Input::Database) => Format::Table,
             Some(_)
                 if self.bytes.contains(&None)
                     && self
@@ -182,7 +182,12 @@ impl FileInfo {
             bytes,
             packed,
             member: false,
-            table: crate::table::Input::detect(path, format),
+            table: crate::table::Input::detect(path, format).or_else(|| {
+                let mut inputs = sources.iter().flatten().filter(|s| s.size > 0);
+                let database = |s: &Source| s.prefix.starts_with(crate::table::MAGIC);
+                (inputs.next().is_some_and(database) && inputs.all(database))
+                    .then_some(crate::table::Input::Database)
+            }),
             format,
             language,
             lines: sources.iter().flatten().any(Source::has_lines),
@@ -244,6 +249,8 @@ pub struct Source {
     pub packed: Option<(Compression, u64)>,
     pub prefix: Vec<u8>,
     pub original_encoding: Option<&'static str>,
+    /// Where a live file is, for readers that look beside it.
+    pub path: Option<PathBuf>,
 }
 impl Source {
     // Archive directories and video decoders need random access. Use an
@@ -300,9 +307,12 @@ impl Source {
             ));
         }
         ensure!(ty.is_file(), "Not a regular file");
-        let file = File::open(path)?;
+        let file = File::open(&path)?;
         let size = file.metadata()?.len();
-        Self::from_input(Input::File(file, 0), size)
+        Ok(Self {
+            path: Some(path),
+            ..Self::from_input(Input::File(file, 0), size)?
+        })
     }
     pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
         let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);
@@ -316,6 +326,7 @@ impl Source {
             size,
             prefix,
             original_encoding: None,
+            path: None,
             packed: None,
         })
     }
@@ -326,6 +337,7 @@ impl Source {
             prefix: data,
             input: Input::Empty,
             original_encoding: None,
+            path: None,
             packed: None,
         }
     }
@@ -393,6 +405,9 @@ impl Source {
         let b = self.sample();
         if archive::Kind::detect(b).is_some() {
             return Format::Archive;
+        }
+        if b.starts_with(crate::table::MAGIC) {
+            return Format::Hex;
         }
         if b.starts_with(b"%PDF-") {
             return Format::Pdf;

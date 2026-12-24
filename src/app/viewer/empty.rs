@@ -76,10 +76,11 @@ impl App {
         let alternative = if let Some(crate::table::Problem(kind)) =
             error.downcast_ref::<crate::table::Problem>()
         {
-            Some(if *kind == crate::table::Input::Workbook {
-                ("Browse archive", Format::Archive)
-            } else {
-                ("Show source", Format::Text)
+            use crate::table::Input;
+            Some(match kind {
+                Input::Workbook => ("Browse archive", Format::Archive),
+                Input::Database => ("Show Hex", Format::Hex),
+                Input::Csv | Input::Tsv => ("Show source", Format::Text),
             })
         } else if format == Format::Markdown {
             Some(("Show source", Format::Text))

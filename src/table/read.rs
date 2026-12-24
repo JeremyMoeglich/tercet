@@ -9,12 +9,12 @@ const MAX_COLS: usize = 16_384;
 const MAX_CELLS: usize = 500_000;
 
 #[derive(Default)]
-struct Budget {
+pub(super) struct Budget {
     cells: usize,
     text: usize,
 }
 impl Budget {
-    fn add(&mut self, bytes: usize) -> Result<()> {
+    pub(super) fn add(&mut self, bytes: usize) -> Result<()> {
         self.cells += 1;
         self.text += bytes;
         ensure!(

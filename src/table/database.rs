@@ -1,0 +1,675 @@
+//! SQLite databases, only ever read. Looking at one must not create files
+//! beside it, wait for long on its writer or run anything from its schema.
+//! A single version is read a page at a time. A comparison holds the rows
+//! that differ and pairs them by primary key.
+use super::{
+    Field, Kind, Row, Sheet, Value,
+    compare::{keyed, unkeyed},
+    pager::{Pager, Rows},
+    read::Budget,
+};
+use crate::{
+    document::Side,
+    pages::{Input, Source},
+};
+use anyhow::{Context as _, Result, ensure};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub const MAGIC: &[u8] = b"SQLite format 3\0";
+pub const SCHEMA: &str = "Schema";
+// SQLite can only open a path or a buffer.
+const MEMORY: u64 = 256 << 20;
+// Enough of a cell to read it in place. Copying reads the whole value.
+const PREVIEW: usize = 4096;
+// Views can wait until someone looks at them.
+const VIEWS: Duration = Duration::from_millis(300);
+// Count all rows ahead of time only if that takes no noticeable time.
+const SMALL: u64 = 64 << 20;
+// Unchanged rows give way in larger comparisons.
+const FULL: usize = 200_000;
+
+pub struct Database {
+    conn: Mutex<Connection>,
+    deadline: Arc<Mutex<Option<Instant>>>,
+}
+
+struct Item {
+    name: String,
+    kind: String,
+    fields: Vec<Field>,
+    key: Vec<String>,
+}
+
+pub fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+impl Database {
+    /// The second value warns about changes that only a writer could show.
+    fn open(mut source: Source) -> Result<(Self, bool)> {
+        let log = |source: &Source| source.prefix.get(19) == Some(&2);
+        let mut hidden = false;
+        let mut conn = if let (Input::File(..), Some(path)) = (&source.input, &source.path) {
+            let beside = |suffix| {
+                let mut path = path.clone().into_os_string();
+                path.push(suffix);
+                PathBuf::from(path)
+            };
+            // Joining a write-ahead log needs its shared index, which SQLite
+            // would create. Without one there is no writer to agree with.
+            let logged = log(&source) && beside("-wal").metadata().is_ok_and(|m| m.len() > 0);
+            let shared = logged && beside("-shm").exists();
+            hidden = logged && !shared;
+            let mut url = url::Url::from_file_path(path)
+                .ok()
+                .context("Cannot open this path as a database")?;
+            url.set_query(Some(if log(&source) && !shared {
+                "mode=ro&immutable=1"
+            } else {
+                "mode=ro"
+            }));
+            Connection::open_with_flags(
+                url.as_str(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?
+        } else {
+            source.buffer_up_to(MEMORY)?;
+            ensure!(
+                source.prefix.len() as u64 <= MEMORY,
+                "A database in Git or an archive is limited to 256 MiB"
+            );
+            // A buffer has no log, but the header can still ask for one.
+            if log(&source) {
+                source.prefix[18..20].fill(1);
+            }
+            let mut conn = Connection::open_in_memory()?;
+            let data = source.prefix.as_slice();
+            conn.deserialize_read_exact("main", data, data.len(), true)?;
+            conn
+        };
+        conn.busy_timeout(Duration::from_secs(2))?;
+        // Leave the log to its writer, even when that has gone.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+        // Sort in memory. Rows of a view could otherwise reach the disk.
+        conn.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cell_size_check=ON",
+        )?;
+        let deadline = Arc::new(Mutex::new(None::<Instant>));
+        let limit = deadline.clone();
+        conn.progress_handler(
+            10_000,
+            Some(move || {
+                limit
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|end| Instant::now() > end)
+            }),
+        )?;
+        let database = Self {
+            conn: Mutex::new(conn),
+            deadline,
+        };
+        Ok((database, hidden))
+    }
+
+    /// Views can compute forever, so those need a deadline.
+    pub fn run<T>(
+        &self,
+        until: Option<Instant>,
+        run: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let conn = self.conn.lock().unwrap();
+        *self.deadline.lock().unwrap() = until;
+        let result = run(&conn);
+        *self.deadline.lock().unwrap() = None;
+        result.map_err(|error| {
+            let code = error.downcast_ref::<rusqlite::Error>();
+            match code.and_then(|e| e.sqlite_error_code()) {
+                Some(rusqlite::ErrorCode::OperationInterrupted) => {
+                    anyhow::anyhow!("This view takes too long to compute")
+                }
+                _ => error,
+            }
+        })
+    }
+
+    fn items(&self) -> Result<Vec<Item>> {
+        let mut items = self.run(None, |conn| {
+            let list = conn
+                .prepare(
+                    "SELECT name, type, wr FROM pragma_table_list
+                 WHERE schema = 'main' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+                 ORDER BY type = 'shadow', type = 'view', name COLLATE NOCASE",
+                )?
+                .query_map([], |r| {
+                    Ok((
+                        Item {
+                            name: r.get(0)?,
+                            kind: r.get(1)?,
+                            fields: vec![],
+                            key: vec![],
+                        },
+                        r.get::<_, bool>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>();
+            Ok(list?)
+        })?;
+        for (item, no_rowid) in &mut items {
+            // Opening a broken view reports its error in place.
+            item.fields = self.fields(&item.name).unwrap_or_default();
+            if !matches!(item.kind.as_str(), "table" | "shadow") {
+                continue;
+            }
+            item.key = if *no_rowid {
+                let mut key: Vec<_> = item.fields.iter().filter(|f| f.key > 0).collect();
+                key.sort_by_key(|f| f.key);
+                key.iter().map(|f| quote(&f.name)).collect()
+            } else {
+                // A column can take over a name of the row number.
+                let taken = |name: &&str| {
+                    let mut fields = item.fields.iter();
+                    !fields.any(|f| f.name.eq_ignore_ascii_case(name))
+                };
+                let mut names = ["rowid", "_rowid_", "oid"].into_iter();
+                names.find(taken).map(Into::into).into_iter().collect()
+            };
+        }
+        Ok(items.into_iter().map(|(item, _)| item).collect())
+    }
+
+    fn fields(&self, table: &str) -> Result<Vec<Field>> {
+        self.run(None, |conn| {
+            let mut links: HashMap<String, String> = conn
+                .prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)")?
+                .query_map([table], |r| {
+                    let (from, table): (String, String) = (r.get(0)?, r.get(1)?);
+                    let to = r.get::<_, Option<String>>(2)?;
+                    let to = to.map_or(table.clone(), |to| format!("{table}.{to}"));
+                    Ok((from, to))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let fields = conn.prepare(
+                "SELECT name, type, \"notnull\", pk FROM pragma_table_xinfo(?1) WHERE hidden <> 1",
+            )?
+            .query_map([table], |r| {
+                let name: String = r.get(0)?;
+                Ok(Field {
+                    link: links.remove(&name),
+                    name: name.into(),
+                    kind: r.get(1)?,
+                    required: r.get(2)?,
+                    key: r.get(3)?,
+                    side: None,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>();
+            Ok(fields?)
+        })
+    }
+
+    // The definitions themselves, first in the list of tables.
+    fn definitions(&self) -> Result<Vec<[String; 3]>> {
+        self.run(None, |conn| {
+            let list = conn
+                .prepare(
+                    "SELECT name, type, sql FROM sqlite_schema
+                 WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND sql IS NOT NULL
+                 ORDER BY type = 'trigger', type = 'index', type = 'view', name COLLATE NOCASE",
+                )?
+                .query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]))?
+                .collect::<rusqlite::Result<_>>();
+            Ok(list?)
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cut {
+    Preview,
+    /// All text, but only the start of binary data.
+    Text,
+    Whole,
+}
+
+pub fn value(value: ValueRef, cut: Cut) -> Value {
+    let (kind, text) = match value {
+        ValueRef::Null => (Kind::Null, String::new()),
+        ValueRef::Integer(n) => (Kind::Number, n.to_string()),
+        ValueRef::Real(n) => (Kind::Number, format!("{n:?}")),
+        ValueRef::Text(bytes) => {
+            let long = cut == Cut::Preview && bytes.len() > PREVIEW;
+            let mut shown = if long { &bytes[..PREVIEW] } else { bytes };
+            if long
+                && let Err(e) = std::str::from_utf8(shown)
+                && e.error_len().is_none()
+            {
+                shown = &shown[..e.valid_up_to()];
+            }
+            let mut text = String::from_utf8_lossy(shown).into_owned();
+            if long {
+                text.push('…');
+            }
+            (Kind::Text, text)
+        }
+        ValueRef::Blob(bytes) => {
+            use std::fmt::Write;
+            let whole = cut == Cut::Whole;
+            let shown = if whole {
+                bytes.len()
+            } else {
+                bytes.len().min(32)
+            };
+            let mut text = String::with_capacity(shown * 2 + 32);
+            for b in &bytes[..shown] {
+                let _ = write!(text, "{b:02X}");
+            }
+            if !whole {
+                let more = if shown < bytes.len() { "…" } else { "" };
+                let _ = write!(text, "{more} · {} bytes", bytes.len());
+            }
+            (Kind::Blob, text)
+        }
+    };
+    Value::new(kind, text.into(), None)
+}
+
+pub(super) struct Contents {
+    pub sheets: Vec<Sheet>,
+    /// Changes wait in a log that only a writer can join.
+    pub hidden: bool,
+}
+
+type Definitions = Option<Vec<[String; 3]>>;
+
+pub(super) fn load(
+    inputs: &mut [Option<Source>; 2],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Contents> {
+    let compare = inputs.iter().all(Option::is_some);
+    let mut hidden = false;
+    let mut small = true;
+    let mut definitions = [None, None];
+    let mut tables = indexmap::IndexMap::<String, [Option<(Item, Arc<Database>)>; 2]>::new();
+    // Follow the order of the new version.
+    for side in [1, 0] {
+        let Some(source) = inputs[side].take() else {
+            continue;
+        };
+        // A new database is an empty file until something is written.
+        if source.size == 0 {
+            continue;
+        }
+        small &= source.size <= SMALL;
+        let (db, log) = Database::open(source).context(Side(side))?;
+        hidden |= log;
+        definitions[side] = Some(db.definitions().context(Side(side))?);
+        let db = Arc::new(db);
+        for item in db.items().context(Side(side))? {
+            let pair = tables.entry(item.name.clone()).or_default();
+            pair[side] = Some((item, db.clone()));
+        }
+        ensure!(!cancel(), "Cancelled");
+    }
+    let mut budget = Budget::default();
+    let views = Instant::now() + VIEWS;
+    let mut sheets = Vec::with_capacity(tables.len() + 1);
+    for (name, pair) in tables {
+        ensure!(!cancel(), "Cancelled");
+        sheets.push(match pair {
+            [Some(old), Some(new)] => compare_table(name, old, new, views, &mut budget, cancel)?,
+            [old, new] => {
+                let side = usize::from(new.is_some());
+                let mut sheet = paged(new.or(old).unwrap(), views);
+                sheet.change = compare.then_some(side);
+                sheet.stop = compare;
+                sheet
+            }
+        });
+    }
+    let counted = !compare && small;
+    if counted {
+        for pager in sheets.iter().filter_map(|s| s.rows.pager()) {
+            // An unreadable table shows its error in place.
+            if pager.keyed() && pager.error().is_none() {
+                let _ = pager.reach(usize::MAX, cancel);
+                ensure!(!cancel(), "Cancelled");
+            }
+        }
+    }
+    sheets.insert(0, overview(definitions, &sheets, counted, compare));
+    Ok(Contents { sheets, hidden })
+}
+
+fn overview(
+    definitions: [Definitions; 2],
+    sheets: &[Sheet],
+    counted: bool,
+    compare: bool,
+) -> Sheet {
+    let mut names = vec!["Name", "Type", "Definition"];
+    if counted {
+        names.insert(2, "Rows");
+    }
+    let text = |text: String| Value::new(Kind::Text, text.into(), None);
+    let mut rows = [vec![], vec![]];
+    for (side, list) in definitions.into_iter().enumerate() {
+        for (i, [name, kind, sql]) in list.into_iter().flatten().enumerate() {
+            let mut row = Row::new(i as u32 + 1);
+            row.side = side;
+            let sheet = sheets.iter().find(|s| *s.name == *name);
+            row.push(0, text(name));
+            if counted {
+                let listed = sheet.filter(|_| matches!(kind.as_str(), "table" | "view"));
+                let total = listed.and_then(|s| s.rows.pager()?.total());
+                let total = total.map(|n| n.to_string()).unwrap_or_default();
+                row.push(2, Value::new(Kind::Number, total.into(), None));
+            }
+            row.push(1, text(kind));
+            row.push(names.len() - 1, text(sql));
+            row.cells.sort_by_key(|c| c.col);
+            rows[side].push(row);
+        }
+    }
+    let fields: Vec<_> = names.into_iter().map(Field::named).collect();
+    let rows = if compare {
+        keyed(rows, &[0, 1], &fields)
+    } else {
+        rows.into_iter().flatten().collect()
+    };
+    let mut sheet = Sheet::plain(SCHEMA.into(), Rows::Loaded(rows), fields);
+    // Leave room to read a definition in place.
+    let last = sheet.columns.last_mut().unwrap();
+    last.width = last.width.max(720.);
+    sheet
+}
+
+fn paged((item, db): (Item, Arc<Database>), views: Instant) -> Sheet {
+    let pager = Pager::new(db, &item.name, &item.fields, &item.key);
+    pager.start(views);
+    Sheet::plain(item.name, Rows::Paged(pager.into()), item.fields)
+}
+
+// Columns only in the old version keep their place among the others.
+fn merge(old: &[Field], new: &[Field]) -> Vec<Field> {
+    let mut fields = new.to_vec();
+    for f in &mut fields {
+        f.side = place(old, &f.name).is_none().then_some(1);
+    }
+    let mut at = 0;
+    for f in old {
+        if let Some(i) = place(&fields, &f.name) {
+            at = i + 1;
+        } else {
+            fields.insert(at, f.clone());
+            fields[at].side = Some(0);
+            at += 1;
+        }
+    }
+    fields
+}
+
+fn place(fields: &[Field], name: &str) -> Option<usize> {
+    fields.iter().position(|f| *f.name == *name)
+}
+
+fn compare_table(
+    name: String,
+    old: (Item, Arc<Database>),
+    new: (Item, Arc<Database>),
+    views: Instant,
+    budget: &mut Budget,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Sheet> {
+    // Everything else follows from the tables and definitions.
+    if old.0.kind != "table" || new.0.kind != "table" {
+        let mut sheet = paged(new, views);
+        sheet.note = Some("Not compared".into());
+        return Ok(sheet);
+    }
+    let fields = merge(&old.0.fields, &new.0.fields);
+    let mut budget_left = true;
+    match differences([&old, &new], &fields, budget, &mut budget_left, cancel) {
+        Ok(None) => Ok(paged(new, views)),
+        Ok(Some((rows, whole))) => {
+            let mut sheet = Sheet::plain(name, Rows::Loaded(rows), fields);
+            sheet.note = (!whole).then(|| "Unchanged rows are hidden".into());
+            Ok(sheet)
+        }
+        Err(error) => {
+            ensure!(!cancel(), "Cancelled");
+            let mut sheet = paged(new, views);
+            sheet.stop = true;
+            sheet.note = Some(if budget_left {
+                format!("Cannot compare · {error:#}")
+            } else {
+                "Too many changes to compare".into()
+            });
+            Ok(sheet)
+        }
+    }
+}
+
+/// The rows to show, and whether those are all rows. None if both match.
+fn differences(
+    pair: [&(Item, Arc<Database>); 2],
+    fields: &[Field],
+    budget: &mut Budget,
+    fits: &mut bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<(Vec<Row>, bool)>> {
+    let pagers = pair.map(|(item, db)| Pager::new(db.clone(), &item.name, &item.fields, &item.key));
+    let slots = pair.map(|(item, _)| {
+        let slots = item.fields.iter().map(|f| place(fields, &f.name).unwrap());
+        slots.collect::<Vec<_>>()
+    });
+    let shared: Vec<_> = (0..fields.len())
+        .filter_map(|slot| {
+            let [a, b] = slots.each_ref().map(|s| s.iter().position(|v| *v == slot));
+            Some([a?, b?])
+        })
+        .collect();
+    // First find out which rows differ, keeping only their hashes.
+    let hash = |side: usize, row: &rusqlite::Row| -> Result<u64> {
+        let mut hash = DefaultHasher::new();
+        for columns in &shared {
+            match row.get_ref(columns[side])? {
+                ValueRef::Null => 0.hash(&mut hash),
+                ValueRef::Integer(n) => (1, n).hash(&mut hash),
+                ValueRef::Real(n) => (2, n.to_bits()).hash(&mut hash),
+                ValueRef::Text(text) => (3, text).hash(&mut hash),
+                ValueRef::Blob(data) => (4, data).hash(&mut hash),
+            }
+        }
+        Ok(hash.finish())
+    };
+    let mut counts = HashMap::<u64, i64>::new();
+    let mut cells = 0;
+    for (side, pager) in pagers.iter().enumerate() {
+        pager.scan(cancel, &mut |_, row| {
+            cells += slots[side].len();
+            *counts.entry(hash(side, row)?).or_default() += [-1, 1][side];
+            Ok(())
+        })?;
+    }
+    let counts = counts.into_iter().filter(|(_, n)| *n != 0);
+    let differ: HashSet<u64> = counts.map(|(hash, _)| hash).collect();
+    if differ.is_empty() && fields.iter().all(|f| f.side.is_none()) {
+        return Ok(None);
+    }
+    let whole = cells <= FULL;
+    let mut rows = [vec![], vec![]];
+    for (side, pager) in pagers.iter().enumerate() {
+        pager.scan(cancel, &mut |i, r| {
+            if !whole && !differ.contains(&hash(side, r)?) {
+                return Ok(());
+            }
+            let mut row = Row::new(i as u32 + 1);
+            row.side = side;
+            for (col, &slot) in slots[side].iter().enumerate() {
+                let data = r.get_ref(col)?;
+                let mut cell = value(data, Cut::Text);
+                if let ValueRef::Blob(data) = data {
+                    // Tell apart binary data with the same start and size.
+                    cell.text = format!("{} · {:08x}", cell.text, crc32fast::hash(data)).into();
+                }
+                *fits = budget.add(cell.text.len()).is_ok();
+                ensure!(*fits, "Too many changes");
+                row.push(slot, cell);
+            }
+            row.cells.sort_by_key(|c| c.col);
+            rows[side].push(row);
+            Ok(())
+        })?;
+    }
+    let keys = pair.map(|(item, _)| {
+        let mut key: Vec<_> = item.fields.iter().filter(|f| f.key > 0).collect();
+        key.sort_by_key(|f| f.key);
+        let key = key.iter().map(|f| place(fields, &f.name).unwrap());
+        key.collect::<Vec<_>>()
+    });
+    let rows = if !keys[0].is_empty() && keys[0] == keys[1] {
+        keyed(rows, &keys[0], fields)
+    } else {
+        unkeyed(rows, fields)
+    };
+    Ok(Some((rows, whole)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &std::path::Path, sql: &str) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        conn
+    }
+
+    fn cells(sheet: &Sheet) -> Vec<String> {
+        let mut out = vec![];
+        let mut visit = |_: usize, r: &Row| {
+            let sign = [["", ""], ["-", "+"]][usize::from(r.changed)][r.side];
+            let cells = r.cells.iter().map(|c| {
+                let mark = if c.change.is_some() { "*" } else { "" };
+                format!("{mark}{}", c.display())
+            });
+            out.push(format!("{sign}{}", cells.collect::<Vec<_>>().join("|")));
+            Ok(())
+        };
+        let all = 0..=usize::MAX;
+        (sheet.rows.each(all, Cut::Whole, &|| false, &mut visit)).unwrap();
+        out
+    }
+
+    #[test]
+    fn comparison_pairs_rows_by_key_and_columns_by_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = |name: &str, sql: &str| -> Result<_> {
+            let path = dir.path().join(name);
+            drop(write(&path, sql));
+            Ok(Some(Source::bytes(std::fs::read(path)?)))
+        };
+        let mut inputs = [
+            source(
+                "old",
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, gone, name);
+                 INSERT INTO t VALUES (1, 'a', 'x'), (2, 'b', 'y'), (4, 'c', NULL);
+                 CREATE TABLE same(v); INSERT INTO same VALUES (1);",
+            )?,
+            source(
+                "new",
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, name, extra);
+                 INSERT INTO t VALUES (1, 'x', 7), (3, 'z', 8), (4, '', 9);
+                 CREATE TABLE same(v); INSERT INTO same VALUES (1);",
+            )?,
+        ];
+        let sheets = load(&mut inputs, &|| false)?.sheets;
+        let names: Vec<_> = sheets.iter().map(|s| &*s.name).collect();
+        assert_eq!(names, [SCHEMA, "same", "t"]);
+        assert!(matches!(sheets[1].rows, Rows::Paged(_)));
+        let fields: Vec<_> = (sheets[2].fields.iter().map(|f| (&*f.name, f.side))).collect();
+        assert_eq!(
+            fields,
+            [
+                ("id", None),
+                ("gone", Some(0)),
+                ("name", None),
+                ("extra", Some(1))
+            ]
+        );
+        assert_eq!(
+            cells(&sheets[2]),
+            ["1|a|x|7", "-*2|*b|*y", "+*3|*z|*8", "-4|c|*", "+4|*|9"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pages_cover_every_row_with_or_without_a_rowid() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("data");
+        drop(write(
+            &path,
+            "CREATE TABLE a(rowid TEXT, v);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
+             INSERT INTO a SELECT 'same', i FROM n;
+             DELETE FROM a WHERE v = 300;
+             CREATE TABLE b(x, y, PRIMARY KEY (x, y)) WITHOUT ROWID;
+             INSERT INTO b SELECT v / 300, v FROM a;
+             CREATE VIEW c AS SELECT v FROM a;",
+        ));
+        let mut inputs = [None, Some(Source::disk(dir.path(), "data")?)];
+        let sheets = load(&mut inputs, &|| false)?.sheets;
+        let values = (1..=1024).filter(|v| *v != 300);
+        let expected =
+            |text: &dyn Fn(usize) -> String| values.clone().map(text).collect::<Vec<_>>();
+        assert_eq!(cells(&sheets[1]), expected(&|v| format!("same|{v}")));
+        assert_eq!(cells(&sheets[2]), expected(&|v| format!("{}|{v}", v / 300)));
+        assert_eq!(cells(&sheets[3]), expected(&|v| v.to_string()));
+        assert!(sheets[1..].iter().all(|s| s.rows.len() == 1023));
+        Ok(())
+    }
+
+    #[test]
+    fn write_ahead_log_is_joined_only_with_its_writer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("live");
+        let writer = write(
+            &path,
+            "PRAGMA journal_mode = WAL; CREATE TABLE t(v); INSERT INTO t VALUES (1);",
+        );
+        let look = |name: &str| -> Result<_> {
+            let mut inputs = [None, Some(Source::disk(dir.path(), name)?)];
+            let contents = load(&mut inputs, &|| false)?;
+            Ok((contents.sheets.get(1).map(cells), contents.hidden))
+        };
+        writer.execute_batch("PRAGMA wal_checkpoint; INSERT INTO t VALUES (2);")?;
+        let both = Some(vec!["1".to_owned(), "2".to_owned()]);
+        let first = Some(vec!["1".to_owned()]);
+        assert_eq!(look("live")?, (both.clone(), false));
+        // A copy without the shared index has no writer to ask.
+        std::fs::copy(&path, dir.path().join("copy"))?;
+        std::fs::copy(dir.path().join("live-wal"), dir.path().join("copy-wal"))?;
+        assert_eq!(look("copy")?, (first, true));
+        drop(writer);
+        assert_eq!(look("live")?, (both, false));
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())?
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["copy", "copy-wal", "live"]);
+        Ok(())
+    }
+}

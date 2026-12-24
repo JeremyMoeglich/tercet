@@ -106,6 +106,9 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                     "xlsm",
                     "workbook",
                     "cells",
+                    "sqlite",
+                    "database",
+                    "db",
                 ],
                 Format::Markdown => &["md", "preview", "rendered", "readme"],
                 Format::Hex => &["binary", "bytes"],
@@ -254,7 +257,7 @@ impl App {
                             }
                             Format::Table => {
                                 self.icons.paint(&p, Icon::Table, icon, 15., ink.dim);
-                                "CSV, TSV, XLSX"
+                                "CSV, XLSX, SQLite"
                             }
                             Format::Archive => {
                                 self.icons.file(&p, "x.zip", icon, ink.dim);

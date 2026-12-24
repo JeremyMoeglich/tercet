@@ -5,7 +5,7 @@ use crate::theme::*;
 use crate::{
     document::media::Frames,
     icons::{Icon, Icons},
-    scroll::{Extent, Paging, Position},
+    scroll::Paging,
     text_menu,
     view::HEIGHT,
 };
@@ -757,28 +757,13 @@ impl Preview {
     fn scroll_bar(&mut self, ui: &mut Ui, area: Rect, visible: f32) {
         let heights = &self.layout.heights;
         let total = heights.iter().map(|h| h.0).sum::<f32>() + TOP + BOTTOM;
-        if total <= visible {
-            return;
-        }
         let (at, y) = self.layout.at;
         let offset = heights[..at].iter().map(|h| h.0).sum::<f32>() + TOP - y;
-        let extent = Extent {
-            page: 0,
-            count: 1,
-            tail_rows: 0,
-            height: total - visible + HEIGHT,
-            visible,
-            previous: None,
-        };
-        let track = Rect::from_min_max(pos2(area.right() - 13., area.top()), area.max);
-        self.layout.paging.bar(ui, track, None, extent, offset);
-        let Some(target) = self.layout.paging.target.take() else {
+        let paging = &mut self.layout.paging;
+        let Some(top) = paging.whole(ui, area, total.into(), visible, offset.into()) else {
             return;
         };
-        let Position::Fraction(fraction) = target.position else {
-            return;
-        };
-        let mut y = TOP - fraction as f32 * (total - visible);
+        let mut y = TOP - top as f32;
         let mut i = 0;
         while i + 1 < heights.len() && y + heights[i].0 <= 0. {
             y += heights[i].0;

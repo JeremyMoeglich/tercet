@@ -1,5 +1,5 @@
 mod lookup;
-pub use lookup::Lookup;
+pub use lookup::{Lookup, pattern};
 
 use crate::{
     document::{Row, Text},

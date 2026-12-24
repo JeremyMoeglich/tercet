@@ -1,4 +1,4 @@
-use super::{Cell, Cells, Kind, Point, Sheet, Table, between};
+use super::{Cell, Cells, Field, Input, Kind, Point, Row, Sheet, Table, between};
 use crate::{
     icons::{Icon, Icons},
     theme::*,
@@ -7,6 +7,8 @@ use eframe::egui::{scroll_area::ScrollSource, *};
 
 const LINE: f32 = 26.;
 const GUTTER_WIDTH: f32 = 74.;
+// Keep the last row and column clear of the scroll bars.
+const BAR: f32 = 14.;
 
 fn letter(index: u16) -> String {
     let mut name = String::new();
@@ -29,6 +31,9 @@ fn limited(s: &str, limit: usize) -> String {
 
 impl Cell {
     fn preview(&self) -> String {
+        if self.value.kind == Kind::Null {
+            return "NULL".into();
+        }
         let text = self.display();
         let start = if let Some(c) = self.change
             && text.len() > 32
@@ -64,6 +69,8 @@ impl Cell {
                 Kind::Date => "date",
                 Kind::Bool => "boolean",
                 Kind::Error => "error",
+                Kind::Null => "null",
+                Kind::Blob => "blob",
             };
             s.push_str(" · ");
             s.push_str(kind);
@@ -81,7 +88,56 @@ impl Cell {
     }
 }
 
+impl Field {
+    fn paint(&self, painter: &Painter, rect: Rect, selected: bool) {
+        let (sign, color) = match self.side {
+            Some(0) => ("− ", MINUS),
+            Some(_) => ("+ ", PLUS),
+            None => ("", if selected { ACCENT } else { FG }),
+        };
+        let at = pos2(rect.left() + 9., rect.center().y);
+        let font = FontId::monospace(12.);
+        let name = format!("{sign}{}", self.name);
+        let name = painter.text(at, Align2::LEFT_CENTER, name, font.clone(), color);
+        let at = pos2(name.right() + 10., at.y);
+        painter.text(at, Align2::LEFT_CENTER, &self.kind, font, GUTTER);
+    }
+
+    fn describe(&self) -> String {
+        let mut text = format!("{} {}", self.name, self.kind);
+        if self.key > 0 {
+            text.push_str("\nPrimary key");
+        }
+        if self.required {
+            text.push_str("\nNever NULL");
+        }
+        if let Some(link) = &self.link {
+            text.push_str("\nRefers to ");
+            text.push_str(link);
+        }
+        text
+    }
+}
+
 impl Sheet {
+    fn count(&self) -> String {
+        let digits = self.rows.len().to_string();
+        let mut n = String::new();
+        for (i, digit) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                n.push(',');
+            }
+            n.push(digit);
+        }
+        match self.rows.pager() {
+            Some(pager) if pager.error().is_some() => "Cannot read".into(),
+            Some(pager) if pager.capped() => format!("First {n} rows"),
+            Some(pager) if pager.total().is_none() => format!("{n}+ rows"),
+            _ if n == "1" => "1 row".into(),
+            _ => format!("{n} rows"),
+        }
+    }
+
     fn column_label(&self, col: u16) -> String {
         let here = letter(col);
         let Some(h) = &self.headers else { return here };
@@ -120,8 +176,15 @@ impl Table {
         let next = f.lookup.update(
             ui,
             input,
-            |_| false,
-            |ctx, query| super::search(ctx, self.sheets.clone(), query, f.case),
+            |hit| *hit < f.from,
+            |ctx, query| {
+                let sheets = self.sheets.clone();
+                if self.kind == Input::Database {
+                    super::search_database(ctx, sheets, query, f.case)
+                } else {
+                    super::search(ctx, sheets, query, f.case)
+                }
+            },
         );
         if let Some(next) = next {
             self.select(next, false);
@@ -129,7 +192,8 @@ impl Table {
     }
 
     fn bar(&mut self, ui: &mut Ui) {
-        if !self.compare && !self.workbook {
+        let sheeted = !self.kind.delimited();
+        if !self.compare && !sheeted {
             return;
         }
         let p = self.selection;
@@ -138,7 +202,7 @@ impl Table {
         ui.horizontal(|ui| {
             ui.set_height(31.);
             ui.add_space(8.);
-            if self.workbook {
+            if sheeted {
                 let title = fit(ui, &s.name, (ui.available_width() / 3.).min(193.));
                 if self.sheets.len() > 1 {
                     ComboBox::from_id_salt("sheet")
@@ -151,10 +215,14 @@ impl Table {
                                     _ => FG,
                                 };
                                 let edits = self.sheet_edits(i);
-                                let title = if edits.is_empty() {
-                                    s.name.to_string()
+                                let count = if self.compare {
+                                    Some(edits.len()).filter(|n| *n > 0)
                                 } else {
-                                    format!("{}   ·   {}", s.name, edits.len())
+                                    s.rows.pager().and_then(|pager| pager.total())
+                                };
+                                let title = match count {
+                                    Some(n) => format!("{}   ·   {n}", s.name),
+                                    None => s.name.to_string(),
                                 };
                                 ui.selectable_value(&mut current, i, label(title, color));
                             }
@@ -165,17 +233,18 @@ impl Table {
                 }
             }
             let count = self.edits.len();
-            let status = if !self.compare {
-                format!("{} rows", s.rows.len())
+            let database = self.kind == Input::Database;
+            let status = if let Some(note) = &s.note {
+                note.clone()
+            } else if !self.compare {
+                s.count()
             } else if let Some(side) = s.change {
-                if side == 0 {
-                    "Deleted sheet".to_owned()
-                } else {
-                    "New sheet".to_owned()
-                }
+                let what = if database { "table" } else { "sheet" };
+                format!("{} {what}", ["Deleted", "New"][side])
             } else if count == 0 {
-                match (self.workbook, self.parts) {
-                    (false, _) => "Cells match · Check Source".into(),
+                match (self.kind, self.parts) {
+                    (Input::Csv | Input::Tsv, _) => "Cells match · Check Source".into(),
+                    (Input::Database, _) => "Same database contents".into(),
                     (_, 0) => "Same workbook contents".into(),
                     (_, 1) => "Cells match · 1 part changed".into(),
                     (_, n) => format!("Cells match · {n} parts changed"),
@@ -191,18 +260,27 @@ impl Table {
                 ui.label(label("Macro file changed", CONSTANT))
                     .on_hover_text("vbaProject.bin changed. Open Archive for all workbook parts.");
             }
-            ui.label(label(status, DIM))
-                .on_hover_text(if self.workbook {
+            if self.hidden {
+                ui.label(label("Recent changes missing", CONSTANT))
+                    .on_hover_text(
+                        "The -wal file beside this database holds changes. Open the database in its own program to merge them.",
+                    );
+            }
+            ui.label(label(status, DIM)).on_hover_text(match self.kind {
+                Input::Workbook => {
                     "Cells and saved formulas only. See Archive for other workbook changes."
-                } else {
-                    "Cells only. See Source for delimiters, quoting and line endings."
-                });
+                }
+                Input::Database => "Tables open read-only, in the order of their keys.",
+                _ => "Cells only. See Source for delimiters, quoting and line endings.",
+            });
             if ui.available_width() > 98.
                 && let (Some(row), Some(col)) = (s.rows.get(p.row), s.columns.get(p.col))
             {
                 ui.separator();
                 let address = if let Some((line, _)) = row.source[row.side].first() {
                     format!("Line {}", line + 1)
+                } else if let Some(field) = s.fields.get(usize::from(col.index)) {
+                    field.name.to_string()
                 } else {
                     let address = match &s.headers {
                         Some(h) if row.side == h.narrow => h.original(col.index),
@@ -212,29 +290,24 @@ impl Table {
                 };
                 ui.label(label(address, ACCENT).monospace());
                 if let Some(c) = row.cell(col.index) {
-                    let text = c.detail();
-                    ui.add(Label::new(label(text.replace(['\r', '\n', '\t'], " "), FG)).truncate())
+                    let (text, color) = if c.value.kind == Kind::Null {
+                        ("NULL".into(), DIM)
+                    } else {
+                        (c.detail(), FG)
+                    };
+                    ui.add(Label::new(label(text.replace(['\r', '\n', '\t'], " "), color)).truncate())
                         .on_hover_text(text);
                 }
             }
         });
         if current != p.sheet {
-            if let Some(&p) = self.sheet_edits(current).first() {
-                self.go(p)
-            } else {
-                self.select(
-                    Point {
-                        sheet: current,
-                        ..Default::default()
-                    },
-                    false,
-                );
-            }
+            self.open_sheet(current);
         }
     }
 
     fn keys(&mut self, ui: &Ui) {
         let s = &self.sheets[self.selection.sheet];
+        let last = s.rows.len().saturating_sub(1);
         if ui.input(|i| {
             i.events
                 .iter()
@@ -246,15 +319,14 @@ impl Table {
             };
             self.selection = Point {
                 sheet: self.selection.sheet,
-                row: s.rows.len() - 1,
+                row: last,
                 col: s.columns.len() - 1,
             };
             self.updated = true;
             return;
         }
         let page =
-            (ui.available_height() / LINE - s.frozen as f32 - usize::from(self.workbook) as f32)
-                .max(1.) as usize;
+            ((ui.available_height() - self.header()) / LINE - s.frozen as f32).max(1.) as usize;
         let mut pos = self.selection;
         let mut extend = false;
         ui.input(|i| {
@@ -262,7 +334,6 @@ impl Table {
                 if m.alt {
                     continue;
                 }
-                let last = s.rows.len() - 1;
                 match key {
                     Key::ArrowUp => pos.row = pos.row.saturating_sub(1),
                     Key::ArrowDown => pos.row = (pos.row + 1).min(last),
@@ -299,11 +370,14 @@ impl Table {
         transfer: &mut crate::transfer::Transfer,
         active: bool,
     ) -> Option<super::Format> {
-        let mut source = false;
+        let mut enter = false;
         self.bar(ui);
         self.search(ui, icons, active);
-        if self.sheets[self.selection.sheet].columns.is_empty() {
-            ui.centered_and_justified(|ui| ui.weak("No cells"));
+        let s = &self.sheets[self.selection.sheet];
+        let error = s.rows.pager().and_then(|pager| pager.error());
+        if s.columns.is_empty() || error.is_some() && s.rows.len() == 0 {
+            let text = error.unwrap_or_else(|| "No cells".into());
+            ui.centered_and_justified(|ui| ui.weak(text));
             return None;
         }
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
@@ -318,61 +392,115 @@ impl Table {
                     },
                 );
             }
-            source = ui.input(crate::keys::enter);
+            enter = ui.input(crate::keys::enter);
         }
         if let Some((point, extend, open)) = self.scroll_grid(ui) {
-            source |= open && active;
+            enter |= open && active;
             self.select(point, extend);
             self.reveal = false;
             ui.ctx().request_repaint();
         }
-        (source && !self.workbook).then_some(super::Format::Text)
+        if enter && self.kind == Input::Database {
+            self.open_listed();
+        }
+        (enter && self.kind.delimited()).then_some(super::Format::Text)
     }
 
+    // The first sheet lists the others.
+    fn open_listed(&mut self) {
+        let p = self.selection;
+        if p.sheet != 0 {
+            return;
+        }
+        let rows = self.sheets[0].rows.loaded();
+        let name = rows.get(p.row).and_then(|r| r.cell(0));
+        let Some(name) = name.map(|c| &*c.value.text) else {
+            return;
+        };
+        if let Some(sheet) = self
+            .sheets
+            .iter()
+            .position(|s| *s.name == *name && !std::ptr::eq(s, &self.sheets[0]))
+        {
+            self.open_sheet(sheet);
+        }
+    }
+
+    fn open_sheet(&mut self, sheet: usize) {
+        if let Some(&p) = self.sheet_edits(sheet).first() {
+            return self.go(p);
+        }
+        let p = Point {
+            sheet,
+            ..Default::default()
+        };
+        self.select(p, false);
+    }
+
+    // Rows scroll in f64. A float can't tell pixels apart after 600,000 rows.
     fn scroll_grid(&mut self, ui: &mut Ui) -> Option<(Point, bool, bool)> {
         let p = self.selection;
-        let s = &self.sheets[p.sheet];
+        let sheets = self.sheets.clone();
+        let s = &sheets[p.sheet];
         let end = s.columns.last().unwrap();
-        let size = vec2(
-            GUTTER_WIDTH + end.x + end.width,
-            s.rows.len() as f32 * LINE + self.header(),
-        );
-        let viewport = ui.available_size();
-        let scroll = ScrollArea::both()
-            .id_salt("table")
-            .auto_shrink([false, false])
-            .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL);
+        let area = ui.available_rect_before_wrap();
+        let viewport = area.size();
+        let line = f64::from(LINE);
+        let width = GUTTER_WIDTH + end.x + end.width + BAR;
+        let bottom = if width > viewport.x { BAR } else { 0. };
+        let height = s.rows.len() as f64 * line + f64::from(self.header() + bottom);
         let mut off = self.offset;
+        if ui.rect_contains_pointer(area) {
+            off.1 -= f64::from(ui.input(|i| i.smooth_scroll_delta.y));
+        }
         if std::mem::take(&mut self.reveal) {
-            let room = viewport - vec2(GUTTER_WIDTH + 14., self.header() + 14.);
+            let room = viewport - vec2(GUTTER_WIDTH + BAR, self.header() + BAR);
             let col = &s.columns[p.col];
-            if col.x < off.x || col.x + col.width > off.x + room.x {
-                off.x = col.x - (room.x - col.width).max(0.) * 0.4;
+            if col.x < off.0 || col.x + col.width > off.0 + room.x {
+                off.0 = col.x - (room.x - col.width).max(0.) * 0.4;
             }
-            let y = p.row as f32 * LINE;
-            if p.row >= s.frozen
-                && (y < off.y + s.frozen as f32 * LINE || y + LINE > off.y + room.y)
-            {
-                off.y = y - (room.y * 0.38).max(s.frozen as f32 * LINE);
+            let y = p.row as f64 * line;
+            let frozen = s.frozen as f64 * line;
+            let room = f64::from(room.y);
+            if p.row >= s.frozen && (y < off.1 + frozen || y + line > off.1 + room) {
+                off.1 = y - (room * 0.38).max(frozen);
             }
         }
         // ScrollArea clamps after painting. Bound the first frame too.
-        off = off.clamp(Vec2::ZERO, (size - viewport).max(Vec2::ZERO));
-        let out = scroll.scroll_offset(off).show_viewport(ui, |ui, area| {
-            ui.set_min_size(size);
-            self.grid(ui, area, s)
-        });
-        let offset = out.state.clamped_offset();
-        self.updated |= self.offset != offset;
-        self.offset = offset;
+        off.0 = off.0.clamp(0., (width - viewport.x).max(0.));
+        off.1 = off.1.clamp(0., (height - f64::from(viewport.y)).max(0.));
+        if let Some(pager) = s.rows.pager() {
+            pager.forget();
+        }
+        let out = ScrollArea::horizontal()
+            .id_salt("table")
+            .auto_shrink([false, false])
+            .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+            .horizontal_scroll_offset(off.0)
+            .show_viewport(ui, |ui, view| {
+                ui.set_min_size(vec2(width, viewport.y));
+                self.grid(ui, view, off.1, s)
+            });
+        off.0 = out.state.clamped_offset().x;
+        // The bar lies over the cells, so it comes after them.
+        if let Some(y) = self.paging.whole(ui, area, height, viewport.y, off.1) {
+            off.1 = y;
+        }
+        self.updated |= self.offset != off;
+        self.offset = off;
+        if let (Some(pager), Some(reader)) = (s.rows.pager(), &mut self.reader) {
+            // The bar above shows the selected cell even when it's off screen.
+            let _ = s.rows.get(p.row);
+            reader.wake(pager, ui.ctx());
+        }
         out.inner
     }
 
     fn header(&self) -> f32 {
-        if self.workbook { LINE } else { 0. }
+        if self.kind.delimited() { 0. } else { LINE }
     }
 
-    fn grid(&self, ui: &mut Ui, view: Rect, s: &Sheet) -> Option<(Point, bool, bool)> {
+    fn grid(&self, ui: &mut Ui, view: Rect, scroll: f64, s: &Sheet) -> Option<(Point, bool, bool)> {
         let pos = self.selection;
         let origin = ui.max_rect().min;
         let clip = view.translate(origin.to_vec2());
@@ -386,39 +514,61 @@ impl Table {
         let header = Rect::from_min_size(clip.min, vec2(clip.width(), self.header()));
         painter.rect_filled(header, 0, PANEL);
         let cells = painter.with_clip_rect(Rect::from_min_max(pos2(left, clip.top()), clip.max));
-        if self.workbook {
+        if !self.kind.delimited() {
             for (col, c) in s.columns.iter().enumerate().take(last).skip(first) {
                 let rect = Rect::from_min_size(pos2(x(c), clip.top()), vec2(c.width, LINE));
                 let selected = col == pos.col;
                 if selected {
                     cells.rect_filled(rect, 0, HOVER);
                 }
-                cells.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    s.column_label(c.index),
-                    FontId::monospace(12.),
-                    if selected { ACCENT } else { DIM },
-                );
+                let color = if selected { ACCENT } else { DIM };
+                if let Some(field) = s.fields.get(usize::from(c.index)) {
+                    let painter = cells
+                        .with_clip_rect(rect.shrink2(vec2(9., 0.)).intersect(cells.clip_rect()));
+                    field.paint(&painter, rect, selected);
+                    if ui.rect_contains_pointer(rect.intersect(cells.clip_rect()))
+                        && !field.kind.is_empty()
+                    {
+                        let id = ui.scope_id().with(("field", c.index));
+                        ui.interact(rect.intersect(cells.clip_rect()), id, Sense::hover())
+                            .on_hover_text(field.describe());
+                    }
+                } else {
+                    cells.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        s.column_label(c.index),
+                        FontId::monospace(12.),
+                        color,
+                    );
+                }
                 cells.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
             }
         }
         let top = header.bottom() + s.frozen as f32 * LINE;
-        let start = (view.top() / LINE) as usize + s.frozen;
-        let stop = ((view.bottom() / LINE).ceil() as usize).min(s.rows.len());
-        let input = ui.interact(clip, ui.scope_id().with("cells"), Sense::click_and_drag());
+        let line = f64::from(LINE);
+        let start = (scroll / line) as usize + s.frozen;
+        let end = scroll + f64::from(view.height());
+        let stop = ((end / line).ceil() as usize).min(s.rows.len());
+        let body = Rect::from_min_max(header.left_bottom(), clip.max);
+        let input = ui.interact(body, ui.scope_id().with("cells"), Sense::click_and_drag());
         let pointer = input
             .interact_pointer_pos()
             .filter(|_| input.clicked() || input.is_pointer_button_down_on());
         let mut select = None;
         for row in (0..s.frozen).chain(start..stop) {
-            let r = &s.rows[row];
-            let frozen = row < s.frozen;
-            let y = if frozen {
-                header.bottom()
+            // A blank row stands in until its page has been read.
+            let blank;
+            let shown = s.rows.get(row);
+            let r = if let Some(r) = &shown {
+                &**r
             } else {
-                origin.y + self.header()
-            } + row as f32 * LINE;
+                blank = Row::new(row as u32 + 1);
+                &blank
+            };
+            let frozen = row < s.frozen;
+            let scroll = if frozen { 0. } else { scroll };
+            let y = header.bottom() + (row as f64 * line - scroll) as f32;
             let bounds = Rect::from_min_size(pos2(clip.left(), y), vec2(clip.width(), LINE));
             let mut visible = bounds.intersect(clip);
             if !frozen {
@@ -437,7 +587,10 @@ impl Table {
                 BG
             };
             paint.rect_filled(bounds, 0, bg);
-            if self.workbook && r.number > 1 && (row == 0 || s.rows[row - 1].number + 1 < r.number)
+            let rows = s.rows.loaded();
+            if self.kind == Input::Workbook
+                && r.number > 1
+                && (row == 0 || rows[row - 1].number + 1 < r.number)
             {
                 paint.rect_filled(
                     Rect::from_min_size(bounds.min, vec2(bounds.width(), 4.)),
@@ -472,7 +625,8 @@ impl Table {
                     ink.sign,
                 );
             }
-            if !self.workbook && s.headers.is_none() && r.cells.len() != s.rows[0].cells.len() {
+            if self.kind.delimited() && s.headers.is_none() && r.cells.len() != rows[0].cells.len()
+            {
                 let center = pos2(left - 53., bounds.center().y);
                 paint.text(
                     center,
@@ -488,7 +642,7 @@ impl Table {
                     input.clone().on_hover_text_at_pointer(format!(
                         "{} fields · First row has {}",
                         r.cells.len(),
-                        s.rows[0].cells.len()
+                        rows[0].cells.len()
                     ));
                 }
             }
@@ -531,6 +685,8 @@ impl Table {
                 if let Some(cell) = cell {
                     let color = if cell.change.is_some() {
                         ink.sign
+                    } else if matches!(cell.value.kind, Kind::Null | Kind::Blob) {
+                        DIM
                     } else if matches!(cell.value.kind, Kind::Error) {
                         MINUS
                     } else if cell.value.formula.is_some() {
@@ -541,7 +697,7 @@ impl Table {
                         CODE
                     };
                     let mut text = cell.preview();
-                    if !self.workbook
+                    if self.kind.delimited()
                         && row == 0
                         && s.headers.as_ref().is_some_and(|h| h.extra(c.index))
                     {

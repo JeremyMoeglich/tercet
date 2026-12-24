@@ -167,6 +167,7 @@ fn alternative(
 ) -> Option<(Icon, &'static str, Format, Option<Language>)> {
     let source = options.language.unwrap_or(file.language);
     match (actual, file.format) {
+        (Format::Table, Format::Hex) => None,
         (Format::Table, Format::Archive) => {
             Some((Icon::File, "Browse workbook parts", Format::Archive, None))
         }
@@ -176,7 +177,7 @@ fn alternative(
             Format::Text,
             Some(file.language),
         )),
-        (Format::Text | Format::Archive, _) if file.table.is_some() => {
+        (Format::Text | Format::Archive | Format::Hex, _) if file.table.is_some() => {
             Some((Icon::Table, "View cells as a table", Format::Table, None))
         }
         (Format::Image, _) if file.language == Language::XML => Some((

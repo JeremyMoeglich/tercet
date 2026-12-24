@@ -14,6 +14,13 @@ pub struct Lookup<T> {
     reveal: bool,
 }
 
+pub fn pattern(query: &str, case: bool) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(!case)
+        .build()
+        .ok()
+}
+
 impl<T: Send + Sync + Copy + 'static> Lookup<T> {
     // Compile a literal once, even when a scan starts here and finishes on a worker.
     pub fn scan(
@@ -23,16 +30,12 @@ impl<T: Send + Sync + Copy + 'static> Lookup<T> {
         mut visit: impl FnMut(&mut Vec<T>, &regex::Regex, Slice<'_>) -> bool + Send + 'static,
     ) -> Work<Vec<T>> {
         let query = query.to_owned();
-        let mut pattern = None;
+        let mut compiled = None;
         Work::scan(ctx, move |hits, slice| {
             if slice.pause(query.len() > 64) {
                 return false;
             }
-            let Ok(re) = pattern.get_or_insert_with(|| {
-                regex::RegexBuilder::new(&regex::escape(&query))
-                    .case_insensitive(!case)
-                    .build()
-            }) else {
+            let Some(re) = compiled.get_or_insert_with(|| pattern(&query, case)) else {
                 return true;
             };
             // Regex scratch space belongs to its first thread. A cheap

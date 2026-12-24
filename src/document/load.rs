@@ -127,7 +127,7 @@ pub fn open(
             // paged text reader. Explicit Table requests explain the limit.
             Err(e)
                 if options.format == Format::Auto
-                    && kind != crate::table::Input::Workbook
+                    && matches!(kind, crate::table::Input::Csv | crate::table::Input::Tsv)
                     && !e.is::<std::io::Error>() =>
             {
                 format = Format::Text;

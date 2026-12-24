@@ -118,6 +118,7 @@ impl Source {
             size: prefix.len() as u64,
             prefix,
             original_encoding: None,
+            path: None,
             packed: None,
         })
     }

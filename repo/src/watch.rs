@@ -30,7 +30,13 @@ impl Changes {
     pub fn touches(&self, file: &Path) -> bool {
         match self {
             Self::All => true,
-            Self::Paths(paths) => file.ancestors().any(|p| paths.contains_key(p)),
+            Self::Paths(paths) => {
+                // SQLite writes to a log beside the database first.
+                let mut log = file.as_os_str().to_owned();
+                log.push("-wal");
+                paths.contains_key(Path::new(&log))
+                    || file.ancestors().any(|p| paths.contains_key(p))
+            }
         }
     }
 

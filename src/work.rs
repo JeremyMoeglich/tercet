@@ -91,10 +91,29 @@ impl<T: Send + Sync + 'static> Work<T> {
         ctx: &Context,
         run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
     ) -> Self {
+        let (work, job) = Self::job(ctx, run);
+        POOL.send(job).unwrap();
+        work
+    }
+
+    // For a job that reads from disk.
+    pub fn thread(
+        ctx: &Context,
+        run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Self {
+        let (work, job) = Self::job(ctx, run);
+        std::thread::spawn(job);
+        work
+    }
+
+    fn job(
+        ctx: &Context,
+        run: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> (Self, Job) {
         let result = Arc::new(OnceLock::new());
         let target = Arc::downgrade(&result);
         let ctx = ctx.clone();
-        POOL.send(Box::new(move || {
+        let job = move || {
             let cancelled = || target.strong_count() == 0;
             if cancelled() {
                 return;
@@ -104,9 +123,8 @@ impl<T: Send + Sync + 'static> Work<T> {
                 let _ = target.set(value);
                 ctx.request_repaint();
             }
-        }))
-        .unwrap();
-        Self::Pending(result)
+        };
+        (Self::Pending(result), Box::new(job))
     }
 
     // The scan owns its cursor. Return false at a checkpoint to resume
