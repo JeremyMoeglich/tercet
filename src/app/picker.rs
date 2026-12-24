@@ -28,8 +28,12 @@ pub(super) struct Picker {
 }
 
 // An expression that only Git can read, such as HEAD~2 or :/fix typo.
+// A message often has a colon too, as in "fix: typo".
 fn spells_revision(text: &str) -> bool {
-    text.contains(['^', '~', ':']) || text.contains("@{") || text.starts_with("refs/")
+    text.contains(['^', '~'])
+        || text.contains("@{")
+        || text.contains(':') && (text.starts_with(':') || !text.contains(": "))
+        || text.starts_with("refs/")
 }
 
 // A name has no spaces, so words that aren't found lead nowhere.

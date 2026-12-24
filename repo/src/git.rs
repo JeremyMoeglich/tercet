@@ -494,13 +494,20 @@ impl std::fmt::Display for Unresolved {
 }
 
 pub fn resolve(root: &Path, rev: &str) -> Result<String> {
+    // A search such as :/fix takes everything after it as its text, and
+    // finds only commits.
+    let peel = if rev.starts_with(":/") {
+        ""
+    } else {
+        "^{commit}"
+    };
     line(
         root,
         &[
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{rev}^{{commit}}"),
+            &format!("{rev}{peel}"),
         ],
     )
     .with_context(|| Unresolved(rev.to_owned()))

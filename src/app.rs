@@ -214,14 +214,28 @@ fn picker_step(ui: &Ui, query: Id, page: usize) -> isize {
     let step = list_step(ui, page);
     // Tab passes through no focus at all on its way around.
     let tab = ui.input(|i| i.key_pressed(Key::Tab));
-    ui.memory_mut(|m| {
+    let layer = ui.layer_id();
+    let behind = (ui.memory(|m| m.focused()))
+        .and_then(|id| ui.ctx().read_response(id))
+        .is_some_and(|r| r.layer_id != layer);
+    let back = ui.memory_mut(|m| {
+        if tab {
+            // It must not go on to the window behind a picker.
+            m.set_modal_layer(layer);
+        }
         let focused = m.focused();
-        if focused.is_none() && !tab || step != 0 && focused != Some(query) {
+        let back = focused.is_none() && !tab || behind || step != 0 && focused != Some(query);
+        if back {
             m.request_focus(query);
             // Or egui moves on from there in the same frame.
             m.move_focus(FocusDirection::None);
         }
+        back
     });
+    if tab || back {
+        // What gains or loses the focus is already painted.
+        ui.ctx().request_repaint();
+    }
     step
 }
 
