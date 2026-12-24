@@ -612,11 +612,13 @@ impl History {
         let steady = steady(&old, &value, &target).filter(|_| !reverted);
         // Agents write to the same file while the reader types. Follow
         // each write that leaves this place alone, however many there are.
+        // A busy machine can use up the time with a single attempt.
         let (mut disk, mut outside) = (old, vec![]);
-        let started = Instant::now();
+        let (started, mut attempts) = (Instant::now(), 0);
         while let Some(latest) = replace(root, &relative, &disk, &value, bom)? {
+            attempts += 1;
             ensure!(
-                started.elapsed() < Duration::from_millis(250),
+                attempts < 10 || started.elapsed() < Duration::from_millis(250),
                 "Another program keeps changing this file"
             );
             if latest == disk {
