@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{Align, Color32};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     sync::Arc,
 };
@@ -571,11 +571,12 @@ mod tests {
             "## <LIBRARY>/<NAME>.xml",
             "cp <source> <a-file>, then Vec<S> and Map<P, Vec<B>>",
             "<file>",
+            "npm run <script>, SELECT <a> FROM <table name>",
         ] {
             assert_eq!(texts(text).join(" "), text.trim_start_matches("## "));
         }
         assert_eq!(
-            texts("A<br/>*b*<sup>1</sup> <!-- c --> <img>"),
+            texts("A<br/>\n*b*<sup>1</sup> <!-- c --> <img>"),
             ["A\nb1  <img>"]
         );
         assert_eq!(
@@ -589,7 +590,7 @@ mod tests {
     fn blocks_in_a_table_cell_stay_there() {
         let p = preview(
             None,
-            "|a|b|c|\n|-|-|-|\n|x|<ul> <li>one</li> <li><b>two</b></li></ul>|<h3>y</h3><p>z</p>|\n|1|2|3|\n",
+            "|a|b|c|\n|-|-|-|\n|x|<ul> <li>one</li> <li><p><b>two</b></p></li></ul>|<h3>y</h3><p>z</p>|\n|1|2|3|\n",
         );
         let text = |p: &Piece| p.text.clone();
         let rows: Vec<_> = p.pages.pieces.iter().map(text).collect();

@@ -47,15 +47,16 @@ pub struct Builder<'a> {
     lists: Vec<Option<u64>>,
     pub centered: Vec<String>,
     pub anchors: Vec<String>,
+    pub closed: HashSet<&'a str>,
     first: bool,
 }
 
 /// `breaks` keeps the line breaks inside a paragraph.
-pub fn parse(
-    text: &str,
+pub fn parse<'a>(
+    text: &'a str,
     side: usize,
     breaks: bool,
-    pictures: Pictures,
+    pictures: Pictures<'a>,
     cancel: &dyn Fn() -> bool,
 ) -> Pages {
     let options = Options::ENABLE_TABLES
@@ -85,6 +86,7 @@ pub fn parse(
         lists: vec![],
         centered: vec![],
         anchors: vec![],
+        closed: html::closed(text),
         first: false,
     };
     let mut colored = 0;
@@ -368,6 +370,10 @@ impl Builder<'_> {
 
     /// Where an HTML block begins or ends. In a table that is only a new line.
     pub fn block(&mut self) {
+        // A paragraph in a list item stays next to its bullet.
+        if self.text.trim_end().ends_with('•') {
+            return;
+        }
         let Kind::Row { cells, .. } = &self.kind else {
             return self.flush();
         };
@@ -379,7 +385,7 @@ impl Builder<'_> {
     }
 
     fn trim(&mut self, start: usize) {
-        let end = start + self.text[start..].trim_end_matches([' ', '\n']).len();
+        let end = start + self.text[start..].trim_end().len();
         self.text.truncate(end);
         for (to, _) in &mut self.spans {
             *to = (*to).min(end);
@@ -431,6 +437,8 @@ impl Builder<'_> {
     pub fn push(&mut self, mut text: &str) {
         if self.text.is_empty() && matches!(self.kind, Kind::Text | Kind::Heading(_)) {
             text = text.trim_start();
+        } else if self.text.ends_with('\n') {
+            text = text.trim_start_matches(' ');
         }
         if text.is_empty() {
             return;

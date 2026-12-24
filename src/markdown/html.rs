@@ -3,28 +3,22 @@ use super::parse::Builder;
 use super::*;
 use crate::theme::ACCENT;
 
-/// The name of an HTML element, and whether this closes it. Anything else, such
-/// as `<file>` or the end of `Vec<T>`, is text that nobody escaped. So is a tag
-/// in capitals, since types look like that and HTML hardly ever does.
-fn element(tag: &str) -> Option<(&str, bool)> {
-    let close = tag.starts_with("</");
-    let name = &tag[1 + usize::from(close)..];
-    let end = name.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))?;
-    let known = match &name[..end] {
-        "abbr" | "article" | "b" | "big" | "blockquote" | "br" | "caption" | "center" | "code"
-        | "col" | "colgroup" | "dd" | "del" | "details" | "div" | "dl" | "dt" | "em"
-        | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-        | "header" | "hr" | "i" | "ins" | "kbd" | "li" | "mark" | "nav" | "ol" | "p"
-        | "picture" | "pre" | "s" | "samp" | "script" | "section" | "small" | "span" | "strike"
-        | "strong" | "style" | "sub" | "summary" | "sup" | "svg" | "table" | "tbody" | "td"
-        | "tfoot" | "th" | "thead" | "tr" | "tt" | "u" | "ul" | "wbr" => true,
-        // Without attributes these do nothing, but `cp <source> <target>` does.
-        "a" | "font" | "iframe" | "img" | "input" | "source" | "video" => {
-            close || name[end..].starts_with(|c: char| c.is_ascii_whitespace())
-        }
-        _ => false,
-    };
-    known.then_some((&name[..end], close))
+const ELEMENTS: &str = "a abbr article aside audio b big blockquote button caption center cite \
+    code col colgroup del details dfn div dl em figcaption figure font footer form h1 h2 h3 h4 h5 \
+    h6 header i iframe img input ins kbd label main mark nav ol picture pre q s samp script section \
+    small source span strike strong style sub summary sup svg table tbody tfoot thead time tt u ul \
+    var video";
+// Often written without an end.
+const OPEN: &str = "br dd dt hr li p td th tr wbr";
+
+/// The names of the tags that `text` closes somewhere.
+pub fn closed(text: &str) -> HashSet<&str> {
+    let names = text.split("</").skip(1);
+    names.map(|t| &t[..name(t).unwrap_or(0)]).collect()
+}
+
+fn name(tag: &str) -> Option<usize> {
+    tag.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
 }
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
@@ -87,12 +81,26 @@ fn text(raw: &str) -> String {
 }
 
 impl Builder<'_> {
+    /// The name of an HTML element, and whether this closes it. Anything else is
+    /// text that nobody escaped, such as `<file>` or the end of `Vec<T>`. So is
+    /// a `<table name>` that nothing closes and that has no `name=value`, or a
+    /// tag in capitals, since types look like that and HTML hardly ever does.
+    fn element<'a>(&self, tag: &'a str) -> Option<(&'a str, bool)> {
+        let close = tag.starts_with("</");
+        let tag = &tag[1 + usize::from(close)..];
+        let (name, rest) = tag.split_at(name(tag)?);
+        let listed = |list: &str| list.split(' ').any(|n| n == name);
+        let values = || rest.split('>').next().is_some_and(|r| r.contains('='));
+        let used = || close || self.closed.contains(name) || values();
+        (listed(OPEN) || listed(ELEMENTS) && used()).then_some((name, close))
+    }
+
     pub fn html(&mut self, html: &str) {
         let mut rest = html;
         while let Some(i) = rest.find('<') {
             self.words(&rest[..i]);
             rest = &rest[i..];
-            let element = element(rest);
+            let element = self.element(rest);
             if element.is_none() && !rest.starts_with("<!") && !rest.starts_with("<?") {
                 self.push("<");
                 rest = &rest[1..];
@@ -109,7 +117,7 @@ impl Builder<'_> {
             };
             self.tag(tag, name, close);
             // Their contents aren't text.
-            if !close && matches!(name, "script" | "style" | "svg") {
+            if !close && !tag.ends_with("/>") && matches!(name, "script" | "style" | "svg") {
                 let end = rest.find(&format!("</{name}")).unwrap_or(rest.len());
                 rest = &rest[end..];
             }
