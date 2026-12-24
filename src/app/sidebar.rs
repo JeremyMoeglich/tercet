@@ -561,7 +561,7 @@ impl App {
                 changed |= item.changed();
                 if order == Order::Size {
                     item.on_hover_text(
-                        "Sort by added and removed lines. Files without counts come last.",
+                        "Sort by added and removed lines, code before tests before data",
                     );
                 }
             }

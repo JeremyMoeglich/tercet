@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     document::{Request, Text},
     jobs::Loaded,
+    language::Purpose,
 };
 
 impl Session {
@@ -110,17 +111,12 @@ impl App {
             self.open_at(hit, mode, jump);
             self.session.leave_text();
         } else if self.session.current.is_none() && !self.session.filter.all {
-            let first = s
-                .changes
-                .iter()
-                .find(|(p, c)| {
-                    !c.deferred
-                        && c.kind == 'M'
-                        && matches!(
-                            extension(p).as_str(),
-                            "rs" | "ts" | "cpp" | "py" | "js" | "c" | "go" | "tsx"
-                        )
-                })
+            let modified = |purpose| {
+                let mut files = s.changes.iter();
+                files.find(|(p, c)| !c.deferred && c.kind == 'M' && Purpose::of(p) == purpose)
+            };
+            let first = modified(Purpose::Code)
+                .or_else(|| modified(Purpose::Test))
                 .or_else(|| s.changes.iter().find(|(_, c)| !c.deferred));
             if let Some((p, _)) = first
                 && self.dialog.is_none()

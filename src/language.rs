@@ -167,6 +167,36 @@ impl Default for Language {
     }
 }
 
+/// What a file is for, in the order a change is worth reading. Anything
+/// without a programming language counts as data, including prose.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Purpose {
+    Code,
+    Test,
+    Data,
+}
+
+impl Purpose {
+    pub fn of(path: &str) -> Self {
+        // Snapshots and fixtures in a test folder are still data.
+        if !Language::detect(path, "").code() {
+            return Self::Data;
+        }
+        let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let stem = name.split('.').next().unwrap_or_default();
+        let test = folders
+            .split('/')
+            .any(|f| matches!(f, "test" | "tests" | "__tests__" | "testing"))
+            || name.contains(".test.")
+            || name.contains(".spec.")
+            || matches!(stem, "test" | "tests")
+            || stem.ends_with("_test")
+            || stem.ends_with("_tests")
+            || stem.starts_with("test_");
+        if test { Self::Test } else { Self::Code }
+    }
+}
+
 const JSON_EXTENSIONS: &[&str] = &[
     "jsonc",
     "jsonl",
@@ -224,6 +254,33 @@ impl Language {
                 .flatten()
         });
         detected.map(Self::from_syntax).unwrap_or_default()
+    }
+
+    fn code(self) -> bool {
+        !self.0.starts_with("Git ")
+            && !matches!(
+                self.0,
+                "Plain Text"
+                    | "Markdown"
+                    | "reStructuredText"
+                    | "JSON"
+                    | "YAML"
+                    | "TOML"
+                    | "XML"
+                    | "INI"
+                    | "DotENV"
+                    | "Separated Values"
+                    | "Tab Separated Values"
+                    | "log"
+                    | "Diff"
+                    | "Gosum"
+                    | "Gomod"
+                    | "Requirements.txt"
+                    | "Java Properties"
+                    | "nginx"
+                    | "AsciiDoc (Asciidoctor)"
+                    | "orgmode"
+            )
     }
 
     /// The language named after the opening fence of a code block.

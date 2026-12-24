@@ -51,6 +51,8 @@ Revision options override the remembered comparison. For example, to see the net
 
 Switching lists keeps the document and reading position. The folder beside **Snapshot** opens the working copy at the nearest matching passage. Hover to check which directory you'll enter. Back returns to the snapshot.
 
+For a large change, choose **Largest changes first** in the menu beside the path filter. Code comes first, then tests, then data and prose, each with the most changed lines on top. Files without line counts are last.
+
 - **Alt+Down / Alt+Up** move between changes, then across files in Changes order. They respect filters, include collapsed folders and skip reviewed files. **Alt+Page Down / Alt+Page Up** follow the active file list, including reviewed files.
 - **Ctrl+Enter** marks the file reviewed and advances. **Ctrl+Shift+M** toggles the mark without moving. Click the reviewed count to hide completed files. A conflict or a file that has left Changes advances without a mark.
 - A clock indicates a change since review. If the reviewed contents return, so does the mark. Marks belong to one comparison and are still there after a restart. Tercet clears marks on writes or full refreshes of working files over 8 MiB. In ordinary working text, Ctrl+Enter visits unseen external edits before marking the file.

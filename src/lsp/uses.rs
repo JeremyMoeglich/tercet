@@ -3,6 +3,7 @@
 use super::{navigation::preview, *};
 use crate::{
     files,
+    language::Purpose,
     search::Hit,
     usage::{Kind, Member, Role, Source},
 };
@@ -116,7 +117,7 @@ impl Session {
                     within: String::new(),
                     member: *member,
                     part: false,
-                    test: test_file(&hit.path),
+                    test: Purpose::of(&hit.path) == Purpose::Test,
                 };
                 if let Some(source) = &source {
                     let kind = member.map_or(kind, |i| members[i].kind);
@@ -252,18 +253,4 @@ fn read(root: &Path, path: &Path, budget: &mut u64) -> Option<String> {
         text.remove(0);
     }
     Some(text)
-}
-
-// Uses in tests go last. They rarely explain how a name is meant to be used.
-fn test_file(path: &str) -> bool {
-    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let stem = name.split('.').next().unwrap_or_default();
-    folders
-        .split('/')
-        .any(|f| matches!(f, "test" | "tests" | "__tests__" | "testing"))
-        || name.contains(".test.")
-        || name.contains(".spec.")
-        || matches!(stem, "test" | "tests")
-        || stem.ends_with("_test")
-        || stem.starts_with("test_")
 }

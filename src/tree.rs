@@ -1,5 +1,6 @@
 use crate::git::{Counts, Snapshot, Stats};
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use crate::language::Purpose;
+use std::{cmp::Reverse, collections::HashSet, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Order {
@@ -110,10 +111,11 @@ impl Filter {
         );
         tree.hidden = hidden;
         if !self.all && self.order == Order::Size && !stats.is_empty() {
-            // Keep path order for ties, including files with no usable counts.
+            // Files with no usable counts go last. Ties keep path order.
             tree.size_order = true;
             tree.files.sort_by_cached_key(|p| {
-                std::cmp::Reverse(stats.get(p.as_ref()).map(|c| c.plus + c.minus))
+                let size = stats.get(p.as_ref()).map(|c| c.plus + c.minus);
+                (size.is_none(), size.map(|n| (Purpose::of(p), Reverse(n))))
             });
         }
         tree
@@ -448,4 +450,47 @@ impl Folder<Range<usize>> {
             });
         }
     }
+}
+
+#[test]
+fn largest_first_lists_the_code_before_its_tests_and_data() {
+    let files = [
+        (".gitignore", Some(2)),
+        ("Cargo.lock", Some(900)),
+        ("app/main.rs", Some(1)),
+        ("app/main.test.ts", Some(80)),
+        ("app/view.wgsl", Some(40)),
+        ("logo.rs", None),
+        ("src/parse_tests.rs", Some(300)),
+        ("tests/fixtures/big.json", Some(5000)),
+        ("tests/walk.rs", Some(90)),
+    ];
+    let mut s = Snapshot::default();
+    let mut stats = Stats::default();
+    for (path, plus) in files {
+        s.changes.insert(path.into(), Default::default());
+        if let Some(plus) = plus {
+            stats.insert(path.into(), Counts { plus, minus: 0 });
+        }
+    }
+    let filter = Filter {
+        order: Order::Size,
+        ..Default::default()
+    };
+    let tree = filter.build(&s, &Default::default(), &stats);
+    let listed: Vec<_> = tree.files.iter().map(AsRef::as_ref).collect();
+    assert_eq!(
+        listed,
+        [
+            "app/view.wgsl",
+            "app/main.rs",
+            "src/parse_tests.rs",
+            "tests/walk.rs",
+            "app/main.test.ts",
+            "tests/fixtures/big.json",
+            "Cargo.lock",
+            ".gitignore",
+            "logo.rs",
+        ]
+    );
 }
