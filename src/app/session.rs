@@ -46,11 +46,15 @@ pub(super) struct Session {
     pub scroll_to: Option<usize>,
     pub filtering: bool,
     pub reset_scroll: bool,
+    // The first row in view, and how far a new listing moved it.
+    pub top_row: usize,
+    pub top_moved: isize,
     pub expansions: [tree::Expansion; 3],
     pub rows: Vec<tree::Row>,
 
     pub stats: Arc<Stats>,
     pub moves: Option<crate::moves::Links>,
+    pub repeats: Arc<crate::repeats::Repeats>,
     pub current: Option<Hit>,
     // Following a definition or search result need not move the comparison.
     pub route: Route,
@@ -151,11 +155,14 @@ impl Session {
             scroll_to: None,
             filtering: false,
             reset_scroll: true,
+            top_row: 0,
+            top_moved: 0,
             expansions: Default::default(),
             rows: vec![],
 
             stats: Default::default(),
             moves: Default::default(),
+            repeats: Default::default(),
             current: None,
             route: Route::File,
             doc: None,
@@ -251,6 +258,11 @@ impl Session {
 
     pub fn disk(&self) -> bool {
         self.current.as_ref().is_some_and(|h| h.disk)
+    }
+
+    pub fn shows(&self, snapshot: &std::sync::Weak<Snapshot>) -> bool {
+        let shown = self.s.as_ref().map(Arc::downgrade);
+        shown.is_some_and(|s| s.ptr_eq(snapshot))
     }
 
     pub fn in_comparison(&self) -> bool {
@@ -457,9 +469,13 @@ mod tests {
             ..Default::default()
         });
         r.filter.query = "main".into();
-        r.tree = r
-            .filter
-            .build(&s, &Default::default(), &r.stats, Default::default());
+        r.tree = r.filter.build(
+            &s,
+            &Default::default(),
+            &r.stats,
+            &r.repeats,
+            Default::default(),
+        );
         r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));

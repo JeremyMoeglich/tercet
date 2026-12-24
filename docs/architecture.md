@@ -98,6 +98,16 @@ from text, for links on screen, Go to file and the command line. Teach a new
 spelling there. [Paths](../src/search/paths.rs) ranks files for a name that
 isn't an exact path.
 
+## Comparing the changed files with each other
+
+[Overlap](../src/overlap.rs) reads both sides of every changed file once,
+after each scan, and hands them to [moves](../src/moves.rs) and
+[repeats](../src/repeats.rs). Anything else that needs all the files at once
+belongs there. The first list of a comparison waits briefly for the repeated
+edits so that it doesn't rearrange itself. Later results replace the previous
+ones, which stay in use until then. A repeated edit is a promise that a file
+holds nothing else, so when in doubt a file is left out.
+
 ## Adding background work
 
 [Jobs](../src/jobs.rs) owns scheduling and cancellation. A ticket identifies

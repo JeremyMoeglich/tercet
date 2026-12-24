@@ -262,6 +262,7 @@ fn inspect(location: &Location) -> Result<()> {
         &s,
         &Default::default(),
         &Default::default(),
+        &Default::default(),
         Default::default(),
     );
     println!(

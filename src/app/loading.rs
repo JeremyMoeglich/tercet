@@ -5,6 +5,7 @@ use crate::{
     document::{Request, Text},
     jobs::Loaded,
     language::Purpose,
+    repeats::Repeats,
     watch::Changes,
 };
 
@@ -30,6 +31,7 @@ impl App {
         s: Arc<Snapshot>,
         changes: Changes,
         tree_changed: bool,
+        repeats: Option<Repeats>,
     ) {
         self.activate_place();
         self.read_marks();
@@ -71,6 +73,12 @@ impl App {
             // returns the replacements. A failed count clears them.
             self.session.moves = None;
         }
+        let r = &mut self.session;
+        if let Some(repeats) = repeats {
+            r.repeats = Arc::new(repeats);
+        } else if tree_changed && let Some(old) = &r.s {
+            Arc::make_mut(&mut r.repeats).keep(old, &s);
+        }
         self.session.s = Some(s.clone());
         if self.session.snapshot_only() && !self.session.filter.all {
             self.show_all(true);
@@ -105,13 +113,13 @@ impl App {
             self.open_at(*hit, mode, jump);
             self.session.leave_text();
         } else if self.session.current.is_none() && !self.session.filter.all {
-            let modified = |purpose| {
-                let mut files = s.changes.iter();
-                files.find(|(p, c)| !c.deferred && c.kind == 'M' && Purpose::of(p) == purpose)
-            };
-            let first = modified(Purpose::Code)
-                .or_else(|| modified(Purpose::Test))
-                .or_else(|| s.changes.iter().find(|(_, c)| !c.deferred));
+            let files = s.changes.iter().filter(|(_, c)| !c.deferred);
+            let first = files.min_by_key(|(p, c)| {
+                let purpose = Purpose::of(p);
+                let modified = c.kind == 'M' && purpose != Purpose::Data;
+                let repeated = self.session.repeats.group(p).is_some();
+                (repeated, !modified, modified.then_some(purpose))
+            });
             if let Some((p, _)) = first
                 && self.dialog.is_none()
             {

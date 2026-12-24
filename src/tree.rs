@@ -1,5 +1,8 @@
 use crate::git::{Counts, Snapshot, Stats};
-use crate::language::Purpose;
+use crate::{
+    language::Purpose,
+    repeats::{Group, Repeats},
+};
 use std::{cmp::Reverse, collections::HashSet, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -111,9 +114,11 @@ impl Filter {
         s: &Snapshot,
         reviewed: &HashSet<String>,
         stats: &Stats,
+        repeats: &Repeats,
         order: Order,
     ) -> Tree {
         let mut root = Folder::default();
+        let mut groups = vec![vec![]; repeats.0.len()];
         let mut hidden = Hidden::default();
         let filter = PathFilter::new(&self.query);
         if self.all {
@@ -135,6 +140,8 @@ impl Filter {
                     hidden.kind |= kind;
                     hidden.generated |= generated;
                     hidden.reviewed |= marked;
+                } else if let Some(i) = repeats.group(path) {
+                    groups[i].push(path.as_str().into());
                 } else if order == Order::Folders {
                     root.insert(path, ch.deferred, false);
                 } else {
@@ -155,6 +162,13 @@ impl Filter {
             // Ties keep path order.
             tree.files
                 .sort_by_cached_key(|p| by_size(p, stats.get(p.as_ref()).copied()));
+        }
+        for (group, mut files) in repeats.0.iter().zip(groups) {
+            if !files.is_empty() {
+                let start = tree.files.len();
+                tree.files.append(&mut files);
+                tree.groups.push((group.clone(), start..tree.files.len()));
+            }
         }
         tree
     }
@@ -243,6 +257,8 @@ pub struct Tree {
     pub warning: Option<String>,
     pub files: Vec<Arc<str>>,
     root: Folder<Range<usize>>,
+    // Files that only repeat an edit follow all the others, in any order.
+    groups: Vec<(Arc<Group>, Range<usize>)>,
     pub order: Order,
 }
 
@@ -263,13 +279,28 @@ pub struct Row {
     pub indent: usize,
     prefix: usize,
     pub ignored: bool,
+    // Also true for a group of repeated edits, which folds the same way.
     pub folder: bool,
+    pub group: Option<Arc<Group>>,
     pub open: bool,
     // The files of the tree that this row stands for, listed or folded.
     pub files: Range<usize>,
 }
 
 impl Row {
+    fn file(files: &[Arc<str>], i: usize, prefix: usize, indent: usize) -> Self {
+        Self {
+            path: files[i].clone(),
+            prefix,
+            indent,
+            ignored: false,
+            folder: false,
+            group: None,
+            open: false,
+            files: i..i + 1,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.path[self.prefix..]
     }
@@ -358,15 +389,27 @@ impl Tree {
         }
         let node = match path.rsplit_once('/') {
             Some((dir, _)) if self.has_folders() => {
-                dir.split('/').try_fold(&self.root, Folder::child)?
+                dir.split('/').try_fold(&self.root, Folder::child)
             }
-            _ => &self.root,
+            _ => Some(&self.root),
         };
-        self.files[node.files.clone()]
-            .binary_search_by(|p| p.as_ref().cmp(path))
-            .ok()
-            .map(|i| node.files.start + i)
+        let search = |r: &Range<usize>| {
+            let i = self.files[r.clone()].binary_search_by(|p| p.as_ref().cmp(path));
+            Some(r.start + i.ok()?)
+        };
+        node.and_then(|n| search(&n.files))
+            .or_else(|| self.groups.iter().find_map(|(_, r)| search(r)))
     }
+
+    /// The listed files that repeat the same edit as this one.
+    pub fn repeated(&self, path: &str) -> Option<(&Group, &[Arc<str>])> {
+        self.groups.iter().find_map(|(group, r)| {
+            let files = &self.files[r.clone()];
+            let found = files.binary_search_by(|p| p.as_ref().cmp(path));
+            found.ok().map(|_| (group.as_ref(), files))
+        })
+    }
+
     // Only the hovered folder needs a summary.
     pub fn counts(&self, row: &Row, stats: &Stats) -> (usize, Counts) {
         let mut totals = Counts::default();
@@ -413,6 +456,24 @@ impl Tree {
         let mut rows = vec![];
         self.root
             .flatten(&self.files, "", 0, expansion, all, &mut rows);
+        for (group, files) in &self.groups {
+            // No path contains a null.
+            let path = format!("\0{}", group.names.join(", "));
+            let open = expansion.is_open(&path, self.root.filtered);
+            rows.push(Row {
+                path: path.into(),
+                prefix: 1,
+                indent: 0,
+                ignored: false,
+                folder: true,
+                group: Some(group.clone()),
+                open,
+                files: files.clone(),
+            });
+            if open {
+                rows.extend(files.clone().map(|i| Row::file(&self.files, i, 0, 1)));
+            }
+        }
         rows
     }
 }
@@ -457,6 +518,7 @@ impl Folder<Range<usize>> {
                 indent,
                 ignored: false,
                 folder: true,
+                group: None,
                 open,
                 files: child.files.end - child.total..child.files.end,
             });
@@ -464,17 +526,44 @@ impl Folder<Range<usize>> {
                 child.flatten(files, &format!("{path}/"), indent + 1, expansion, all, rows);
             }
         }
-        for i in self.files.clone() {
-            rows.push(Row {
-                path: files[i].clone(),
-                prefix: parent.len(),
-                indent,
-                ignored: false,
-                folder: false,
-                open: false,
-                files: i..i + 1,
-            });
-        }
+        let own = self.files.clone();
+        rows.extend(own.map(|i| Row::file(files, i, parent.len(), indent)));
+    }
+}
+
+#[test]
+fn repeated_edits_are_listed_last_and_stay_folded() {
+    let mut s = Snapshot::default();
+    let modified = crate::git::Change {
+        kind: 'M',
+        ..Default::default()
+    };
+    let mut files = vec![];
+    for path in ["a/1", "a/2", "b/3", "b/4", "z/own"] {
+        s.changes.insert(path.into(), modified.clone());
+    }
+    for path in s.changes.keys().filter(|p| *p != "z/own") {
+        let sides: [&[u8]; 2] = [b"old_name", b"new_name"];
+        files.extend(crate::repeats::File::new(path, &modified, sides, None));
+    }
+    let repeats = Repeats::find(&files);
+    for order in [Order::Folders, Order::Paths, Order::Size] {
+        let tree = Filter::default().build(
+            &s,
+            &Default::default(),
+            &Default::default(),
+            &repeats,
+            order,
+        );
+        let listed: Vec<_> = tree.files.iter().map(AsRef::as_ref).collect();
+        assert_eq!(listed, ["z/own", "a/1", "a/2", "b/3", "b/4"]);
+        assert_eq!(tree.position("b/3"), Some(3));
+        let mut folds = Expansion::default();
+        let rows = tree.rows(&folds, false);
+        let last = rows.last().unwrap();
+        assert_eq!((last.name(), &last.files), ("old_name → new_name", &(1..5)));
+        folds.toggle(last.path.to_string());
+        assert_eq!(tree.rows(&folds, false).len(), rows.len() + 4);
     }
 }
 
@@ -499,7 +588,13 @@ fn largest_first_lists_the_code_before_its_tests_and_data() {
             stats.insert(path.into(), Counts { plus, minus: 0 });
         }
     }
-    let tree = Filter::default().build(&s, &Default::default(), &stats, Order::Size);
+    let tree = Filter::default().build(
+        &s,
+        &Default::default(),
+        &stats,
+        &Default::default(),
+        Order::Size,
+    );
     let listed: Vec<_> = tree.files.iter().map(AsRef::as_ref).collect();
     assert_eq!(
         listed,

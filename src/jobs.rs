@@ -18,6 +18,7 @@ use crate::{
     marks,
     open::{self, Name, Opened},
     remote,
+    repeats::Repeats,
     revisions::{Choice, History, Pick},
     search::{self, Hit, Origin},
     tree::Tree,
@@ -32,7 +33,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -69,8 +70,11 @@ pub enum Event {
         snapshot: Arc<Snapshot>,
         changes: Changes,
         tree_changed: bool,
+        // If they were found in time to list the files just once.
+        repeats: Option<Repeats>,
     },
-    Moves(std::sync::Weak<Snapshot>, crate::moves::Links),
+    Repeats(Weak<Snapshot>, Repeats),
+    Moves(Weak<Snapshot>, crate::moves::Links),
     Disk(Changes),
     DiskWatch(Option<String>),
     Filtered(Tree, Vec<crate::tree::Row>),
@@ -133,15 +137,15 @@ pub enum Query {
         Instant,
     ),
 }
-struct Filter {
-    id: Ticket,
-    queued: Instant,
-    files: Files,
-    filter: crate::tree::Filter,
-    order: crate::tree::Order,
-    expansion: crate::tree::Expansion,
-    stats: Arc<Stats>,
-    reviewed: HashSet<String>,
+/// What a list of files is made from.
+pub struct Listing {
+    pub files: Files,
+    pub filter: crate::tree::Filter,
+    pub order: crate::tree::Order,
+    pub expansion: crate::tree::Expansion,
+    pub stats: Arc<Stats>,
+    pub repeats: Arc<Repeats>,
+    pub reviewed: HashSet<String>,
 }
 pub struct Jobs {
     events: Inbox,
@@ -276,26 +280,10 @@ impl Jobs {
             let _ = self.find.send((id, t, split, pattern));
         }
     }
-    pub fn filter(
-        &mut self,
-        files: Files,
-        filter: crate::tree::Filter,
-        order: crate::tree::Order,
-        stats: Arc<Stats>,
-        expansion: crate::tree::Expansion,
-        reviewed: HashSet<String>,
-    ) {
+    pub fn filter(&self, listing: Listing) {
         let id = self.filters.start();
-        let _ = self.filter.send(browser::Task::List(Filter {
-            id,
-            queued: Instant::now(),
-            files,
-            filter,
-            order,
-            stats,
-            expansion,
-            reviewed,
-        }));
+        let task = browser::Task::List(id, Instant::now(), listing);
+        let _ = self.filter.send(task);
     }
     pub fn clear_filter(&self) {
         self.filters.cancel();

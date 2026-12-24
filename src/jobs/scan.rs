@@ -1,6 +1,6 @@
 use super::*;
 use crate::{location::Location, remote};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc::SyncSender};
 
 struct Scan {
     id: Ticket,
@@ -17,10 +17,21 @@ pub(super) struct Scanner {
     session: Arc<remote::Session>,
 }
 
+// Comparing the files takes about as long as listing them. The first list
+// waits a moment for it, since files that move while you read are worse.
+const PATIENCE: Duration = Duration::from_millis(400);
+
+struct Analysis {
+    snapshot: Arc<Snapshot>,
+    cancel: Receiver<()>,
+    // Nobody receives here once the snapshot is out.
+    early: SyncSender<Repeats>,
+}
+
 #[derive(Clone)]
 struct Worker {
     emit: Emit,
-    analyze: Sender<(Arc<Snapshot>, Receiver<()>)>,
+    analyze: Sender<Analysis>,
     analysis: Arc<Mutex<Option<Sender<()>>>>,
     session: Arc<remote::Session>,
 }
@@ -29,15 +40,25 @@ impl Scanner {
     pub fn new(emit: Emit) -> Self {
         let (queue, rx) = mpsc::channel::<(Scan, Receiver<()>)>();
         let rx = Arc::new(Mutex::new(rx));
-        let (analyze, work) = mpsc::channel::<(Arc<Snapshot>, Receiver<()>)>();
+        let (analyze, work) = mpsc::channel::<Analysis>();
         let send = emit.clone();
         thread::spawn(move || {
             while let Ok(job) = work.recv() {
-                let (snapshot, cancel) = work.try_iter().last().unwrap_or(job);
-                let stale = || cancelled(&cancel);
-                let links = crate::moves::detect(&snapshot, stale);
+                let Analysis {
+                    snapshot,
+                    cancel,
+                    early,
+                } = work.try_iter().last().unwrap_or(job);
+                let cancel = Mutex::new(cancel);
+                let stale = || cancelled(&cancel.lock().unwrap());
+                let id = Arc::downgrade(&snapshot);
+                let links = crate::overlap::find(&snapshot, stale, |repeats| {
+                    if let Err(mpsc::SendError(repeats)) = early.send(repeats) {
+                        send(None, Event::Repeats(id.clone(), repeats));
+                    }
+                });
                 if !stale() {
-                    send(None, Event::Moves(Arc::downgrade(&snapshot), links));
+                    send(None, Event::Moves(id, links));
                 }
             }
         });
@@ -168,11 +189,34 @@ impl Worker {
                         s.files.len(),
                         start.elapsed()
                     );
+                    let early = {
+                        let mut analysis = self.analysis.lock().unwrap();
+                        if stale() {
+                            return;
+                        }
+                        let (tx, cancel) = mpsc::channel();
+                        *analysis = Some(tx);
+                        // Without a buffer, a result is either received
+                        // or left for the worker to deliver itself.
+                        let (early, rx) = mpsc::sync_channel(0);
+                        let _ = self.analyze.send(Analysis {
+                            snapshot: s.snapshot.clone(),
+                            cancel,
+                            early,
+                        });
+                        rx
+                    };
+                    let repeats = previous
+                        .is_none()
+                        .then(|| early.recv_timeout(PATIENCE).ok())
+                        .flatten();
                     emit(Event::Snapshot {
                         snapshot: s.snapshot.clone(),
                         changes: if missed_edits { Changes::All } else { changes },
                         tree_changed,
+                        repeats,
                     });
+                    drop(early);
                     previous = Some(s.snapshot.clone());
                     missed_edits = false;
                     let head = Compare::snapshot("HEAD".into());
@@ -184,15 +228,6 @@ impl Worker {
                     } else {
                         location.comparison()
                     };
-                    {
-                        let mut analysis = self.analysis.lock().unwrap();
-                        if stale() {
-                            return;
-                        }
-                        let (tx, rx) = mpsc::channel();
-                        *analysis = Some(tx);
-                        let _ = self.analyze.send((s.snapshot.clone(), rx));
-                    }
                     // Line counts and watcher setup are independent. In
                     // particular, slow ignore rules must not stall the diff.
                     thread::scope(|scope| {

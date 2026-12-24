@@ -1,4 +1,5 @@
 use super::*;
+use crate::repeats::Group;
 use std::collections::VecDeque;
 use tree::Order;
 
@@ -62,6 +63,16 @@ pub(super) fn change_name(kind: char) -> &'static str {
         'T' => "Type changed",
         'U' => "Unresolved conflict",
         _ => "Changed",
+    }
+}
+
+pub(super) fn edits(ui: &mut Ui, group: &Group) {
+    const MOST: usize = 12;
+    for (edit, files) in group.edits.iter().take(MOST) {
+        ui.label(format!("{edit}   ×{files}"));
+    }
+    if group.edits.len() > MOST {
+        ui.weak(format!("and {} more", group.edits.len() - MOST));
     }
 }
 
@@ -253,10 +264,28 @@ impl Session {
         {
             self.rows = self.tree.rows(&self.expansions[idx], self.filter.all);
         }
-        self.scroll_to = self
-            .rows
-            .iter()
-            .position(|row| !row.folder && *row.path == hit.path);
+        // A group of repeated edits stands for its files while it is folded.
+        let file = self.tree.position(&hit.path);
+        self.scroll_to = file.and_then(|i| {
+            self.rows.iter().position(|row| {
+                row.files.contains(&i) && !row.open && (!row.folder || row.group.is_some())
+            })
+        });
+    }
+
+    // Files can join or leave the list at any time. What is in view stays
+    // where it is, as far as it is still listed.
+    pub(super) fn replace_rows(&mut self, rows: Vec<tree::Row>) {
+        let place = |old: &tree::Row| {
+            let same = |row: &tree::Row| row.path == old.path && row.folder == old.folder;
+            rows.iter().position(same)
+        };
+        if !self.reset_scroll {
+            let mut view = self.rows.iter().enumerate().skip(self.top_row).take(50);
+            let moved = view.find_map(|(i, old)| Some(place(old)? as isize - i as isize));
+            self.top_moved = moved.unwrap_or(0);
+        }
+        self.rows = rows;
     }
 
     // The largest changes are at the top, wherever the open file is.
@@ -271,6 +300,17 @@ impl Session {
         } else {
             Some(&self.tree)
         }
+    }
+
+    // The files listed with the open one because they repeat its edit.
+    pub(super) fn repeated(&self) -> Option<(&Group, &[Arc<str>])> {
+        self.change_tree()?.repeated(&self.current.as_ref()?.path)
+    }
+
+    pub(super) fn unreviewed_repeats(&self) -> usize {
+        let files = self.repeated().map_or(&[][..], |(_, files)| files);
+        let unreviewed = |p: &&Arc<str>| !self.marks.active.contains(p.as_ref());
+        files.iter().filter(unreviewed).count()
     }
 
     pub(super) fn filtering_changes(&self) -> bool {
@@ -295,7 +335,9 @@ impl Session {
         let small = s.changes.len() <= 512;
         let s = s.clone();
         let stats = self.stats.clone();
-        let build = move || Box::new(filter.build(&s, &Default::default(), &stats, order));
+        let repeats = self.repeats.clone();
+        let build =
+            move || Box::new(filter.build(&s, &Default::default(), &stats, &repeats, order));
         self.change_order = if small {
             Work::Ready(build())
         } else {
@@ -369,21 +411,31 @@ impl App {
                 r.expand_disk_path();
             }
             r.filtering = true;
-            self.jobs.filter(
+            self.jobs.filter(crate::jobs::Listing {
                 files,
-                r.filter.clone(),
-                self.preferences.order,
-                r.stats.clone(),
-                r.expansions[r.folds()].clone(),
-                if r.filter.hides_reviewed() {
+                filter: r.filter.clone(),
+                order: self.preferences.order,
+                expansion: r.expansions[r.folds()].clone(),
+                stats: r.stats.clone(),
+                repeats: r.repeats.clone(),
+                reviewed: if r.filter.hides_reviewed() {
                     r.marks.active.clone()
                 } else {
                     Default::default()
                 },
-            );
+            });
         } else {
             r.filtering = false;
             self.jobs.clear_filter();
+        }
+    }
+
+    // The same files, in another order.
+    pub(super) fn relist(&mut self) {
+        if self.session.filter.all {
+            self.session.change_order = Default::default();
+        } else {
+            self.filter();
         }
     }
 
@@ -526,7 +578,7 @@ impl App {
             }
             read = t.version.map(|v| (hit.path.as_str(), v));
         }
-        if let Some(check) = r.marks.set(s, files, on, read) {
+        if let Some(check) = r.marks.set(s, files, on, read, &r.repeats) {
             self.jobs.check_marks(s.root.clone(), check);
         }
         if r.filter.hides_reviewed() {
@@ -544,6 +596,14 @@ impl App {
         }
         if advance && !self.step_file(false, true) && !self.next_commit() {
             self.message("No other unreviewed files".into());
+        }
+    }
+
+    pub(super) fn mark_repeats(&mut self) {
+        if let Some((_, files)) = self.session.repeated() {
+            let files = files.to_vec();
+            self.mark(&files, true);
+            self.step_file(false, true);
         }
     }
 
@@ -1064,6 +1124,11 @@ impl App {
             area = area.vertical_scroll_offset(0.);
             self.session.reset_scroll = false;
         }
+        let moved = std::mem::take(&mut self.session.top_moved);
+        if moved != 0 {
+            let offset = scroll_top(ui, salt) + moved as f32 * ROW;
+            area = area.vertical_scroll_offset(offset.max(0.));
+        }
         if let Some(i) = self.session.scroll_to.take() {
             let offset = scroll_top(ui, salt);
             let y = i as f32 * ROW;
@@ -1078,6 +1143,7 @@ impl App {
             ROW,
             self.session.rows.len(),
             |ui, range| {
+                self.session.top_row = range.start;
                 for i in range {
                     if let Some(action) = self.tree_row(ui, i) {
                         selected = Some((i, action));
@@ -1138,12 +1204,14 @@ impl App {
             id,
             Sense::click(),
         );
-        let active = !row.folder
+        // A folder opens for the file on screen. A group stays folded and
+        // is highlighted in its place.
+        let active = (!row.folder || row.group.is_some() && !row.open)
             && self
                 .session
                 .current
                 .as_ref()
-                .is_some_and(|h| h.path == *row.path);
+                .is_some_and(|h| files.iter().any(|p| **p == *h.path));
         let paint = ui.painter();
         let ink = self
             .foil
@@ -1288,13 +1356,18 @@ impl App {
         let mut clip = r;
         clip.max.x = end;
         let text = paint.with_clip_rect(clip);
-        let label = text.text(
-            at(x + 18.),
-            Align2::LEFT_CENTER,
-            fit(ui, name, end - at(x + 18.).x),
-            FontId::proportional(13.),
-            color,
-        );
+        let font = FontId::proportional(13.);
+        let name = if let Some(group) = &row.group {
+            // The first edits say the most, so only cut the end.
+            let names = group.names.join(", ");
+            let mut job = text::LayoutJob::simple_singleline(names, font, color);
+            job.wrap = text::TextWrapping::truncate_at_width(end - at(x + 18.).x);
+            text.layout_job(job)
+        } else {
+            text.layout_no_wrap(fit(ui, name, end - at(x + 18.).x), font, color)
+        };
+        let label = Align2::LEFT_CENTER.anchor_size(at(x + 18.), name.size());
+        text.galley(label.min, name, color);
         let room = end - label.right() - 8.;
         if !dir.is_empty() && room > 28. {
             text.text(
@@ -1347,6 +1420,9 @@ impl Session {
                 "Mark reviewed"
             };
             action(ui, title, Action::Mark(!done));
+            if row.group.is_some() {
+                return selected;
+            }
             ui.separator();
         }
         if row.folder {
@@ -1421,7 +1497,12 @@ impl Session {
 
     fn row_info(&self, ui: &mut Ui, row: &tree::Row, ch: Option<&crate::git::Change>) {
         if row.folder && !self.filter.all {
-            ui.label(row.path.as_ref());
+            if let Some(group) = &row.group {
+                ui.weak("Nothing else changes in these files");
+                edits(ui, group);
+            } else {
+                ui.label(row.path.as_ref());
+            }
             let (known, counts) = self.tree.counts(row, &self.stats);
             ui.label(line_summary(row.files.len(), known, counts));
             return;

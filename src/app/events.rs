@@ -95,7 +95,7 @@ impl App {
                     }
                     self.tree_nav.reanchor(ctx, &self.session.rows, &rows);
                     self.session.tree = tree;
-                    self.session.rows = rows;
+                    self.session.replace_rows(rows);
                     self.session.filtering = false;
                     self.session.reveal_file();
                     if let Some(cursor) = self.tree_nav.row {
@@ -106,21 +106,26 @@ impl App {
                     snapshot: s,
                     changes,
                     tree_changed,
+                    repeats,
                 } => {
                     if self.session.location.preview() {
                         self.session.tracking.next = None;
                     }
-                    self.apply_snapshot(ctx, s, changes, tree_changed);
+                    self.apply_snapshot(ctx, s, changes, tree_changed, repeats);
+                }
+                // A scan can produce several snapshots. The same review can
+                // already be displaying a newer one.
+                Event::Repeats(snapshot, repeats) => {
+                    if self.session.shows(&snapshot) {
+                        let regroup = !repeats.same_files(&self.session.repeats);
+                        self.session.repeats = Arc::new(repeats);
+                        if regroup {
+                            self.relist();
+                        }
+                    }
                 }
                 Event::Moves(snapshot, links) => {
-                    // A scan can produce several snapshots. The same review
-                    // can already be displaying a newer one.
-                    if self
-                        .session
-                        .s
-                        .as_ref()
-                        .is_some_and(|s| snapshot.ptr_eq(&Arc::downgrade(s)))
-                    {
+                    if self.session.shows(&snapshot) {
                         self.session.moves = Some(links);
                     }
                 }
@@ -135,14 +140,10 @@ impl App {
                     let first = self.session.stats.is_empty();
                     self.session.stats = Arc::new(stats);
                     if reorder {
-                        if self.session.filter.all {
-                            self.session.change_order = Default::default();
-                        } else {
-                            if first {
-                                self.session.list_from_top();
-                            }
-                            self.filter();
+                        if first && !self.session.filter.all {
+                            self.session.list_from_top();
                         }
+                        self.relist();
                     }
                 }
                 Event::Error(msg) => self.warn(msg),

@@ -1,16 +1,10 @@
 // Git pairs files. Independently pair distinctive runs of lines across those
 // identities. Index both whole sides, including the parts that stayed put:
 // a retained copy makes an anchor ambiguous and must not imply a move.
-use crate::{
-    format::Format,
-    git::{Objects, Snapshot},
-    pages::Source,
-};
 use imara_diff::{Diff, InternedInput};
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
-    io::Read,
     ops::Range,
     sync::Arc,
 };
@@ -69,59 +63,59 @@ pub fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
         .filter(|l| l.side == side && l.here.contains(&line))
 }
 
-struct File<'a> {
+/// The lines of one changed file that a move could start or end at.
+pub struct File<'a> {
     key: &'a str,
     path: [&'a str; 2],
     lines: [Vec<Line>; 2],
 }
-struct Line {
+
+impl<'a> File<'a> {
+    pub fn new(key: &'a str, path: [&'a str; 2], mut lines: [Vec<Line>; 2]) -> Self {
+        // A unique three-line window can include an unchanged import or
+        // signature. Keep it as context but only link actual removals/additions.
+        let [before, after] = &mut lines;
+        if !before.is_empty() && !after.is_empty() {
+            let diff = line_diff(before, after);
+            for (i, line) in before.iter_mut().enumerate() {
+                line.changed = diff.is_removed(i as u32)
+            }
+            for (i, line) in after.iter_mut().enumerate() {
+                line.changed = diff.is_added(i as u32)
+            }
+        }
+        Self { key, path, lines }
+    }
+}
+
+pub struct Line {
     hash: u64,
     number: u32,
     weight: u16,
     changed: bool,
 }
-const MAX_INPUT: u64 = 16 * 1024 * 1024;
-const MAX_LINES: usize = 1_000_000;
 
-fn read(mut source: Source, hash: &RandomState, left: usize) -> Option<Vec<Line>> {
-    if source.size > MAX_INPUT || Format::detect(source.sample()) != Format::Text {
-        return None;
-    }
-    let encoding = source.encoding(0);
-    source
-        .input
-        .take(MAX_INPUT + 1 - source.prefix.len() as u64)
-        .read_to_end(&mut source.prefix)
-        .ok()?;
-    if source.prefix.len() as u64 > MAX_INPUT {
-        return None;
-    }
-    let (text, errors) = encoding.decode_with_bom_removal(&source.prefix);
-    if errors {
-        return None;
-    }
-    let mut lines = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if lines.len() > left {
-            break;
-        }
-        let weight = if line.chars().filter(|c| c.is_alphanumeric()).take(3).count() == 3 {
-            line.len().min(80) as u16
-        } else {
-            0
-        };
-        lines.push(Line {
-            hash: hash.hash_one(line),
-            number: i as u32,
-            weight,
-            changed: true,
-        });
-    }
-    Some(lines)
+/// Up to one line past the limit, which is enough to notice.
+pub fn lines(text: &str, hash: &RandomState, limit: usize) -> Vec<Line> {
+    let lines = text.lines().enumerate();
+    lines
+        .map(|(i, line)| (i, line.trim()))
+        .filter(|(_, line)| !line.is_empty())
+        .take(limit + 1)
+        .map(|(i, line)| {
+            let words = line.chars().filter(|c| c.is_alphanumeric());
+            Line {
+                hash: hash.hash_one(line),
+                number: i as u32,
+                weight: if words.take(3).count() == 3 {
+                    line.len().min(80) as u16
+                } else {
+                    0
+                },
+                changed: true,
+            }
+        })
+        .collect()
 }
 
 // Anchor once with individual lines (survives small edits), then with
@@ -241,7 +235,7 @@ fn candidate(files: &[File], chain: &[Anchor]) -> Option<Candidate> {
         score,
     })
 }
-fn pair(files: &[File], cancel: &impl Fn() -> bool) -> Links {
+pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
     let mut hits = vec![];
     for width in [1, 3] {
         anchors(files, width, &mut hits);
@@ -300,78 +294,4 @@ fn pair(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         links.sort_by_key(|l| (l.side, l.here.start))
     }
     result
-}
-
-pub fn detect(s: &Snapshot, cancel: impl Fn() -> bool) -> Links {
-    let eligible = || {
-        s.changes.iter().filter(|(_, c)| {
-            !c.deferred && c.conflict.is_none() && !c.modes.contains(&crate::git::GITLINK)
-        })
-    };
-    if !(2..=5000).contains(&eligible().count())
-        || !eligible().any(|(_, c)| c.kind != 'A')
-        || !eligible().any(|(_, c)| c.kind != 'D')
-    {
-        return Links::new();
-    }
-    let Ok(mut blobs) = Objects::new(&s.root) else {
-        return Links::new();
-    };
-    let hash = RandomState::new();
-    let mut files = vec![];
-    let mut left = MAX_LINES;
-    for (key, ch) in eligible() {
-        if cancel() {
-            return Links::new();
-        }
-        let path = [ch.old.as_deref().unwrap_or(key), key.as_str()];
-        let mut lines = [Vec::new(), Vec::new()];
-        for (side, rev) in [Some(s.left.as_str()), s.right.as_deref()]
-            .into_iter()
-            .enumerate()
-        {
-            if ch.kind == ['A', 'D'][side] {
-                continue;
-            }
-            let src = if let Some(rev) = rev {
-                match blobs.read(rev, path[side], MAX_INPUT) {
-                    Ok(Some(bytes)) => Some(Source::bytes(bytes)),
-                    Ok(None) => None,
-                    Err(_) => return Links::new(),
-                }
-            } else {
-                Source::disk(&s.root, path[side]).ok()
-            };
-            let Some(data) = src.and_then(|source| read(source, &hash, left)) else {
-                // Both sides must be accounted for before calling a move.
-                lines = [vec![], vec![]];
-                break;
-            };
-            if data.len() > left {
-                return Links::new();
-            }
-            lines[side] = data;
-        }
-        let count = lines[0].len() + lines[1].len();
-        if count > left {
-            return Links::new();
-        }
-        left -= count;
-        // A unique three-line window can include an unchanged import or
-        // signature. Keep it as context but only link actual removals/additions.
-        let [before, after] = &mut lines;
-        if !before.is_empty() && !after.is_empty() {
-            let diff = line_diff(before, after);
-            for (i, line) in before.iter_mut().enumerate() {
-                line.changed = diff.is_removed(i as u32)
-            }
-            for (i, line) in after.iter_mut().enumerate() {
-                line.changed = diff.is_added(i as u32)
-            }
-        }
-        if count != 0 {
-            files.push(File { key, path, lines })
-        }
-    }
-    pair(&files, &cancel)
 }

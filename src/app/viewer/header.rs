@@ -302,11 +302,14 @@ impl App {
             }
         }
         ui.separator();
+        let repeats = self.available(MarkRepeats);
         let caption = if advance == ShowUpdate {
             Some(match r.view.updates.len() {
                 1 => "1 unseen edit".to_owned(),
                 n => format!("{n} unseen edits"),
             })
+        } else if repeats {
+            Some(format!("Mark all {}", r.unreviewed_repeats()))
         } else {
             interrupted.filter(|_| !entry).map(|v| {
                 if hit.path == v.hit.path
@@ -325,13 +328,25 @@ impl App {
         if let Some(caption) = caption
             && ui.available_width() > 226.
         {
+            let (name, key, choice) = if repeats {
+                let name = "Mark all files that repeat this edit";
+                (name, keys::ADVANCE_GROUP, MarkRepeats)
+            } else {
+                (name, key, advance)
+            };
             let button = Button::new(label(caption, ACCENT)).frame_when_inactive(false);
             if ui
                 .add_enabled(enabled, button)
-                .on_hover_text(hint(ui, name, key))
+                .on_hover_ui(|ui| {
+                    ui.label(hint(ui, name, key));
+                    if let Some((group, _)) = r.repeated().filter(|_| repeats) {
+                        ui.weak("Nothing else changes in these files");
+                        sidebar::edits(ui, group);
+                    }
+                })
                 .clicked()
             {
-                action = Some(advance);
+                action = Some(choice);
             }
             ui.separator();
         }

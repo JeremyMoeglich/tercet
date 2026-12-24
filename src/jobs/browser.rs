@@ -3,7 +3,7 @@ use crate::watch::{MAX_DIRS, Observer};
 use std::collections::HashSet;
 
 pub(super) enum Task {
-    List(Filter),
+    List(Ticket, Instant, Listing),
     File(Option<(PathBuf, PathBuf)>),
     Clear,
 }
@@ -73,15 +73,15 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                         continue;
                     }
                 }
-                Task::List(f) => {
-                    let cancel = || f.id.stale();
+                Task::List(id, queued, f) => {
+                    let cancel = || id.stale();
                     if cancel() {
                         continue;
                     }
                     if !f.filter.query.is_empty() && matches!(f.files, Files::Folder(_)) {
                         // Only filesystem walks need a typing delay. Count time
                         // already spent cancelling the previous walk.
-                        thread::sleep(Duration::from_millis(38).saturating_sub(f.queued.elapsed()));
+                        thread::sleep(Duration::from_millis(38).saturating_sub(queued.elapsed()));
                         if cancel() {
                             continue;
                         }
@@ -89,7 +89,10 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     let mut visited = HashSet::new();
                     let mut full = false;
                     let tree = match &f.files {
-                        Files::Comparison(s) => f.filter.build(s, &f.reviewed, &f.stats, f.order),
+                        Files::Comparison(s) => {
+                            f.filter
+                                .build(s, &f.reviewed, &f.stats, &f.repeats, f.order)
+                        }
                         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
                             // New matches can appear even in directories where
                             // the current filter found nothing.
@@ -110,7 +113,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                         _ => vec![],
                     };
                     dirs = visited;
-                    listed = Some((f.id, tree, rows, groups));
+                    listed = Some((id, tree, rows, groups));
                 }
             }
             let error = subscribe(&mut observer, &dirs, &open)

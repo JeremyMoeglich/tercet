@@ -33,6 +33,7 @@ pub(super) enum Action {
     ResumeReview,
     ShowUpdate,
     Mark(bool),
+    MarkRepeats,
     StepFile(bool),
     StepChange(bool),
     ExploreJson,
@@ -98,6 +99,11 @@ const COMMANDS: &[Command] = &[
         "Mark reviewed and open next unreviewed file",
         Some(keys::ADVANCE),
         Mark(true),
+    ),
+    (
+        "Mark all files that repeat this edit reviewed",
+        Some(keys::ADVANCE_GROUP),
+        MarkRepeats,
     ),
     ("Mark file reviewed", Some(keys::REVIEWED), Mark(false)),
     ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
@@ -397,6 +403,9 @@ impl App {
                 r.archive.path.is_empty()
                     && r.change().is_some_and(|c| c.conflict.is_none())
                     && self.loading.is_none()
+            }
+            MarkRepeats => {
+                self.available(Mark(true)) && !r.skip_mark() && r.unreviewed_repeats() > 1
             }
             StepFile(_) => !r.filtering && !r.tree.files.is_empty(),
             ShowMatches => r.tree.hidden.count > 0,
@@ -760,6 +769,7 @@ impl App {
                 }
             }
             Mark(advance) => self.mark_current(advance),
+            MarkRepeats => self.mark_repeats(),
             StepFile(back) => {
                 if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);
@@ -958,7 +968,7 @@ impl App {
                         }
                     }
                     if repeat
-                        && (matches!(action, Mark(_) | ResumeReview | ShowUpdate)
+                        && (matches!(action, Mark(_) | MarkRepeats | ResumeReview | ShowUpdate)
                             || matches!(action, StepChange(_)) && self.loading.is_some())
                     {
                         return false;

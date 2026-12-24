@@ -358,6 +358,7 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
                 &s,
                 &Default::default(),
                 &Default::default(),
+                &Default::default(),
                 Default::default(),
             )
         };
@@ -779,14 +780,26 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let unavailable = crate::app::change_summary(&s, &Default::default());
     assert!(unavailable.contains("Line counts unavailable"));
     assert!(!unavailable.contains("Added"));
-    let tree = Filter::default().build(&s, &Default::default(), &stats, Default::default());
+    let tree = Filter::default().build(
+        &s,
+        &Default::default(),
+        &stats,
+        &Default::default(),
+        Default::default(),
+    );
     assert!(!tree.rows(&Default::default(), false)[0].open);
     assert_eq!(
         Filter {
             query: "gen/4095".into(),
             ..Default::default()
         }
-        .build(&s, &Default::default(), &stats, Default::default())
+        .build(
+            &s,
+            &Default::default(),
+            &stats,
+            &Default::default(),
+            Default::default()
+        )
         .files
         .len(),
         1
@@ -930,7 +943,7 @@ fn split_and_merge_across_revisions() -> Result<()> {
             },
         );
     }
-    let links = crate::moves::detect(s, || false);
+    let links = crate::overlap::find(s, || false, |_| {});
     assert_eq!(links["source.rs"].len(), 2);
     assert_eq!(links["one.rs"].len(), 2);
     let first = &links["source.rs"][0];
@@ -954,7 +967,7 @@ fn split_and_merge_across_revisions() -> Result<()> {
     );
     assert!(crate::moves::at(&links["one.rs"], 0, 9).is_none());
     assert!(crate::moves::at(&links["one.rs"], 1, 7).is_none());
-    assert!(crate::moves::detect(s, || true).is_empty());
+    assert!(crate::overlap::find(s, || true, |_| {}).is_empty());
     Ok(())
 }
 
@@ -983,7 +996,7 @@ fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
         }
         let s = git::index(root, &cmp)?;
         assert_eq!(s.changes["primary.rs"].kind, 'R');
-        let links = crate::moves::detect(&s, || false);
+        let links = crate::overlap::find(&s, || false, |_| {});
         assert_eq!(links.len(), 2);
         let incoming = &links["secondary.rs"][0];
         assert_eq!(incoming.path, "colors.rs");
@@ -1009,7 +1022,7 @@ fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
     fs::write(root.join("second.rs"), routine("unique"))?;
     fs::write(root.join("third.rs"), format!("{retained}{repeated}"))?;
     let s = git::index(root, &Compare::branch())?;
-    assert!(crate::moves::detect(&s, || false).is_empty());
+    assert!(crate::overlap::find(&s, || false, |_| {}).is_empty());
     Ok(())
 }
 
@@ -1029,7 +1042,7 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
     fs::write(root.join("source.rs"), header)?;
     fs::write(root.join("destination.rs"), &old)?;
     let snapshot = git::index(root, &Compare::branch())?;
-    let links = crate::moves::detect(&snapshot, || false);
+    let links = crate::overlap::find(&snapshot, || false, |_| {});
     let links = &links["active.rs"];
     assert_eq!(links.len(), 2);
     assert!(

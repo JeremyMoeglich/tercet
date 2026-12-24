@@ -6,6 +6,7 @@ use crate::{
     history::Commit,
     location::Location,
     pages::Source,
+    repeats::Repeats,
     watch::Changes,
 };
 use anyhow::Result;
@@ -209,14 +210,16 @@ impl Marks {
         any.then_some(true)
     }
 
-    // Text on screen has a fingerprint of exactly what was read. Capture
-    // the files nobody opened off the UI.
+    // Text on screen has a fingerprint of exactly what was read. A repeated
+    // edit has one of what was compared, which may have changed since. The
+    // other files are captured off the UI.
     pub fn set(
         &mut self,
         s: &Snapshot,
         files: &[Arc<str>],
         on: bool,
         read: Option<(&str, u64)>,
+        compared: &Repeats,
     ) -> Option<Check> {
         self.unsaved = true;
         self.serial += 1;
@@ -231,14 +234,15 @@ impl Marks {
                 self.saved.remove(&path);
                 continue;
             }
-            let disk = read.filter(|(open, _)| *open == path).map(|(_, v)| v);
+            let read = read.filter(|(open, _)| *open == path).map(|(_, v)| v);
             // What was read when it was marked still counts.
-            if disk.is_none() && self.active.contains(&path) {
+            if read.is_none() && self.active.contains(&path) {
                 continue;
             }
-            if s.right.is_none() && change.kind != 'D' && disk.is_none() {
+            if s.right.is_none() && change.kind != 'D' && read.is_none() {
                 unread.push((path.clone(), None));
             }
+            let disk = read.or_else(|| compared.version(&path));
             self.active.insert(path.clone());
             self.saved.insert(
                 path,
@@ -372,9 +376,10 @@ fn another_window_continues_with_the_saved_marks() -> Result<()> {
         Ok(())
     };
     let s = snapshot("1");
+    let none = Repeats::default();
     let mut first = Marks::default();
     open(&mut first, "main", &s)?;
-    first.set(&s, &["a".into(), "b".into()], true, None);
+    first.set(&s, &["a".into(), "b".into()], true, None, &none);
     first.save()?;
     first.release();
 
@@ -384,12 +389,12 @@ fn another_window_continues_with_the_saved_marks() -> Result<()> {
     let mut second = Marks::default();
     open(&mut second, "main", &snapshot("changed"))?;
     assert!(second.changed("a") && second.active.contains("b"));
-    second.set(&s, &["b".into()], false, None);
+    second.set(&s, &["b".into()], false, None, &none);
     second.save()?;
 
     open(&mut first, "main", &s)?;
     assert_eq!(first.active, ["a".to_owned()].into());
-    first.set(&s, &["a".into()], false, None);
+    first.set(&s, &["a".into()], false, None, &none);
     first.save()?;
     assert_eq!(fs::read_dir(dir)?.count(), 0);
     Ok(())
@@ -404,18 +409,23 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
         root: root.into(),
         ..Default::default()
     };
+    let modified = Change {
+        kind: 'M',
+        ..Default::default()
+    };
     for path in &files {
         fs::write(root.join(&**path), path.as_bytes())?;
-        s.changes.insert(path.to_string(), Change::default());
+        s.changes.insert(path.to_string(), modified.clone());
     }
     s.changes.get_mut("clash").unwrap().conflict = Some(crate::git::Conflict::Unresolved);
 
+    let none = Repeats::default();
     let mut marks = Marks::default();
     assert_eq!(marks.reviewed(&s, &files), Some(false));
     let version = crate::files::raw_version(b"a");
-    let check = marks.set(&s, &files[..1], true, Some(("a", version)));
+    let check = marks.set(&s, &files[..1], true, Some(("a", version)), &none);
     assert!(check.is_none());
-    let check = marks.set(&s, &files, true, None).unwrap();
+    let check = marks.set(&s, &files, true, None, &none).unwrap();
     assert_eq!(check.files, [("b".to_owned(), None)]);
     assert_eq!(marks.reviewed(&s, &files), Some(true));
     assert_eq!(marks.reviewed(&s, &files[2..]), None);
@@ -431,8 +441,19 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     assert_eq!(marks.reviewed(&s, &files), Some(false));
     assert!(marks.changed("b"));
 
-    marks.set(&s, &files, false, None);
+    marks.set(&s, &files, false, None, &none);
     assert!(marks.active.is_empty() && !marks.changed("b"));
+
+    // A group was compared just before one of its files changed again.
+    let compared = |path: &str| Some(crate::files::raw_version(path.as_bytes()));
+    let edits = ["a", "b", "c", "d"].map(|path| {
+        let sides: [&[u8]; 2] = [b"old_name", b"new_name"];
+        crate::repeats::File::new(path, &modified, sides, compared(path)).unwrap()
+    });
+    let repeats = Repeats::find(&edits);
+    let check = marks.set(&s, &files[..2], true, None, &repeats).unwrap();
+    assert!(marks.checked(check.run(root, &|| false)));
+    assert!(marks.active.contains("a") && marks.changed("b"));
     Ok(())
 }
 
