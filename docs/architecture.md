@@ -120,7 +120,8 @@ and runs again.
 [Links](../src/links.rs) is the only place that reads a path with a position
 from text, for links on screen, Go to file and the command line. Teach a new
 spelling there. [Paths](../src/search/paths.rs) ranks files for a name that
-isn't an exact path.
+isn't an exact path. It reads a folder on disk from the top down, answers with
+what it has so far, and goes on from there for the next query.
 
 ## Comparing the changed files with each other
 

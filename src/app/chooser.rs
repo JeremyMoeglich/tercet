@@ -447,10 +447,13 @@ impl App {
             };
             // The files are final while their list waits for definitions.
             let waiting = d != Dialog::Paths || count == 0 || self.picker.list.new_query;
+            let enter = picker_enter(ui, query_id(d));
+            // Pressed before there was anything to see, it means the best of all.
+            let early = self.picker.growing && self.picker.keys.enter && !enter;
             let keys = self.picker.keys.read(
-                self.picker.searching && waiting,
+                self.picker.searching && (waiting || early),
                 picker_step(ui, query_id(d), (room / height) as usize),
-                picker_enter(ui, query_id(d)),
+                enter,
             );
             let message = if !self.picker.error.is_empty() {
                 Some(label(&self.picker.error, MINUS))

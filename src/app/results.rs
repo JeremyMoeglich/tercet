@@ -544,9 +544,11 @@ impl App {
                     .and_then(|i| search.list.hits.get(i))
                     .and_then(|h| locate(h, &hits));
             }
+            // The first row is the best file until the reader picks another.
+            let best = self.picker.growing && self.list().chosen == 0;
             let list = self.list_mut();
             let was = list.chosen;
-            let kept = list.follow(&hits);
+            let kept = best || list.follow(&hits);
             self.picker.keys.reveal |= was != self.list().chosen;
             if !kept {
                 self.picker.keys.cancel_open(ctx);
@@ -616,6 +618,17 @@ impl App {
                 };
                 self.open(hit, mode);
             }
+        }
+    }
+
+    // A better file can still turn up. Reading the folder again starts with
+    // few files, which is no reason to take away the ones already listed.
+    pub(super) fn partial_results(&mut self, ctx: &Context, hits: Vec<Hit>) {
+        let list = &self.picker.list;
+        let listed = list.hits.iter().filter(|h| h.mark.is_none()).count();
+        self.picker.growing = true;
+        if list.new_query || hits.len() >= listed {
+            self.search_results(ctx, Origin::Search, Ok(hits));
         }
     }
 

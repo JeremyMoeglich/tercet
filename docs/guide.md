@@ -131,7 +131,7 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 
 Lists of commands, branches, commits, uses, reviews and recent places find words in any order. Tab moves from a query to the controls around it, and an arrow key returns to the results.
 
-In **All files**, typing a query searches the directory. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
+In **All files**, typing a query searches the directory, starting with the folders at the top. In a large one the best files so far are listed while the spinner turns. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
 
 Paste a place into Ctrl+P the way an agent, a compiler or a web page printed it. It takes every form that [works as a link](#read-a-change), with or without quotes, plus the paths in a patch (`b/src/cart.rs`) and the address of a file on GitHub or GitLab. The line around a path may come along, as in `src/cart.ts(12,5): error TS2322`. If the path doesn't exist from the top of the project, Tercet looks for files whose path resembles it. A file that Git ignores opens as well, and so does an absolute path outside the project, read-only.
 

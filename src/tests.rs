@@ -882,7 +882,7 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
     assert_eq!(renamed[0].path, RENAMED);
     for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
         let names = Default::default();
-        let lookup = |q| search::paths::lookup(&scope, q, true, &[], &names, || false);
+        let lookup = |q| search::paths::lookup(&scope, q, true, &[], &names, |_| {}, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
         assert_eq!(lookup("lib.rs:3")?[0].location(None), "src/lib.rs:3");
         assert_eq!(lookup("lib.rs(3,1)")?[0].location(None), "src/lib.rs:3");
@@ -893,7 +893,7 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
         // A pasted path can lead out of the project.
         let other = tempfile::NamedTempFile::new()?;
         let query = format!("{}:2", other.path().display());
-        let found = search::paths::lookup(&scope, &query, true, &[], &names, || false)?;
+        let found = search::paths::lookup(&scope, &query, true, &[], &names, |_| {}, || false)?;
         assert!(found[0].external && found[0].line == Some(1));
     }
     Ok(())
@@ -1424,10 +1424,14 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     let tree = confined.folder(root, &folds, || false, |p| visited.push(p.to_owned()));
     assert_eq!(tree.files.len(), 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
-    let paths =
-        search::paths::disk_files(root, "ignored/.sample:2", &[], &Default::default(), || {
-            false
-        })?;
+    let paths = search::paths::disk_files(
+        root,
+        "ignored/.sample:2",
+        &[],
+        &Default::default(),
+        |_| {},
+        || false,
+    )?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
     let hits = search::disk_grep(
@@ -1511,7 +1515,15 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
     let lookup = |scope: &Files, name: &str| {
-        search::paths::lookup(scope, name, false, &[], &Default::default(), || false)
+        search::paths::lookup(
+            scope,
+            name,
+            false,
+            &[],
+            &Default::default(),
+            |_| {},
+            || false,
+        )
     };
     let folder = Files::Folder(root.into());
     for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {
@@ -1823,7 +1835,7 @@ fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
         assert_eq!(hits("./lib/deep/")?, rest[..1]);
 
         let recent = ["tests/lib.rs".to_owned()];
-        let found = disk_files(root, "lib.rs", &recent, &disk, || false)?;
+        let found = disk_files(root, "lib.rs", &recent, &disk, |_| {}, || false)?;
         let order: Vec<_> = found.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(
             order[..3],

@@ -222,7 +222,9 @@ impl App {
             }
             Event::Results(hits, origin) => {
                 self.search_results(ctx, origin, hits);
+                self.picker.growing = false;
             }
+            Event::Partial(hits) => self.partial_results(ctx, hits),
             Event::Definitions(hits) => self.definitions_found(ctx, hits),
             Event::Uses(uses) => self.show_uses(uses),
             Event::Followed(found) => self.uses_followed(ctx, found),

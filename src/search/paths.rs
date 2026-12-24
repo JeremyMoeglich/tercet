@@ -9,8 +9,9 @@ use crate::{
 use anyhow::Result;
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use std::{
+    collections::{BinaryHeap, VecDeque},
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -40,6 +41,32 @@ impl Project<'_> {
     }
 }
 
+// Shows the best paths so far while a large folder is still being read, less
+// often the longer it takes.
+struct Progress<F> {
+    show: F,
+    last: Instant,
+    pause: Duration,
+}
+
+impl<F: FnMut(Vec<Hit>)> Progress<F> {
+    fn new(show: F) -> Self {
+        Self {
+            show,
+            last: Instant::now(),
+            pause: Duration::from_millis(200),
+        }
+    }
+
+    fn update(&mut self, hits: impl FnOnce() -> Vec<Hit>) {
+        if self.last.elapsed() > self.pause {
+            (self.show)(hits());
+            self.last = Instant::now();
+            self.pause = (self.pause * 2).min(Duration::from_secs(1));
+        }
+    }
+}
+
 // Keep at most the best 200 paths, even when every file in a large
 // dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
@@ -47,8 +74,10 @@ fn rank_paths(
     disk: Option<Project>,
     overlay: Option<&Snapshot>,
     recent: &[String],
+    partial: impl FnMut(Vec<Hit>),
     visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
 ) -> Vec<Hit> {
+    let mut progress = Progress::new(partial);
     let (query, line, column) = links::place(query);
     let query = query.as_ref();
     let ignored = |path: &str| disk.is_some_and(|project| !project.has(path));
@@ -66,6 +95,7 @@ fn rank_paths(
         let mut results = Vec::new();
         visit(&mut |path, _| {
             results.push(hit(path.to_owned()));
+            progress.update(|| results.clone());
             results.len() < LIMIT
         });
         return results;
@@ -108,7 +138,14 @@ fn rank_paths(
                 }));
         Some((false, own, exact, recent, changed, fuzzy))
     };
-    let mut best = std::collections::BinaryHeap::<(_, usize, String)>::new();
+    let mut best = BinaryHeap::<(_, usize, String)>::new();
+    let list = |best: BinaryHeap<(_, usize, String)>| -> Vec<Hit> {
+        let best = best.into_sorted_vec().into_iter();
+        best.map(|(_, _, path)| hit(path)).collect()
+    };
+    // The first time, even nothing is news. The rows on screen are from an
+    // earlier query.
+    let mut fresh = true;
     visit(&mut |path, change| {
         let old = change.and_then(|c| c.old.as_deref()).filter(|p| *p != path);
         let score = rank(path, path, change.is_some());
@@ -119,18 +156,22 @@ fn rank_paths(
                     .peek()
                     .is_some_and(|(r, n, p)| (rank, path.len(), path) < (*r, *n, p.as_str()))
             {
+                fresh = true;
                 best.push((rank, path.len(), path.to_owned()));
                 if best.len() > LIMIT {
                     best.pop();
                 }
             }
         }
+        if fresh {
+            progress.update(|| {
+                fresh = false;
+                list(best.clone())
+            });
+        }
         true
     });
-    best.into_sorted_vec()
-        .into_iter()
-        .map(|(_, _, path)| hit(path))
-        .collect()
+    list(best)
 }
 
 // The Changes list includes both names of a rename and deleted files.
@@ -142,7 +183,10 @@ pub fn files(
     recent: &[String],
     cancel: impl Fn() -> bool,
 ) -> Vec<Hit> {
-    rank_paths(query, None, (!changes).then_some(s), recent, |add| {
+    let overlay = (!changes).then_some(s);
+    // These paths are all known already.
+    let partial = |_| {};
+    rank_paths(query, None, overlay, recent, partial, |add| {
         if changes {
             for (i, (path, change)) in s.changes.iter().enumerate() {
                 if i % 1024 == 0 && cancel() || !add(path, Some(change)) {
@@ -169,12 +213,114 @@ pub fn files(
     })
 }
 
-// One open picker can reuse complete listings between keystrokes.
+// One open picker reuses what it has read between keystrokes.
 #[derive(Default)]
 pub struct Listing {
-    // NUL separates every possible name without an allocation per path.
-    names: OnceLock<Box<str>>,
+    names: Mutex<Names>,
     project: OnceLock<Vec<String>>,
+}
+
+// More than this is read again for every query.
+const KNOWN: usize = 32 << 20;
+
+/// The files of a folder as far as it has been read. The folders at the top
+/// come first, because what someone looks for is rarely the deepest file.
+/// Whatever the next query is, it goes on from here.
+struct Names {
+    // NUL separates every possible name without an allocation per path.
+    read: String,
+    // The folders to read next. Hidden and ignored ones and other file
+    // systems wait for the rest. Each path ends in a slash.
+    folders: [VecDeque<String>; 2],
+    problem: Option<String>,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self {
+            read: String::new(),
+            folders: [VecDeque::from([String::new()]), VecDeque::new()],
+            problem: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn device(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(path.symlink_metadata().ok()?.dev())
+}
+
+#[cfg(not(unix))]
+fn device(_: &Path) -> Option<u64> {
+    None
+}
+
+impl Names {
+    /// Every name in turn, until one is refused. Without a query the folders
+    /// that wait have nothing to offer.
+    fn visit(
+        &mut self,
+        root: &Path,
+        project: Project,
+        everything: bool,
+        cancel: &impl Fn() -> bool,
+        mut add: impl FnMut(&str) -> bool,
+    ) {
+        for path in self.read.split_terminator('\0') {
+            if cancel() || !add(path) {
+                return;
+            }
+        }
+        let system = device(root);
+        // Once there are too many names to keep, the place to go on from
+        // stays where it is.
+        let mut unkept = None;
+        loop {
+            if self.read.len() > KNOWN && unkept.is_none() {
+                unkept = Some(self.folders.clone());
+            }
+            let [first, later] = unkept.as_mut().unwrap_or(&mut self.folders);
+            let waits = first.is_empty();
+            if waits && !everything {
+                return;
+            }
+            let Some(folder) = first.front().or(later.front()).cloned() else {
+                return;
+            };
+            let (mut names, mut folders) = (String::new(), [vec![], vec![]]);
+            let dir = root.join(files::relative(&folder));
+            let problem = files::walk(&dir, cancel, |name, ty, file| {
+                let path = format!("{folder}{name}");
+                if ty.is_dir() {
+                    let wait = waits
+                        || name.starts_with('.')
+                        || !project.has_folder(&path)
+                        || device(file) != system;
+                    folders[usize::from(wait)].push(path + "/");
+                } else if !(ty.is_symlink() && file.is_dir()) {
+                    names.push_str(&path);
+                    names.push('\0');
+                }
+                Walk::Skip
+            });
+            // Start this folder over the next time.
+            if cancel() {
+                return;
+            }
+            if waits { &mut *later } else { &mut *first }.pop_front();
+            let [near, far] = folders;
+            first.extend(near);
+            later.extend(far);
+            self.problem = self.problem.take().or(problem);
+            if unkept.is_none() {
+                self.read.push_str(&names);
+            }
+            if !names.split_terminator('\0').all(&mut add) {
+                return;
+            }
+        }
+    }
 }
 
 // The filesystem decides which paths exist. Git only helps to order them.
@@ -204,95 +350,25 @@ impl DiskPaths {
     }
 }
 
-// Opening Go to file should work even if the root contains only folders.
-// Offer shallow files first. Typing a name searches the whole tree.
-fn suggestions(
-    root: &Path,
-    project: Project,
-    cancel: &impl Fn() -> bool,
-    mut add: impl FnMut(&str) -> bool,
-) -> Option<String> {
-    const FOLDERS: usize = 32;
-    let mut folders = vec![String::new()];
-    let mut full = false;
-    let mut error = None;
-    for i in 0..FOLDERS {
-        if i == folders.len() || full || cancel() {
-            break;
-        }
-        let prefix = std::mem::take(&mut folders[i]);
-        let dir = root.join(files::relative(&prefix));
-        let warning = files::walk(&dir, cancel, |name, ty, _| {
-            if ty.is_dir() {
-                let path = format!("{prefix}{name}");
-                if folders.len() < FOLDERS && !name.starts_with('.') && project.has_folder(&path) {
-                    folders.push(path + "/");
-                }
-            } else if !add(&format!("{prefix}{name}")) {
-                full = true;
-                return Walk::Stop;
-            }
-            Walk::Skip
-        });
-        error = error.or(warning);
-    }
-    error
-}
-
 pub fn disk_files(
     root: &Path,
     query: &str,
     recent: &[String],
     disk: &DiskPaths,
+    partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
-    let mut warning = None;
-    let names = &disk.listing.names;
     let project = disk.project(root, &cancel);
     let comparison = disk.comparison.as_deref();
-    let hits = rank_paths(query, Some(project), comparison, recent, |add| {
-        if links::place(query).0.is_empty() {
-            warning = suggestions(root, project, &cancel, |path| add(path, None));
-            return;
-        }
-        if let Some(list) = names.get() {
-            for path in list.split_terminator('\0') {
-                if cancel() || !add(path, None) {
-                    break;
-                }
-            }
-            return;
-        }
-        let mut list = Some(String::new());
-        warning = files::walk(root, &cancel, |path, ty, _| {
-            if ty.is_dir() {
-                return Walk::Descend;
-            }
-            if let Some(buf) = &mut list {
-                if buf.len() + path.len() < 8 << 20 {
-                    buf.push_str(path);
-                    buf.push('\0');
-                } else {
-                    list = None;
-                }
-            }
-            if add(path, None) {
-                Walk::Skip
-            } else {
-                Walk::Stop
-            }
-        });
-        if let Some(list) = list
-            && warning.is_none()
-            && !cancel()
-        {
-            let _ = names.set(list.into_boxed_str());
-        }
+    let mut names = disk.listing.names.lock().unwrap();
+    let everything = !links::place(query).0.is_empty();
+    let hits = rank_paths(query, Some(project), comparison, recent, partial, |add| {
+        names.visit(root, project, everything, &cancel, |path| add(path, None))
     });
     if hits.is_empty()
-        && let Some(error) = warning
+        && let Some(problem) = &names.problem
     {
-        anyhow::bail!("{error}");
+        anyhow::bail!("{problem}");
     }
     Ok(hits)
 }
@@ -303,6 +379,7 @@ pub fn lookup(
     changes: bool,
     recent: &[String],
     disk: &DiskPaths,
+    mut partial: impl FnMut(Vec<Hit>),
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     let origin = links::Origin {
@@ -315,16 +392,9 @@ pub fn lookup(
     }
     #[cfg(windows)]
     let query = &query.replace('\\', "/");
-    let mut hits = match source {
-        Files::Comparison(s) => files(s, query, changes, recent, &cancel),
-        Files::Folder(root) => disk_files(root, query, recent, disk, &cancel)?,
-    };
-    if !query.is_empty() || cancel() {
-        return Ok(hits);
-    }
     // Nothing has been typed that would find these.
     let mut first = vec![];
-    for path in recent {
+    for path in recent.iter().filter(|_| query.is_empty()) {
         let exists = match source {
             Files::Comparison(s) => {
                 changes && s.changes.contains_key(path) || s.files.binary_search(path).is_ok()
@@ -339,8 +409,56 @@ pub fn lookup(
             });
         }
     }
-    hits.retain(|h| !first.iter().any(|r| r.path == h.path));
-    first.extend(hits);
-    first.truncate(LIMIT);
-    Ok(first)
+    let with_recent = |mut hits: Vec<Hit>| {
+        hits.retain(|h| !first.iter().any(|r| r.path == h.path));
+        hits.splice(0..0, first.iter().cloned());
+        hits.truncate(LIMIT);
+        hits
+    };
+    let hits = match source {
+        Files::Comparison(s) => files(s, query, changes, recent, &cancel),
+        Files::Folder(root) => {
+            let partial = |hits| partial(with_recent(hits));
+            disk_files(root, query, recent, disk, partial, &cancel)?
+        }
+    };
+    Ok(with_recent(hits))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_query_goes_on_where_the_last_one_stopped_reading() -> Result<()> {
+    use std::{cell::Cell, fs};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for path in [
+        ".hidden/a.rs",
+        "a/b/c/deep/a.rs",
+        "a/b/x.rs",
+        "z/a.rs",
+        "top.rs",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap())?;
+        fs::write(root.join(path), "")?;
+    }
+    std::os::unix::fs::symlink("z", root.join("folder.rs"))?;
+    std::os::unix::fs::symlink("top.rs", root.join("link.rs"))?;
+    let mut names = Names::default();
+    let mut find = |everything, last: &str| {
+        let (mut found, stop) = (vec![], Cell::new(false));
+        let project = Project::default();
+        names.visit(root, project, everything, &|| stop.get(), |path| {
+            found.push(path.to_owned());
+            stop.set(path == last);
+            true
+        });
+        found
+    };
+    // The next letter arrives as soon as the folders inside are read.
+    let own = ["link.rs", "top.rs", "z/a.rs", "a/b/x.rs", "a/b/c/deep/a.rs"];
+    assert_eq!(find(true, "top.rs"), own[..2]);
+    // Without a query, hidden folders have nothing to offer.
+    assert_eq!(find(false, ""), own);
+    assert_eq!(find(true, ""), [&own[..], &[".hidden/a.rs"]].concat());
+    Ok(())
 }

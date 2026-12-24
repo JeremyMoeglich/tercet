@@ -326,6 +326,8 @@ struct Picker {
     // Open the list around the chosen row.
     center: bool,
     searching: bool,
+    // The files listed are the best ones so far.
+    growing: bool,
     // The last query had no results. Keep saying so while the next one runs.
     unmatched: bool,
     error: String,
