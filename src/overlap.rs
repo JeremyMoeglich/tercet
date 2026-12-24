@@ -48,7 +48,8 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
         return Ok(Default::default());
     }
     // Git answers one question at a time, so ask from several threads.
-    let threads = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let cores = thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = changes.len().div_ceil(16).min(cores).min(4);
     let hash = RandomState::new();
     let (next, lines) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let done = Mutex::new(vec![]);
@@ -70,9 +71,7 @@ fn read<'a>(s: &'a Snapshot, cancel: &(impl Fn() -> bool + Sync)) -> Result<File
         Ok(())
     };
     thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(changes.len()))
-            .map(|_| scope.spawn(run))
-            .collect();
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
         let results = workers.into_iter().map(|w| w.join().unwrap());
         results.collect::<Result<()>>()
     })?;

@@ -74,7 +74,9 @@ impl<'a> Side<'a> {
     fn new(text: &'a str) -> Self {
         let mut tokens = vec![];
         let mut at = 0;
-        while let Some(c) = text[at..].chars().next() {
+        while tokens.len() <= TOKENS
+            && let Some(c) = text[at..].chars().next()
+        {
             let rest = &text[at..];
             let len = if word(c) {
                 rest.find(|c| !word(c)).unwrap_or(rest.len())
@@ -123,18 +125,35 @@ impl<'a> Side<'a> {
     }
 }
 
-// A formatter breaks and joins lines around a longer or shorter name.
-// Any other difference in space could mean something.
+// A formatter breaks and joins lines around a longer or shorter name,
+// next to some punctuation. Any other difference in space could mean
+// something, also at either end of the text.
 fn reflowed(sides: &[Side; 2], gaps: [Range<usize>; 2]) -> bool {
     let breaks = [0, 1].map(|i| sides[i].text[gaps[i].clone()].contains('\n'));
     if breaks[0] == breaks[1] {
         return false;
     }
-    // Joining a line to a comment hides it.
     let i = usize::from(breaks[0]);
     let before = &sides[i].text[..gaps[i].start];
+    let after = &sides[i].text[gaps[i].end..];
+    let ends = [before.chars().next_back(), after.chars().next()];
+    if ends.iter().any(Option::is_none) || ends.iter().flatten().all(|&c| word(c)) {
+        return false;
+    }
+    // Joining a line to a comment hides it.
     let line = before.rsplit('\n').next().unwrap_or_default();
     !["//", "#", "--"].iter().any(|mark| line.contains(mark))
+}
+
+// What follows an inserted or removed piece can take over the space in
+// front of it, but stays as far from the start of its line.
+fn beside(sides: &[Side; 2], gaps: &[Range<usize>; 2]) -> bool {
+    let [old, new] = [0, 1].map(|i| {
+        let gap = &sides[i].text[gaps[i].clone()];
+        let line = gap.rsplit_once('\n').map(|(_, indent)| indent);
+        line.or((gaps[i].start == 0).then_some(gap))
+    });
+    old.is_none() || new.is_none() || old == new || sides.iter().any(|s| s.tokens.is_empty())
 }
 
 // The same insertion next to a repeated token can be placed in several
@@ -227,7 +246,7 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
         .peekable();
     let mut named = false;
     let mut done = [0; 2];
-    let mut beside = false;
+    let mut after = false;
     while let Some(mut h) = hunks.next() {
         let last = h[0].start == end[0] && h[1].start == end[1];
         if let Some(next) = hunks.peek() {
@@ -240,13 +259,13 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
         for k in 0..=same {
             let gaps = [0, 1].map(|i| sides[i].gap(done[i] + k));
             if sides[0].text[gaps[0].clone()] != sides[1].text[gaps[1].clone()]
-                && !(k == 0 && beside || k == same && edge)
+                && !((k == 0 && after || k == same && edge) && beside(sides, &gaps))
                 && !reflowed(sides, gaps)
             {
                 return None;
             }
         }
-        beside = edge;
+        after = edge;
         done = [h[0].end, h[1].end];
         if last {
             break;
@@ -505,6 +524,9 @@ fn an_edit_is_named_in_full_or_not_at_all() {
         ("go()\n    b\n", "run()\nb\n"),
         ("go(\"a b\", c)\n", "run(\"a  b\", c)\n"),
         ("go() // why\nb()\n", "run() // why b()\n"),
+        ("go(\n    a\n    b)\n", "run(a b)\n"),
+        ("go(a)", "run(a)\n"),
+        ("    go()\n    a\n", "a\n"),
         ("}\n", ")\n"),
     ] {
         assert_eq!(named(old, new), None, "{new}");
