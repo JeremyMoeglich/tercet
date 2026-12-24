@@ -20,30 +20,59 @@ pub struct Filter {
     pub unreviewed: bool,
 }
 
-pub fn path_filter(query: &str) -> impl Fn(&str, Option<&str>) -> bool + use<> {
+// The text a reader types to narrow a list of paths.
+pub struct PathFilter {
     // A rooted prefix is literal, even if a folder name contains
     // commas or begins with an exclamation mark.
-    let prefix = query.strip_prefix("./").map(String::from);
-    let terms: Vec<_> = query
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    move |path, old| {
-        if let Some(prefix) = prefix.as_deref() {
+    prefix: Option<String>,
+    // Each with whether a path must contain it.
+    terms: Vec<(bool, String)>,
+}
+
+impl PathFilter {
+    pub fn new(query: &str) -> Self {
+        let term = |s: &str| match s.strip_prefix('!') {
+            Some(rest) if !rest.is_empty() => (false, rest.to_lowercase()),
+            _ => (true, s.to_lowercase()),
+        };
+        Self {
+            prefix: query.strip_prefix("./").map(String::from),
+            terms: query
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .map(term)
+                .collect(),
+        }
+    }
+
+    pub fn matches(&self, path: &str, old: Option<&str>) -> bool {
+        if let Some(prefix) = &self.prefix {
             return path.starts_with(prefix);
         }
-        if terms.is_empty() {
+        if self.terms.is_empty() {
             return true;
         }
         let name = path.to_lowercase();
         let old = old.map(str::to_lowercase);
-        terms.iter().all(|term| {
-            let needle = term.strip_prefix('!').filter(|s| !s.is_empty());
-            let s = needle.unwrap_or(term);
-            let found = name.contains(s) || old.as_ref().is_some_and(|p| p.contains(s));
-            found != needle.is_some()
+        self.terms.iter().all(|(wanted, term)| {
+            let found = name.contains(term) || old.as_ref().is_some_and(|p| p.contains(term));
+            found == *wanted
         })
+    }
+
+    // The folder a rooted filter stays inside.
+    pub fn folder(&self) -> &str {
+        let prefix = self.prefix.as_deref().unwrap_or_default();
+        prefix.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+
+    // Whether anything inside a folder can match. Its path ends in a slash.
+    pub fn enters(&self, dir: &str) -> bool {
+        if let Some(prefix) = &self.prefix {
+            return dir.starts_with(prefix) || prefix.starts_with(dir);
+        }
+        let name = dir.to_lowercase();
+        (self.terms.iter()).all(|(wanted, term)| *wanted || !name.contains(term))
     }
 }
 
@@ -71,10 +100,6 @@ impl Filter {
         }
     }
 
-    pub fn matches(&self) -> impl Fn(&str, Option<&str>) -> bool {
-        path_filter(&self.query)
-    }
-
     pub fn build(
         &self,
         s: &Snapshot,
@@ -84,16 +109,16 @@ impl Filter {
     ) -> Tree {
         let mut root = Folder::default();
         let mut hidden = Hidden::default();
-        let matches = self.matches();
+        let filter = PathFilter::new(&self.query);
         if self.all {
             for path in &s.files {
-                if matches(path, None) {
+                if filter.matches(path, None) {
                     root.insert(path, false, false);
                 }
             }
         } else {
             for (path, ch) in &s.changes {
-                if !matches(path, ch.old.as_deref()) {
+                if !filter.matches(path, ch.old.as_deref()) {
                     continue;
                 }
                 let kind = self.kind.is_some_and(|kind| ch.status() != kind);
@@ -138,28 +163,20 @@ impl Filter {
         mut visit: impl FnMut(&std::path::Path),
     ) -> Tree {
         use crate::files::{self, Walk};
-        let matches = self.matches();
+        let filter = PathFilter::new(&self.query);
         let filtered = !self.query.trim().is_empty();
         let mut listing = Folder::default();
         let mut escaped = false;
-        let prefix = self.query.strip_prefix("./");
         visit(root);
         let warning = files::walk(root, cancel, |path, ty, file| {
             let directory = ty.is_dir();
-            let matched = matches(path, None);
-            if matched || (directory && prefix.and_then(|p| p.strip_suffix('/')) == Some(path)) {
+            let slash = if directory { "/" } else { "" };
+            let name = format!("{path}{slash}");
+            if filter.matches(&name, None) {
                 escaped |= path.contains('\\');
                 listing.insert(path, false, directory);
             }
-            if !directory || (!filtered && !folds.is_open(path, false)) {
-                return Walk::Skip;
-            }
-            if let Some(prefix) = prefix
-                && !matched
-                && !prefix
-                    .strip_prefix(path)
-                    .is_some_and(|s| s.starts_with('/'))
-            {
+            if !directory || (!filtered && !folds.is_open(path, false)) || !filter.enters(&name) {
                 return Walk::Skip;
             }
             visit(file);

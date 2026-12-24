@@ -276,10 +276,20 @@ pub enum Walk {
     Stop,
 }
 
-// Keep an unreadable directory visible and continue with its siblings.
-// Symlinks are entries in their own right. Never descend through one.
 pub fn walk(
     root: &Path,
+    cancelled: impl Fn() -> bool,
+    visit: impl FnMut(&str, fs::FileType, &Path) -> Walk,
+) -> Option<String> {
+    walk_first(root, |_, _| true, cancelled, visit)
+}
+
+// Visit whatever isn't wanted first once everything else is done.
+// Keep an unreadable directory visible and continue with its siblings.
+// Symlinks are entries in their own right. Never descend through one.
+pub fn walk_first(
+    root: &Path,
+    first: impl Fn(&str, fs::FileType) -> bool,
     cancelled: impl Fn() -> bool,
     mut visit: impl FnMut(&str, fs::FileType, &Path) -> Walk,
 ) -> Option<String> {
@@ -308,7 +318,14 @@ pub fn walk(
         return Some(format!("{} · {e}", root.display()));
     }
     let mut unreadable = None;
-    while let Some((file, ty)) = pending.pop() {
+    let mut later = Some(vec![]);
+    loop {
+        let Some((file, ty)) = pending.pop() else {
+            let Some(rest) = later.take() else { break };
+            pending = rest;
+            pending.reverse();
+            continue;
+        };
         if cancelled() {
             break;
         }
@@ -321,6 +338,12 @@ pub fn walk(
             });
             continue;
         };
+        if let Some(later) = &mut later
+            && !first(&path, ty)
+        {
+            later.push((file, ty));
+            continue;
+        }
         match visit(&path, ty, &file) {
             Walk::Stop => break,
             Walk::Descend if ty.is_dir() => {

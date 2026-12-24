@@ -100,7 +100,9 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 | Ctrl+Shift+F / F4 / Shift+F4 | Search across files / next result / previous result |
 | Ctrl+Shift+C | Copy the path and line, with any selected code, or a JSON pointer in the explorer |
 
-In **All files**, typing a query searches the directory, including ignored paths. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Project text search can use either version and restrict results to changed files, added lines or removed lines. Right-click a folder for **Search in folder**. Git searches use extended regular expressions. Disk search and in-file Find use Rust regex syntax.
+In **All files**, typing a query searches the directory. Ignored paths come after the project and are dimmed. In **Changes**, Ctrl+P finds added and deleted files even when you're reading an older version. Among files with the name you type, those you had open come first.
+
+Text search covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
 
 Large text searches group matching lines by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
 

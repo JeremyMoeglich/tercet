@@ -11,6 +11,7 @@ use std::{
 pub struct Grep<'a> {
     pub revision: Option<&'a str>,
     pub expression: &'a str,
+    /// Otherwise a POSIX extended regular expression, which has no \d.
     pub literal: bool,
     pub case_sensitive: bool,
     pub whole_word: bool,
@@ -73,7 +74,7 @@ impl Grep<'_> {
         }
 
         stream(&mut c, cancel, true, |out| {
-            let mut reader = BufReader::new(out);
+            let mut reader = BufReader::with_capacity(1 << 16, out);
             let mut name = Vec::new();
             let mut bytes = Vec::new();
             loop {

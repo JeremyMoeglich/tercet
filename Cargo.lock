@@ -4197,6 +4197,7 @@ dependencies = [
  "pulldown-cmark",
  "pulseaudio",
  "regex",
+ "regex-syntax",
  "resvg",
  "rfd",
  "rusqlite",

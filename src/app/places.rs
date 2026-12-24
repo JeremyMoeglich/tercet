@@ -257,9 +257,9 @@ impl App {
         });
         self.compare_to(ctx, Location::local(root, cmp), Switch::Compare);
         self.sidebar_hidden = false;
-        let clear = file
-            .as_ref()
-            .is_some_and(|v| !self.session.filter.matches()(&v.hit.path, None));
+        let clear = file.as_ref().is_some_and(|v| {
+            !tree::PathFilter::new(&self.session.filter.query).matches(&v.hit.path, None)
+        });
         if clear {
             self.session.filter.query.clear();
         }

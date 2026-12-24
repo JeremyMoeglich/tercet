@@ -101,7 +101,13 @@ pub enum Folder {
 }
 pub enum Query {
     Paths(String, bool, Vec<String>, search::paths::DiskPaths),
-    Content(String, search::Options, bool, Instant),
+    Content(
+        String,
+        search::Options,
+        bool,
+        search::paths::DiskPaths,
+        Instant,
+    ),
 }
 struct Filter {
     id: Ticket,
@@ -180,7 +186,7 @@ impl Jobs {
                 let mut job = rx.try_iter().last().unwrap_or(job);
                 // Only typing and watch updates need a pause. Time spent
                 // cancelling the previous scan counts towards that pause.
-                while let Query::Content(_, _, _, ready) = job.2
+                while let Query::Content(_, _, _, _, ready) = job.2
                     && let Ok(next) =
                         rx.recv_timeout(ready.saturating_duration_since(Instant::now()))
                 {
@@ -193,10 +199,10 @@ impl Jobs {
                 }
                 let hits = match q {
                     Query::Paths(q, changes, recent, disk) => {
-                        search::paths::lookup(&s, &q, changes, recent, &disk, cancel)
+                        search::paths::lookup(&s, &q, changes, &recent, &disk, cancel)
                     }
-                    Query::Content(p, options, base, _) => {
-                        search::content(&s, &p, base, &options, cancel)
+                    Query::Content(p, options, base, disk, _) => {
+                        search::content(&s, &p, base, &options, &disk, cancel)
                     }
                 };
                 emit(

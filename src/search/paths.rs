@@ -7,7 +7,11 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use nucleo_matcher::{Config, pattern::CaseMatching};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
 
 // A numeric suffix may be part of a filename. Try the literal name
 // before interpreting one or two suffixes as line and column.
@@ -33,20 +37,50 @@ pub fn location(input: &str) -> (&str, Option<usize>, usize) {
 }
 
 pub const LIMIT: usize = 200;
+const RECENT: &str = "Recent";
+
+// The files Git lists for a folder on disk, in order. The rest are
+// ignored or newer than the listing. Without one, nothing is set apart.
+#[derive(Clone, Copy)]
+pub struct Project<'a>(&'a [String]);
+
+impl Project<'_> {
+    pub fn has(&self, path: &str) -> bool {
+        let listed = |p: &str| self.0.binary_search_by(|q| q.as_str().cmp(p)).is_ok();
+        // A submodule is listed like a file, any other repository as a folder.
+        self.0.is_empty()
+            || listed(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| listed(&path[..i]) || listed(&path[..=i]))
+    }
+
+    pub fn has_folder(&self, dir: &str) -> bool {
+        let inside = format!("{dir}/");
+        let start = self.0.partition_point(|p| *p < inside);
+        self.0.get(start).is_some_and(|p| p.starts_with(&inside)) || self.has(dir)
+    }
+}
 
 // Keep at most the best 200 paths, even when every file in a large
 // dependency tree matches. Empty queries stop at the first page.
 fn rank_paths(
     query: &str,
-    disk: bool,
+    disk: Option<Project>,
     overlay: Option<&Snapshot>,
+    recent: &[String],
     visit: impl FnOnce(&mut dyn FnMut(&str, Option<&git::Change>) -> bool),
 ) -> Vec<Hit> {
     let (query, line, column) = location(query);
-    let hit = |path| Hit {
+    let ignored = |path: &str| disk.is_some_and(|project| !project.has(path));
+    // The latest first.
+    let visited = |path: &str| recent.iter().rev().position(|p| p == path);
+    let hit = |path: String| Hit {
         line,
         column,
-        disk,
+        disk: disk.is_some(),
+        ignored: ignored(&path),
+        preview: visited(&path).map_or("", |_| RECENT).into(),
         ..Hit::file(path)
     };
     if query.is_empty() {
@@ -58,23 +92,26 @@ fn rank_paths(
         return results;
     }
     let mut score = fuzzy(query, CaseMatching::Smart, Config::DEFAULT.match_paths());
-    let mut rank = |path: &str, changed: bool| {
-        // Exact paths, filenames, stems and prefixes beat fuzzy matches.
-        // Prefer changes within each group so typing the dot in `lib.rs`
-        // doesn't send the file under review down the list.
-        if path == query {
-            return Some((4, changed, 0));
+    // A renamed file can match under either name.
+    let mut rank = |path: &str, name: &str, changed: bool| {
+        // Only a whole path puts what Git ignores before the project.
+        // Filenames, stems and prefixes beat fuzzy matches. Within each of
+        // those, prefer what the reader just had open and then changes, so
+        // typing the dot in `lib.rs` doesn't send either down the list.
+        let own = !ignored(path);
+        if name == query {
+            return Some((true, own, 0, None, changed, 0));
         }
-        let fuzzy = score(path)?;
-        let name = path.rsplit('/').next().unwrap();
-        let exact = if name.eq_ignore_ascii_case(query) {
+        let fuzzy = score(name)?;
+        let file = name.rsplit('/').next().unwrap();
+        let exact = if file.eq_ignore_ascii_case(query) {
             3
-        } else if name
+        } else if file
             .rsplit_once('.')
             .is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(query))
         {
             2
-        } else if name
+        } else if file
             .get(..query.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(query))
         {
@@ -82,19 +119,21 @@ fn rank_paths(
         } else {
             0
         };
-        let preferred = exact > 0
+        let recent = visited(path).filter(|_| exact > 0);
+        let changed = exact > 0
             && (changed
                 || overlay.is_some_and(|s| {
                     s.changes
                         .get(path)
                         .is_some_and(|c| c.kind != 'D' && c.modes[1] != git::GITLINK)
                 }));
-        Some((exact, preferred, fuzzy))
+        Some((false, own, exact, recent, changed, fuzzy))
     };
     let mut best = std::collections::BinaryHeap::<(_, usize, String)>::new();
     visit(&mut |path, change| {
         let old = change.and_then(|c| c.old.as_deref()).filter(|p| *p != path);
-        if let Some(score) = rank(path, change.is_some()).max(old.and_then(|p| rank(p, true))) {
+        let score = rank(path, path, change.is_some());
+        if let Some(score) = score.max(old.and_then(|p| rank(path, p, true))) {
             let rank = std::cmp::Reverse(score);
             if best.len() < LIMIT
                 || best
@@ -117,8 +156,14 @@ fn rank_paths(
 
 // The Changes list includes both names of a rename and deleted files.
 // An explicit snapshot lists only paths in the requested revision.
-pub fn files(s: &Snapshot, query: &str, changes: bool, cancel: impl Fn() -> bool) -> Vec<Hit> {
-    rank_paths(query, false, (!changes).then_some(s), |add| {
+pub fn files(
+    s: &Snapshot,
+    query: &str,
+    changes: bool,
+    recent: &[String],
+    cancel: impl Fn() -> bool,
+) -> Vec<Hit> {
+    rank_paths(query, None, (!changes).then_some(s), recent, |add| {
         if changes {
             for (i, (path, change)) in s.changes.iter().enumerate() {
                 if i % 1024 == 0 && cancel() || !add(path, Some(change)) {
@@ -145,22 +190,46 @@ pub fn files(s: &Snapshot, query: &str, changes: bool, cancel: impl Fn() -> bool
     })
 }
 
-// One open file picker can reuse a complete listing between keystrokes.
-// NUL separates every possible name without an allocation per path.
-pub type DiskNames = std::sync::Arc<std::sync::OnceLock<Box<str>>>;
+// One open picker can reuse complete listings between keystrokes.
+#[derive(Default)]
+pub struct Listing {
+    // NUL separates every possible name without an allocation per path.
+    names: OnceLock<Box<str>>,
+    project: OnceLock<Vec<String>>,
+}
 
-// The filesystem decides which paths exist. An already available
-// comparison can improve their order without blocking discovery on Git.
+// The filesystem decides which paths exist. Git only helps to order them.
 #[derive(Default)]
 pub struct DiskPaths {
-    pub names: DiskNames,
-    pub comparison: Option<std::sync::Arc<Snapshot>>,
+    pub listing: Arc<Listing>,
+    pub comparison: Option<Arc<Snapshot>>,
+}
+
+impl DiskPaths {
+    pub fn project(&self, root: &Path, cancel: impl Fn() -> bool) -> Project<'_> {
+        if let Some(s) = &self.comparison {
+            return Project(&s.files);
+        }
+        let known = &self.listing.project;
+        if known.get().is_none() {
+            // The results matter more than their order if Git stalls.
+            let start = Instant::now();
+            let late = || cancel() || start.elapsed() > Duration::from_secs(3);
+            let files = git::listed(root, late).unwrap_or_default();
+            if cancel() {
+                return Project(&[]);
+            }
+            let _ = known.set(files);
+        }
+        Project(known.get().map_or(&[], Vec::as_slice))
+    }
 }
 
 // Opening Go to file should work even if the root contains only folders.
 // Offer shallow files first. Typing a name searches the whole tree.
 fn suggestions(
     root: &Path,
+    project: Project,
     cancel: &impl Fn() -> bool,
     mut add: impl FnMut(&str) -> bool,
 ) -> Option<String> {
@@ -176,8 +245,9 @@ fn suggestions(
         let dir = root.join(files::relative(&prefix));
         let warning = files::walk(&dir, cancel, |name, ty, _| {
             if ty.is_dir() {
-                if folders.len() < FOLDERS && !name.starts_with('.') {
-                    folders.push(format!("{prefix}{name}/"));
+                let path = format!("{prefix}{name}");
+                if folders.len() < FOLDERS && !name.starts_with('.') && project.has_folder(&path) {
+                    folders.push(path + "/");
                 }
             } else if !add(&format!("{prefix}{name}")) {
                 full = true;
@@ -193,14 +263,17 @@ fn suggestions(
 pub fn disk_files(
     root: &Path,
     query: &str,
+    recent: &[String],
     disk: &DiskPaths,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
     let mut warning = None;
-    let names = &disk.names;
-    let hits = rank_paths(query, true, disk.comparison.as_deref(), |add| {
+    let names = &disk.listing.names;
+    let project = disk.project(root, &cancel);
+    let comparison = disk.comparison.as_deref();
+    let hits = rank_paths(query, Some(project), comparison, recent, |add| {
         if location(query).0.is_empty() {
-            warning = suggestions(root, &cancel, |path| add(path, None));
+            warning = suggestions(root, project, &cancel, |path| add(path, None));
             return;
         }
         if let Some(list) = names.get() {
@@ -284,7 +357,7 @@ pub fn lookup(
     source: &Files,
     query: &str,
     changes: bool,
-    recent: Vec<String>,
+    recent: &[String],
     disk: &DiskPaths,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Hit>> {
@@ -312,24 +385,25 @@ pub fn lookup(
     #[cfg(windows)]
     let query = &query.replace('\\', "/");
     let mut hits = match source {
-        Files::Comparison(s) => files(s, query, changes, &cancel),
-        Files::Folder(root) => disk_files(root, query, disk, &cancel)?,
+        Files::Comparison(s) => files(s, query, changes, recent, &cancel),
+        Files::Folder(root) => disk_files(root, query, recent, disk, &cancel)?,
     };
-    if recent.is_empty() || cancel() {
+    if !query.is_empty() || cancel() {
         return Ok(hits);
     }
+    // Nothing has been typed that would find these.
     let mut first = vec![];
     for path in recent {
         let exists = match source {
             Files::Comparison(s) => {
-                changes && s.changes.contains_key(&path) || s.files.binary_search(&path).is_ok()
+                changes && s.changes.contains_key(path) || s.files.binary_search(path).is_ok()
             }
-            Files::Folder(root) => files::listed_file(root, &path),
+            Files::Folder(root) => files::listed_file(root, path),
         };
         if exists {
             first.push(Hit {
                 disk: matches!(source, Files::Folder(_)),
-                preview: "Recent".into(),
+                preview: RECENT.into(),
                 ..Hit::file(path)
             });
         }

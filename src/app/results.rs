@@ -53,13 +53,10 @@ impl Search {
         }
     }
 
-    fn content(&self, query: &str, delay: Duration) -> Query {
-        Query::Content(
-            query.to_owned(),
-            self.options.clone(),
-            self.base,
-            Instant::now() + delay,
-        )
+    // The sidebar filter also narrows the search. Following results after
+    // changing it searches again instead of leaving the filtered files.
+    fn outdated(&self, filter: &tree::Filter) -> bool {
+        self.origin == Origin::Search && (self.stale || self.options.paths != filter.query)
     }
 
     fn refreshed_step(&mut self, hits: Vec<Hit>, mut step: isize) -> isize {
@@ -153,6 +150,11 @@ impl Session {
             _ => false,
         };
         here.then_some(i)
+    }
+
+    // The words of a name are looked up everywhere.
+    pub(super) fn search_filtered(&self) -> bool {
+        self.search.origin == Origin::Search && !self.filter.query.trim().is_empty()
     }
 
     pub(super) fn can_find(&self) -> bool {
@@ -333,15 +335,6 @@ impl App {
         }
     }
 
-    pub(super) fn search_folder(&mut self, path: String) {
-        let disk = self.session.disk_list();
-        let saved = &mut self.session.search;
-        saved.invalidate();
-        saved.disk = disk;
-        saved.options.folder = format!("{path}/");
-        self.dialog(Dialog::Content);
-    }
-
     pub(super) fn restore_search(&mut self) {
         let r = &mut self.session;
         let disk = r.disk_list();
@@ -362,13 +355,13 @@ impl App {
             saved.disk = disk;
             // The disk search ignores Git filters. Keep the chosen area
             // for the next search in the comparison.
-            saved.options.folder.clear();
             saved.invalidate();
         }
         self.query = std::mem::take(&mut saved.query);
         self.hits = std::mem::take(&mut saved.hits);
         self.chosen = saved.chosen;
-        let stale = std::mem::take(&mut saved.stale);
+        let stale = saved.outdated(&r.filter);
+        saved.stale = false;
         if let Some(text) = seed {
             if text != self.query || base != saved.base {
                 self.query = text;
@@ -394,6 +387,22 @@ impl App {
             self.search_after(Duration::ZERO);
         } else if stale {
             self.refresh_picker(Duration::ZERO);
+        }
+    }
+
+    fn content_query(&mut self, query: String, delay: Duration) -> Query {
+        let r = &mut self.session;
+        r.search.options.paths.clone_from(&r.filter.query);
+        let (options, base, disk) = (r.search.options.clone(), r.search.base, r.search.disk);
+        let ready = Instant::now() + delay;
+        Query::Content(query, options, base, self.disk_paths(disk), ready)
+    }
+
+    // Use the comparison only if it is already here.
+    fn disk_paths(&self, disk: bool) -> search::paths::DiskPaths {
+        search::paths::DiskPaths {
+            listing: self.listing.clone(),
+            comparison: self.session.s.clone().filter(|_| disk),
         }
     }
 
@@ -445,28 +454,19 @@ impl App {
                 }];
                 return;
             }
-            let mut recent = vec![];
-            if self.query.is_empty() {
-                let mut seen = std::collections::HashSet::new();
-                recent.extend(
-                    self.session
-                        .recent_files()
-                        .filter(|v| seen.insert(&v.hit.path))
-                        .take(20)
-                        .map(|v| v.hit.path.clone()),
-                );
-            }
-            let paths = search::paths::DiskPaths {
-                names: self.disk_names.clone(),
-                comparison: if disk { self.session.s.clone() } else { None },
-            };
-            Query::Paths(self.query.clone(), !self.session.filter.all, recent, paths)
+            let mut seen = std::collections::HashSet::new();
+            let recent = (self.session.recent_files())
+                .filter(|v| seen.insert(&v.hit.path))
+                .take(20)
+                .map(|v| v.hit.path.clone())
+                .collect();
+            let changes = !self.session.filter.all;
+            Query::Paths(self.query.clone(), changes, recent, self.disk_paths(disk))
         } else {
-            let search = &self.session.search;
             if self.query.is_empty() {
                 return;
             }
-            search.content(&self.query, delay)
+            self.content_query(self.query.clone(), delay)
         };
         self.searching = true;
         self.jobs.search(files, q);
@@ -501,10 +501,11 @@ impl App {
             }
         }
         match self.dialog {
-            Some(Dialog::Paths) if paths => self.disk_names = Default::default(),
+            Some(Dialog::Paths) if paths => {}
             Some(Dialog::Content) if text => {}
             _ => return,
         }
+        self.listing = Default::default();
         self.refresh_picker(Duration::from_millis(65));
     }
 
@@ -626,7 +627,14 @@ impl App {
                     let step = self.session.search.refreshed_step(h, step);
                     self.advance_result(step);
                 }
-                result => self.message(result.err().unwrap_or_else(|| "No matches left".into())),
+                result => {
+                    let none = if self.session.search_filtered() {
+                        "No matches left in these paths"
+                    } else {
+                        "No matches left"
+                    };
+                    self.message(result.err().unwrap_or_else(|| none.into()));
+                }
             },
             Some((_, Lookup::Link(..))) | None => (),
         }
@@ -635,8 +643,8 @@ impl App {
     fn update_step(&mut self) {
         let saved = &self.session.search;
         if let Some(files) = self.session.files(saved.disk) {
-            self.jobs
-                .search(files, saved.content(&saved.query, Duration::ZERO));
+            let query = self.content_query(saved.query.clone(), Duration::ZERO);
+            self.jobs.search(files, query);
         }
     }
 
@@ -649,7 +657,7 @@ impl App {
             }
         } else if self.session.search.hits.is_empty() {
             self.dialog(Dialog::Content);
-        } else if self.session.search.stale {
+        } else if self.session.search.outdated(&self.session.filter) {
             self.lookup = Some((Instant::now(), Lookup::Step(step)));
             self.update_step();
         } else {

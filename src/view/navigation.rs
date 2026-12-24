@@ -25,12 +25,40 @@ impl View {
         Some((side, line, column))
     }
 
+    // The nearest line of one version. A row that only the other version has
+    // leads to the next row below it, or above it at the end.
+    pub fn line_on(&self, t: &Text, side: usize) -> Option<(usize, usize)> {
+        let (text, row, pane, column) = self.cell(t, true)?;
+        let rows = self.rows(text);
+        let current = rows.get(row)?;
+        if let Some(n) = current.line(side) {
+            let here = pane.unwrap_or_else(|| current.side()) == side;
+            return Some(text.source_position(side, n, if here { column } else { 0 }));
+        }
+        let line = |row: &Row| row.line(side);
+        let below = rows[row..].iter().find_map(line);
+        let n = below.or_else(|| rows[..row].iter().rev().find_map(line))?;
+        Some(text.source_position(side, n, 0))
+    }
+
     pub(super) fn source_cell<'a>(
         &'a self,
         t: &'a Text,
         implicit: bool,
     ) -> Option<(&'a Text, usize, usize, usize)> {
-        let (text, row, pane, column) = if let Some(sel) = self.selection {
+        let (text, row, pane, column) = self.cell(t, implicit)?;
+        let row = self.rows(text).get(row)?;
+        let side = pane.unwrap_or_else(|| row.side());
+        Some((text, side, row.line(side)?, column))
+    }
+
+    // The row the reader is on, in the version they chose if there are two.
+    fn cell<'a>(
+        &'a self,
+        t: &'a Text,
+        implicit: bool,
+    ) -> Option<(&'a Text, usize, Option<usize>, usize)> {
+        if let Some(sel) = self.selection {
             let text = if sel.head_page == t.page {
                 t
             } else {
@@ -40,20 +68,15 @@ impl View {
                     .flatten()
                     .find(|other| other.page == sel.head_page)?
             };
-            (text, sel.head.0, sel.pane, sel.head.1)
+            Some((text, sel.head.0, sel.pane, sel.head.1))
         } else if self.find.open
             && let Some((row, side, col)) = self.find.active(t, self.rows(t))
             && self.focus == Some(row)
         {
-            (t, row, Some(side), col)
-        } else if implicit {
-            (t, self.focus.unwrap_or(self.top()), None, 0)
+            Some((t, row, Some(side), col))
         } else {
-            return None;
-        };
-        let row = self.rows(text).get(row)?;
-        let side = pane.unwrap_or_else(|| row.side());
-        Some((text, side, row.line(side)?, column))
+            implicit.then(|| (t, self.focus.unwrap_or(self.top()), None, 0))
+        }
     }
 
     pub fn symbol(

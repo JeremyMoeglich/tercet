@@ -31,6 +31,19 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
     Some((line, column))
 }
 
+impl Session {
+    // What Go to line starts with, and where a relative line counts from.
+    pub(super) fn line_query(&self, base: bool) -> String {
+        match &self.doc {
+            Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex) => {
+                let (line, column) = self.view.line_on(t, usize::from(!base)).unwrap_or_default();
+                format!("{}:{}", line + 1, column + 1)
+            }
+            _ => String::new(),
+        }
+    }
+}
+
 impl App {
     pub(super) fn copy_patch(&mut self, ctx: &Context, path: String, hunk: Option<(usize, usize)>) {
         if let Some(s) = &self.session.s {
@@ -88,7 +101,7 @@ impl App {
             self.close();
             return;
         };
-        let current = r.view.location(t);
+        let was = self.go_base;
         let hex = t.book.as_ref().filter(|b| b.hex);
         let mut jump = None;
         let modal = picker_modal(Id::unique("location")).show(ctx, |ui| {
@@ -110,6 +123,10 @@ impl App {
                 }
             });
             ui.add_space(6.);
+            if was != self.go_base && self.query == r.line_query(was) {
+                self.query = r.line_query(self.go_base);
+                self.focus = true;
+            }
             let edit = query_field(&mut self.query).hint_text(if hex.is_some() {
                 "Byte offset, e.g. 512 or 0x200"
             } else {
@@ -120,7 +137,7 @@ impl App {
                 field.request_focus();
             }
             let side = usize::from(!self.go_base);
-            let here = current.filter(|(s, _)| *s == side).map_or(0, |(_, n)| n);
+            let here = r.view.line_on(t, side).map_or(0, |(n, _)| n);
             let bytes = hex.map(|book| {
                 if t.file_info.packed[side].is_some() {
                     return book.bytes(side).unwrap_or_default();

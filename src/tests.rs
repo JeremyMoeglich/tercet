@@ -113,7 +113,7 @@ fn definition_fallback_skips_calls_before_the_limit_and_selects_the_identifier()
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
     let options = &search::Options::definition(crate::language::Language("Python"));
     for mut hits in [
-        search::disk_grep(root, "f", options, || false)?,
+        search::disk_grep(root, "f", options, &Default::default(), || false)?,
         search::grep(&s, "f", false, options, || false)?,
     ] {
         assert_eq!(hits.len(), 1);
@@ -145,7 +145,7 @@ fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     assert_eq!(current_branch(root), "feature");
     assert!(fs::read_to_string(root.join("src/lib.rs"))?.contains("beta"));
     assert_eq!(
-        search::paths::files(&s, "srs:2", true, || false)[0].line,
+        search::paths::files(&s, "srs:2", true, &[], || false)[0].line,
         Some(1)
     );
     Ok(())
@@ -709,7 +709,7 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
     fs::remove_file(root.join("src/same.rs"))?;
     let s = git::index(root, &Compare::branch())?;
     let names = |changes| {
-        search::paths::files(&s, "", changes, || false)
+        search::paths::files(&s, "", changes, &[], || false)
             .into_iter()
             .map(|h| h.path)
             .collect::<Vec<_>>()
@@ -718,11 +718,11 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
     assert!(all.iter().any(|p| p == "src/same.rs"));
     assert!(all.iter().any(|p| p == "src/new.rs"));
     assert!(!names(false).iter().any(|p| p == "src/same.rs"));
-    let renamed = search::paths::files(&s, "former.txt", true, || false);
+    let renamed = search::paths::files(&s, "former.txt", true, &[], || false);
     assert_eq!(renamed[0].path, RENAMED);
     for scope in [Files::Comparison(s.snapshot), Files::Folder(root.into())] {
         let names = Default::default();
-        let lookup = |q| search::paths::lookup(&scope, q, true, vec![], &names, || false);
+        let lookup = |q| search::paths::lookup(&scope, q, true, &[], &names, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
         assert_eq!(lookup("lib.rs:3")?[0].location(None), "src/lib.rs:3");
         assert_eq!(
@@ -1205,10 +1205,18 @@ fn all_files_browses_the_directory_independently_of_the_comparison() -> Result<(
     assert_eq!(tree.files.len(), 1);
     assert_eq!(visited, [root.to_owned(), root.join("p,a!")]);
     let paths =
-        search::paths::disk_files(root, "ignored/.sample:2", &Default::default(), || false)?;
+        search::paths::disk_files(root, "ignored/.sample:2", &[], &Default::default(), || {
+            false
+        })?;
     assert_eq!(paths[0].path, "ignored/.sample");
     assert!(paths[0].disk);
-    let hits = search::disk_grep(root, "DISKONLY", &Default::default(), || false)?;
+    let hits = search::disk_grep(
+        root,
+        "DISKONLY",
+        &Default::default(),
+        &Default::default(),
+        || false,
+    )?;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].disk);
     assert_eq!(
@@ -1230,7 +1238,7 @@ fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
     for n in (0..30).rev() {
         fs::write(root.join(format!("{n:02}")), "line_match\n".repeat(10))?;
     }
-    let hits = search::disk_grep(root, query, &options, || false)?;
+    let hits = search::disk_grep(root, query, &options, &Default::default(), || false)?;
     assert_eq!(hits.len(), search::LIMIT);
     for (i, hit) in hits.iter().enumerate() {
         assert_eq!(hit.path, format!("{:02}", i / 10));
@@ -1242,7 +1250,7 @@ fn overflowing_search_keeps_later_files_in_path_order() -> Result<()> {
     commit(root);
     let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
     for hits in [
-        search::disk_grep(root, query, &options, || false)?,
+        search::disk_grep(root, query, &options, &Default::default(), || false)?,
         search::grep(&s, query, false, &options, || false)?,
     ] {
         assert_eq!(hits.len(), 32);
@@ -1283,7 +1291,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     let rows = tree.rows(&folds, true);
     assert_eq!(rows.len(), 4);
     let lookup = |scope: &files::Files, name: &str| {
-        search::paths::lookup(scope, name, false, vec![], &Default::default(), || false)
+        search::paths::lookup(scope, name, false, &[], &Default::default(), || false)
     };
     let folder = files::Files::Folder(root.into());
     for name in [r"a\b", r"a\\b", r"ab\xFF.txt"] {
@@ -1299,7 +1307,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
     let snapshot = files::Files::Comparison(s.snapshot.clone());
     for (name, data) in names {
         let options = Default::default();
-        let disk = search::disk_grep(root, data, &options, || false)?;
+        let disk = search::disk_grep(root, data, &options, &Default::default(), || false)?;
         let git = search::grep(&s, data, false, &options, || false)?;
         assert_eq!(disk.len(), 1);
         assert_eq!(git.len(), 1);
@@ -1518,4 +1526,121 @@ export const both = (v: A | B) => [v.x];
         ("p.ts:3 x Read, p.ts:5 x Read".into(), of("B"))
     );
     Ok(())
+}
+
+#[test]
+fn a_search_means_the_same_in_git_and_on_disk() -> Result<()> {
+    use search::Kind;
+    let dir = init();
+    let root = dir.path();
+    fs::write(
+        root.join("a.txt"),
+        "\u{feff}splat(12) É\r\nÉcole x\nfoo bar\nfoo\n",
+    )?;
+    commit(root);
+    let s = git::index(root, &Compare::snapshot("HEAD".into()))?;
+    for (query, kind, lines) in [
+        (r"^splat\(\d+\) .$", Kind::Regex, vec![0]),
+        (r"\wcole\b", Kind::Regex, vec![1]),
+        (r"foo(?: ba+r)?$", Kind::Regex, vec![2, 3]),
+        (r"splat|bar", Kind::Regex, vec![0, 2]),
+        ("école", Kind::Regex, vec![1]),
+        ("é", Kind::Literal, vec![0, 1]),
+    ] {
+        let options = search::Options {
+            kind,
+            ..Default::default()
+        };
+        let git = search::grep(&s, query, false, &options, || false)?;
+        let mut disk = search::disk_grep(root, query, &options, &Default::default(), || false)?;
+        disk.retain(|h| h.path == "a.txt");
+        let found: Vec<_> = git.iter().map(|h| h.line.unwrap()).collect();
+        assert_eq!(found, lines, "{query}");
+        assert!(
+            git.iter()
+                .zip(&disk)
+                .all(|(a, b)| (a.column, &a.mark) == (b.column, &b.mark))
+        );
+        assert_eq!(git.len(), disk.len());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_sidebar_filter_and_the_project_order_searches() -> Result<()> {
+    use search::{
+        Area, Options,
+        paths::{DiskPaths, disk_files, files},
+    };
+    let t = sample();
+    let root = t.path();
+    fs::write(root.join(".gitignore"), "ignored/\nlib/\n")?;
+    fs::create_dir_all(root.join("lib/deep"))?;
+    fs::create_dir(root.join("tests"))?;
+    for path in ["lib/deep/lib.rs", "lib/new.rs", "tests/lib.rs"] {
+        fs::write(root.join(path), "fn main() {}\nmove me\n")?;
+    }
+    let s = git::index(root, &Compare::branch())?;
+    let known = DiskPaths {
+        comparison: Some(s.snapshot.clone()),
+        ..Default::default()
+    };
+    // A folder without a comparison asks Git for the same order.
+    for disk in [known, DiskPaths::default()] {
+        let hits = |paths: &str| -> Result<Vec<_>> {
+            let options = Options {
+                paths: paths.into(),
+                ..Default::default()
+            };
+            let hits = search::disk_grep(root, "fn main", &options, &disk, || false)?;
+            Ok(hits.into_iter().map(|h| (h.path, h.ignored)).collect())
+        };
+        let own = ["src/lib.rs", "tests/lib.rs"].map(|p| (p.to_owned(), false));
+        let rest = ["lib/deep/lib.rs", "lib/new.rs"].map(|p| (p.to_owned(), true));
+        assert_eq!(hits("")?, [&own[..], &rest].concat());
+        assert_eq!(hits("rs !tests !deep")?, [own[0].clone(), rest[1].clone()]);
+        assert_eq!(hits("./lib/deep/")?, rest[..1]);
+
+        let recent = ["tests/lib.rs".to_owned()];
+        let found = disk_files(root, "lib.rs", &recent, &disk, || false)?;
+        let order: Vec<_> = found.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(
+            order[..3],
+            ["tests/lib.rs", "src/lib.rs", rest[0].0.as_str()]
+        );
+        assert_eq!(found[0].preview, "Recent");
+    }
+    let recent = ["src/same.rs".to_owned(), "src/lib.rs".to_owned()];
+    assert_eq!(
+        files(&s, "s", true, &recent, || false)[0].path,
+        "src/same.rs"
+    );
+
+    // The sidebar lists a rename under both names and so does the search.
+    for area in [Area::All, Area::ChangedFiles] {
+        for (paths, count) in [("former", 1), ("moved", 1), ("src/", 0)] {
+            let options = Options {
+                paths: paths.into(),
+                area,
+                ..Default::default()
+            };
+            for base in [false, true] {
+                let hits = search::grep(&s, "move me", base, &options, || false)?;
+                assert_eq!(hits.len(), count, "{paths} {base}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_line_leads_to_the_next_line_of_the_new_version() {
+    let t = Text::new("one\ntwo\nthree\nlast\n", "one\n2\nthree\n", "txt");
+    let mut view = crate::view::View::default();
+    let row = |line| t.unified.iter().position(|r| r.a == Some(line)).unwrap();
+    for (line, at) in [(1, (1, 0)), (3, (2, 0))] {
+        view.focus = Some(row(line));
+        assert_eq!(view.line_on(&t, 0), Some((line, 0)));
+        assert_eq!(view.line_on(&t, 1), Some(at));
+    }
 }

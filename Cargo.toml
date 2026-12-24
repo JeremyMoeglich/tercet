@@ -61,6 +61,7 @@ indexmap = "2"
 oxc_allocator = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 oxc_formatter_json = { git = "https://github.com/oxc-project/oxc.git", rev = "39677ba50d908ea09f6d9e58ded328461212f52a" }
 regex = "1"
+regex-syntax = "0.8"
 url.workspace = true
 percent-encoding.workspace = true
 unicode-bidi = "0.3"

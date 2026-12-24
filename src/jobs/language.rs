@@ -119,6 +119,13 @@ fn navigate(
         Target::Definition => search::Options::definition(pos.language),
         Target::References => search::Options::WORD,
     };
-    let hits = search::content(&files, &pos.word, pos.base, &options, cancel);
+    let hits = search::content(
+        &files,
+        &pos.word,
+        pos.base,
+        &options,
+        &Default::default(),
+        cancel,
+    );
     Event::Results(hits.map_err(|e| format!("{e:#}")), Origin::Words)
 }

@@ -324,7 +324,7 @@ pub struct App {
     focus: bool,
     query: String,
     hits: Vec<Hit>,
-    disk_names: crate::search::paths::DiskNames,
+    listing: Arc<crate::search::paths::Listing>,
     checkouts: crate::git::Checkouts,
     project_branches: Option<crate::git::ProjectBranches>,
     outline: crate::lsp::Outline,
@@ -399,7 +399,7 @@ impl App {
             focus: false,
             query: String::new(),
             hits: vec![],
-            disk_names: Default::default(),
+            listing: Default::default(),
             checkouts: Default::default(),
             project_branches: None,
             outline: Default::default(),
@@ -494,9 +494,7 @@ impl App {
     }
     fn close(&mut self) {
         self.queued_changes = 0;
-        if self.dialog == Some(Dialog::Paths) {
-            self.disk_names = Default::default();
-        }
+        self.listing = Default::default();
         if self.dialog == Some(Dialog::Log) {
             self.log = Default::default();
         }
@@ -549,11 +547,8 @@ impl App {
                 self.go_base = self.session.active_base();
                 if d == Dialog::Symbols {
                     self.load_outline();
-                } else if let Some(Document::Text(t)) = &self.session.doc
-                    && !t.book.as_ref().is_some_and(|b| b.hex)
-                    && let Some((_, line, column)) = self.session.view.source_position(t)
-                {
-                    self.query = format!("{}:{}", line + 1, column + 1);
+                } else {
+                    self.query = self.session.line_query(self.go_base);
                 }
             }
             Dialog::Paths => self.search(),

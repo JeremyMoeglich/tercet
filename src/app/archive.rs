@@ -83,9 +83,9 @@ impl Position {
     }
 
     fn accepts(&self, changed: Option<usize>) -> impl Fn(&Row) -> bool + use<> {
-        let matches = tree::path_filter(&self.query);
+        let filter = tree::PathFilter::new(&self.query);
         let all = self.all || changed.unwrap_or_default() == 0;
-        move |row| (all || row.change() != '=') && matches(&row.name, None)
+        move |row| (all || row.change() != '=') && filter.matches(&row.name, None)
     }
 
     fn filter(&self, ctx: &Context, dir: &Arc<Directory>) -> Work<Vec<usize>> {
@@ -121,7 +121,7 @@ impl Place {
             {
                 *key = row.name.clone();
                 pos.selected = Some(key.clone());
-                if !tree::path_filter(&pos.query)(key, None) {
+                if !tree::PathFilter::new(&pos.query).matches(key, None) {
                     pos.query.clear();
                 }
                 pos.reveal = true;

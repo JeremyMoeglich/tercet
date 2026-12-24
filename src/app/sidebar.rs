@@ -389,6 +389,11 @@ impl App {
         }
     }
 
+    fn filter_folder(&mut self, path: &str) {
+        self.session.filter.query = format!("./{path}/");
+        self.refilter();
+    }
+
     pub(super) fn show_all(&mut self, all: bool) {
         let r = &mut self.session;
         r.leave_text();
@@ -1080,11 +1085,11 @@ impl App {
                     }
                 }
                 Action::OpenFolder => self.open_inside(ui.ctx(), &p),
-                Action::SearchFolder => self.search_folder(p),
-                Action::OnlyFolder => {
-                    self.session.filter.query = format!("./{p}/");
-                    self.refilter();
+                Action::SearchFolder => {
+                    self.filter_folder(&p);
+                    self.dialog(Dialog::Content);
                 }
+                Action::OnlyFolder => self.filter_folder(&p),
                 Action::Toggle => self.fold(Some(p), false),
                 Action::Mark(on) => {
                     let files = self.session.tree.files[row.files.clone()].to_vec();

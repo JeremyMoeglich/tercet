@@ -879,7 +879,7 @@ impl App {
             || self.dialog == Some(Content) && self.session.search.origin == Origin::Search)
             && pressed(keys::REFRESH)
         {
-            self.disk_names = Default::default();
+            self.listing = Default::default();
             self.refresh_picker(Duration::ZERO);
         } else if self.dialog.is_some() {
             self.dispatch_shortcut(ctx);

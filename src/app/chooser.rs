@@ -111,14 +111,7 @@ impl App {
                 changed |= ui
                     .selectable_value(kind, Kind::Literal, "Plain text")
                     .changed();
-                changed |= ui
-                    .selectable_value(kind, Kind::Regex, "Regex")
-                    .on_hover_text(if state.disk {
-                        "Regular expression"
-                    } else {
-                        "Git extended regular expression"
-                    })
-                    .changed();
+                changed |= ui.selectable_value(kind, Kind::Regex, "Regex").changed();
                 changed |= ui.selectable_value(kind, Kind::Fuzzy, "Fuzzy").changed();
             });
         changed
@@ -143,7 +136,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             let room = ui.available_width() - if options { 190. } else { 0. };
+            // The rows above come and go without taking the focus along.
             let edit = query_field(&mut self.query)
+                .id(Id::unique("query").with(d))
                 .desired_width(room)
                 .hint_text(hint);
             let field = search_field(ui, edit, reset);
@@ -201,8 +196,12 @@ impl App {
     fn path_row(&self, ui: &Ui, response: &Response, ink: &RowInk, hit: &Hit, path: &str) {
         let r = response.rect;
         let p = ui.painter().with_clip_rect(r.shrink2(vec2(8., 0.)));
+        let mut icon = p.clone();
+        if hit.ignored {
+            icon.set_opacity(0.55);
+        }
         self.icons
-            .file(&p, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
+            .file(&icon, &hit.path, r.left_center() + vec2(19., 0.), ink.dim);
         let mut end = r.right() - 12.;
         let change = hit.change(self.session.s.as_deref());
         let renamed;
@@ -234,7 +233,7 @@ impl App {
             Align2::LEFT_CENTER,
             fit(ui, name, end - start.x),
             FontId::proportional(13.),
-            ink.fg,
+            if hit.ignored { ink.dim } else { ink.fg },
         );
         let room = end - name.right() - 12.;
         if !dir.is_empty() && room > 16. {
@@ -344,20 +343,20 @@ impl App {
                     ui.label(label(&self.query, ACCENT));
                 }
             });
-            if d == Dialog::Content && !self.session.search.options.folder.is_empty() {
-                ui.horizontal(|ui| {
-                    let folder = &mut self.session.search.options.folder;
-                    let name = fit(ui, folder, width - 58.);
-                    if self
-                        .icons
-                        .button(ui, Icon::X, &name, true)
-                        .on_hover_text(format!("{folder}\nRemove folder restriction"))
-                        .clicked()
-                    {
-                        folder.clear();
-                        changed = true;
-                    }
-                });
+            let filtered = d == Dialog::Content && self.session.search_filtered();
+            if filtered {
+                let filter = &self.session.filter.query;
+                let name = fit(ui, filter, width - 58.);
+                if self
+                    .icons
+                    .button(ui, Icon::X, &name, true)
+                    .on_hover_text(format!("Only paths matching {filter}\nClear path filter"))
+                    .clicked()
+                {
+                    self.session.filter.query.clear();
+                    self.refilter();
+                    changed = true;
+                }
             }
             ui.add_space(6.);
             let reset = d != Dialog::Definition && self.picker_input(ui, d, changed);
@@ -433,7 +432,14 @@ impl App {
             } else if uses && count == 0 && !self.searching && self.query.is_empty() {
                 Some(label("No uses found", DIM))
             } else if count == 0 && !self.searching && !self.query.is_empty() {
-                Some(label("No matches", DIM))
+                Some(label(
+                    if filtered {
+                        "No matches in these paths"
+                    } else {
+                        "No matches"
+                    },
+                    DIM,
+                ))
             } else {
                 None
             };
@@ -587,6 +593,11 @@ impl App {
                         (h.preview.replace('\t', " "), detail)
                     };
                     let font = FontId::monospace(13.);
+                    let color = if self.hits.get(i).is_some_and(|h| h.ignored) {
+                        ink.dim
+                    } else {
+                        ink.fg
+                    };
                     let pos = rect.left_top() + vec2(10., 14.);
                     if matches!(d, Dialog::Content | Dialog::Definition)
                         && let Some(mark) = &self.hits[i].mark
@@ -601,7 +612,7 @@ impl App {
                         let used = measure_font(ui, marked, font.clone());
                         let room = (width - used - 60.).max(0.);
                         let prefix = fit_font(ui, &top[..mark.start], room, font.clone());
-                        let normal = TextFormat::simple(font, ink.fg);
+                        let normal = TextFormat::simple(font, color);
                         job.append(&prefix, 0., normal.clone());
                         job.append(
                             marked,
@@ -614,9 +625,9 @@ impl App {
                         );
                         job.append(&top[mark.end..], 0., normal);
                         let galley = painter.layout_job(job);
-                        painter.galley(pos - vec2(0., galley.size().y / 2.), galley, ink.fg);
+                        painter.galley(pos - vec2(0., galley.size().y / 2.), galley, color);
                     } else {
-                        painter.text(pos, Align2::LEFT_CENTER, top, font, ink.fg);
+                        painter.text(pos, Align2::LEFT_CENTER, top, font, color);
                     }
                     let mut width = rect.width() - 20.;
                     if d == Dialog::Content {

@@ -5,14 +5,17 @@ use crate::{
     git::{self, Snapshot},
     language::Language,
     pages::{ChangedLines, SMALL_FILE, Source},
+    tree::PathFilter,
 };
 use anyhow::{Result, ensure};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
+use paths::{DiskPaths, Project};
 use std::{
     collections::HashMap,
+    fs::FileType,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
@@ -30,6 +33,8 @@ pub struct Hit {
     pub mark: Option<std::ops::Range<usize>>,
     pub base: bool,
     pub disk: bool,
+    // On disk, a file Git ignores or doesn't know about.
+    pub ignored: bool,
     // Only a language server can return a source outside the project.
     // Keep its absolute path for identity and Back, never for a Git read.
     pub external: bool,
@@ -117,6 +122,7 @@ impl Hit {
             mark: None,
             base: false,
             disk: false,
+            ignored: false,
             external: false,
         }
     }
@@ -215,7 +221,8 @@ pub struct Options {
     pub case: bool,
     pub word: bool,
     pub area: Area,
-    pub folder: String, // root-relative, with a trailing slash when set
+    // The text of the sidebar filter when this search ran.
+    pub paths: String,
 }
 
 impl Options {
@@ -224,7 +231,7 @@ impl Options {
         case: true,
         word: true,
         area: Area::All,
-        folder: String::new(),
+        paths: String::new(),
     };
     pub fn definition(language: Language) -> Self {
         Self {
@@ -462,6 +469,28 @@ pub fn whole_word(pattern: &str) -> String {
     format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}")
 }
 
+// The longest text in every match, to let Git skip most other lines.
+fn required(pattern: &str) -> String {
+    use regex_syntax::hir::{Hir, HirKind};
+    fn longest(hir: &Hir) -> &[u8] {
+        match hir.kind() {
+            HirKind::Literal(text) => &text.0,
+            HirKind::Capture(group) => longest(&group.sub),
+            HirKind::Repetition(part) if part.min > 0 => longest(&part.sub),
+            HirKind::Concat(parts) => {
+                let parts = parts.iter().map(longest);
+                parts.max_by_key(|text| text.len()).unwrap_or_default()
+            }
+            _ => &[],
+        }
+    }
+    let mut parser = regex_syntax::ParserBuilder::new().utf8(false).build();
+    let hir = parser.parse(pattern).ok();
+    hir.and_then(|hir| String::from_utf8(longest(&hir).to_owned()).ok())
+        .filter(|s| !s.contains(['\0', '\n', '\r']))
+        .unwrap_or_default()
+}
+
 impl Options {
     fn expression(&self, query: &str) -> Result<Option<String>> {
         if query.is_empty() || (self.kind == Kind::Fuzzy && query.trim().is_empty()) {
@@ -503,11 +532,12 @@ pub fn content(
     query: &str,
     base: bool,
     options: &Options,
+    disk: &DiskPaths,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     match source {
         Files::Comparison(s) => grep(s, query, base, options, cancel),
-        Files::Folder(root) => disk_grep(root, query, options, cancel),
+        Files::Folder(root) => disk_grep(root, query, options, disk, cancel),
     }
 }
 
@@ -521,22 +551,36 @@ pub fn grep(
     let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
-    // Git's fixed-string search makes a much cheaper first pass than
-    // running a declaration regex against every line of every file.
-    let declaration = matches!(options.kind, Kind::Declaration(_));
-    // Bound Git's per-file output, including its internal buffers for a
-    // huge log. A later filter must be allowed to reject an entire prefix.
-    let verify = (declaration || (options.word && options.kind == Kind::Literal))
+    // Git finds the lines that contain a text. What a regular expression, a
+    // word or a capital é means there depends on its build and the locale,
+    // so the matcher of every other search decides those.
+    let (text, word) = match options.kind {
+        Kind::Regex => (required(query), false),
+        Kind::Declaration(_) => (query.to_owned(), true),
+        Kind::Literal | Kind::Fuzzy => (expr.clone(), options.word),
+    };
+    let any = text.is_empty() || !options.case && !text.is_ascii();
+    let exact = match options.kind {
+        Kind::Literal => !word,
+        Kind::Fuzzy => true,
+        Kind::Regex | Kind::Declaration(_) => false,
+    };
+    let verify = (any || !exact)
         .then(|| options.matcher(&expr))
         .transpose()?;
+    let filter = PathFilter::new(&options.paths);
     let grep = git::Grep {
         revision: s.revision(base),
-        expression: if declaration { query } else { &expr },
-        literal: options.kind == Kind::Literal || declaration,
+        // Every line contains the empty text.
+        expression: if any { "" } else { &text },
+        literal: any || options.kind != Kind::Fuzzy,
         case_sensitive: options.case,
-        whole_word: options.word || declaration,
+        whole_word: word && !any,
+        // Bound Git's per-file output, including its internal buffers for a
+        // huge log. A later filter must be allowed to reject an entire prefix.
         max_per_file: (verify.is_none() && options.area != Area::ChangedLines).then_some(LIMIT + 1),
-        folder: &options.folder,
+        // A renamed file can come from anywhere.
+        folder: if base { "" } else { filter.folder() },
     };
     let mut paths = HashMap::new();
     if options.area != Area::All {
@@ -549,7 +593,7 @@ pub fn grep(
             } else {
                 path
             };
-            if name.starts_with(&options.folder) {
+            if filter.matches(path, ch.old.as_deref()) {
                 paths.insert(name, path.as_str());
             }
         }
@@ -559,9 +603,16 @@ pub fn grep(
     }
     let mut blobs = None;
     let mut current: Option<(&str, ChangedLines)> = None;
+    let mut listed = (String::new(), true);
     let mut accept = |name: &str, line: usize| {
         if options.area == Area::All {
-            return Ok(true);
+            if listed.0 != name {
+                // The sidebar lists a renamed file under either name.
+                let path = s.path_key(name, base).unwrap_or(name);
+                let old = s.changes.get(path).and_then(|c| c.old.as_deref());
+                listed = (name.to_owned(), filter.matches(path, old));
+            }
+            return Ok(listed.1);
         }
         let Some(&path) = paths.get(name) else {
             return Ok(false);
@@ -612,23 +663,26 @@ pub fn grep(
                 r.skip_until(b'\n')?;
                 return Ok(hits.full());
             }
-            let mut hit = Hit {
+            let hit = || Hit {
                 base,
                 line: Some(line),
                 ..Hit::file(path)
             };
-            if let (Kind::Declaration(_), Some(re)) = (kind, verify.as_ref()) {
-                let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)? else {
-                    return Ok(hits.full());
-                };
-                let Some(span) = line_match(kind, re, path, text) else {
-                    return Ok(hits.full());
-                };
-                excerpt(text, span, &mut hit);
-            } else if !git_excerpt(&mut r, byte, verify.as_ref(), &mut bytes, &mut hit)? {
+            // Most lines Git passes on may turn out not to match.
+            if let Some(re) = verify.as_ref().filter(|_| any || kind != Kind::Literal) {
+                if let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)?
+                    && let Some(span) = line_match(kind, re, path, text)
+                {
+                    let mut hit = hit();
+                    excerpt(text, span, &mut hit);
+                    hits.push(hit);
+                }
                 return Ok(hits.full());
             }
-            hits.push(hit);
+            let mut hit = hit();
+            if git_excerpt(&mut r, byte, verify.as_ref(), &mut bytes, &mut hit)? {
+                hits.push(hit);
+            }
             Ok(hits.full())
         },
     )?;
@@ -652,7 +706,7 @@ fn finish(
             CaseMatching::Ignore
         };
         let mut score = fuzzy(query, case, Config::DEFAULT);
-        results.sort_by_cached_key(|hit| std::cmp::Reverse(score(&hit.preview)));
+        results.sort_by_cached_key(|hit| (hit.ignored, std::cmp::Reverse(score(&hit.preview))));
         if results.len() > LIMIT {
             // Keep the highest-scoring line from each file ahead of
             // repeats. A popular spelling in one fixture can otherwise
@@ -682,13 +736,11 @@ fn finish(
             }
         }
     }
-    // Git determines membership and the exact start. Its extended regular
-    // expressions can differ from Rust's, so the highlight is best effort.
+    // Git reports where a match starts but not where it ends.
     let pattern = match (options.kind, git_pattern) {
         (Kind::Literal, Some(_)) => regex::escape(query),
         (Kind::Fuzzy, Some(expr)) => expr.replace(".*", ".*?"),
-        (Kind::Regex, Some(expr)) => expr,
-        (_, None) | (Kind::Declaration(_), _) => return results,
+        _ => return results,
     };
     let pattern = regex::RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
@@ -714,7 +766,7 @@ fn finish(
 
 struct DiskSearch<'a> {
     re: regex::bytes::Regex,
-    folder: &'a str,
+    project: Project<'a>,
     kind: Kind,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
@@ -731,7 +783,6 @@ impl DiskSearch<'_> {
         if reader.fill_buf()?.contains(&0) {
             return Ok(());
         }
-        let mut full_path = None;
         for n in 0.. {
             if (self.cancel)() || reader.fill_buf()?.is_empty() {
                 return Ok(());
@@ -740,7 +791,6 @@ impl DiskSearch<'_> {
                 continue;
             };
             if let Some(span) = line_match(self.kind, &self.re, path, text) {
-                let path = full_path.get_or_insert_with(|| format!("{}{path}", self.folder));
                 if let Some(n) = hits.counting(path) {
                     *n += 1;
                     if *n > LIMIT {
@@ -750,8 +800,9 @@ impl DiskSearch<'_> {
                 }
                 let mut hit = Hit {
                     disk: true,
+                    ignored: !self.project.has(path),
                     line: Some(n),
-                    ..Hit::file(path.as_str())
+                    ..Hit::file(path)
                 };
                 excerpt(text, span, &mut hit);
                 hits.push(hit);
@@ -780,25 +831,21 @@ impl DiskSearch<'_> {
 }
 
 // A folder search works regardless of the index, ignore rules or the
-// selected revisions. Read regular files only and bound each line buffer.
+// selected revisions. Those only decide which files it reads first, so a
+// dependency can't use up the results before the project's own files.
+// Read regular files only and bound each line buffer.
 pub fn disk_grep(
     root: &Path,
     query: &str,
     options: &Options,
+    disk: &DiskPaths,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     let Some(expr) = options.expression(query)? else {
         return Ok(vec![]);
     };
     let re = options.matcher(&expr)?;
-    let folder = files::relative(&options.folder);
-    if !folder.as_os_str().is_empty() {
-        ensure!(
-            files::entry_type(root, &folder).is_some_and(|ty| ty.is_dir()),
-            "Folder no longer available"
-        );
-    }
-    let hits = disk_matches(&root.join(folder), re, options, cancel)?;
+    let hits = disk_matches(root, re, options, disk.project(root, &cancel), cancel)?;
     Ok(finish(hits, query, options, None))
 }
 
@@ -806,6 +853,7 @@ fn disk_matches(
     root: &Path,
     re: regex::bytes::Regex,
     options: &Options,
+    project: Project,
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     use std::sync::{
@@ -814,6 +862,7 @@ fn disk_matches(
     };
     let mut hits = Matches::new(options.kind);
     let mut error = None;
+    let filter = PathFilter::new(&options.paths);
     // A fixed number of small batches may be in flight. Collect them in
     // walk order so worker timing cannot change the results.
     let stop = AtomicBool::new(false);
@@ -826,7 +875,7 @@ fn disk_matches(
             let reader = DiskSearch {
                 re: re.clone(),
                 kind: options.kind,
-                folder: &options.folder,
+                project,
                 cancel: &stopped,
             };
             scope.spawn(move || {
@@ -864,9 +913,19 @@ fn disk_matches(
             readers.rotate_left(1);
             Walk::Skip
         };
-        let warning = files::walk(root, stopped, |path, ty, file| {
-            if !ty.is_file() {
+        let first = |path: &str, ty: FileType| {
+            if ty.is_dir() {
+                project.has_folder(path)
+            } else {
+                project.has(path)
+            }
+        };
+        let warning = files::walk_first(root, first, stopped, |path, ty, file| {
+            if ty.is_dir() && filter.enters(&format!("{path}/")) {
                 return Walk::Descend;
+            }
+            if !ty.is_file() || !filter.matches(path, None) {
+                return Walk::Skip;
             }
             batch.push((path.to_owned(), file.to_owned()));
             n += 1;
