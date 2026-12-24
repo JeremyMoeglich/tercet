@@ -1,6 +1,6 @@
 // Git pairs files. Independently pair distinctive runs of lines, within a file
-// or across those identities. Index both whole sides, including the parts that stayed put:
-// a retained copy makes an anchor ambiguous and must not imply a move.
+// or across those identities. Index both whole sides, including the parts that
+// stayed put: a retained copy makes an anchor ambiguous and must not imply a move.
 use crate::document::Comparison;
 use imara_diff::{Diff, InternedInput};
 use std::{
@@ -67,8 +67,11 @@ impl Link {
             self.notes()
         )
     }
+    pub fn verb(&self) -> &'static str {
+        if self.in_place { "Reindented" } else { "Moved" }
+    }
     pub fn notes(&self) -> &'static str {
-        match (self.reindented, self.edited) {
+        match (self.reindented && !self.in_place, self.edited) {
             (true, true) => " · reindented · edited",
             (true, false) => " · reindented",
             (false, true) => " · edited",
@@ -255,6 +258,8 @@ fn correspondence(a: &[Line], b: &[Line]) -> ([Counterparts; 2], bool) {
     let mut after: Vec<_> = b.iter().map(|l| (l.number, None)).collect();
     let diff = line_diff(a, b);
     let mut reindented = false;
+    // Where the next lines are when they directly follow a pair.
+    let mut joined = None;
     let mut j = 0;
     for (i, r) in before.iter_mut().enumerate() {
         if diff.is_removed(i as u32) {
@@ -263,9 +268,16 @@ fn correspondence(a: &[Line], b: &[Line]) -> ([Counterparts; 2], bool) {
         while diff.is_added(j as u32) {
             j += 1
         }
-        r.1 = Some(after[j].0);
-        after[j].1 = Some(r.0);
         reindented |= a[i].indent != b[j].indent;
+        // A line that left the loop above it is an edit where indentation has
+        // meaning. A new width of the indentation is not.
+        let step = |lines: &[Line], n: usize| lines[n].indent.cmp(&lines[n - 1].indent);
+        let regrouped = joined == Some((i, j)) && step(a, i) != step(b, j);
+        joined = (!regrouped).then_some((i + 1, j + 1));
+        if !regrouped {
+            r.1 = Some(after[j].0);
+            after[j].1 = Some(r.0);
+        }
         j += 1;
     }
     ([before, after], reindented)

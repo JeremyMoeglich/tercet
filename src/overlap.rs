@@ -1,6 +1,6 @@
 //! Compare the changed files with each other: code that moved between or
-//! within them and edits that many of them repeat. Both need every file, so read each
-//! one once.
+//! within them and edits that many of them repeat. Both need every file, so
+//! read each one once.
 use crate::{
     format::Format,
     git::{Change, GITLINK, Objects, Snapshot},

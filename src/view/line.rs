@@ -195,19 +195,18 @@ impl Strip {
         let clip = code.clip_rect();
         let left = (self.x(usize::MAX) + 24.).max(clip.left() + 16.);
         let room = clip.right() - left - 8.;
-        let (verb, notes) = match (link.in_place, link.edited) {
-            (true, true) => ("Reindented", " · edited"),
-            (true, false) => ("Reindented", ""),
-            _ => ("Moved", link.notes()),
-        };
         let place = if link.within {
             "line "
         } else {
             &format!("{}:", hit.other_name(&link.path))
         };
-        let direction = link.direction();
-        let line = link.there.start + 1;
-        let text = format!("{verb} {direction} {place}{line}{notes}");
+        let text = format!(
+            "{} {} {place}{}{}",
+            link.verb(),
+            link.direction(),
+            link.there.start + 1,
+            link.notes()
+        );
         let mut job = LayoutJob::simple_singleline(text, FontId::proportional(12.), MOVE_INK);
         job.wrap = text::TextWrapping::truncate_at_width(room);
         let title = code.layout_job(job);

@@ -1549,7 +1549,7 @@ impl Session {
             if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
                 let mut links = crate::moves::listed(links);
                 for link in links.by_ref().take(6) {
-                    ui.label(link.label());
+                    ui.label(format!("Moved {}", link.label()));
                 }
                 let more = links.count();
                 if more > 0 {

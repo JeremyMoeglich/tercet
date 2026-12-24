@@ -675,7 +675,8 @@ impl View {
                                 ));
                             } else if hover {
                                 response.clone().on_hover_text_at_pointer(format!(
-                                    "{}\nGo to line {}",
+                                    "{} {}\nGo to line {}",
+                                    link.verb(),
                                     link.label(),
                                     link.destination(number) + 1
                                 ));

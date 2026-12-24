@@ -1055,6 +1055,23 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     );
     // Listed for the whole file, only the move counts, and only once.
     assert_eq!(crate::moves::listed(links).count(), 1);
+
+    // Widening the indentation is no edit. Leaving the loop is.
+    let old = "for item in items:\n  prepare(item)\n  deliver(item)\n  summarize(items)\n  finish(items)\n";
+    let new = old
+        .replace("  ", "    ")
+        .replace("    summarize", "summarize")
+        .replace("    finish", "finish");
+    fs::write(root.join("a.py"), old)?;
+    commit(root);
+    fs::remove_file(root.join("a.py"))?;
+    fs::write(root.join("b.py"), new)?;
+    let s = git::index(root, &Compare::branch())?;
+    let links = crate::overlap::find(&s, || false, |_| {});
+    for file in ["a.py", "b.py"] {
+        let edited: Vec<_> = (0..5).filter(|&n| links[file][0].edited_at(n)).collect();
+        assert_eq!(edited, [3]);
+    }
     Ok(())
 }
 
