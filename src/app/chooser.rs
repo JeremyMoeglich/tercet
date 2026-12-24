@@ -28,7 +28,7 @@ impl App {
         if state.origin != Origin::Search {
             let about = match state.origin {
                 Origin::Words => &format!("{source} · Whole words"),
-                _ if self.picker.searching => "Looking up symbol…",
+                _ if self.picker.searching && state.uses.is_none() => "Looking up symbol…",
                 _ => "Language server",
             };
             ui.label(label(about, DIM));
@@ -173,14 +173,11 @@ impl App {
 
     fn result_tag(&self, hit: &Hit, row: usize, d: Dialog) -> String {
         let search = &self.session.search;
-        let change = || {
-            hit.result_change(self.session.s.as_deref())
-                .map(|c| sidebar::change_name(c.status()).to_owned())
-                .unwrap_or_default()
-        };
+        let change = hit.result_change(self.session.s.as_deref());
         // The change can reach a file and still have missed this use of it.
         if d == Dialog::Content && search.uses.as_ref().is_some_and(|u| u.touched(row)) {
-            return change();
+            let added = change.is_some_and(|c| c.kind == 'A');
+            return sidebar::change_name(if added { 'A' } else { 'M' }).to_owned();
         }
         if hit.lines == 0 {
             // A place in a file that differs from the version being read.
@@ -191,7 +188,9 @@ impl App {
             let apart = hit.disk && !disk;
             return if apart { "On disk" } else { "" }.to_owned();
         }
-        let mut tag = change();
+        let mut tag = change
+            .map(|c| sidebar::change_name(c.status()).to_owned())
+            .unwrap_or_default();
         if hit.lines > 1 {
             if !tag.is_empty() {
                 tag.push_str("  ·  ");

@@ -134,11 +134,9 @@ impl App {
     }
 
     pub(super) fn follow_uses(&mut self) {
-        let Some(root) = self.session.location.root().map(Path::to_owned) else {
-            return;
-        };
+        let files = self.session.files(self.session.search.disk);
         let search = &mut self.session.search;
-        let Some(list) = &search.uses else {
+        let (Some(files), Some(list)) = (files, &search.uses) else {
             return;
         };
         // Until they are found, the places on hand are only anchors.
@@ -146,6 +144,7 @@ impl App {
         let places = (list.uses.items.iter())
             .map(|u| (u.hit.clone(), u.below))
             .collect();
+        let root = files.root().to_owned();
         self.jobs.follow(root, self.session.s.clone(), places);
     }
 
@@ -158,6 +157,7 @@ impl App {
         let Some(list) = &mut search.uses else {
             return;
         };
+        self.picker.searching = false;
         search.stale = false;
         list.gone.clear();
         list.touched.clear();
@@ -184,17 +184,17 @@ impl App {
                 self.picker.keys.cancel_open(ctx);
             }
         }
-        if let Some(&i) = search.active.and_then(|n| was.get(n)) {
+        search.active = search.active.and_then(|n| was.get(n)).and_then(|&i| {
             let next = row(i);
             // Stand before it, so that one step in either direction leads
             // to the first use that is left.
             let gone = list.shown.get(next) != Some(&i);
-            search.active = if gone && step >= 0 {
+            if gone && step >= 0 {
                 next.checked_sub(1)
             } else {
                 Some(next)
-            };
-        }
+            }
+        });
         if step != 0 {
             self.lookup = None;
             if self.session.search.list.hits.is_empty() {

@@ -420,13 +420,15 @@ impl App {
         }
     }
 
-    fn content_query(&mut self, query: String, delay: Duration) -> Query {
+    fn content_query(&mut self, delay: Duration) -> Query {
         let r = &mut self.session;
         // The words of a name are looked up everywhere.
-        r.search.options.paths = match r.search.origin {
-            Origin::Search => r.filter.query.clone(),
-            _ => String::new(),
+        let (query, paths) = match r.search.origin {
+            Origin::Search => (&r.search.list.query, r.filter.query.clone()),
+            _ => (&r.search.symbol, String::new()),
         };
+        let query = query.clone();
+        r.search.options.paths = paths;
         let (options, base, disk) = (r.search.options.clone(), r.search.base, r.search.disk);
         let ready = Instant::now() + delay;
         Query::Content(query, options, base, self.disk_paths(disk), ready)
@@ -464,6 +466,7 @@ impl App {
         let disk = if self.dialog == Some(Dialog::Content) {
             let search = &self.session.search;
             if search.uses.is_some() {
+                self.picker.searching = true;
                 self.follow_uses();
                 return;
             }
@@ -515,7 +518,7 @@ impl App {
                 return;
             }
             self.session.search.stale = true;
-            self.content_query(query, delay)
+            self.content_query(delay)
         };
         self.picker.searching = true;
         self.jobs.search(files, q);
@@ -635,6 +638,11 @@ impl App {
             };
             self.session.search.more = list.len() > limit;
             list.truncate(limit);
+            // The reader can narrow the words of a name before they are found.
+            if self.session.search.origin != Origin::Search {
+                let words = uses::words(&self.session.search.list.query);
+                list.retain(|h| uses::contains(h, &words));
+            }
             // The folder reader never waits for Git. Use change metadata
             // only if it is already available when the results arrive.
             if grouped
@@ -650,10 +658,6 @@ impl App {
                 if search.list.query.is_empty() {
                     search.list.query.clone_from(&search.symbol);
                     self.picker.focus = true;
-                } else if let Ok(hits) = &mut hits {
-                    // The reader is already narrowing the uses.
-                    let words = uses::words(&search.list.query);
-                    hits.retain(|h| uses::contains(h, &words));
                 }
                 search.origin = origin;
             }
@@ -749,7 +753,7 @@ impl App {
         self.session.search.stale = true;
         let saved = &self.session.search;
         if let Some(files) = self.session.files(saved.disk) {
-            let query = self.content_query(saved.list.query.clone(), Duration::ZERO);
+            let query = self.content_query(Duration::ZERO);
             self.jobs.search(files, query);
         }
     }
