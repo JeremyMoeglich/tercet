@@ -594,8 +594,8 @@ impl App {
             let on = advance || !self.session.marks.active.contains(&hit.path);
             self.mark(&[hit.path.as_str().into()], on);
         }
-        if advance && !self.step_file(false, true) && !self.next_commit() {
-            self.message("No other unreviewed files".into());
+        if advance {
+            self.advance();
         }
     }
 
@@ -603,7 +603,13 @@ impl App {
         if let Some((_, files)) = self.session.repeated() {
             let files = files.to_vec();
             self.mark(&files, true);
-            self.step_file(false, true);
+            self.advance();
+        }
+    }
+
+    fn advance(&mut self) {
+        if !self.step_file(false, true) && !self.next_commit() {
+            self.message("No other unreviewed files".into());
         }
     }
 

@@ -473,13 +473,14 @@ fn a_commit_is_reviewed_once_every_file_is_marked() -> Result<()> {
         ..Default::default()
     });
     let done = || reviewed(dir, &project, &commits);
+    let none = Repeats::default();
     let mut marks = Marks::default();
     marks.read(dir, &commit)?;
     marks.refresh(&s, &Changes::All);
-    marks.set(&s, &["a".into()], true, None);
+    marks.set(&s, &["a".into()], true, None, &none);
     marks.save()?;
     assert!(!marks.complete() && done().is_empty());
-    marks.set(&s, &["b".into()], true, None);
+    marks.set(&s, &["b".into()], true, None, &none);
     marks.save()?;
     assert!(marks.complete());
     assert_eq!(done(), ["1".to_owned()].into());
