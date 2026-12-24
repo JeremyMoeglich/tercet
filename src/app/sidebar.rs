@@ -100,10 +100,19 @@ pub(super) fn line_counts(
 }
 
 impl Session {
+    fn empty_commit(&self) -> bool {
+        self.current.is_none()
+            && self.inspection.is_some()
+            && self.s.as_ref().is_some_and(|s| s.changes.is_empty())
+    }
+
     // When the current file can't be marked, Advance still continues
-    // through the other files, from the same position in Changes.
+    // through the other files, from the same position in Changes. An empty
+    // commit has none and leads to the next one.
     pub(super) fn skip_mark(&self) -> bool {
-        matches!(self.route, Route::Gap(_)) || self.change().is_some_and(|c| c.conflict.is_some())
+        matches!(self.route, Route::Gap(_))
+            || self.change().is_some_and(|c| c.conflict.is_some())
+            || self.empty_commit()
     }
 
     pub(super) fn empty_list(&self) -> (String, Option<(String, commands::Action)>) {

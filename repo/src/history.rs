@@ -13,39 +13,36 @@ use std::{
 
 pub const INITIAL: usize = 500;
 
-/// Git knows the local time zone. It writes both forms and the age decides
-/// which one tells the commits in a list apart.
+/// In local time, which Git knows. Within a week, the weekday says more than
+/// the date.
 #[derive(Clone, Debug, Default)]
 pub struct Date {
     pub full: String,
-    recent: bool,
-    weekday: String,
+    recent: Option<String>,
 }
 
 impl Date {
-    pub(crate) const FORMAT: &str = "--date=format-local:%Y-%m-%d %H:%M/%a %H:%M/%s";
+    pub(crate) const FORMAT: &str = "--date=format-local:%Y-%m-%d %H:%M/%w/%s";
 
     pub(crate) fn read(field: &str) -> Self {
-        let mut parts = field.splitn(3, '/');
-        let mut part = || parts.next().unwrap_or_default().to_owned();
-        let (full, weekday, seconds) = (part(), part(), part());
-        let age = seconds.parse().ok().and_then(|n| {
-            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(n);
-            SystemTime::now().duration_since(time).ok()
-        });
+        let mut parts = field.split('/');
+        let full = parts.next().unwrap_or_default();
+        let mut number = || parts.next()?.parse::<u64>().ok();
+        let mut recent = || {
+            let day = *["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].get(number()? as usize)?;
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(number()?);
+            let age = SystemTime::now().duration_since(time).ok()?;
+            let (_, clock) = full.split_once(' ')?;
+            (age < Duration::from_hours(6 * 24)).then(|| format!("{day} {clock}"))
+        };
         Self {
-            full,
-            weekday,
-            recent: age.is_some_and(|age| age < Duration::from_hours(6 * 24)),
+            recent: recent(),
+            full: full.into(),
         }
     }
 
     pub fn short(&self) -> &str {
-        if self.recent {
-            &self.weekday
-        } else {
-            &self.full
-        }
+        self.recent.as_ref().unwrap_or(&self.full)
     }
 }
 
@@ -342,8 +339,8 @@ fn read(
         if entry.paths.is_empty() {
             entry.paths.extend(file.clone());
         }
-        // Every file at the shallow boundary looks newly added to --follow.
-        if !shallow || file.is_none() {
+        // Every file at the shallow boundary looks newly added.
+        if !shallow || (file.is_none() && text.is_none()) {
             if result.rows.len() == limit {
                 result.more = true;
                 break;

@@ -120,6 +120,7 @@ impl Location {
         let root = self.root()?.to_owned();
         Some(Self::local(root, Some(Compare::commit(id.into()))))
     }
+
     pub fn place(&self) -> Place {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Place::Folder(root.clone()),

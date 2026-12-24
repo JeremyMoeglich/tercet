@@ -13,6 +13,8 @@ use std::{
 
 const ROW_HEIGHT: f32 = 52.;
 const FILE_HEIGHT: f32 = 24.;
+const LIST_HEIGHT: f32 = 268.;
+const FOOTER: f32 = 51.;
 
 #[derive(Default)]
 pub(super) struct Log {
@@ -32,6 +34,7 @@ pub(super) struct Log {
     text_listed: bool,
     files: HashMap<String, Work<Option<Files>>>,
     reading: Option<String>,
+    height: f32,
 }
 
 #[derive(Clone)]
@@ -141,6 +144,32 @@ impl Log {
         // whatever was skipped.
         let left = |i: &usize| !self.reviewed.contains(&self.row(*i).id);
         (0..at).rev().chain(at + 1..count).find(left).unwrap_or(at)
+    }
+
+    // Look for the text in the changes themselves, once typing pauses. This
+    // covers the whole history, however much of it is listed.
+    fn search(&mut self, ctx: &Context, location: &Location, query: &str) {
+        self.text = Work::Empty;
+        self.text_listed = false;
+        let text = query.trim().to_owned();
+        let Some(s) = self.snapshot.clone().filter(|_| text.chars().count() > 2) else {
+            return;
+        };
+        let request = self.request.clone();
+        let location = location.clone();
+        self.text = Work::thread(ctx, move |cancel| {
+            std::thread::sleep(Duration::from_millis(250));
+            if cancel() {
+                return Err("Cancelled".into());
+            }
+            let mut rows = crate::history::changed_text(&s, request, &text, cancel)
+                .map_err(|e| format!("Could not search the changes · {e}"))?;
+            for row in &mut rows {
+                row.paths.sort_by_cached_key(|p| Purpose::of(p));
+            }
+            let reviewed = marks::reviewed(&marks::dir(), &location, &rows);
+            Ok(Changed { rows, reviewed })
+        });
     }
 
     // One commit at a time, starting with the selected one. Counting lines
@@ -352,40 +381,14 @@ impl App {
         let selected = log.selected(self.chosen);
         let authors = page.rows.iter().map(|c| c.author.as_str());
         log.usual_author = crate::history::usual_author(authors).map(str::to_owned);
+        let deepened = log.page.shallow;
         log.page = page;
+        if deepened || matches!(log.text, Work::Empty) {
+            log.search(ctx, &self.session.location, &self.query);
+        }
         log.reviewed.extend(reviewed);
         self.chosen = log.list(&self.query, selected);
         self.focus |= self.chosen != 0;
-        if matches!(log.text, Work::Empty) {
-            self.search_changes(ctx);
-        }
-    }
-
-    // Look for the text in the changes themselves, once typing pauses. This
-    // covers the whole history, however much of it is listed.
-    fn search_changes(&mut self, ctx: &Context) {
-        let log = &mut self.log;
-        log.text = Work::Empty;
-        log.text_listed = false;
-        let text = self.query.trim().to_owned();
-        let Some(s) = log.snapshot.clone().filter(|_| text.chars().count() > 2) else {
-            return;
-        };
-        let request = log.request.clone();
-        let location = self.session.location.clone();
-        log.text = Work::thread(ctx, move |cancel| {
-            std::thread::sleep(Duration::from_millis(250));
-            if cancel() {
-                return Err("Cancelled".into());
-            }
-            let mut rows = crate::history::changed_text(&s, request, &text, cancel)
-                .map_err(|e| format!("Could not search the changes · {e}"))?;
-            for row in &mut rows {
-                row.paths.sort_by_cached_key(|p| Purpose::of(p));
-            }
-            let reviewed = marks::reviewed(&marks::dir(), &location, &rows);
-            Ok(Changed { rows, reviewed })
-        });
     }
 
     // Every file in this commit is reviewed. Offer the next one in its list.
@@ -520,7 +523,6 @@ impl App {
         let mut open = None;
         let mut dismiss = false;
         let mut more = false;
-        let mut typed = false;
         let before = self.chosen;
         if self.log.text.get().is_some() && !self.log.text_listed {
             let log = &mut self.log;
@@ -593,9 +595,8 @@ impl App {
                 if field.changed() {
                     self.picker_keys = ListKeys::default();
                     log.select = None;
-                    log.text = Work::Empty;
+                    log.search(ctx, &self.session.location, &self.query);
                     self.chosen = log.list(&self.query, None);
-                    typed = true;
                     reset = true;
                 }
                 ui.add_space(7.);
@@ -610,7 +611,7 @@ impl App {
             let count = log.matches.len();
             let available =
                 (ctx.content_rect().height() - list_top(ctx) - if filter { 190. } else { 140. })
-                    .min(8. * ROW_HEIGHT);
+                    .clamp(ROW_HEIGHT, 8. * ROW_HEIGHT);
             let step = if filter {
                 list_step(ui, (available / ROW_HEIGHT) as usize)
             } else {
@@ -623,18 +624,28 @@ impl App {
                         key == Key::Enter && m.matches_exact(Modifiers::COMMAND) && !repeat
                     })
             });
-            let waiting = count == 0 && (self.searching || log.searching());
+            let searching = self.searching || log.searching();
+            let waiting = count == 0 && searching;
             let keys = self.picker_keys.read(waiting, step, enter);
             reset |= keys.reveal;
+            // Results come and go while typing. Don't shrink until they are in.
+            let least = if searching { log.height } else { 0. };
+            let height = available.min((ROW_HEIGHT * count as f32).max(LIST_HEIGHT).max(least));
+            log.height = height;
             if count == 0 {
+                if filter {
+                    ui.set_min_height(height + FOOTER);
+                }
                 if !self.searching && failed.is_empty() {
                     let message = if log.searching() {
                         "Looking for commits that changed this text…"
                     } else if log.page.more {
-                        &format!(
-                            "No matches in the changes or the latest {} messages",
-                            log.page.rows.len()
-                        )
+                        let changes = match log.text {
+                            Work::Empty => "",
+                            _ => "the changes or ",
+                        };
+                        let n = log.page.rows.len();
+                        &format!("No matches in {changes}the latest {n} messages")
                     } else if shallow && !history {
                         "This line may be older than the available history"
                     } else if shallow && log.page.rows.is_empty() {
@@ -665,7 +676,6 @@ impl App {
                 icons: &self.icons,
                 pointer: self.hover_rows,
             };
-            let height = available.min((ROW_HEIGHT * count as f32).max(268.));
             if count > 1 {
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
@@ -699,23 +709,6 @@ impl App {
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
-                if filter {
-                    let limit = if log.searching() {
-                        "  ·  looking in changes…".into()
-                    } else if log.page.more && !self.query.is_empty() {
-                        format!("  ·  messages of the latest {}", log.page.rows.len())
-                    } else if shallow {
-                        "  ·  partial history".into()
-                    } else {
-                        String::new()
-                    };
-                    let status = if count == 1 {
-                        "1 match".to_string()
-                    } else {
-                        format!("{} of {count}", self.chosen + 1)
-                    };
-                    ui.label(label(format!("{status}{limit}"), DIM));
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.session.single_commit() != Some(entry.id.as_str()) {
                         inspect |= button(ui, "Inspect commit   Enter", true).clicked();
@@ -734,6 +727,26 @@ impl App {
                         let text = format!("{}\n\n{}", entry.subject, entry.body);
                         ui.ctx().copy_text(text.trim_end().into());
                     }
+                    if !filter || ui.available_width() < 40. {
+                        return;
+                    }
+                    let limit = if log.searching() {
+                        "  ·  looking in changes…".into()
+                    } else if log.page.more && !self.query.is_empty() {
+                        format!("  ·  messages of the latest {}", log.page.rows.len())
+                    } else if shallow {
+                        "  ·  partial history".into()
+                    } else {
+                        String::new()
+                    };
+                    let status = if count == 1 {
+                        "1 match".to_string()
+                    } else {
+                        format!("{} of {count}", self.chosen + 1)
+                    };
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(label(format!("{status}{limit}"), DIM)).truncate());
+                    });
                 });
             });
             if inspect || file.is_some() {
@@ -760,10 +773,8 @@ impl App {
         }
         if more {
             let page = &self.log.page;
-            self.load_log(2 * page.rows.len(), page.shallow && !page.more);
-        }
-        if typed {
-            self.search_changes(ctx);
+            let deepen = page.shallow && !page.more;
+            self.load_log(2 * page.rows.len(), deepen);
         }
         if modal.should_close() || dismiss {
             self.close();
@@ -906,7 +917,7 @@ impl List<'_> {
                     1 => format!("Parent {base}"),
                     _ => format!("Merge · First parent {base}"),
                 };
-                ui.label(label(format!("·    {kind}"), DIM))
+                ui.label(label(format!("  ·    {kind}"), DIM))
                     .on_hover_text(&entry.base);
             });
             if let (Some(line), Some(path)) = (entry.line, entry.paths.first())
