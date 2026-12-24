@@ -163,8 +163,9 @@ picker needs, so closing one is a single assignment. Only the reader's own
 choices call `close`. Opening a file or changing its mode calls `interrupt`,
 which leaves pickers and messages alone. [Messages](../src/app/status.rs) go
 away with time, Esc or the next command. Rows stay on screen until the reply
-that replaces them. The [content search](../src/app/results.rs) is the only list kept after its
-picker closes. The session owns it, and the dialog and F4 work on that one copy.
+that replaces them. The [content search](../src/app/results.rs) is the only
+list kept after its picker closes. The session owns it, and the dialog and F4
+work on that one copy.
 
 Keep blocking I/O off the UI thread and the small CPU pool. Use
 [Work](../src/work.rs) for bounded calculations that can finish in the

@@ -98,7 +98,7 @@ pub struct View {
     pub selection: Option<Selection>,
     pub clicks: crate::selection::Clicks,
     pub reveal_caret: bool,
-    // Where the caret was drawn in this frame.
+    // The line that has the caret, where it was drawn in this frame.
     pub caret: Option<Rect>,
     // The top edge of the text in this file.
     pub edge: Option<f32>,
@@ -1024,7 +1024,7 @@ impl View {
                         } else {
                             sel.head.1 - piece.start
                         });
-                        self.caret = Some(Rect::from_x_y_ranges(cx..=cx, r.y_range()));
+                        self.caret = Some(Rect::from_x_y_ranges(viewport.x_range(), r.y_range()));
                         // Only promise typing where it works.
                         let reading = sel.kind == SelectionKind::Reading;
                         if keys && (reading || sel.edit_points(t).is_none()) {

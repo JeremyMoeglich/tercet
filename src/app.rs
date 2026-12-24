@@ -810,7 +810,7 @@ impl eframe::App for App {
             ui.set_opacity(1.);
         }
         self.warnings(ui);
-        let mut floor = ui.available_rect_before_wrap().left_bottom();
+        let mut corner = ui.available_rect_before_wrap();
         let welcome = self.session.location.empty();
         if welcome {
             if self.dialog.is_none() {
@@ -834,8 +834,9 @@ impl eframe::App for App {
                     .exact_size(self.preferences.sidebar.clamp(220., limit))
                     .frame(Frame::new().fill(PANEL))
                     .show(ui, |ui| self.sidebar(ui));
-                floor.y = panel.inner;
+                let end = panel.inner;
                 let panel = panel.response.rect;
+                corner = panel.with_max_y(end);
                 if let Some(x) = divider(
                     ui,
                     "sidebar-edge",
@@ -854,7 +855,7 @@ impl eframe::App for App {
                     self.viewer(ui)
                 }
             });
-        self.activity(ui, floor);
+        self.activity(ui, corner);
         if self.transfer.modal() {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {

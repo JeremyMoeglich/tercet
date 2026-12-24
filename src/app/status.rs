@@ -220,6 +220,7 @@ impl App {
         }
         let working = |text: String, color| Passing {
             working: true,
+            lasting: false,
             text: vec![(text, color)],
         };
         if self.transfer.busy() {
@@ -247,6 +248,7 @@ impl App {
             };
             return Some(Passing {
                 working: false,
+                lasting: false,
                 text: vec![(text.clone(), color)],
             });
         }
@@ -255,6 +257,7 @@ impl App {
         {
             return Some(Passing {
                 working: true,
+                lasting: true,
                 text: vec![(format!("{name}  "), ACCENT), (stage.clone(), DIM)],
             });
         }
@@ -267,10 +270,10 @@ impl App {
         }
     }
 
-    /// Lies over the corner at `floor`, so nothing makes room for it or moves
-    /// back afterwards. It takes no clicks and stays off the row that the
-    /// reader points at or types in.
-    pub(super) fn activity(&mut self, ui: &Ui, floor: Pos2) {
+    /// Lies over the bottom of `corner`, so nothing makes room for it or moves
+    /// back afterwards. It takes no clicks and stays off the line with the
+    /// caret and off what the reader points at.
+    pub(super) fn activity(&mut self, ui: &Ui, corner: Rect) {
         let caret = self.session.view.caret.take();
         let Some(passing) = self.passing(ui.ctx()) else {
             return;
@@ -282,16 +285,23 @@ impl App {
             self.session.view.find.field_rect(ui.ctx()),
         ];
         let left = if passing.working { 32. } else { 10. };
+        // A server can be busy for minutes, so its progress must not reach
+        // over the page beside the sidebar.
+        let (width, rows) = if passing.lasting {
+            (corner.width(), 1)
+        } else {
+            (ui.max_rect().width(), 6)
+        };
         let mut job = text::LayoutJob::default();
         for (text, color) in passing.text {
             let format = text::TextFormat::simple(FontId::proportional(13.), color);
             job.append(&text, 0., format);
         }
-        job.wrap.max_width = (ui.max_rect().width() - left - 14.).min(640.);
-        job.wrap.max_rows = 6;
+        job.wrap.max_width = (width - left - 14.).min(640.);
+        job.wrap.max_rows = rows;
         let text = ui.painter().layout_job(job);
         let size = vec2(left + text.size().x + 12., (text.size().y + 12.).max(30.));
-        let area = place(floor, size, &taken);
+        let area = place(corner.left_bottom(), size, &taken);
         ui.painter()
             .rect(area, 0, POPUP, Stroke::new(1., BORDER), StrokeKind::Inside);
         if passing.working {
@@ -305,6 +315,7 @@ impl App {
 
 struct Passing {
     working: bool,
+    lasting: bool,
     text: Vec<(String, Color32)>,
 }
 

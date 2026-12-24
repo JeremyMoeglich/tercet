@@ -1051,7 +1051,19 @@ impl App {
     // Staging elsewhere brings these up at any time. Below the list, they
     // don't move the files under the pointer.
     fn list_notes(&mut self, ui: &mut Ui) {
-        let row = |id: &'static str| Panel::bottom(id).exact_size(34.).frame(Frame::new());
+        fn note(ui: &mut Ui, id: &'static str, button: Button, tip: impl FnOnce(&mut Ui)) -> bool {
+            let row = Panel::bottom(id).exact_size(34.).frame(Frame::new());
+            row.show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(6.);
+                    let button = ui.add(button.frame_when_inactive(false));
+                    beside(&button, button.rect.with_max_x(ui.max_rect().right())).show(tip);
+                    button.clicked()
+                })
+                .inner
+            })
+            .inner
+        }
         if !self.session.filter.all
             && let Some(s) = &self.session.s
             && !s.indexed()
@@ -1064,34 +1076,20 @@ impl App {
             } else {
                 format!("{count} partially staged files")
             };
-            let open =
-                row("staged")
-                    .show(ui, |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.add_space(6.);
-                            let open = ui.add(
-                                Button::new((
-                                    self.icons.image(Icon::GitCommitHorizontal, ACCENT),
-                                    label(text, ACCENT),
-                                ))
-                                .frame_when_inactive(false),
-                            );
-                            let row = open.rect.with_max_x(ui.max_rect().right());
-                            beside(&open, row).show(|ui| {
-                        ui.label("Review staged changes");
-                        ui.weak("A commit would include a different version from the one on disk.");
-                        for path in s.partial.iter().take(6) {
-                            ui.label(one_line(path));
-                        }
-                        if count > 6 {
-                            ui.weak(format!("and {} more", count - 6));
-                        }
-                    });
-                            open.clicked()
-                        })
-                    })
-                    .inner
-                    .inner;
+            let button = Button::new((
+                self.icons.image(Icon::GitCommitHorizontal, ACCENT),
+                label(text, ACCENT),
+            ));
+            let open = note(ui, "staged", button, |ui| {
+                ui.label("Review staged changes");
+                ui.weak("A commit would include a different version from the one on disk.");
+                for path in s.partial.iter().take(6) {
+                    ui.label(one_line(path));
+                }
+                if count > 6 {
+                    ui.weak(format!("and {} more", count - 6));
+                }
+            });
             if open {
                 let path = self
                     .session
@@ -1113,34 +1111,26 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.statuses.get(&'U').copied())
         {
-            row("conflicts").show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(6.);
-                    let active = self.session.filter.kind == Some('U');
-                    let text = if conflicts == 1 {
-                        "1 unresolved conflict".into()
-                    } else {
-                        format!("{conflicts} unresolved conflicts")
-                    };
-                    let toggle = ui.add(
-                        Button::new((
-                            self.icons.image(Icon::GitMergeConflict, MINUS),
-                            label(text, MINUS),
-                        ))
-                        .selected(active)
-                        .frame_when_inactive(false),
-                    );
-                    let row = toggle.rect.with_max_x(ui.max_rect().right());
-                    beside(&toggle, row).show(|ui| ui.label("Toggle unresolved conflicts"));
-                    if toggle.clicked() {
-                        let f = &mut self.session.filter;
-                        f.clear();
-                        f.all = false;
-                        f.kind = (!active).then_some('U');
-                        self.refilter();
-                    }
-                })
-            });
+            let active = self.session.filter.kind == Some('U');
+            let text = if conflicts == 1 {
+                "1 unresolved conflict".into()
+            } else {
+                format!("{conflicts} unresolved conflicts")
+            };
+            let button = Button::new((
+                self.icons.image(Icon::GitMergeConflict, MINUS),
+                label(text, MINUS),
+            ))
+            .selected(active);
+            if note(ui, "conflicts", button, |ui| {
+                ui.label("Toggle unresolved conflicts");
+            }) {
+                let f = &mut self.session.filter;
+                f.clear();
+                f.all = false;
+                f.kind = (!active).then_some('U');
+                self.refilter();
+            }
         }
     }
 
