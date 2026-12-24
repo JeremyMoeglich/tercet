@@ -421,11 +421,20 @@ impl App {
                 from,
             });
         let r = &mut self.session;
-        if r.current
-            .as_ref()
-            .is_some_and(|h| h.disk == visit.hit.disk && h.path == visit.hit.path)
-            && r.file_mode == visit.mode
-        {
+        let same = r.file_mode == visit.mode
+            && (r.current.as_ref())
+                .is_some_and(|h| h.disk == visit.hit.disk && h.path == visit.hit.path);
+        // A table still has its rows sorted.
+        let open = same
+            && self.loading.is_none()
+            && r.pending.is_none()
+            && (r.current.as_ref()).is_some_and(|h| h.external == visit.hit.external)
+            && r.view.options == visit.options
+            && r.archive.path == visit.archive.path;
+        let table = r
+            .doc
+            .take_if(|doc| open && matches!(doc, Document::Table(_)));
+        if same {
             let shared = r
                 .archive
                 .path
@@ -468,7 +477,12 @@ impl App {
         r.view.reading_page = visit.block;
         r.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         r.view.find.close();
-        self.read_current(None);
+        if let Some(mut table) = table {
+            table.restore(None, r.bookmark.as_deref(), None);
+            r.doc = Some(table);
+        } else {
+            self.read_current(None);
+        }
     }
     pub(super) fn resume_review(&mut self, step: isize) -> bool {
         let Some(mut target) = self.session.interrupted().cloned() else {

@@ -126,7 +126,9 @@ impl Cache {
                 error,
             },
         };
-        doc.restore(request.jump, request.bookmark.as_deref());
+        let ticket = ticket.clone();
+        let stale = Arc::new(move || ticket.stale());
+        doc.restore(request.jump, request.bookmark.as_deref(), Some(stale));
         Loaded {
             doc,
             remap,

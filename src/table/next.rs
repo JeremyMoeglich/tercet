@@ -1,0 +1,512 @@
+//! Showing other rows of a table: in another order, only those that meet a
+//! condition, or around a row that a value refers to. What is on screen stays
+//! until there is something to take its place.
+use super::{
+    Action, Location, Point, Row, Sheet, Table,
+    database::Stop,
+    order::Order,
+    pager::{Rows, Seek},
+    view::LINE,
+};
+use crate::work::Work;
+use eframe::egui::Context;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Anything that takes longer gets a message, and rows are shown even if the
+/// selected one hasn't been found among them yet.
+const SOON: Duration = Duration::from_millis(200);
+/// The most to hold up a reload for finding the old place.
+const RELOAD: Duration = Duration::from_secs(1);
+
+pub(super) struct Next {
+    start: Instant,
+    pub sheet: usize,
+    filter: Option<String>,
+    pub order: Option<Order>,
+    view: Work<Arc<Sheet>>,
+    goal: Goal,
+}
+
+pub(super) enum Goal {
+    Sort,
+    Filter,
+    /// A row whose place is known.
+    Row(Point),
+    /// The row that a value refers to, or what to say if there is none.
+    Record {
+        col: usize,
+        missing: String,
+    },
+    /// Where the reader was before. A record that was in view stays at the
+    /// same height, even if rows came or went above it.
+    Place {
+        at: Point,
+        line: Option<u32>,
+        offset: (f32, f64),
+        moved: bool,
+    },
+}
+
+impl Goal {
+    /// The same table is only shown in another way.
+    fn stays(&self) -> bool {
+        matches!(self, Self::Sort | Self::Filter)
+    }
+}
+
+impl Next {
+    /// Going to a place that the history already has.
+    pub fn returns(&self) -> bool {
+        matches!(self.goal, Goal::Place { .. })
+    }
+
+    fn slow(&self) -> bool {
+        self.start.elapsed() > SOON
+    }
+
+    /// What the reader is waiting for, once that takes noticeably long.
+    pub fn status(&self) -> Option<&str> {
+        let status = match self.goal {
+            Goal::Sort => "Sorting…",
+            Goal::Filter | Goal::Row(_) => "Filtering…",
+            Goal::Record { .. } | Goal::Place { .. } => "Looking for the row…",
+        };
+        self.slow().then_some(status)
+    }
+}
+
+impl Table {
+    /// Get these rows of a table ready. Unless it is the same table, `seek`
+    /// says which one to look for.
+    pub(super) fn request(
+        &mut self,
+        ctx: Option<&Context>,
+        sheet: usize,
+        filter: Option<&str>,
+        order: Option<Order>,
+        goal: Goal,
+        seek: Option<Seek>,
+    ) {
+        let s = &self.sheets[sheet];
+        let whole = s.whole.as_ref().unwrap_or(s).clone();
+        let view = if s.rows.filter() == filter && s.order == order {
+            Work::Ready(s.clone())
+        } else if filter.is_none() && order.is_none() {
+            Work::Ready(whole)
+        } else if let Some(pager) = whole.rows.pager() {
+            let pager = pager.view(&whole.fields, filter, order);
+            Work::Ready(whole.view(Rows::Paged(pager.into()), order))
+        } else if let Some(order) = order {
+            let sort = move || whole.view(Rows::Loaded(whole.sorted(order)), Some(order));
+            match ctx {
+                Some(ctx) => Work::background(ctx, move |_| sort()),
+                None => Work::Ready(sort()),
+            }
+        } else {
+            // Only a query can filter.
+            Work::Ready(whole)
+        };
+        if let Some(pager) = view.get().and_then(|view| view.rows.pager()) {
+            pager.seek(seek.or_else(|| self.selected(&goal, order)));
+        }
+        self.next = Some(Next {
+            start: Instant::now(),
+            sheet,
+            filter: filter.map(Into::into),
+            order,
+            view,
+            goal,
+        });
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The condition and order that this table has or is about to have.
+    pub(super) fn wanted(&self, sheet: usize) -> (Option<&str>, Option<Order>) {
+        match &self.next {
+            Some(next) if next.sheet == sheet => (next.filter.as_deref(), next.order),
+            _ => {
+                let s = &self.sheets[sheet];
+                (s.rows.filter(), s.order)
+            }
+        }
+    }
+
+    pub(super) fn filter(&mut self, ctx: &Context, condition: Option<&str>) {
+        let sheet = self.selection.sheet;
+        let order = self.wanted(sheet).1;
+        self.request(Some(ctx), sheet, condition, order, Goal::Filter, None);
+    }
+
+    pub fn can_sort(&self) -> bool {
+        // Both versions of a row stay together.
+        !self.compare || self.can_filter()
+    }
+
+    /// Ascending, then descending, then as the file has it.
+    pub(super) fn sort(&mut self, ctx: &Context, col: u16) {
+        let sheet = self.selection.sheet;
+        let (filter, order) = self.wanted(sheet);
+        let order = match order.filter(|o| o.col == col) {
+            None => Some(false),
+            Some(order) => (!order.descending).then_some(true),
+        };
+        let order = order.map(|descending| Order { col, descending });
+        let filter = filter.map(str::to_owned);
+        let filter = filter.as_deref();
+        self.request(Some(ctx), sheet, filter, order, Goal::Sort, None);
+    }
+
+    /// The selected row, unless its record is still being looked for.
+    pub(super) fn current(&self) -> Option<Arc<Row>> {
+        let rows = &self.sheets[self.selection.sheet].rows;
+        let row = rows.get(self.selection.row)?;
+        self.sought().is_none().then_some(row)
+    }
+
+    fn first(&self) -> bool {
+        self.selection.row <= self.sheets[self.selection.sheet].frozen
+    }
+
+    /// What it takes to find the selected record in the next rows.
+    fn selected(&self, goal: &Goal, order: Option<Order>) -> Option<Seek> {
+        // From the first row, the reader is looking for what comes first.
+        if !goal.stays() || matches!(goal, Goal::Sort) && self.first() {
+            return None;
+        }
+        let s = &self.sheets[self.selection.sheet];
+        let pager = s.rows.pager()?;
+        let tests = match self.sought() {
+            Some(seek) => seek.tests.clone(),
+            None => pager.record(&self.current()?.id),
+        };
+        Some(Seek {
+            tests,
+            near: 0,
+            reveal: order.is_none() || matches!(goal, Goal::Filter),
+        })
+    }
+
+    /// The selected record, if its row isn't known yet.
+    pub(super) fn sought(&self) -> Option<Arc<Seek>> {
+        let s = &self.sheets[self.selection.sheet];
+        let next = self.next.as_ref().and_then(|next| next.view.get());
+        // The next row can be in the same table. This one is still selected.
+        let here = next.is_none_or(|next| !Arc::ptr_eq(next, s));
+        s.rows.pager().filter(|_| here)?.sought()
+    }
+
+    /// The reader has selected something else.
+    pub(super) fn redirect(&mut self) {
+        let sheet = self.selection.sheet;
+        if let Some(pager) = self.sheets[sheet].rows.pager() {
+            pager.seek(None);
+        }
+        let same = |next: &mut Next| next.goal.stays() && next.sheet == sheet;
+        let next = self.next.take_if(same);
+        if let Some(next) = &next
+            && let Some(pager) = next.view.get().and_then(|view| view.rows.pager())
+        {
+            pager.seek(self.selected(&next.goal, next.order));
+        }
+        self.next = next;
+    }
+
+    /// Show the next rows if they are ready. Leaving a place needs a word
+    /// with whoever keeps the history.
+    pub(super) fn advance(&mut self, ctx: &Context) -> Option<Action> {
+        let Some(next) = &self.next else {
+            self.settle();
+            return None;
+        };
+        let view = next.view.get();
+        let pager = view.and_then(|view| view.rows.pager());
+        if let (Some(pager), Some(reader)) = (pager, &mut self.reader) {
+            reader.wake(pager, ctx);
+        }
+        let ready = pager.is_none_or(|pager| {
+            let record = matches!(next.goal, Goal::Record { .. });
+            pager.ready() || !record && next.slow() && pager.opened()
+        });
+        if view.is_none() || !ready {
+            if let Some(wait) = SOON.checked_sub(next.start.elapsed()) {
+                ctx.request_repaint_after(wait + Duration::from_millis(10));
+            }
+            return None;
+        }
+        if next.goal.stays() || next.returns() {
+            self.arrive();
+            return None;
+        }
+        let error = pager.and_then(|pager| pager.error());
+        let error = error.or_else(|| match &next.goal {
+            Goal::Record { missing, .. } => {
+                let found = pager.and_then(|pager| pager.found());
+                (!found.is_some_and(|found| found.exact)).then(|| missing.clone())
+            }
+            _ => None,
+        });
+        if let Some(error) = error {
+            if let Some(pager) = pager {
+                pager.seek(None);
+            }
+            self.next = None;
+            return Some(Action::Missing(error));
+        }
+        Some(Action::Arrive)
+    }
+
+    // The selected record can turn up after its table.
+    fn settle(&mut self) {
+        let s = &self.sheets[self.selection.sheet];
+        let Some(pager) = s.rows.pager() else { return };
+        let Some(found) = pager.found() else { return };
+        pager.seek(None);
+        // By now the reader can have scrolled on.
+        self.reveal |= found.reveal && self.offset.1 <= 0.;
+        self.selection.row = found.row;
+        self.anchor = self.selection;
+        self.updated = true;
+    }
+
+    /// Replace the rows on screen.
+    pub(super) fn arrive(&mut self) {
+        let Some(next) = self.next.take() else {
+            return;
+        };
+        let Some(view) = next.view.get().cloned() else {
+            return;
+        };
+        let sheet = next.sheet;
+        let pager = view.rows.pager();
+        if next.goal.stays()
+            && let Some(error) = pager.filter(|p| !p.opened()).and_then(|p| p.error())
+        {
+            self.draft.error = Some(error);
+            return;
+        }
+        let changed = !Arc::ptr_eq(&view, &self.sheets[sheet]);
+        let found = pager.and_then(|pager| pager.found());
+        if let Some(pager) = pager.filter(|_| found.is_some()) {
+            pager.seek(None);
+        }
+        let row = found.map_or(0, |found| found.row);
+        let mut offset = (self.offset.0, 0.);
+        let mut reveal = true;
+        let p = match next.goal {
+            Goal::Sort | Goal::Filter => {
+                let old = self.selection;
+                reveal = found.map_or(view.order.is_none(), |found| found.reveal);
+                if !changed {
+                    offset = self.offset;
+                }
+                let row = if pager.is_some() {
+                    row
+                } else if self.first() {
+                    old.row
+                } else {
+                    let row = self.sheets[sheet].rows.get(old.row);
+                    let same = |r: &Arc<Row>| row.as_ref().is_some_and(|row| Arc::ptr_eq(r, row));
+                    view.rows.loaded().iter().position(same).unwrap_or_default()
+                };
+                Point { row, ..old }
+            }
+            Goal::Row(p) => {
+                offset = Default::default();
+                p
+            }
+            Goal::Record { col, .. } => {
+                offset = Default::default();
+                Point { sheet, row, col }
+            }
+            Goal::Place {
+                at,
+                line,
+                offset: place,
+                moved,
+            } => {
+                (offset, reveal) = (place, moved);
+                let at = match pager {
+                    Some(_) => Point { row, ..at },
+                    None => at,
+                };
+                // The first rows stay in view for those who watch them.
+                if let Some(line) = line.filter(|_| offset.1 > 0.)
+                    && let Some(r) = view.rows.get(at.row)
+                {
+                    offset.1 += (f64::from(r.number) - f64::from(line)) * f64::from(LINE);
+                }
+                at
+            }
+        };
+        if changed {
+            let mut sheets = self.sheets.to_vec();
+            sheets[sheet] = view;
+            self.sheets = sheets.into();
+            self.find.lookup.restart();
+            self.find.from = p;
+        }
+        if !matches!(next.goal, Goal::Sort) {
+            self.draft = super::Draft {
+                sheet,
+                text: next.filter.unwrap_or_default(),
+                focus: Some(false),
+                ..Default::default()
+            };
+        }
+        self.draft.error = None;
+        self.place(p, false);
+        self.offset = offset;
+        self.reveal = reveal;
+    }
+
+    /// Go back to a place, which may have moved. Without `stale` this is
+    /// the window's own thread, so whatever takes time is left for later.
+    pub(super) fn go_back(&mut self, location: &Location, stale: Option<Stop>) {
+        let sheet = self.sheets.iter().position(|s| s.name == location.sheet);
+        let Some(sheet) = sheet else { return };
+        let s = &self.sheets[sheet];
+        let pager = s.rows.pager();
+        let order = location.order.as_ref().and_then(|(spot, descending)| {
+            let col = s.column(spot, 1)?;
+            let col = s.columns[col].index;
+            let same = s.heading(1, col) == spot.field.as_deref();
+            (same && (pager.is_some() || !self.compare)).then_some(Order {
+                col,
+                descending: *descending,
+            })
+        });
+        let seek = pager.map(|pager| Seek {
+            tests: pager.record(&location.id),
+            near: (location.row as usize).saturating_sub(1),
+            reveal: location.seen,
+        });
+        let filter = location.filter.as_deref().filter(|_| pager.is_some());
+        let col = s.column(&location.spot, location.side);
+        let at = Point {
+            sheet,
+            row: 0,
+            col: col.unwrap_or_default(),
+        };
+        let same = s
+            .columns
+            .get(at.col)
+            .is_some_and(|c| c.index == location.spot.col);
+        // The number of a row in a sorted file says nothing about its place.
+        let numbered = !self.compare && (pager.is_some() || order.is_none());
+        let goal = Goal::Place {
+            at,
+            line: (location.seen && numbered).then_some(location.row),
+            offset: location.offset,
+            moved: self.compare != location.compare || !same,
+        };
+        self.request(None, sheet, filter, order, goal, seek);
+        let Some(next) = &mut self.next else { return };
+        let Some(view) = next.view.get() else { return };
+        if let Some(pager) = view.rows.pager() {
+            if let Some(stale) = stale {
+                let end = Instant::now() + RELOAD;
+                let opened = pager.clone();
+                let stop: Stop =
+                    Arc::new(move || stale() || Instant::now() > end && opened.opened());
+                pager.settle(&stop);
+            } else if !pager.ready() {
+                return;
+            }
+        } else if let Goal::Place { at, .. } = &mut next.goal {
+            at.row = view.locate(location);
+        }
+        self.arrive();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{format::FileInfo, pages::Source};
+
+    #[test]
+    fn the_same_record_is_selected_after_rows_went_away_above() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("data");
+        let conn = rusqlite::Connection::open(&path)?;
+        conn.execute_batch(
+            "CREATE TABLE a(id INTEGER PRIMARY KEY, v);
+             CREATE TABLE b(x TEXT, y, v, PRIMARY KEY (x, y)) WITHOUT ROWID;
+             CREATE TABLE c(v);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO a SELECT i, i * 7 % 1000 FROM n;
+             INSERT INTO b SELECT id / 100, id, v FROM a;
+             INSERT INTO c SELECT v FROM a;",
+        )?;
+        let load = || -> anyhow::Result<Table> {
+            let mut inputs = [None, Some(Source::disk(dir.path(), "data")?)];
+            let info = FileInfo::detect("data", &inputs, 0);
+            Table::load(&mut inputs, info, 0, &|| false)
+        };
+        let filter = "v % 2 = 0 AND v < 900";
+        let mut saved = vec![];
+        for sheet in 1..=3 {
+            let col = [1, 2, 0][sheet - 1];
+            let descending = Order {
+                col,
+                descending: true,
+            };
+            for (filter, order) in [
+                (None, None),
+                (Some(filter), None),
+                (None, Some(descending)),
+                (Some(filter), Some(descending)),
+            ] {
+                let mut table = load()?;
+                table.open_sheet(sheet);
+                let goal = Goal::Row(Point {
+                    sheet,
+                    row: 0,
+                    col: 0,
+                });
+                table.request(None, sheet, filter, order, goal, None);
+                let next = table
+                    .next
+                    .as_ref()
+                    .and_then(|next| next.view.get()?.rows.pager());
+                next.unwrap().seek(Some(Seek {
+                    tests: vec![],
+                    near: 400,
+                    reveal: false,
+                }));
+                next.unwrap().settle(&(Arc::new(|| false) as Stop));
+                table.arrive();
+                table.select(
+                    Point {
+                        sheet,
+                        row: 400,
+                        col: 0,
+                    },
+                    false,
+                );
+                let row = table.sheets[sheet].rows.get(400).unwrap();
+                saved.push((table.take_location().unwrap(), row));
+            }
+        }
+        for table in ["a", "b", "c"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE v IN (2, 4, 898, 999)"),
+                [],
+            )?;
+        }
+        for (location, old) in saved {
+            let mut table = load()?;
+            table.restore(None, Some(&location), Some(Arc::new(|| false)));
+            let p = table.selection;
+            let row = table.sheets[p.sheet].rows.get(p.row).unwrap();
+            assert!(p.row < 400);
+            assert!(row.id == old.id && row.cells == old.cells);
+        }
+        Ok(())
+    }
+}

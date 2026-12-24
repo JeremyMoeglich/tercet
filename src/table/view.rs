@@ -1,16 +1,13 @@
 use super::{
     Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Sheet, Table, between,
-    pager::Pager,
 };
 use crate::{
     icons::{Icon, Icons},
     theme::*,
-    work::Work,
 };
 use eframe::egui::{scroll_area::ScrollSource, *};
-use std::sync::Arc;
 
-const LINE: f32 = 26.;
+pub(super) const LINE: f32 = 26.;
 const GUTTER_WIDTH: f32 = 74.;
 // Keep the last row and column clear of the scroll bars.
 const BAR: f32 = 14.;
@@ -119,7 +116,7 @@ impl Field {
         painter.galley(at, galley, color);
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self, referrers: &[&str]) -> String {
         let mut text = format!("{} {}", self.name, self.kind);
         if self.key > 0 {
             text.push_str("\nPrimary key");
@@ -130,8 +127,30 @@ impl Field {
         if let Some(link) = &self.link {
             text.push_str(&format!("\nRefers to {link}   Enter or Ctrl+click"));
         }
+        if !referrers.is_empty() {
+            let key = if self.link.is_some() {
+                "Shift+F12"
+            } else {
+                "Enter"
+            };
+            let names = referrers.join(", ");
+            text.push_str(&format!("\nReferred to by {names}   {key}"));
+        }
         text
     }
+}
+
+/// Shows which way a column is sorted, in the margin across from its text.
+/// That stays where it is and keeps its room.
+fn arrow(painter: &Painter, rect: Rect, numeric: bool, descending: bool) {
+    let center = if numeric {
+        rect.left_center() + vec2(6.5, 0.)
+    } else {
+        rect.right_center() - vec2(6.5, 0.)
+    };
+    let text = if descending { "↓" } else { "↑" };
+    let font = FontId::monospace(13.);
+    painter.text(center, Align2::CENTER_CENTER, text, font, ACCENT);
 }
 
 pub(super) fn grouped(n: usize) -> String {
@@ -149,13 +168,14 @@ pub(super) fn grouped(n: usize) -> String {
 impl Sheet {
     fn count(&self) -> String {
         let n = grouped(self.rows.len());
-        let of = self.whole.as_ref().and_then(|s| s.rows.pager()?.total());
+        let filtered = self.rows.filter().and(self.whole.as_ref());
+        let of = filtered.and_then(|s| s.rows.pager()?.total());
         let of = of
             .map(|n| format!(" of {}", grouped(n)))
             .unwrap_or_default();
         match self.rows.pager() {
             Some(pager) if pager.error().is_some() => "Cannot read".into(),
-            Some(pager) if self.whole.is_some() && !pager.capped() => match pager.total() {
+            Some(pager) if filtered.is_some() && !pager.capped() => match pager.total() {
                 None if self.rows.len() == 0 => "Filtering…".into(),
                 None => format!("{n}+{of} rows"),
                 Some(_) => format!("{n}{of} rows"),
@@ -182,13 +202,7 @@ impl Sheet {
 
 impl Draft {
     /// Returns the condition to apply. An empty one shows all rows.
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        icons: &Icons,
-        pager: &Arc<Pager>,
-        active: bool,
-    ) -> Option<String> {
+    fn show(&mut self, ui: &mut Ui, icons: &Icons, active: bool, find: bool) -> Option<String> {
         let id = ui.scope_id().with("filter");
         let edit = TextEdit::singleline(&mut self.text)
             .id(id)
@@ -198,15 +212,19 @@ impl Draft {
             .hint_text(label("Rows where…", DIM).font(FontId::monospace(13.)))
             .return_key(None)
             .margin(Margin::symmetric(29, 6));
-        let field = search_field(ui, edit, std::mem::take(&mut self.focus));
+        let focus = self.focus.take();
+        let field = search_field(ui, edit, focus == Some(true));
+        if focus == Some(false) {
+            field.surrender_focus();
+        }
         let end = |x| Rect::from_center_size(pos2(x, field.rect.center().y), Vec2::splat(16.));
         let icon = end(field.rect.left() + 15.);
         icons.image(Icon::ListFilter, DIM).paint_at(ui, icon);
-        // Escape has already taken the focus.
-        let escape = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+        // Escape has already taken the focus. It also works from the cells.
+        let cells = !find && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx());
         let mut clear = active
-            && field.lost_focus()
-            && ui.input_mut(|i| i.key_pressed(Key::Escape) && crate::keys::consume(i, escape));
+            && (field.lost_focus() || cells && !self.text.is_empty())
+            && ui.input_mut(|i| crate::keys::consume(i, crate::keys::ESCAPE));
         if !self.text.is_empty() {
             let icon = end(field.rect.right() - 15.);
             let button = ui
@@ -222,27 +240,21 @@ impl Draft {
         }
         let enter = KeyboardShortcut::new(Modifiers::NONE, Key::Enter);
         let apply = active && field.has_focus() && ui.input_mut(|i| crate::keys::consume(i, enter));
+        let left = !field.has_focus();
         field.on_hover_text(
             "Filter with an SQL condition, such as  total > 100 AND status = 'open'",
         );
-        if apply {
-            let text = self.text.trim().trim_end_matches(';').trim_end();
-            let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
-            let text = text[start.map_or(0, str::len)..].trim().to_owned();
-            self.check = if text.is_empty() {
-                Work::Ready(Ok(text))
-            } else {
-                // The database can be busy counting rows.
-                let pager = pager.filtered(&text);
-                Work::thread(ui.ctx(), move |_| {
-                    let result = pager.check().map(|()| text);
-                    result.map_err(|e| format!("{e:#}"))
-                })
-            };
+        if !apply {
+            // A suggestion that nobody took is no draft.
+            if left && self.suggestion.take().is_some_and(|text| text == self.text) {
+                self.text.clear();
+            }
+            return None;
         }
-        let condition = self.check.get()?.clone().ok()?;
-        ui.memory_mut(|m| m.surrender_focus(id));
-        Some(condition)
+        self.suggestion = None;
+        let text = self.text.trim().trim_end_matches(';').trim_end();
+        let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
+        Some(text[start.map_or(0, str::len)..].trim().to_owned())
     }
 }
 
@@ -340,18 +352,20 @@ impl Table {
             }
             let mut error = None;
             if let Some(pager) = s.rows.pager() {
-                filter = draft.show(ui, icons, pager, active);
-                // Reading rows can still fail after the condition was accepted.
-                error = match draft.check.get() {
-                    Some(Err(error)) => Some(error.clone()),
-                    _ => pager.error().filter(|_| s.whole.is_some()),
-                };
+                filter = draft.show(ui, icons, active, self.find.open);
+                // Reading rows can still fail after the first of them.
+                error = draft.error.clone();
+                error = error.or_else(|| pager.error().filter(|_| s.whole.is_some()));
             }
             let count = self.edits.len();
             let database = self.kind == Input::Database;
-            let slow = |(start, _): &(std::time::Instant, _)| start.elapsed().as_millis() > 200;
-            let status = if self.follow.as_ref().is_some_and(slow) {
-                "Looking for the row…".into()
+            let sorting = s.rows.pager().is_some_and(|pager| pager.sorting());
+            let status = if let Some(status) = self.next.as_ref().and_then(|next| next.status()) {
+                status.into()
+            } else if self.uses.as_ref().is_some_and(|uses| uses.slow()) {
+                "Looking for rows…".into()
+            } else if sorting {
+                "Sorting…".into()
             } else if s.whole.is_some() {
                 s.count()
             } else if let Some(note) = &s.note {
@@ -391,6 +405,9 @@ impl Table {
                     .on_hover_text(error);
             } else {
                 let mut texts = vec![status.clone()];
+                if !self.compare {
+                    texts.push(s.note.clone().unwrap_or_else(|| s.count()));
+                }
                 if self.compare {
                     texts.push(format!("Change {count} of {count}"));
                     texts.push(format!("{count} changes"));
@@ -408,7 +425,7 @@ impl Table {
                 });
             }
             if ui.available_width() > 98.
-                && let (Some(row), Some(col)) = (s.rows.get(p.row), s.columns.get(p.col))
+                && let (Some(row), Some(col)) = (self.current(), s.columns.get(p.col))
             {
                 ui.separator();
                 let mut address = if !sheeted {
@@ -443,7 +460,8 @@ impl Table {
         });
         self.draft = draft;
         if let Some(condition) = filter {
-            self.filter(p.sheet, Some(condition.as_str()).filter(|c| !c.is_empty()));
+            self.draft.error = None;
+            self.filter(ui.ctx(), Some(condition.as_str()).filter(|c| !c.is_empty()));
         }
         if current != p.sheet {
             self.open_sheet(current);
@@ -516,6 +534,7 @@ impl Table {
         active: bool,
     ) -> Option<Action> {
         let mut enter = false;
+        let action = self.advance(ui.ctx());
         self.bar(ui, icons, active);
         self.search(ui, icons, active);
         let s = &self.sheets[self.selection.sheet];
@@ -524,7 +543,7 @@ impl Table {
         if s.columns.is_empty() || unreadable {
             let text = error.unwrap_or_else(|| "No cells".into());
             ui.centered_and_justified(|ui| ui.weak(text));
-            return None;
+            return action;
         }
         if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
             self.keys(ui);
@@ -540,26 +559,75 @@ impl Table {
             }
             enter = ui.input(crate::keys::enter);
         }
-        enter |= self.scroll_grid(ui) && active;
+        let (open, cell) = self.scroll_grid(ui);
+        enter |= open && active;
         if enter && self.kind.delimited() {
             return Some(Action::Source);
         }
+        let mut action = action;
         if enter && self.kind == Input::Database {
             if self.selection.sheet == 0 {
                 return self.listed().map(Action::Sheet);
             }
-            self.follow(ui.ctx());
-        }
-        let (start, work) = self.follow.as_ref()?;
-        let Some(found) = work.get().cloned() else {
-            if start.elapsed().as_millis() < 200 {
-                let wait = std::time::Duration::from_millis(210);
-                ui.ctx().request_repaint_after(wait);
+            if self.has_link() {
+                action = self.follow(ui.ctx());
+            } else if self.referred(self.selection) {
+                self.find_uses(ui.ctx());
             }
+        }
+        action.or_else(|| self.show_uses(ui, cell))
+    }
+
+    /// The tables with rows that refer to the selected one, below its cell.
+    fn show_uses(&mut self, ui: &Ui, cell: Rect) -> Option<Action> {
+        let uses = self.uses.as_mut()?;
+        let Some(found) = uses.found.get() else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(210));
             return None;
         };
-        self.follow = None;
-        Some(found.map_or_else(Action::Missing, Action::Row))
+        let missing = match found {
+            Err(error) => Some(error.as_str()),
+            Ok(found) => found.is_empty().then_some("No row refers to this one"),
+        };
+        if let Some(missing) = missing {
+            let missing = missing.to_owned();
+            self.uses = None;
+            return Some(Action::Missing(missing));
+        }
+        let found = found.as_ref().ok()?;
+        if found.len() == 1 {
+            self.open_use(ui.ctx(), 0);
+            return None;
+        }
+        let id = ui.scope_id().with("uses");
+        let opening = !std::mem::replace(&mut uses.open, true);
+        if opening {
+            Popup::open_id(ui.ctx(), id);
+        }
+        let mut chosen = None;
+        Popup::new(id, ui.ctx().clone(), cell, ui.layer_id())
+            .open_memory(None)
+            .layout(Layout::top_down_justified(Align::Min))
+            .show(|ui| {
+                for (i, found) in found.iter().enumerate() {
+                    let text = format!("{}   ·   {}", found.name, grouped(found.count));
+                    let row = ui.add(Button::selectable(false, label(text, FG)));
+                    if opening && i == 0 {
+                        row.request_focus();
+                    }
+                    if row.clicked() {
+                        chosen = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = chosen {
+            Popup::close_id(ui.ctx(), id);
+            self.open_use(ui.ctx(), i);
+        } else if !Popup::is_id_open(ui.ctx(), id) {
+            self.uses = None;
+        }
+        None
     }
 
     // The first sheet lists the others.
@@ -596,6 +664,18 @@ impl Table {
         let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
         let whole = start.x < left;
         let drag = cells.dragged();
+        // The rows of a heading sort when clicked, like the headings of a
+        // database. Dragging still selects.
+        if s.frozen > 0 && start.y < top && !whole && !drag && self.can_sort() {
+            let x = pos.x - left + self.offset.0;
+            let col = places.partition_point(|place| place.max <= x);
+            if cells.clicked()
+                && let Some(column) = s.columns.get(col)
+            {
+                self.sort(ui.ctx(), column.index);
+            }
+            return false;
+        }
         if drag {
             let mut room = cells.rect;
             room.min.x = if whole { room.min.x } else { left };
@@ -639,11 +719,17 @@ impl Table {
         }
         self.reveal = false;
         ui.ctx().request_repaint();
-        !whole && (cells.double_clicked() || cells.clicked() && jump && self.link(at).is_some())
+        !whole && (cells.double_clicked() || cells.clicked() && jump && self.leads(at))
+    }
+
+    /// Whether a cell opens other rows.
+    fn leads(&self, p: Point) -> bool {
+        self.link(p).is_some() || self.referred(p)
     }
 
     // Rows scroll in f64. A float can't tell pixels apart after 600,000 rows.
-    fn scroll_grid(&mut self, ui: &mut Ui) -> bool {
+    // Returns whether to open the selected cell, and where that is.
+    fn scroll_grid(&mut self, ui: &mut Ui) -> (bool, Rect) {
         let sheets = self.sheets.clone();
         let s = &sheets[self.selection.sheet];
         let area = ui.available_rect_before_wrap();
@@ -656,6 +742,7 @@ impl Table {
         let open = self.point(ui, &cells, s, &places);
         let p = self.selection;
         let width = GUTTER_WIDTH + places.last().unwrap().max + BAR;
+        let mut heading = None;
         let bottom = if width > viewport.x { BAR } else { 0. };
         let height = s.rows.len() as f64 * line + f64::from(self.header() + bottom);
         let mut off = self.offset;
@@ -688,27 +775,41 @@ impl Table {
             .horizontal_scroll_offset(off.0)
             .show_viewport(ui, |ui, view| {
                 ui.set_min_size(vec2(width, viewport.y));
-                self.grid(ui, view, off.1, s, &places, &cells);
+                heading = self.grid(ui, view, off.1, s, &places, &cells);
             });
         off.0 = out.state.clamped_offset().x;
         // The bar lies over the cells, so it comes after them.
         if let Some(y) = self.paging.whole(ui, area, height, viewport.y, off.1) {
             off.1 = y;
         }
-        self.updated |= self.offset != off;
+        let y = p.row as f64 * line - off.1;
+        let seen = p.row < s.frozen || y > -line && y < f64::from(viewport.y - self.header());
+        self.updated |= self.offset != off || self.seen != seen;
         self.offset = off;
+        self.seen = seen;
         if let (Some(pager), Some(reader)) = (s.rows.pager(), &mut self.reader) {
             // The bar above shows the selected cell even when it's off screen.
             let _ = s.rows.get(p.row);
-            reader.wake(pager, ui.ctx());
+            // The next rows are more urgent.
+            if self.next.is_none() {
+                reader.wake(pager, ui.ctx());
+            }
         }
-        open
+        if let Some(col) = heading {
+            self.sort(ui.ctx(), col);
+        }
+        let left = body.left() + GUTTER_WIDTH - off.0;
+        let top = body.top() + y as f32;
+        let place = Rangef::new(left + places[p.col].min, left + places[p.col].max);
+        let cell = Rect::from_x_y_ranges(place, top..=top + LINE);
+        (open, cell.intersect(body))
     }
 
     fn header(&self) -> f32 {
         if self.kind.delimited() { 0. } else { LINE }
     }
 
+    /// Returns the column whose heading was clicked.
     fn grid(
         &self,
         ui: &mut Ui,
@@ -717,8 +818,13 @@ impl Table {
         s: &Sheet,
         places: &[Rangef],
         input: &Response,
-    ) {
+    ) -> Option<u16> {
+        let mut clicked = None;
         let pos = self.selection;
+        let seeking = self.sought().is_some();
+        let sorts = self.can_sort();
+        let order = self.wanted(pos.sheet).1;
+        let order = |c: u16| order.filter(|o| o.col == c).map(|o| o.descending);
         let origin = ui.max_rect().min;
         let clip = view.translate(origin.to_vec2());
         let left = clip.left() + GUTTER_WIDTH;
@@ -736,26 +842,40 @@ impl Table {
             for (col, c) in s.columns.iter().enumerate().take(last).skip(first) {
                 let rect = Rect::from_x_y_ranges(across(col), header.y_range());
                 let selected = col == pos.col;
-                if selected {
+                let field = s.fields.get(usize::from(c.index));
+                let seen = rect.intersect(cells.clip_rect());
+                let id = ui.scope_id().with(("field", c.index));
+                let sense = if sorts {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let hovered = ui.rect_contains_pointer(seen);
+                if seen.is_positive() {
+                    let heading = ui.interact(seen, id, sense);
+                    if heading.clicked() {
+                        clicked = Some(c.index);
+                    }
+                    if let Some(field) = field.filter(|f| hovered && !f.kind.is_empty()) {
+                        heading.on_hover_text(field.describe(&self.referrers(pos.sheet, c.index)));
+                    }
+                }
+                if selected || hovered && sorts {
                     cells.rect_filled(rect, 0, HOVER);
                 }
-                let color = if selected { ACCENT } else { DIM };
-                if let Some(field) = s.fields.get(usize::from(c.index)) {
-                    field.paint(&cells, rect.shrink2(vec2(9., 0.)), c.numeric, selected);
-                    if ui.rect_contains_pointer(rect.intersect(cells.clip_rect()))
-                        && !field.kind.is_empty()
-                    {
-                        let id = ui.scope_id().with(("field", c.index));
-                        ui.interact(rect.intersect(cells.clip_rect()), id, Sense::hover())
-                            .on_hover_text(field.describe());
-                    }
+                if let Some(descending) = order(c.index) {
+                    arrow(&cells, rect, c.numeric && field.is_some(), descending);
+                }
+                if let Some(field) = field {
+                    let room = rect.shrink2(vec2(9., 0.));
+                    field.paint(&cells, room, c.numeric, selected);
                 } else {
                     cells.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         s.column_label(c.index),
                         FontId::monospace(12.),
-                        color,
+                        if selected { ACCENT } else { DIM },
                     );
                 }
                 cells.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
@@ -772,7 +892,7 @@ impl Table {
             let blank;
             let shown = s.rows.get(row);
             let r = if let Some(r) = &shown {
-                &**r
+                r
             } else {
                 blank = Row::new(row as u32 + 1);
                 &blank
@@ -800,6 +920,7 @@ impl Table {
             paint.rect_filled(bounds, 0, bg);
             let rows = s.rows.loaded();
             if self.kind == Input::Workbook
+                && s.order.is_none()
                 && r.number > 1
                 && (row == 0 || rows[row - 1].number + 1 < r.number)
             {
@@ -812,7 +933,7 @@ impl Table {
             paint.hline(bounds.x_range(), bounds.bottom(), Stroke::new(1., BORDER));
             let color = if r.changed {
                 ink.number
-            } else if row == pos.row {
+            } else if row == pos.row && !seeking {
                 ACCENT
             } else {
                 GUTTER
@@ -863,7 +984,8 @@ impl Table {
                     col,
                 };
                 let cell = r.cell(c.index);
-                let chosen = between(pos.row, self.anchor.row).contains(&row)
+                let chosen = !seeking
+                    && between(pos.row, self.anchor.row).contains(&row)
                     && between(pos.col, self.anchor.col).contains(&col);
                 let hit = visible.intersect(rect).intersect(body.clip_rect());
                 if c.index > 0 && (col == 0 || s.columns[col - 1].index + 1 < c.index) {
@@ -873,8 +995,11 @@ impl Table {
                         BORDER,
                     );
                 }
+                let hovered = input.hover_pos().is_some_and(|p| hit.contains(p));
                 if chosen {
                     body.rect_filled(rect, 0, SELECTION);
+                } else if frozen && sorts && hovered {
+                    body.rect_filled(rect, 0, HOVER);
                 } else if cell.is_some_and(|c| c.change.is_some()) {
                     body.rect_filled(rect, 0, ink.word);
                 } else if self.find.open && self.find.lookup.hits().binary_search(&at).is_ok() {
@@ -895,7 +1020,14 @@ impl Table {
                     } else {
                         CODE
                     };
-                    let room = (rect.width() - 18.).max(4.);
+                    let space = rect.shrink2(vec2(9., 0.));
+                    if row == 0
+                        && self.kind.delimited()
+                        && let Some(descending) = order(c.index)
+                    {
+                        arrow(&body, rect, c.numeric, descending);
+                    }
+                    let room = space.width().max(4.);
                     let mut text = cell.preview((room / CHAR) as usize);
                     if self.kind.delimited()
                         && row == 0
@@ -908,28 +1040,28 @@ impl Table {
                     if self.link(at).is_some() {
                         let line = Stroke::new(1., color.gamma_multiply(0.45));
                         job.sections[0].format.underline = line;
-                        if jump && input.hover_pos().is_some_and(|p| hit.contains(p)) {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
+                    }
+                    if jump && hovered && self.leads(at) {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     job.wrap = text::TextWrapping::truncate_at_width(room);
                     let galley = body.layout_job(job);
                     let clipped = galley.elided || cell.display().len() > 320;
                     let pad = if c.numeric || cell.value.kind == Kind::Number {
-                        rect.right() - galley.size().x - 9.
+                        space.right() - galley.size().x
                     } else {
-                        rect.left() + 9.
+                        space.left()
                     };
                     body.galley(
                         pos2(pad, rect.center().y - galley.size().y * 0.5),
                         galley,
                         color,
                     );
-                    if clipped && input.hover_pos().is_some_and(|p| hit.contains(p)) {
+                    if clipped && hovered {
                         input.clone().on_hover_text_at_pointer(cell.detail());
                     }
                 }
-                if at == pos {
+                if at == pos && !seeking {
                     body.rect_stroke(
                         rect.shrink(0.5),
                         1,
@@ -939,6 +1071,7 @@ impl Table {
                 }
             }
         }
+        clicked
     }
 }
 

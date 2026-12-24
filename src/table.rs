@@ -2,6 +2,9 @@
 //! even across embedded newlines or large gaps in a sparse worksheet.
 mod compare;
 mod database;
+mod links;
+mod next;
+mod order;
 mod pager;
 mod read;
 mod view;
@@ -17,11 +20,15 @@ use compare::Headers;
 use database::Cut;
 use eframe::egui::Rangef;
 use indexmap::IndexMap;
+use links::{Link, Uses};
+use next::Next;
+use order::Order;
 use pager::{Reader, Rows};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use rusqlite::types::Value as Sql;
+use std::{collections::BTreeMap, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
-pub use database::MAGIC;
+pub use database::{MAGIC, Stop};
 pub use read::NotWorkbook;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,6 +119,8 @@ struct Row {
     side: usize,
     changed: bool,
     paired: bool,
+    /// What singles this row out in its database.
+    id: Box<[Sql]>,
 }
 impl Row {
     fn new(number: u32) -> Self {
@@ -122,6 +131,7 @@ impl Row {
             side: 1,
             changed: false,
             paired: false,
+            id: Default::default(),
         }
     }
     fn push(&mut self, col: usize, value: Value) {
@@ -160,47 +170,37 @@ pub struct Point {
     col: usize,
 }
 
+/// A column, by its heading if others come or go before it.
+#[derive(PartialEq)]
+struct Spot {
+    col: u16,
+    field: Option<Box<str>>,
+}
+
 #[derive(PartialEq)]
 pub struct Location {
     sheet: Arc<str>,
     row: u32,
-    col: u16,
     record: Option<Box<str>>,
-    field: Option<Box<str>>,
+    id: Box<[Sql]>,
+    spot: Spot,
     compare: bool,
     side: usize,
     offset: (f32, f64),
+    /// The selected row was in view.
+    seen: bool,
     filter: Option<Box<str>>,
+    /// A column, and whether the largest value comes first.
+    order: Option<(Spot, bool)>,
 }
 
 /// What the reader asked for that goes beyond the cells on screen.
 pub enum Action {
     Source,
     Sheet(usize),
-    Row(Point),
+    /// Show the rows that are ready now.
+    Arrive,
     Missing(String),
-}
-
-/// The values that single out a row, by the place of each field.
-type Wanted = Vec<(usize, Value)>;
-
-/// A foreign key, with the columns it refers to unless that's the primary key.
-#[derive(Default)]
-struct Link {
-    table: String,
-    columns: Vec<(String, Option<String>)>,
-}
-
-impl std::fmt::Display for Link {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.table)?;
-        let columns: Vec<_> = self.columns.iter().filter_map(|c| c.1.as_deref()).collect();
-        match &columns[..] {
-            [] => Ok(()),
-            [column] => write!(f, ".{column}"),
-            _ => write!(f, " ({})", columns.join(", ")),
-        }
-    }
 }
 
 /// What a database says about a column.
@@ -226,6 +226,13 @@ impl Field {
             link: None,
             side: None,
         }
+    }
+
+    /// The places of the fields that make up the primary key.
+    fn primary(fields: &[Self]) -> Vec<usize> {
+        let mut key: Vec<_> = (0..fields.len()).filter(|&i| fields[i].key > 0).collect();
+        key.sort_by_key(|&i| fields[i].key);
+        key
     }
 }
 
@@ -261,7 +268,10 @@ struct Sheet {
     note: Option<String>,
     /// The whole sheet counts as one change.
     stop: bool,
-    /// The same table without its filter.
+    /// Text is never meant as a number.
+    typed: bool,
+    order: Option<Order>,
+    /// The same table with all rows in their own order.
     whole: Option<Arc<Sheet>>,
 }
 
@@ -286,52 +296,28 @@ impl Sheet {
             fields,
             note: None,
             stop: false,
+            typed: true,
+            order: None,
             whole: None,
         }
     }
 
-    fn filtered(self: Arc<Self>, condition: Option<&str>) -> Arc<Self> {
-        let whole = self.whole.clone().unwrap_or(self);
-        let (Some(condition), Some(pager)) = (condition, whole.rows.pager()) else {
-            return whole;
-        };
+    /// Other rows of the same table.
+    fn view(self: &Arc<Self>, rows: Rows, order: Option<Order>) -> Arc<Self> {
         Arc::new(Self {
-            name: whole.name.clone(),
-            rows: Rows::Paged(pager.filtered(condition).into()),
-            columns: whole.columns.clone(),
-            frozen: 0,
+            name: self.name.clone(),
+            rows,
+            columns: self.columns.clone(),
+            frozen: self.frozen,
             headers: None,
-            change: whole.change,
-            fields: whole.fields.clone(),
-            note: whole.note.clone(),
-            stop: whole.stop,
-            whole: Some(whole),
+            change: self.change,
+            fields: self.fields.clone(),
+            note: self.note.clone(),
+            stop: self.stop,
+            typed: self.typed,
+            order,
+            whole: Some(self.clone()),
         })
-    }
-
-    /// The first row with these values.
-    fn find(
-        &self,
-        wanted: &[(usize, Value)],
-        side: usize,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Option<usize>> {
-        let values = wanted.iter().map(|(_, value)| database::sql(value));
-        let values = values.collect::<Option<Vec<_>>>();
-        let values = values.context("This value is too long to look up")?;
-        if let Some(pager) = self.rows.pager() {
-            let names: Vec<_> = wanted.iter().map(|(i, _)| &*self.fields[*i].name).collect();
-            return pager.find(&names, &values, cancel);
-        }
-        let same = |(col, value): &(usize, Value), sql: &_, row: &Row| {
-            row.cell(*col as u16).is_some_and(|c| {
-                c.value.text == value.text || database::sql(&c.value).as_ref() == Some(sql)
-            })
-        };
-        Ok(self.rows.loaded().iter().position(|r| {
-            (!r.changed || r.side == side)
-                && (wanted.iter().zip(&values)).all(|(wanted, sql)| same(wanted, sql, r))
-        }))
     }
 
     fn key(&self) -> u16 {
@@ -348,17 +334,12 @@ impl Sheet {
         rows.find(|r| !r.paired || r.side == side)?.label(col)
     }
 
-    // Prefer the old address, then an unambiguous record or heading.
-    fn locate(&self, location: &Location) -> (usize, usize) {
+    /// The row at the old address, unless its record has moved.
+    fn locate(&self, location: &Location) -> usize {
         let rows = self.rows.loaded();
-        let mut row = rows
+        let row = rows
             .iter()
             .position(|r| r.number == location.row && (!r.changed || r.side == location.side))
-            .unwrap_or_default();
-        let mut col = self
-            .columns
-            .iter()
-            .position(|c| c.index == location.col)
             .unwrap_or_default();
         let key = self.key();
         if let Some(record) = location.record.as_deref()
@@ -368,30 +349,24 @@ impl Sheet {
                     .then_some(i)
             }))
         {
-            row = i;
+            return i;
         }
-        if let Some(pager) = self.rows.pager() {
-            row = (location.row as usize).saturating_sub(1);
-            pager.prepare(row);
-            row = row.min(self.rows.len().saturating_sub(1));
+        row
+    }
+
+    fn column(&self, spot: &Spot, side: usize) -> Option<usize> {
+        let place = self.columns.iter().position(|c| c.index == spot.col);
+        let field = spot.field.as_deref();
+        let same = |c: &Column| self.heading(side, c.index) == field;
+        if field.is_none() || place.is_some_and(|i| same(&self.columns[i])) {
+            return place;
         }
-        let heading = |c: &Column| self.heading(location.side, c.index);
-        if let Some(field) = location.field.as_deref()
-            && self.columns.get(col).and_then(heading) != Some(field)
-            && let Some(i) = unique(
-                self.columns
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, c)| (heading(c) == Some(field)).then_some(i)),
-            )
-        {
-            col = i;
-        }
-        (row, col)
+        let columns = self.columns.iter().enumerate();
+        unique(columns.filter_map(|(i, c)| same(c).then_some(i))).or(place)
     }
 
     /// Text of a typed sheet is text even if it looks like a number.
-    fn layout(rows: &[Row], fields: &[Field], typed: bool) -> (Vec<Column>, usize) {
+    fn layout(rows: &[Arc<Row>], fields: &[Field], typed: bool) -> (Vec<Column>, usize) {
         #[derive(Default)]
         struct Extent {
             width: usize,
@@ -480,8 +455,11 @@ struct Find {
 struct Draft {
     sheet: usize,
     text: String,
-    focus: bool,
-    check: Work<Result<String, String>>,
+    /// Take or give up the keyboard in the next frame.
+    focus: Option<bool>,
+    /// What the field was filled in with.
+    suggestion: Option<String>,
+    error: Option<String>,
 }
 
 pub struct Table {
@@ -501,9 +479,11 @@ pub struct Table {
     reveal: bool,
     find: Find,
     draft: Draft,
-    follow: Option<(Instant, Work<Result<Point, String>>)>,
+    next: Option<Next>,
+    uses: Option<Uses>,
     updated: bool,
     offset: (f32, f64),
+    seen: bool,
     paging: crate::scroll::Paging,
 }
 
@@ -638,9 +618,11 @@ impl Table {
             reveal: true,
             find: Find::default(),
             draft: Draft::default(),
-            follow: None,
+            next: None,
+            uses: None,
             updated: true,
             offset: Default::default(),
+            seen: true,
             paging: Default::default(),
         };
         table.edge(false);
@@ -680,120 +662,25 @@ impl Table {
         }
         self.select(p, false);
     }
-    /// Show every row of this table again, or only those that meet a condition.
-    fn filter(&mut self, sheet: usize, condition: Option<&str>) {
-        self.draft = Draft {
-            sheet,
-            text: condition.unwrap_or("").to_owned(),
-            ..Default::default()
-        };
-        if self.sheets[sheet].rows.filter() == condition {
-            return;
-        }
-        let sheets = self.sheets.iter().cloned().enumerate();
-        let sheets = sheets.map(|(i, s)| if i == sheet { s.filtered(condition) } else { s });
-        self.sheets = sheets.collect();
-        self.find.lookup.restart();
-        if self.selection.sheet == sheet {
-            self.offset.1 = 0.;
-            let col = self.selection.col;
-            self.select(Point { sheet, row: 0, col }, false);
-        }
-    }
-
     pub fn can_filter(&self) -> bool {
         let sheet = &self.sheets[self.selection.sheet];
         sheet.rows.pager().is_some()
     }
 
+    /// Type a condition, starting from the one that the selected cell meets.
     pub fn edit_filter(&mut self) {
-        self.draft.focus = true;
-    }
-
-    fn link(&self, p: Point) -> Option<&Arc<Link>> {
-        let s = &self.sheets[p.sheet];
-        let col = s.columns.get(p.col)?.index;
-        let link = s.fields.get(usize::from(col))?.link.as_ref()?;
-        let row = s.rows.get(p.row)?;
-        (row.cell(col)?.value.kind != Kind::Null).then_some(link)
-    }
-
-    /// Look for the row that the selected cell refers to.
-    fn follow(&mut self, ctx: &eframe::egui::Context) {
-        let Some(link) = self.link(self.selection) else {
-            return;
-        };
-        let work = match self.target(link) {
-            Ok((sheet, side, wanted)) => {
-                let s = self.sheets[sheet].clone().filtered(None);
-                Work::thread(ctx, move |cancel| {
-                    let row = s
-                        .find(&wanted, side, cancel)
-                        .map_err(|e| format!("{e:#}"))?;
-                    let col = wanted[0].0 as u16;
-                    let col = s.columns.partition_point(|c| c.index < col);
-                    row.map(|row| Point { sheet, row, col }).ok_or_else(|| {
-                        let tests = wanted.iter().map(|(i, value)| {
-                            let value = view::limited(&value.text, 40);
-                            format!("{} = {value}", s.fields[*i].name)
-                        });
-                        let tests = tests.collect::<Vec<_>>().join(" and ");
-                        // Only a comparison leaves out rows that exist.
-                        let what = if s.rows.pager().is_none() && s.note.is_some() {
-                            "shows no changed row"
-                        } else {
-                            "has no row"
-                        };
-                        format!("{} {what} where {tests}", s.name)
-                    })
-                })
-            }
-            Err(error) => Work::Ready(Err(format!("{error:#}"))),
-        };
-        self.follow = Some((Instant::now(), work));
-    }
-
-    fn target(&self, link: &Link) -> Result<(usize, usize, Wanted)> {
-        let s = &self.sheets[self.selection.sheet];
-        let row = s.rows.get(self.selection.row).context("Still reading")?;
-        let place = |s: &Sheet, name: &str| {
-            let mut fields = s.fields.iter();
-            fields.position(|f| f.name.eq_ignore_ascii_case(name))
-        };
-        // The first sheet lists the others.
-        let mut sheets = self.sheets.iter().enumerate().skip(1);
-        let (sheet, target) = sheets
-            .find(|(_, s)| s.name.eq_ignore_ascii_case(&link.table))
-            .with_context(|| format!("There is no table named {}", link.table))?;
-        let mut key: Vec<_> = (0..target.fields.len())
-            .filter(|&i| target.fields[i].key > 0)
-            .collect();
-        key.sort_by_key(|&i| target.fields[i].key);
-        let mut wanted = vec![];
-        for (i, (from, to)) in link.columns.iter().enumerate() {
-            let to = match to {
-                Some(to) => place(target, to)
-                    .with_context(|| format!("{} has no column {to}", target.name))?,
-                None => *(key.get(i))
-                    .with_context(|| format!("{} has no matching primary key", target.name))?,
-            };
-            let cell = place(s, from).and_then(|col| row.cell(col as u16));
-            let value = cell.filter(|c| c.value.kind != Kind::Null);
-            let value =
-                value.with_context(|| format!("{from} is NULL, so this refers to no row"))?;
-            wanted.push((to, value.value.clone()));
+        self.draft.focus = Some(true);
+        if self.draft.text.is_empty() {
+            self.draft.suggestion = self.condition();
+            self.draft.text = self.draft.suggestion.clone().unwrap_or_default();
         }
-        Ok((sheet, s.change.unwrap_or(row.side), wanted))
     }
 
     /// Go where an action of this table leads.
     pub fn open(&mut self, action: &Action) {
         match *action {
             Action::Sheet(sheet) => self.open_sheet(sheet),
-            Action::Row(p) => {
-                self.filter(p.sheet, None);
-                self.select(p, false);
-            }
+            Action::Arrive => self.arrive(),
             Action::Source | Action::Missing(_) => (),
         }
     }
@@ -807,11 +694,16 @@ impl Table {
     }
 
     fn select(&mut self, p: Point, extend: bool) {
+        self.place(p, extend);
+        self.redirect();
+    }
+
+    fn place(&mut self, p: Point, extend: bool) {
         if self.selection.sheet != p.sheet {
             self.offset = Default::default()
         }
         self.selection = p;
-        self.follow = None;
+        self.uses = None;
         if !extend || self.anchor.sheet != p.sheet {
             self.anchor = p;
         }
@@ -820,24 +712,34 @@ impl Table {
     }
 
     pub fn take_location(&mut self) -> Option<Location> {
-        if !std::mem::take(&mut self.updated) {
+        let returning = self.next.as_ref().is_some_and(|next| next.returns());
+        if returning || !std::mem::take(&mut self.updated) {
             return None;
         }
         let p = self.selection;
         let s = &self.sheets[p.sheet];
-        let r = s.rows.get(p.row);
+        let spot = |side: usize, col: u16| Spot {
+            col,
+            field: s.heading(side, col).map(Into::into),
+        };
+        let sought = self.sought();
+        let r = self.current();
         let side = r.as_ref().map_or(1, |r| r.side);
-        let col = s.columns.get(p.col).map_or(0, |c| c.index);
+        let near = sought.as_ref().map_or(p.row, |seek| seek.near);
+        let sought = sought.iter().flat_map(|seek| &seek.tests);
+        let sought = || sought.map(|(_, value)| value.clone()).collect();
         Some(Location {
             sheet: s.name.clone(),
-            row: r.as_ref().map_or(p.row as u32 + 1, |r| r.number),
-            side,
-            col,
+            row: r.as_ref().map_or(near as u32 + 1, |r| r.number),
             record: r.as_ref().and_then(|r| r.label(s.key())).map(Into::into),
-            field: s.heading(side, col).map(Into::into),
+            id: r.as_ref().map_or_else(sought, |r| r.id.clone()),
+            spot: spot(side, s.columns.get(p.col).map_or(0, |c| c.index)),
+            side,
             compare: self.compare,
             offset: self.offset,
+            seen: self.seen,
             filter: s.rows.filter().map(Into::into),
+            order: s.order.map(|order| (spot(1, order.col), order.descending)),
         })
     }
 
@@ -855,7 +757,9 @@ impl Table {
         Some((row.side, line as usize, col as usize))
     }
 
-    pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Location>) {
+    /// Go to a place. Without `stale` this is the window's own thread, so
+    /// whatever takes time is left for later.
+    pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Location>, stale: Option<Stop>) {
         match jump {
             Some(Jump::Change { back }) => {
                 self.edge(back);
@@ -872,8 +776,8 @@ impl Table {
                     .loaded()
                     .iter()
                     .enumerate()
-                    .rev()
-                    .find(|(_, r)| r.source[side].first().is_some_and(|start| *start <= at))
+                    .filter(|(_, r)| r.source[side].first().is_some_and(|start| *start <= at))
+                    .max_by_key(|(_, r)| r.source[side][0])
                 {
                     let mut col = r.source[side].partition_point(|p| *p <= at) - 1;
                     if let Some(h) = &self.sheets[0].headers
@@ -885,20 +789,8 @@ impl Table {
                 }
             }
             _ => {
-                if let Some(location) = saved
-                    && let Some(sheet) = self.sheets.iter().position(|s| s.name == location.sheet)
-                {
-                    self.filter(sheet, location.filter.as_deref());
-                    let s = &self.sheets[sheet];
-                    let (row, col) = s.locate(location);
-                    let moved = self.compare != location.compare
-                        || s.rows
-                            .get(row)
-                            .is_some_and(|r| r.number != location.row || r.side != location.side)
-                        || s.columns.get(col).is_some_and(|c| c.index != location.col);
-                    self.select(Point { sheet, row, col }, false);
-                    self.offset = location.offset;
-                    self.reveal = moved;
+                if let Some(location) = saved {
+                    self.go_back(location, stale);
                 }
             }
         }
@@ -988,7 +880,11 @@ fn search_database(
                 Ok(())
             };
             // A table that can't be read says so in place.
-            let _ = s.rows.each(0..=usize::MAX, Cut::Text, cancel, &mut visit);
+            let _ = match s.rows.pager() {
+                Some(pager) => pager.all(Cut::Text, cancel, &mut visit),
+                None => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
+            };
+            found.sort_unstable();
             if found.len() == HITS || cancel() {
                 break;
             }
@@ -1051,6 +947,7 @@ fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
             line: 3,
             column: 4,
         }),
+        None,
         None,
     );
     assert_eq!(grid.source(), Some((1, 3, 4)));

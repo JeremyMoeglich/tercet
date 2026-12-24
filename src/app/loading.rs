@@ -301,7 +301,7 @@ impl App {
         } = file;
         // A live refresh may have started before the last move.
         if bookmark != self.session.bookmark {
-            doc.restore(jump, self.session.bookmark.as_deref());
+            doc.restore(jump, self.session.bookmark.as_deref(), None);
         }
         self.session.archive.follow(&archives);
         self.session.archives = archives;

@@ -208,7 +208,8 @@ impl Sheet {
         } else {
             rows = records.into_iter().flatten().collect();
         }
-        let (mut columns, frozen) = Self::layout(&rows, &[], workbook);
+        let rows = Rows::from(rows);
+        let (mut columns, frozen) = Self::layout(rows.loaded(), &[], workbook);
         // The name of an added or removed column has a sign.
         if let Some(h) = headers.as_ref().filter(|_| !workbook) {
             for c in columns.iter_mut().filter(|c| h.extra(c.index)) {
@@ -218,7 +219,7 @@ impl Sheet {
         }
         Self {
             name: name.into(),
-            rows: Rows::Loaded(rows),
+            rows,
             columns,
             headers,
             change,
@@ -226,6 +227,8 @@ impl Sheet {
             fields: vec![],
             note: None,
             stop: change.is_some(),
+            typed: workbook,
+            order: None,
             whole: None,
         }
     }

@@ -82,15 +82,21 @@ pub trait Navigation {
 
 impl Document {
     // Following an identifier across versions can scan a whole sheet
-    // or JSON array. Resolve it while the file is still on the reader.
-    pub fn restore(&mut self, jump: Option<Jump>, saved: Option<&Bookmark>) {
+    // or JSON array. Resolve it while the file is still on the reader, which
+    // can tell when nobody waits for it any more.
+    pub fn restore(
+        &mut self,
+        jump: Option<Jump>,
+        saved: Option<&Bookmark>,
+        stale: Option<crate::table::Stop>,
+    ) {
         match (self, jump, saved) {
             (Self::Json(e), Some(Jump::Change { back }), _) => e.edge(back),
             (Self::Json(e), _, Some(Bookmark::Json(path))) => e.restore(path),
             (Self::Table(table), jump, Some(Bookmark::Table(cell))) => {
-                table.restore(jump, Some(cell))
+                table.restore(jump, Some(cell), stale)
             }
-            (Self::Table(table), jump, _) => table.restore(jump, None),
+            (Self::Table(table), jump, _) => table.restore(jump, None, stale),
             (Self::Markdown(page), jump, Some(Bookmark::Markdown(place))) => {
                 page.restore(jump, Some(place))
             }

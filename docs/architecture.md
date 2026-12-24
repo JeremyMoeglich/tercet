@@ -73,6 +73,8 @@ on the result without knowing.
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
 its own Find and change positions. JSON, tables and Markdown implement it. A format
 with a meaningful position can carry a typed bookmark through Back and reload.
+Finding it again can take long, so do that on the reader, which can tell when
+nobody waits any more. On the window's thread, leave it for later.
 Keep specialized actions such as copying a JSON pointer local to that format.
 Text has its own paging and selection rules. Media shares a playback or page
 position across revisions.

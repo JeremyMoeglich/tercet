@@ -418,6 +418,10 @@ impl App {
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())
             }
+            Symbol(target) if let Some(Document::Table(table)) = &r.doc => match target {
+                Target::Definition => table.has_link(),
+                _ => table.has_uses(),
+            },
             Symbol(Target::Definition) if self.loading.is_none() && r.links().is_some() => {
                 !self.available(ExploreJson)
             }
@@ -783,6 +787,13 @@ impl App {
                 "Definitions and uses need the project · {}",
                 self.session.around()
             )),
+            Symbol(target) if let Some(Document::Table(table)) = &mut self.session.doc => {
+                if target == Target::References {
+                    table.find_uses(ctx);
+                } else if let Some(crate::table::Action::Missing(text)) = table.follow(ctx) {
+                    self.message(text);
+                }
+            }
             Symbol(target) => {
                 let symbol = self.session.symbol();
                 if target == Target::Definition

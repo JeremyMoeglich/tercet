@@ -3,8 +3,9 @@
 //! A single version is read a page at a time. A comparison holds the rows
 //! that differ and pairs them by primary key.
 use super::{
-    Field, Kind, Link, Row, Sheet, Value,
+    Field, Kind, Row, Sheet, Value,
     compare::{keyed, unkeyed},
+    links::Link,
     pager::{Pager, Rows},
     read::Budget,
 };
@@ -44,11 +45,13 @@ pub struct Database {
     limit: Arc<Mutex<Limit>>,
 }
 
+pub type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// When to give up on a query that is still running.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Limit {
     pub until: Option<Instant>,
-    pub stop: Option<Box<dyn Fn() -> bool + Send>>,
+    pub stop: Option<Stop>,
 }
 
 impl Limit {
@@ -75,6 +78,40 @@ struct Item {
 
 pub fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The way a reader would write a name, with quotes only if it needs them.
+fn plain(name: &str) -> String {
+    let word = !name.starts_with(|c: char| c.is_ascii_digit())
+        && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    // Safe because this only looks up the bytes of a string.
+    let keyword = unsafe {
+        rusqlite::ffi::sqlite3_keyword_check(name.as_ptr().cast(), name.len() as i32) != 0
+    };
+    if word && !keyword && !name.is_empty() {
+        name.to_owned()
+    } else {
+        quote(name)
+    }
+}
+
+/// The condition that a column has this value, unless only the start of it
+/// was read.
+pub fn condition(name: &str, value: &Value) -> Option<String> {
+    let literal = match value.kind {
+        Kind::Null => return Some(format!("{} IS NULL", plain(name))),
+        Kind::Number if value.text.ends_with("inf") => value.text.replace("inf", "9e999"),
+        _ => match sql(value)? {
+            Sql::Text(text) if text.contains('\0') => return None,
+            Sql::Text(text) => format!("'{}'", text.replace('\'', "''")),
+            Sql::Blob(data) => format!(
+                "X'{}'",
+                data.iter().map(|b| format!("{b:02X}")).collect::<String>()
+            ),
+            _ => value.text.to_string(),
+        },
+    };
+    Some(format!("{} = {literal}", plain(name)))
 }
 
 impl Database {
@@ -148,11 +185,11 @@ impl Database {
     }
 
     /// Views can compute forever, so those need a limit.
-    pub fn run<T>(&self, limit: Limit, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub fn run<T>(&self, limit: &Limit, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn.lock().unwrap();
-        *self.limit.lock().unwrap() = limit;
+        *self.limit.lock().unwrap() = limit.clone();
         let result = run(&conn);
-        let limit = std::mem::take(&mut *self.limit.lock().unwrap());
+        *self.limit.lock().unwrap() = Limit::default();
         result.map_err(|error| match error.downcast_ref() {
             Some(rusqlite::Error::SqlInputError { msg, .. }) => anyhow::anyhow!("{msg}"),
             Some(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
@@ -167,7 +204,7 @@ impl Database {
     }
 
     fn items(&self) -> Result<Vec<Item>> {
-        let mut items = self.run(Limit::default(), |conn| {
+        let mut items = self.run(&Limit::default(), |conn| {
             let list = conn
                 .prepare(
                     "SELECT name, type, wr FROM pragma_table_list
@@ -195,9 +232,8 @@ impl Database {
                 continue;
             }
             item.key = if *no_rowid {
-                let mut key: Vec<_> = item.fields.iter().filter(|f| f.key > 0).collect();
-                key.sort_by_key(|f| f.key);
-                key.iter().map(|f| quote(&f.name)).collect()
+                let key = Field::primary(&item.fields).into_iter();
+                key.map(|i| quote(&item.fields[i].name)).collect()
             } else {
                 // A column can take over a name of the row number.
                 let taken = |name: &&str| {
@@ -212,7 +248,7 @@ impl Database {
     }
 
     fn fields(&self, table: &str) -> Result<Vec<Field>> {
-        self.run(Limit::default(), |conn| {
+        self.run(&Limit::default(), |conn| {
             let mut links = BTreeMap::<u32, Link>::new();
             let mut statement = conn.prepare(
                 "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1)
@@ -255,7 +291,7 @@ impl Database {
 
     // The definitions themselves, first in the list of tables.
     fn definitions(&self) -> Result<Vec<[String; 3]>> {
-        self.run(Limit::default(), |conn| {
+        self.run(&Limit::default(), |conn| {
             let list = conn
                 .prepare(
                     "SELECT name, type, sql FROM sqlite_schema
@@ -396,7 +432,7 @@ pub(super) fn load(
         for pager in sheets.iter().filter_map(|s| s.rows.pager()) {
             // An unreadable table shows its error in place.
             if pager.keyed() && pager.error().is_none() {
-                let _ = pager.reach(usize::MAX, cancel);
+                let _ = pager.reach(usize::MAX, &Limit::default(), cancel);
                 ensure!(!cancel(), "Cancelled");
             }
         }
@@ -441,7 +477,7 @@ fn overview(
     } else {
         rows.into_iter().flatten().collect()
     };
-    Sheet::plain(SCHEMA.into(), Rows::Loaded(rows), fields)
+    Sheet::plain(SCHEMA.into(), rows.into(), fields)
 }
 
 fn paged((item, db): (Item, Arc<Database>), views: Instant) -> Sheet {
@@ -492,7 +528,7 @@ fn compare_table(
     match differences([&old, &new], &fields, budget, &mut budget_left, cancel) {
         Ok(None) => Ok(paged(new, views)),
         Ok(Some((rows, whole))) => {
-            let mut sheet = Sheet::plain(name, Rows::Loaded(rows), fields);
+            let mut sheet = Sheet::plain(name, rows.into(), fields);
             sheet.note = (!whole).then(|| "Unchanged rows are hidden".into());
             Ok(sheet)
         }
@@ -583,9 +619,8 @@ fn differences(
         })?;
     }
     let keys = pair.map(|(item, _)| {
-        let mut key: Vec<_> = item.fields.iter().filter(|f| f.key > 0).collect();
-        key.sort_by_key(|f| f.key);
-        let key = key.iter().map(|f| place(fields, &f.name).unwrap());
+        let key = Field::primary(&item.fields).into_iter();
+        let key = key.map(|i| place(fields, &item.fields[i].name).unwrap());
         key.collect::<Vec<_>>()
     });
     let rows = if !keys[0].is_empty() && keys[0] == keys[1] {
@@ -598,7 +633,10 @@ fn differences(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        super::{order::Order, pager::Seek},
+        *,
+    };
 
     fn write(path: &std::path::Path, sql: &str) -> Connection {
         let conn = Connection::open(path).unwrap();
@@ -689,32 +727,60 @@ mod tests {
         assert_eq!(cells(&sheets[3]), expected(&|v| v.to_string()));
         assert!(sheets[1..].iter().all(|s| s.rows.len() == 1023));
 
-        let number = |n: usize| Value::new(Kind::Number, n.to_string().into(), None);
-        for sheet in load(
-            &mut [None, Some(Source::disk(dir.path(), "data")?)],
-            &|| false,
-        )?
-        .sheets
-        {
-            let sheet = Arc::new(sheet);
-            if !matches!(&*sheet.name, "a" | "b") {
-                continue;
+        let mut inputs = [None, Some(Source::disk(dir.path(), "data")?)];
+        for sheet in &load(&mut inputs, &|| false)?.sheets[1..3] {
+            let whole = sheet.rows.pager().unwrap();
+            let column = quote(&sheet.fields[1].name);
+            let view = |filter: Option<&str>, descending: Option<bool>| {
+                let order = descending.map(|descending| Order { col: 1, descending });
+                Arc::new(whole.view(&sheet.fields, filter, order))
+            };
+            let find = |pager: &Arc<Pager>, v: i64| {
+                let tests = vec![(column.clone(), Sql::Integer(v))];
+                pager.seek(Some(Seek {
+                    tests,
+                    near: 7,
+                    reveal: false,
+                }));
+                pager.settle(&(Arc::new(|| false) as Stop));
+                let found = pager.found().unwrap();
+                (found.row, found.exact)
+            };
+            let even = format!("{column} % 2 = 0 -- even");
+            for v in [2, 256, 258, 512, 514, 1024] {
+                let place = v as usize - 1 - usize::from(v > 300);
+                assert_eq!(find(&view(None, None), v), (place, true));
+                assert_eq!(find(&view(None, Some(false)), v), (place, true));
+                assert_eq!(find(&view(None, Some(true)), v), (1022 - place, true));
+                let place = v as usize / 2 - 1 - usize::from(v > 300);
+                assert_eq!(find(&view(Some(&even), None), v), (place, true));
+                assert_eq!(find(&view(Some(&even), Some(true)), v), (510 - place, true));
             }
-            for v in [1, 256, 257, 512, 513, 1024] {
-                let place = v - 1 - usize::from(v > 300);
-                let found = sheet.find(&[(1, number(v))], 1, &|| false)?;
-                assert_eq!(found, Some(place), "{} {v}", sheet.name);
+            assert_eq!(find(&view(None, None), 300), (7, false));
+            assert_eq!(find(&view(Some(&even), Some(true)), 3), (7, false));
+            let wrong = view(Some("v % 2 = 0 or y % 2 = 0"), None);
+            assert!(wrong.reach(0, &Limit::default(), &|| false).is_err());
+            for descending in [None, Some(false), Some(true)] {
+                let rows = Rows::Paged(view(Some(&even), descending));
+                let mut values = vec![];
+                rows.each(0..=usize::MAX, Cut::Whole, &|| false, &mut |_, r| {
+                    values.push(r.cells[1].display().parse::<usize>()?);
+                    Ok(())
+                })?;
+                let mut expected: Vec<_> = (1..=512).map(|v| v * 2).filter(|v| *v != 300).collect();
+                if descending == Some(true) {
+                    expected.reverse();
+                }
+                assert_eq!((&values, rows.len()), (&expected, 511));
+                rows.pager()
+                    .unwrap()
+                    .all(Cut::Text, &|| false, &mut |i, r| {
+                        assert_eq!(r.cells[1].display(), values[i].to_string());
+                        expected.retain(|v| *v != values[i]);
+                        Ok(())
+                    })?;
+                assert!(expected.is_empty());
             }
-            assert_eq!(sheet.find(&[(1, number(300))], 1, &|| false)?, None);
-            let even = sheet
-                .clone()
-                .filtered(Some("v % 2 = 0 or y % 2 = 0 -- even"));
-            assert!(even.rows.pager().unwrap().reach(0, &|| false).is_err());
-            let column = sheet.fields[1].name.clone();
-            let even = sheet.filtered(Some(&format!("{column} % 2 = 0 -- even")));
-            let rows = cells(&even);
-            assert_eq!((rows.len(), even.rows.len()), (511, 511));
-            assert!(rows[510].ends_with("|1024"));
         }
         Ok(())
     }
@@ -735,6 +801,30 @@ mod tests {
         }
         let cut = super::value(ValueRef::Blob(&[7; 40]), Cut::Preview);
         assert_eq!(sql(&cut), None);
+        assert_eq!(condition("a", &cut), None);
+    }
+
+    #[test]
+    fn suggested_conditions_find_the_value_they_came_from() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE t(plain, \"group\", \"a \"\"b\")")?;
+        for value in [
+            Sql::Null,
+            Sql::Integer(-3),
+            Sql::Real(0.1),
+            Sql::Real(f64::NEG_INFINITY),
+            Sql::Text("it's \"ü\"\n".into()),
+            Sql::Blob(vec![0, 10, 255]),
+        ] {
+            conn.execute("DELETE FROM t", [])?;
+            conn.execute("INSERT INTO t VALUES (?1, ?1, ?1)", [&value])?;
+            for name in ["plain", "group", "a \"b"] {
+                let test = condition(name, &super::value((&value).into(), Cut::Preview)).unwrap();
+                let sql = format!("SELECT count(*) FROM t WHERE {test}");
+                assert_eq!(conn.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 1);
+            }
+        }
+        Ok(())
     }
 
     #[test]
