@@ -208,6 +208,23 @@ pub fn measure_font(ui: &Ui, text: &str, font: FontId) -> f32 {
         .x
 }
 
+/// A file can have a line break in its name, which must not spill into the
+/// row below.
+pub fn one_line(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.chars().any(char::is_control) {
+        return name.into();
+    }
+    let mut text = String::new();
+    for c in name.chars() {
+        if c.is_control() {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text.into()
+}
+
 pub fn fit(ui: &Ui, text: &str, width: f32) -> String {
     fit_at(ui, text, width, 13.)
 }
@@ -220,6 +237,7 @@ pub fn fit_at(ui: &Ui, text: &str, width: f32, size: f32) -> String {
 
 pub fn fit_font(ui: &Ui, text: &str, width: f32, font: FontId) -> String {
     use unicode_segmentation::UnicodeSegmentation;
+    let text = &*one_line(text);
     if measure_font(ui, text, font.clone()) <= width {
         return text.to_owned();
     }
@@ -329,6 +347,13 @@ pub fn menu_value<'a, T: PartialEq>(
         (ui.painter()).rect_stroke(item.rect, 4, stroke, StrokeKind::Inside);
     }
     item
+}
+
+/// A tooltip that doesn't cover the rows below.
+pub fn beside(response: &Response, row: Rect) -> Tooltip<'_> {
+    let mut tip = Tooltip::for_enabled(response);
+    tip.popup = tip.popup.anchor(row).align(RectAlign::RIGHT_START);
+    tip
 }
 
 /// Room for the longest of these texts.
@@ -462,6 +487,11 @@ mod tests {
             contrast >= 4.5,
             "{text:?} on {bg:?} has {contrast:.2}:1 contrast"
         );
+    }
+
+    #[test]
+    fn names_stay_on_one_line() {
+        assert_eq!(one_line("a \"b\"\n\tc\u{1b}"), r#"a "b"\n\tc\u{1b}"#);
     }
 
     #[test]

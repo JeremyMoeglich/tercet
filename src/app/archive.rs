@@ -157,7 +157,7 @@ impl Place {
         let entry = self.entry.iter().map(|entry| entry.name.as_str());
         for name in self.path.iter().map(AsRef::as_ref).chain(entry) {
             outer.push_str("  ›  ");
-            outer.push_str(&display(name));
+            outer.push_str(&one_line(name));
         }
         outer
     }
@@ -202,7 +202,7 @@ impl Place {
             } else {
                 &self.path[depth - 1]
             };
-            let name = display(path.rsplit('/').next().unwrap_or(path));
+            let name = one_line(path.rsplit('/').next().unwrap_or(path));
             let short = fit(ui, &name, width / (count - first) as f32);
             if ui
                 .add(Label::new(label(short, ACCENT)).sense(Sense::click()))
@@ -261,7 +261,7 @@ impl Place {
         let n = dir.rows.len();
         let partial = dir.changed().is_some_and(|count| count != 0 && count < n);
         if let Some((a, b)) = dir.changed_root() {
-            let text = format!("Folder renamed   {}  →  {}", display(a), display(b));
+            let text = format!("Folder renamed   {}  →  {}", one_line(a), one_line(b));
             ui.add(Label::new(label(&text, DIM)).truncate())
                 .on_hover_text(text);
         }
@@ -402,7 +402,7 @@ impl Place {
                     ink.dim,
                 );
                 let start = at + vec2(x + 16., 0.);
-                let name = display(&entry.name);
+                let name = one_line(&entry.name);
                 let room = (sizes.left() - start.x - 10.).max(0.);
                 let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
                 let filename = fit(ui, file, room);
@@ -445,15 +445,6 @@ impl Place {
         pos.offset = result.state.clamped_offset().y;
         pos.selected = Some(dir.rows[visible[cursor]].name.clone());
         open.then(|| pos.selected.clone()).flatten()
-    }
-}
-
-// Keep every path on one row, even when it contains a newline.
-pub fn display(name: &str) -> std::borrow::Cow<'_, str> {
-    if name.chars().any(char::is_control) {
-        name.escape_debug().to_string().into()
-    } else {
-        name.into()
     }
 }
 

@@ -1035,6 +1035,7 @@ impl List<'_> {
             ui.style_mut().interaction.selectable_labels = true;
             ui.label(RichText::new(&entry.subject).strong().size(16.));
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
                 ui.label(label(
                     format!("{}    ·    {}", entry.author, entry.date.full),
                     DIM,
@@ -1045,7 +1046,7 @@ impl List<'_> {
                     1 => format!("Parent {base}"),
                     _ => format!("Merge · First parent {base}"),
                 };
-                ui.label(label(format!("  ·    {kind}"), DIM))
+                ui.label(label(format!("    ·    {kind}"), DIM))
                     .on_hover_text(&entry.base);
             });
             if let (Some(line), Some(path)) = (entry.line, entry.paths.first())

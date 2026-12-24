@@ -9,7 +9,7 @@ use crate::{
     jobs::Jobs,
     keys,
     selection::{Selection, byte_at, columns},
-    theme::{DIM, MINUS, label, measure},
+    theme::{DIM, MINUS, PANEL, label, measure},
 };
 use eframe::egui::*;
 use regex::RegexBuilder;
@@ -726,6 +726,12 @@ impl Find {
             .map(|m| (self.target.unwrap_or(self.current), m.count))
     }
 
+    /// Where the query is on screen.
+    pub fn field_rect(&self, ctx: &Context) -> Option<Rect> {
+        let field = self.open.then(|| ctx.read_response(field()))?;
+        field.map(|field| field.rect)
+    }
+
     /// The options apply to every viewer, and so does the query.
     fn field(
         &mut self,
@@ -738,74 +744,80 @@ impl Find {
             return None;
         }
         let mut close = false;
-        let input = ui.horizontal(|ui| {
-            ui.add_space(10.);
-            // Reserve enough room for both numbers even when stepping backwards.
-            let count = position.map_or(0, |(_, count)| count);
-            let counter = measure(ui, &format!("{count} of {count}")) + 4.;
-            let button = if ui.available_width() < 660. {
-                ui.spacing_mut().button_padding.x = 5.;
-                28.
-            } else {
-                34.
-            };
-            ui.spacing_mut().item_spacing.x = 3.;
-            let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
-            let room = ui.available_width() - controls;
-            let counter = counter.max((room - 44.).min(100.));
-            let width = (room - counter).clamp(44., 360.);
-            let edit = TextEdit::singleline(&mut self.pattern.query)
-                .id(field())
-                .desired_width(width)
-                .hint_text(hint)
-                .return_key(None)
-                .margin(Margin::symmetric(8, 5));
-            let focus = std::mem::take(&mut self.focus);
-            let res = crate::theme::search_field(ui, edit, focus);
-            let mut changed = res.changed();
-            for (on, toggle) in [
-                (&mut self.pattern.case, Toggle::CASE),
-                (&mut self.pattern.word, Toggle::WORD),
-                (&mut self.pattern.regex, Toggle::REGEX),
-            ] {
-                if toggle.show(ui, icons, on, res.has_focus()) {
-                    changed = true;
+        // Below the text, which then stays where it is.
+        let bar = Panel::bottom("find")
+            .exact_size(37.)
+            .frame(Frame::new().fill(PANEL));
+        let input = bar.show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.add_space(10.);
+                // Reserve enough room for both numbers even when stepping backwards.
+                let count = position.map_or(0, |(_, count)| count);
+                let counter = measure(ui, &format!("{count} of {count}")) + 4.;
+                let button = if ui.available_width() < 660. {
+                    ui.spacing_mut().button_padding.x = 5.;
+                    28.
+                } else {
+                    34.
+                };
+                ui.spacing_mut().item_spacing.x = 3.;
+                let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
+                let room = ui.available_width() - controls;
+                let counter = counter.max((room - 44.).min(100.));
+                let width = (room - counter).clamp(44., 360.);
+                let edit = TextEdit::singleline(&mut self.pattern.query)
+                    .id(field())
+                    .desired_width(width)
+                    .hint_text(hint)
+                    .return_key(None)
+                    .margin(Margin::symmetric(8, 5));
+                let focus = std::mem::take(&mut self.focus);
+                let res = crate::theme::search_field(ui, edit, focus);
+                let mut changed = res.changed();
+                for (on, toggle) in [
+                    (&mut self.pattern.case, Toggle::CASE),
+                    (&mut self.pattern.word, Toggle::WORD),
+                    (&mut self.pattern.regex, Toggle::REGEX),
+                ] {
+                    if toggle.show(ui, icons, on, res.has_focus()) {
+                        changed = true;
+                        res.request_focus();
+                    }
+                }
+                let (_, counter) = ui.allocate_space(vec2(counter, 27.));
+                let mut step = ui.input(keys::find_step).filter(|_| res.has_focus());
+                for (icon, back, tip) in [
+                    (
+                        Icon::ChevronUp,
+                        true,
+                        "Previous match   Shift+Enter or Shift+F3",
+                    ),
+                    (Icon::ChevronDown, false, "Next match   Enter or F3"),
+                ] {
+                    if icons
+                        .button(ui, icon, "", false)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        step = Some(back);
+                    }
+                }
+                if step.is_some() {
                     res.request_focus();
+                    ui.ctx().request_repaint();
                 }
-            }
-            let (_, counter) = ui.allocate_space(vec2(counter, 27.));
-            let mut step = ui.input(keys::find_step).filter(|_| res.has_focus());
-            for (icon, back, tip) in [
-                (
-                    Icon::ChevronUp,
-                    true,
-                    "Previous match   Shift+Enter or Shift+F3",
-                ),
-                (Icon::ChevronDown, false, "Next match   Enter or F3"),
-            ] {
-                if icons
-                    .button(ui, icon, "", false)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    step = Some(back);
+                close = icons
+                    .button(ui, Icon::X, "", false)
+                    .on_hover_text("Close   Esc")
+                    .clicked();
+                Input {
+                    counter,
+                    changed,
+                    step,
                 }
-            }
-            if step.is_some() {
-                res.request_focus();
-                ui.ctx().request_repaint();
-            }
-            close = icons
-                .button(ui, Icon::X, "", false)
-                .on_hover_text("Close   Esc")
-                .clicked();
-            Input {
-                counter,
-                changed,
-                step,
-            }
+            })
         });
-        let input = input.inner;
+        let input = input.inner.inner;
         if close {
             self.hide();
             return None;

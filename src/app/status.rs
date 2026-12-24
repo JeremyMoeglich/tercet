@@ -157,45 +157,18 @@ impl App {
         })
     }
 
-    pub(super) fn status(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx();
-        if let Some((until, _)) = &self.notice {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                self.notice = None;
-            } else {
-                ctx.request_repaint_after(left);
-            }
-        }
-        let lookup = self
-            .lookup
-            .as_ref()
-            .filter(|(since, _)| overdue(ctx, *since, 125))
-            .map(|(_, note)| note);
-        let indexing = match &self.session.doc {
-            Some(Document::Text(t)) => t.book.as_ref().map(|b| b.status()),
-            _ => None,
-        }
-        .filter(|state| !matches!(state, Ok((_, true))));
-        let progress = self
-            .progress
-            .iter()
-            .find(|(_, (since, _))| overdue(ctx, *since, 750));
+    /// Lasting trouble with something to do about it has a row of its own.
+    pub(super) fn warnings(&mut self, ui: &mut Ui) {
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),
         ];
-        let activity = self.transfer.busy()
-            || lookup.is_some()
-            || self.notice.is_some()
-            || indexing.is_some()
-            || progress.is_some();
-        let parts = warnings.iter().flatten().count() + usize::from(activity);
-        if parts == 0 {
+        let count = warnings.iter().flatten().count();
+        if count == 0 {
             return;
         }
         let mut action = None;
-        Panel::bottom("status")
+        Panel::bottom("warnings")
             .exact_size(30.)
             .frame(
                 Frame::new()
@@ -204,10 +177,13 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let width = (ui.available_width() + 12.) / parts as f32 - 12.;
+                    let width = (ui.available_width() + 12.) / count as f32 - 12.;
                     let tracking = &self.session.tracking;
                     let busy = self.busy || (tracking.error.is_some() && tracking.next.is_none());
                     for (i, warning) in warnings.into_iter().flatten().enumerate() {
+                        if i > 0 {
+                            ui.separator();
+                        }
                         ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
                             let color = if matches!(warning.action, Action::Open(Dialog::Checkout))
                                 && tracking.matches != Some(false)
@@ -224,46 +200,6 @@ impl App {
                             )
                             .on_hover_text(warning.detail);
                         });
-                        if i + 1 < parts {
-                            ui.separator();
-                        }
-                    }
-                    if self.transfer.busy() {
-                        spinner(ui, 14.);
-                        ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
-                    } else if let Some(note) = lookup {
-                        spinner(ui, 14.);
-                        let task = match note {
-                            Lookup::Definition(word) | Lookup::Link(word, _) => {
-                                format!("Finding {}", short(word, 24))
-                            }
-                            Lookup::Place => "Opening".into(),
-                            Lookup::Step(_) => "Updating search".into(),
-                        };
-                        ui.label(label(format!("{task}   ·   Esc to cancel"), ACCENT));
-                    } else if let Some((_, notice)) = &self.notice {
-                        let message = match notice {
-                            Notice::Info(text) => label(text, DIM),
-                            Notice::Error(text) => label(text, MINUS),
-                        };
-                        ui.add(Label::new(message).truncate());
-                    } else if let Some((name, (_, stage))) = progress {
-                        spinner(ui, 14.);
-                        ui.label(label(name, ACCENT));
-                        ui.add(Label::new(label(stage, DIM)).truncate());
-                    } else if let Some(result) = indexing {
-                        match result {
-                            Ok(_) => {
-                                spinner(ui, 14.);
-                                ui.label(label("Indexing file", DIM));
-                            }
-                            Err(e) => {
-                                ui.add(
-                                    Label::new(label(format!("Incomplete file · {e}"), MINUS))
-                                        .truncate(),
-                                );
-                            }
-                        }
                     }
                 })
             });
@@ -271,4 +207,122 @@ impl App {
             self.run(ui.ctx(), action);
         }
     }
+
+    /// What is going on, if it has been for long enough to say so.
+    fn passing(&mut self, ctx: &Context) -> Option<Passing> {
+        if let Some((until, _)) = &self.notice {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.notice = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+        let working = |text: String, color| Passing {
+            working: true,
+            text: vec![(text, color)],
+        };
+        if self.transfer.busy() {
+            return Some(working(
+                "Preparing selection   ·   Esc to cancel".into(),
+                DIM,
+            ));
+        }
+        if let Some((since, note)) = &self.lookup
+            && overdue(ctx, *since, 125)
+        {
+            let task = match note {
+                Lookup::Definition(word) | Lookup::Link(word, _) => {
+                    format!("Finding {}", short(word, 24))
+                }
+                Lookup::Place => "Opening".into(),
+                Lookup::Step(_) => "Updating search".into(),
+            };
+            return Some(working(format!("{task}   ·   Esc to cancel"), ACCENT));
+        }
+        if let Some((_, notice)) = &self.notice {
+            let (text, color) = match notice {
+                Notice::Info(text) => (text, DIM),
+                Notice::Error(text) => (text, MINUS),
+            };
+            return Some(Passing {
+                working: false,
+                text: vec![(text.clone(), color)],
+            });
+        }
+        let mut progress = self.progress.iter();
+        if let Some((name, (_, stage))) = progress.find(|(_, (since, _))| overdue(ctx, *since, 750))
+        {
+            return Some(Passing {
+                working: true,
+                text: vec![(format!("{name}  "), ACCENT), (stage.clone(), DIM)],
+            });
+        }
+        match &self.session.doc {
+            Some(Document::Text(t)) => {
+                let (_, done) = t.book.as_ref()?.status().ok()?;
+                (!done).then(|| working("Indexing file".into(), DIM))
+            }
+            _ => None,
+        }
+    }
+
+    /// Lies over the corner at `floor`, so nothing makes room for it or moves
+    /// back afterwards. It takes no clicks and stays off the row that the
+    /// reader points at or types in.
+    pub(super) fn activity(&mut self, ui: &Ui, floor: Pos2) {
+        let caret = self.session.view.caret.take();
+        let Some(passing) = self.passing(ui.ctx()) else {
+            return;
+        };
+        let taken = [
+            caret,
+            ui.input(|i| i.pointer.hover_pos())
+                .map(|p| Rect::from_center_size(p, vec2(1., HEIGHT))),
+            self.session.view.find.field_rect(ui.ctx()),
+        ];
+        let left = if passing.working { 32. } else { 10. };
+        let mut job = text::LayoutJob::default();
+        for (text, color) in passing.text {
+            let format = text::TextFormat::simple(FontId::proportional(13.), color);
+            job.append(&text, 0., format);
+        }
+        job.wrap.max_width = (ui.max_rect().width() - left - 14.).min(640.);
+        job.wrap.max_rows = 6;
+        let text = ui.painter().layout_job(job);
+        let size = vec2(left + text.size().x + 12., (text.size().y + 12.).max(30.));
+        let area = place(floor, size, &taken);
+        ui.painter()
+            .rect(area, 0, POPUP, Stroke::new(1., BORDER), StrokeKind::Inside);
+        if passing.working {
+            let center = area.left_center() + vec2(17., 0.);
+            paint_spinner(ui, Rect::from_center_size(center, Vec2::splat(14.)));
+        }
+        let at = area.left_center() + vec2(left, -text.size().y / 2.);
+        ui.painter().galley(at, text, FG);
+    }
+}
+
+struct Passing {
+    working: bool,
+    text: Vec<(String, Color32)>,
+}
+
+fn place(floor: Pos2, size: Vec2, taken: &[Option<Rect>]) -> Rect {
+    let mut area = Rect::from_min_size(floor - vec2(0., size.y), size);
+    while let Some(row) = taken.iter().flatten().find(|r| r.intersects(area)) {
+        area = area.translate(vec2(0., row.top() - 1. - area.bottom()));
+    }
+    area
+}
+
+#[test]
+fn a_message_stays_off_every_row_in_use() {
+    let row = |top: f32| Some(Rect::from_min_size(pos2(40., top), vec2(1., 22.)));
+    let floor = pos2(0., 600.);
+    let area = |taken: &[_]| place(floor, vec2(200., 30.), taken);
+    assert_eq!(area(&[row(200.), None]).left_bottom(), floor);
+    // Leaving one row must not cover the next.
+    let above = area(&[row(545.), row(578.)]);
+    assert_eq!(above.bottom(), 544.);
 }

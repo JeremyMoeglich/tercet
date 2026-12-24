@@ -17,7 +17,7 @@ Imagine editing a file, staging it and editing it again. The copy on disk, the o
 | What one commit introduced | One commit… | First parent | Selected commit |
 | Files at one revision | Browse a snapshot… | — | Branch, tag or commit |
 
-**Watch for edits that cancel out.** Suppose you stage a debug print, then delete it from disk. The file may disappear from **Uncommitted changes** even though the next commit would include that print. Click **Review staged changes**, the partial staging count or **Staged version differs** to see it. Use Back to return. You can inspect merge conflicts here and resolve them in your usual Git tools.
+**Watch for edits that cancel out.** Suppose you stage a debug print, then delete it from disk. The file may disappear from **Uncommitted changes** even though the next commit would include that print. Click **Review staged changes**, the partial staging count below the file list or **Staged version differs** to see it. Use Back to return. You can inspect merge conflicts here and resolve them in your usual Git tools.
 
 ### How the branch point works
 
@@ -141,7 +141,7 @@ Type a whole name such as `addItem`, `addItem()` or `Cart::add` to go to its def
 
 Text search covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
 
-Find works the same in text, tables, the JSON explorer and Markdown previews. It starts from where you are, with the text you selected or else your last query. Esc closes it, and F3 goes on from the last match. When the file changes, the matches follow without moving you.
+Find works the same in text, tables, the JSON explorer and Markdown previews. It starts from where you are, with the text you selected or else your last query. Its bar opens below the page, so what you are reading stays in place. Esc closes it, and F3 goes on from the last match. When the file changes, the matches follow without moving you.
 
 Large text searches group matching lines by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
 

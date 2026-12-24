@@ -775,11 +775,11 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     assert_eq!(stats.len(), 1);
     assert_eq!(stats["source.txt"].plus, 1);
     let summary = crate::app::change_summary(&s, &stats);
-    assert!(summary.contains("Line totals for 1 of 4099 changed files"));
+    assert!(summary.contains("in 1 of 4099 changed files"));
     assert!(summary.contains("excluded from rename detection"));
     let unavailable = crate::app::change_summary(&s, &Default::default());
     assert!(unavailable.contains("Line counts unavailable"));
-    assert!(!unavailable.contains("Added"));
+    assert!(!unavailable.contains(" in "));
     let tree = Filter::default().build(
         &s,
         &Default::default(),
@@ -1313,6 +1313,53 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
     assert!(view.scroll.y > view.top() as f32 * crate::view::HEIGHT);
     frame(&mut view, false, vec![]);
     assert_eq!(view.top(), text.unified.len() - 1);
+}
+
+#[test]
+fn a_note_above_the_text_covers_lines_and_moves_none() {
+    use crate::{document::Mode, search::Hit, view::View};
+    use eframe::egui::{Context, RawInput, Rect, pos2, vec2};
+    let text = std::sync::Arc::new(Text::single(&"example\n".repeat(200), "txt", 1));
+    let ctx = Context::default();
+    let mut view = View {
+        mode: Mode::Current,
+        ..Default::default()
+    };
+    // Where the first line of the file is on screen.
+    let frame = |view: &mut View, note: f32| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(940., 440.))),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.add_space(note);
+            view.show(
+                ui,
+                &text,
+                &Hit::file("file.txt"),
+                None,
+                NAMES,
+                TextInput::Hover,
+                &mut Default::default(),
+            );
+        })
+        .drop_without_applying_deltas();
+        note - view.scroll.y
+    };
+    // The caret is on the last row in view, which must not scroll either.
+    let height = crate::view::HEIGHT;
+    for (scroll, focus) in [(0., None), (902., None), (902., Some(60))] {
+        view.offset = Some(vec2(0., scroll));
+        view.focus = focus;
+        frame(&mut view, 0.);
+        let start = frame(&mut view, 0.);
+        assert_eq!(start, -scroll);
+        assert!(focus.is_none_or(|row| (row + 1) as f32 * height + start == 440.));
+        assert_eq!(frame(&mut view, 27.), start);
+        assert_eq!(frame(&mut view, 27.), start);
+        assert_eq!(frame(&mut view, 0.), start);
+    }
 }
 
 #[test]

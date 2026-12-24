@@ -1,6 +1,6 @@
 use crate::{
     document::media::Texture,
-    theme::{ACCENT, FG, label, measure},
+    theme::{ACCENT, FG, beside, label, measure},
 };
 use anyhow::Context as _;
 use eframe::{egui::*, egui_wgpu::RenderState};
@@ -208,10 +208,9 @@ impl Icons {
             if hot { Color32::WHITE } else { FG },
         );
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, title));
-        response
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(title)
-            .clicked()
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        beside(&response, r).show(|ui| ui.label(title));
+        response.clicked()
     }
     pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
         let color = if active { ACCENT } else { FG };

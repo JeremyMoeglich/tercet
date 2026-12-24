@@ -98,6 +98,10 @@ pub struct View {
     pub selection: Option<Selection>,
     pub clicks: crate::selection::Clicks,
     pub reveal_caret: bool,
+    // Where the caret was drawn in this frame.
+    pub caret: Option<Rect>,
+    // The top edge of the text in this file.
+    pub edge: Option<f32>,
     pub occurrences: crate::selection::Occurrences,
 }
 impl View {
@@ -351,18 +355,23 @@ impl View {
             self.preferred_column = None;
         }
         let change = self.focused_change(t, viewport.height());
+        // Something above the text came or went. It covers lines rather than
+        // pushing them down.
+        let edge = self.edge.replace(viewport.top());
+        let shift = edge.map_or(0., |edge| viewport.top() - edge);
         // Preserve the line under review when the sidebar reflows the
-        // text or a message takes the last row of the viewport.
+        // text or Find takes the last rows of the viewport.
         let anchor = if !self.anchor.jumping()
             && self.reading_page == t.page
             && self.focus == Some(self.reading.row)
             && flow.hidden(self.reading.row).is_none()
         {
-            self.reading.visible(viewport.height())
+            self.reading.visible(viewport.height() + shift)
         } else {
             self.anchor
         };
         self.scroll = flow.position(anchor, &change, self.scroll.y, viewport.height());
+        self.scroll.y = (self.scroll.y + shift).max(0.);
         if wrap {
             self.scroll.x = 0.;
         }
@@ -1015,6 +1024,7 @@ impl View {
                         } else {
                             sel.head.1 - piece.start
                         });
+                        self.caret = Some(Rect::from_x_y_ranges(cx..=cx, r.y_range()));
                         // Only promise typing where it works.
                         let reading = sel.kind == SelectionKind::Reading;
                         if keys && (reading || sel.edit_points(t).is_none()) {

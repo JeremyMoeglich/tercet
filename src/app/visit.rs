@@ -500,6 +500,7 @@ impl App {
         r.block = visit.block;
         r.view.preferred_column = None;
         r.view.scroll = Vec2::ZERO;
+        r.view.edge = None;
         r.view.offset = None;
         r.view.anchor = visit.viewport.map(|(anchor, _)| anchor).unwrap_or_default();
         r.view.reading = r.view.anchor;

@@ -823,6 +823,7 @@ pub(super) fn path_label(
         icon.set_opacity(0.55);
     }
     icons.file(&icon, path, r.left_center() + vec2(19., 0.), ink.dim);
+    let path = &*one_line(path);
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let start = r.left_center() + vec2(36., 0.);
     let name = p.text(

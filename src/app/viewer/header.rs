@@ -124,8 +124,7 @@ impl App {
                     .filter(|_| self.session.view.mode == Mode::Compare);
                 up = self.session.archive.trail(ui, path);
                 let member = self.session.archive.name();
-                let inner = member.map(archive::display);
-                let name = inner.as_deref().unwrap_or(path);
+                let name = &*one_line(member.unwrap_or(path));
                 let link = self.session.link.as_ref().filter(|_| member.is_none());
                 let link = link.and_then(|link| link_target(ui, name, &link.target));
                 let taken = link.as_ref().map_or(0., |(_, width)| *width);
@@ -138,7 +137,7 @@ impl App {
                         if let Some(link) = &self.session.link {
                             title = format!("{title}  →  {}", link.target);
                         }
-                        ui.label(self.session.archive.describe(title));
+                        ui.label(one_line(&self.session.archive.describe(title)));
                         if !self
                             .session
                             .change()
@@ -666,7 +665,7 @@ fn path_label(ui: &mut Ui, path: &str, old: Option<&str>, width: f32) -> Respons
     );
     // Never elide the arrow between a pair of paths. The tooltip keeps both.
     if let Some(old) = old {
-        let suffix = format!("  ←  {old}");
+        let suffix = format!("  ←  {}", one_line(old));
         if measure_at(ui, path, size) + measure_at(ui, &suffix, size) <= width {
             job.append(&suffix, 0., TextFormat::simple(font, DIM));
         }

@@ -62,6 +62,16 @@ reads them once, when it opens, and saves only those it changed. A view does
 remember whether its positions count rows of Unified or Split, and carries
 them over before drawing if the preference has changed since.
 
+## Keeping the page still
+
+Nothing on screen moves unless the reader moved it. What comes and goes on its
+own either lies over a corner, as messages and progress do, or takes its room
+at the bottom, as warnings, the bar of Find and the notes under the file list
+do. The notes above a file are the exception. Text scrolls by their height, so
+they cover lines instead of pushing them down. Tooltips of a list open
+[beside](../src/theme.rs) the row, not over the next ones, and say only what
+the row doesn't.
+
 ## Adding a viewer
 
 Keep parsing, local selection, search and drawing with the format. Add a row
@@ -151,9 +161,9 @@ request belongs either to the open picker or to a lookup, never to both, and
 is cancelled together with it. [Picker](../src/app.rs) holds everything a
 picker needs, so closing one is a single assignment. Only the reader's own
 choices call `close`. Opening a file or changing its mode calls `interrupt`,
-which leaves pickers and messages alone. Messages go away with time, Esc or
-the next command. Rows stay on screen until the reply that replaces them.
-The [content search](../src/app/results.rs) is the only list kept after its
+which leaves pickers and messages alone. [Messages](../src/app/status.rs) go
+away with time, Esc or the next command. Rows stay on screen until the reply
+that replaces them. The [content search](../src/app/results.rs) is the only list kept after its
 picker closes. The session owns it, and the dialog and F4 work on that one copy.
 
 Keep blocking I/O off the UI thread and the small CPU pool. Use

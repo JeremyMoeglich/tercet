@@ -823,7 +823,7 @@ impl App {
                 .corner_radius(5)
                 .inner_margin(Margin::symmetric(5, 2))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width() - 10.);
+                    ui.set_width(ui.available_width() - 7.);
                     ui.spacing_mut().item_spacing.x = 2.;
                     ui.horizontal(|ui| self.filter_input(ui));
                 });
@@ -873,12 +873,14 @@ impl App {
             .id(id)
             .hint_text(hint_text)
             .desired_width((ui.available_width() - 28.).max(40.));
-        let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter))
-            .on_hover_text(hint(
+        let response = search_field(ui, edit, std::mem::take(&mut self.focus_filter));
+        beside(&response, response.rect.with_max_x(ui.max_rect().right())).show(|ui| {
+            ui.label(hint(
                 ui,
                 "Filter paths · Spaces or commas combine terms, ! excludes, ./ matches from the root",
                 keys::TREE_FILTER,
-            ));
+            ))
+        });
         let text = !f.query.is_empty();
         let clear = (text || f.restricts_changes())
             && ui
@@ -902,7 +904,8 @@ impl App {
         self.tree_input(&response);
     }
 
-    pub(super) fn sidebar(&mut self, ui: &mut Ui) {
+    /// Returns where its list ends.
+    pub(super) fn sidebar(&mut self, ui: &mut Ui) -> f32 {
         if self.focus_filter
             || (ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()))
         {
@@ -916,7 +919,10 @@ impl App {
         if self.session.has_comparison() {
             self.filter_field(ui);
         }
+        self.list_notes(ui);
+        let end = ui.available_rect_before_wrap().bottom();
         self.file_list(ui);
+        end
     }
 
     fn tree_header(&mut self, ui: &mut Ui) {
@@ -1042,7 +1048,10 @@ impl App {
         });
     }
 
-    fn file_list(&mut self, ui: &mut Ui) {
+    // Staging elsewhere brings these up at any time. Below the list, they
+    // don't move the files under the pointer.
+    fn list_notes(&mut self, ui: &mut Ui) {
+        let row = |id: &'static str| Panel::bottom(id).exact_size(34.).frame(Frame::new());
         if !self.session.filter.all
             && let Some(s) = &self.session.s
             && !s.indexed()
@@ -1055,29 +1064,34 @@ impl App {
             } else {
                 format!("{count} partially staged files")
             };
-            let open = ui
-                .horizontal(|ui| {
-                    ui.add_space(6.);
-                    ui.add(
-                        Button::new((
-                            self.icons.image(Icon::GitCommitHorizontal, ACCENT),
-                            label(text, ACCENT),
-                        ))
-                        .frame_when_inactive(false),
-                    )
-                    .on_hover_ui(|ui| {
+            let open =
+                row("staged")
+                    .show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.add_space(6.);
+                            let open = ui.add(
+                                Button::new((
+                                    self.icons.image(Icon::GitCommitHorizontal, ACCENT),
+                                    label(text, ACCENT),
+                                ))
+                                .frame_when_inactive(false),
+                            );
+                            let row = open.rect.with_max_x(ui.max_rect().right());
+                            beside(&open, row).show(|ui| {
                         ui.label("Review staged changes");
                         ui.weak("A commit would include a different version from the one on disk.");
                         for path in s.partial.iter().take(6) {
-                            ui.label(path);
+                            ui.label(one_line(path));
                         }
                         if count > 6 {
                             ui.weak(format!("and {} more", count - 6));
                         }
+                    });
+                            open.clicked()
+                        })
                     })
-                    .clicked()
-                })
-                .inner;
+                    .inner
+                    .inner;
             if open {
                 let path = self
                     .session
@@ -1099,34 +1113,38 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.statuses.get(&'U').copied())
         {
-            ui.horizontal(|ui| {
-                ui.add_space(6.);
-                let active = self.session.filter.kind == Some('U');
-                let text = if conflicts == 1 {
-                    "1 unresolved conflict".into()
-                } else {
-                    format!("{conflicts} unresolved conflicts")
-                };
-                if ui
-                    .add(
+            row("conflicts").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(6.);
+                    let active = self.session.filter.kind == Some('U');
+                    let text = if conflicts == 1 {
+                        "1 unresolved conflict".into()
+                    } else {
+                        format!("{conflicts} unresolved conflicts")
+                    };
+                    let toggle = ui.add(
                         Button::new((
                             self.icons.image(Icon::GitMergeConflict, MINUS),
                             label(text, MINUS),
                         ))
                         .selected(active)
                         .frame_when_inactive(false),
-                    )
-                    .on_hover_text("Toggle unresolved conflicts")
-                    .clicked()
-                {
-                    let f = &mut self.session.filter;
-                    f.clear();
-                    f.all = false;
-                    f.kind = (!active).then_some('U');
-                    self.refilter();
-                }
+                    );
+                    let row = toggle.rect.with_max_x(ui.max_rect().right());
+                    beside(&toggle, row).show(|ui| ui.label("Toggle unresolved conflicts"));
+                    if toggle.clicked() {
+                        let f = &mut self.session.filter;
+                        f.clear();
+                        f.all = false;
+                        f.kind = (!active).then_some('U');
+                        self.refilter();
+                    }
+                })
             });
         }
+    }
+
+    fn file_list(&mut self, ui: &mut Ui) {
         ui.add_space(5.);
         ui.spacing_mut().item_spacing.y = 0.;
         if self.session.rows.is_empty()
@@ -1311,12 +1329,16 @@ impl App {
                 self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
             }
         }
+        let name = one_line(row.name());
         let (dir, name) = if row.folder {
             None
         } else {
-            row.name().rsplit_once('/')
+            name.rsplit_once('/')
         }
-        .unwrap_or(("", row.name()));
+        .unwrap_or(("", &name));
+        // What the tooltip has to say, because the row doesn't.
+        let mut cut = false;
+        let mut counted = false;
         let target;
         let dir = match &row.link {
             Some(link) => {
@@ -1382,7 +1404,9 @@ impl App {
             }
             let limit = at(x + 18.).x + measure(ui, name).min(146.) + 6.;
             if let Some(counts) = self.session.stats.get(row.path.as_ref()) {
-                end = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
+                let left = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
+                counted = left < end;
+                end = left;
             } else if ch.deferred && end > limit + 22. {
                 self.icons.paint(
                     paint,
@@ -1429,19 +1453,25 @@ impl App {
             job.wrap = text::TextWrapping::truncate_at_width(end - at(x + 18.).x);
             text.layout_job(job)
         } else {
-            text.layout_no_wrap(fit(ui, name, end - at(x + 18.).x), font, color)
+            let shown = fit(ui, name, end - at(x + 18.).x);
+            cut = shown != name;
+            text.layout_no_wrap(shown, font, color)
         };
         let label = Align2::LEFT_CENTER.anchor_size(at(x + 18.), name.size());
         text.galley(label.min, name, color);
         let room = end - label.right() - 8.;
-        if !dir.is_empty() && room > 28. {
-            text.text(
-                pos2(label.right() + 8., r.center().y),
-                Align2::LEFT_CENTER,
-                fit_at(ui, dir, room, 12.),
-                FontId::proportional(12.),
-                ink.dim,
-            );
+        if !dir.is_empty() {
+            let shown = fit_at(ui, dir, room, 12.);
+            cut |= shown != dir;
+            if room > 28. {
+                text.text(
+                    pos2(label.right() + 8., r.center().y),
+                    Align2::LEFT_CENTER,
+                    shown,
+                    FontId::proportional(12.),
+                    ink.dim,
+                );
+            }
         }
 
         if res.clicked() {
@@ -1457,7 +1487,28 @@ impl App {
         if res.secondary_clicked() || res.context_menu_opened() {
             res.context_menu(|ui| action = self.session.row_menu(ui, row, ch, reviewed));
         } else if hover && res.hovered() {
-            res.on_hover_ui(|ui| self.session.row_info(ui, row, ch));
+            let mut info = self.session.row_info(row, ch, counted);
+            if cut {
+                let path = one_line(&row.path);
+                info.insert(
+                    0,
+                    match &row.link {
+                        Some(link) => format!("{path}  →  {}", one_line(link)),
+                        None => path.into_owned(),
+                    },
+                );
+            }
+            if row.group.is_some() || !info.is_empty() {
+                beside(&res, r).show(|ui| {
+                    if let Some(group) = &row.group {
+                        ui.weak("Nothing else changes in these files");
+                        edits(ui, group);
+                    }
+                    for line in info {
+                        ui.label(line);
+                    }
+                });
+            }
         }
         action
     }
@@ -1566,51 +1617,54 @@ impl Session {
         selected
     }
 
-    fn row_info(&self, ui: &mut Ui, row: &tree::Row, ch: Option<&crate::git::Change>) {
+    // What the row itself doesn't show.
+    fn row_info(
+        &self,
+        row: &tree::Row,
+        ch: Option<&crate::git::Change>,
+        counted: bool,
+    ) -> Vec<String> {
+        let mut info = Vec::new();
         if row.folder && !self.filter.all {
-            if let Some(group) = &row.group {
-                ui.weak("Nothing else changes in these files");
-                edits(ui, group);
-            } else {
-                ui.label(row.path.as_ref());
-            }
             let (known, counts) = self.tree.counts(row, &self.stats);
-            ui.label(line_summary(row.files.len(), known, counts));
-            return;
+            info.push(line_summary(row.files.len(), known, counts));
         }
-        if let Some(c) = ch {
-            let state = change_name(c.status());
-            ui.label(format!("{state}   {}", row.path));
-            if self.marks.changed(&row.path) {
-                ui.label("Changed since reviewed");
-            }
-            if let Some(n) = self.stats.get(row.path.as_ref()) {
-                ui.label(format!("+{}   −{}", n.plus, n.minus));
-            }
-            if let Some(old) = &c.old {
-                ui.label(format!("From   {old}"));
-            }
-            if let Some(info) = viewer::git_info(c) {
-                ui.label(info);
-            }
-            if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
-                let mut links = crate::moves::listed(links);
-                for link in links.by_ref().take(6) {
-                    ui.label(format!("Moved {}", link.label()));
-                }
-                let more = links.count();
-                if more > 0 {
-                    ui.label(format!("+ {more} more"));
-                }
-            }
-        } else {
-            match &row.link {
-                Some(link) => ui.label(format!("{}  →  {link}", row.path)),
-                None => ui.label(row.path.as_ref()),
-            };
-            if row.ignored {
-                ui.label("Ignored by Git");
+        if row.ignored {
+            info.push("Ignored by Git".into());
+        }
+        let Some(c) = ch else {
+            return info;
+        };
+        let changed = self.marks.changed(&row.path);
+        match c.status() {
+            _ if let Some(conflict) = c.conflict => info.push(conflict.label().into()),
+            // The counts or the old name say so.
+            'M' | 'R' => {}
+            // A review mark takes the place of the icon.
+            'A' | 'D' if !changed && !self.marks.active.contains(&*row.path) => {}
+            kind => info.push(change_name(kind).into()),
+        }
+        if changed {
+            info.push("Changed since reviewed".into());
+        }
+        if !counted
+            && let Some(n) = self.stats.get(row.path.as_ref())
+            && n.plus + n.minus > 0
+        {
+            info.push(format!("+{}   −{}", n.plus, n.minus));
+        }
+        if let Some(old) = &c.old {
+            info.push(format!("From   {}", one_line(old)));
+        }
+        info.extend(viewer::git_info(c));
+        if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
+            let mut links = crate::moves::listed(links);
+            info.extend((links.by_ref().take(6)).map(|link| format!("Moved {}", link.label())));
+            let more = links.count();
+            if more > 0 {
+                info.push(format!("+ {more} more"));
             }
         }
+        info
     }
 }

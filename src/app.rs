@@ -643,10 +643,7 @@ fn line_summary(files: usize, known: usize, counts: crate::git::Counts) -> Strin
     if known < files {
         text = format!("{known} of {text}");
     }
-    format!(
-        "Line totals for {text}\nAdded   {}     Removed   {}",
-        counts.plus, counts.minus
-    )
+    format!("+{}   −{}   in {text}", counts.plus, counts.minus)
 }
 
 pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
@@ -812,7 +809,8 @@ impl eframe::App for App {
             ui.disable();
             ui.set_opacity(1.);
         }
-        self.status(ui);
+        self.warnings(ui);
+        let mut floor = ui.available_rect_before_wrap().left_bottom();
         let welcome = self.session.location.empty();
         if welcome {
             if self.dialog.is_none() {
@@ -835,9 +833,9 @@ impl eframe::App for App {
                     .resizable(false)
                     .exact_size(self.preferences.sidebar.clamp(220., limit))
                     .frame(Frame::new().fill(PANEL))
-                    .show(ui, |ui| self.sidebar(ui))
-                    .response
-                    .rect;
+                    .show(ui, |ui| self.sidebar(ui));
+                floor.y = panel.inner;
+                let panel = panel.response.rect;
                 if let Some(x) = divider(
                     ui,
                     "sidebar-edge",
@@ -856,6 +854,7 @@ impl eframe::App for App {
                     self.viewer(ui)
                 }
             });
+        self.activity(ui, floor);
         if self.transfer.modal() {
             self.transfer.show(&ctx);
         } else if let Some(d) = self.dialog {

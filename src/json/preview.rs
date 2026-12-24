@@ -411,6 +411,7 @@ impl Preview {
             let preview = self.output[side].get();
             ui.push_id(("json-fragment", id, side), |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(27.);
                     let (title, color) = match (node.changed(), side) {
                         (false, _) => ("Value", DIM),
                         (true, 0) => ("Previous", MINUS),

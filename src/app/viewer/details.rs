@@ -146,6 +146,13 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         };
         notes.push(format!("Line endings{block}   {a} → {b}"));
     }
+    let broken = match &r.doc {
+        Some(Document::Text(t)) => t.book.as_ref().and_then(|b| b.status().err()),
+        _ => None,
+    };
+    if let Some(e) = &broken {
+        notes.push(format!("Incomplete file · {e}"));
+    }
     let ignoring = r.change().is_some()
         && matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
     let repository = r.repository();
@@ -153,7 +160,14 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         return None;
     }
     let message = notes.join("    ·    ");
+    let color = if conflict.is_some() || broken.is_some() {
+        MINUS
+    } else {
+        DIM
+    };
     let mut action = None;
+    // The strip starts at the header's line.
+    ui.add_space(1. - ui.spacing().item_spacing.y);
     Frame::new()
         .fill(PANEL)
         .inner_margin(Margin::symmetric(14, 4))
@@ -188,10 +202,7 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
                     action = Some(commands::Action::IgnoreSpace);
                 }
                 if !message.is_empty() {
-                    ui.add(
-                        Label::new(label(message, if conflict.is_some() { MINUS } else { DIM }))
-                            .truncate(),
-                    );
+                    ui.add(Label::new(label(message, color)).truncate());
                 }
             });
         });
