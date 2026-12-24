@@ -1,7 +1,10 @@
 // Keep the selection cheap. Only copy on an explicit request, and keep large
 // data out of egui's String-based clipboard and off the rendering thread.
 use crate::{
-    document::Text,
+    document::{
+        Text,
+        media::{Picture, Textures},
+    },
     pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label},
@@ -16,7 +19,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INLINE: usize = 1024 * 1024;
@@ -84,7 +87,7 @@ impl Request {
         }
         result?;
         if let Some(out) = buf.spool {
-            Ok(Prepared::Large(out.into_inner()?.finish()?))
+            Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
         } else {
             Ok(Prepared::Small(String::from_utf8(buf.data)?))
         }
@@ -125,10 +128,17 @@ impl Write for Preview {
 enum Prepared {
     Small(String),
     Ask(Request, Option<u64>),
-    Large(File),
+    Large(File, Content),
     Saved,
 }
+#[derive(Clone, Copy)]
+pub enum Content {
+    Text,
+    #[cfg(target_os = "linux")]
+    Png,
+}
 struct Task {
+    since: Instant,
     rx: mpsc::Receiver<Result<Prepared>>,
     stop: Arc<AtomicBool>,
 }
@@ -166,6 +176,7 @@ impl Transfer {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         self.task = Some(Task {
+            since: Instant::now(),
             rx,
             stop: stop.clone(),
         });
@@ -239,8 +250,39 @@ impl Transfer {
             request.prepare(|| stop.load(Ordering::Relaxed))
         });
     }
+    /// Encode a picture and offer it without a file.
+    pub fn picture(&mut self, ctx: &Context, picture: Arc<Picture>, textures: Textures) {
+        self.spawn(ctx, move |stop| {
+            let image = picture.image(&textures, &|| stop.load(Ordering::Relaxed))?;
+            drop(textures);
+            #[cfg(target_os = "linux")]
+            {
+                use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+                let mut png = vec![];
+                let (speed, filter) = (CompressionType::Fast, FilterType::Adaptive);
+                image.write_with_encoder(PngEncoder::new_with_quality(&mut png, speed, filter))?;
+                Ok(Prepared::Large(crate::pages::unnamed(&png)?, Content::Png))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let data = arboard::ImageData {
+                    width: image.width() as usize,
+                    height: image.height() as usize,
+                    bytes: image.into_raw().into(),
+                };
+                if !stop.load(Ordering::Relaxed) {
+                    arboard::Clipboard::new()?.set_image(data)?;
+                }
+                Ok(Prepared::Saved)
+            }
+        });
+    }
     pub fn busy(&self) -> bool {
         self.task.is_some()
+    }
+    /// Since when, if anything is being copied.
+    pub fn since(&self) -> Option<Instant> {
+        self.task.as_ref().map(|task| task.since)
     }
     pub fn modal(&self) -> bool {
         self.confirm.is_some() || self.error.is_some()
@@ -276,7 +318,7 @@ impl Transfer {
             Ok(Prepared::Small(text)) => self.copy_now(ctx, text),
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
             #[cfg(not(target_os = "linux"))]
-            Ok(Prepared::Large(file)) => {
+            Ok(Prepared::Large(file, Content::Text)) => {
                 self.spawn(ctx, move |stop| {
                     let text = io::read_to_string(file)?;
                     if !stop.load(Ordering::Relaxed) {
@@ -286,20 +328,24 @@ impl Transfer {
                 });
             }
             #[cfg(target_os = "linux")]
-            Ok(Prepared::Large(file)) => {
+            Ok(Prepared::Large(file, content)) => {
                 let result = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     let mut copy = Command::new("wl-copy");
                     // It makes a copy to serve, which belongs in memory too.
                     if let Some(dir) = dirs::runtime_dir() {
                         copy.env("TMPDIR", dir);
                     }
-                    copy.args(["--foreground", "--type", "text/plain;charset=utf-8"])
+                    let kind = match content {
+                        Content::Text => "text/plain;charset=utf-8",
+                        Content::Png => "image/png",
+                    };
+                    copy.args(["--foreground", "--type", kind])
                         .stdin(Stdio::from(file))
                         .spawn()
                         .context("Could not start wl-copy")
                         .map(|child| self.owner = Some(Owner(child)))
                 } else {
-                    crate::xclipboard::serve(file)
+                    crate::xclipboard::serve(file, content)
                 };
                 if let Err(e) = result {
                     self.error = Some(format!("{e:#}"));
@@ -387,7 +433,7 @@ impl Transfer {
                 } else {
                     let mut out = io::BufWriter::new(Spool::default());
                     req.write(&mut out, cancelled)?;
-                    Ok(Prepared::Large(out.into_inner()?.finish()?))
+                    Ok(Prepared::Large(out.into_inner()?.finish()?, Content::Text))
                 }
             });
         } else if response.should_close() {
@@ -435,7 +481,7 @@ mod tests {
             unreachable!()
         };
         selection.whole = Some(1);
-        let Prepared::Large(mut file) = req.prepare(|| false)? else {
+        let Prepared::Large(mut file, _) = req.prepare(|| false)? else {
             panic!()
         };
         let mut result = String::new();

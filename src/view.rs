@@ -1,10 +1,10 @@
 mod audio;
-mod images;
+pub mod images;
 mod line;
 mod menu;
 pub use menu::TextAction;
 mod navigation;
-pub use images::{Background, ImageView, ImageZoom};
+pub use images::{Background, Flash, ImageView, ImageZoom, Zoom};
 
 use crate::{
     document::{Mode, Text},

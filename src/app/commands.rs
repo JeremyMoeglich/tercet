@@ -302,7 +302,11 @@ impl Session {
     }
     // Two versions to look at. Sound has only one layout.
     fn pictures(&self) -> bool {
-        matches!(&self.doc, Some(Document::Images(pics)) if pics.format() != Format::Audio)
+        match &self.doc {
+            Some(Document::Images(pics)) => pics.format() != Format::Audio,
+            Some(Document::Pdf(_)) => true,
+            _ => false,
+        }
     }
     pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
         self.local()

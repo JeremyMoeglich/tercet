@@ -11,7 +11,7 @@ use crate::{
     table::{Entry, Values},
 };
 pub use load::{link, open};
-use media::{PdfPair, Pictures};
+use media::Pictures;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -60,6 +60,7 @@ pub enum Document {
     },
     Text(Arc<Text>),
     Images(Pictures),
+    Pdf(Box<media::pdf::Preview>),
     Json(Box<crate::json::Explorer>),
     Archive(crate::pages::archive::Listing),
     Table(Box<crate::table::Table>),
@@ -71,6 +72,7 @@ pub enum Bookmark {
     Json(crate::json::Location),
     Table(Arc<crate::table::Location>),
     Markdown(crate::markdown::Location),
+    Pdf(media::pdf::Place),
 }
 
 /// Structured viewers own their selection and matches. A step that reaches
@@ -109,6 +111,10 @@ impl Document {
                 page.restore(jump, Some(place))
             }
             (Self::Markdown(page), jump, _) => page.restore(jump, None),
+            (Self::Pdf(pages), jump, Some(Bookmark::Pdf(place))) => {
+                pages.restore(jump, Some(place))
+            }
+            (Self::Pdf(pages), jump, _) => pages.restore(jump, None),
             _ => (),
         }
     }
@@ -170,10 +176,7 @@ pub struct Link {
 }
 
 // A page turn reads the open document. A refresh always opens a new one.
-pub enum Page {
-    Text(Arc<Book>, usize),
-    Pdf(Arc<PdfPair>),
-}
+pub struct Page(pub Arc<Book>, pub usize);
 
 pub struct Request {
     pub files: Files,

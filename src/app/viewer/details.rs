@@ -45,19 +45,14 @@ pub(super) fn file_details(ui: &mut Ui, r: &Session, format: Format) {
     if let Some(summary) = r.change().and_then(git_info) {
         ui.weak(summary);
     }
-    if let Some(Document::Images(pics)) = &r.doc
-        && let Some(pdf) = pics.pdf()
-    {
-        let names = r.file_labels();
-        for (i, count) in pdf.counts.into_iter().enumerate() {
-            if count == 0 {
+    if let Some(Document::Pdf(pages)) = &r.doc {
+        for (i, name) in r.file_labels().into_iter().enumerate() {
+            let Some((count, size)) = pages.facts(i) else {
                 continue;
-            }
-            let name = names[i];
+            };
             let unit = if count == 1 { "page" } else { "pages" };
-            let size = pics.pics[i]
-                .as_ref()
-                .map(|p| format!("   ·   {} × {} pt", p.size.x, p.size.y))
+            let size = size
+                .map(|size| format!("   ·   {} × {} pt", size.x, size.y))
                 .unwrap_or_default();
             ui.weak(format!("{name}    {count} {unit}{size}"));
         }

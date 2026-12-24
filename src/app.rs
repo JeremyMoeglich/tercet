@@ -447,7 +447,7 @@ impl App {
         eprintln!("{:?} · {}", info.backend, info.name);
         let foil = Foil::new(&gpu);
         let icons = Icons::new(&gpu, &cc.egui_ctx)?;
-        let loader = crate::document::media::Decoder::new(gpu);
+        let loader = crate::document::media::Decoder::new(cc.egui_ctx.clone(), gpu);
         let frames = loader.frames();
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let places = places::Places::load();

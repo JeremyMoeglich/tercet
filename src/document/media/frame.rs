@@ -2,7 +2,7 @@
 //! egui then shows the result pixel for pixel.
 use super::{Cancel, Picture, Pixels, svg::MAX_EDGE};
 use crate::paint::pipeline;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use eframe::{
     egui::{self, TextureId, Vec2, vec2},
     egui_wgpu::RenderState,
@@ -74,21 +74,21 @@ fn texture(
     })
 }
 
-/// Hand out both bitmaps a few rows at a time, with the number of bytes from
-/// one row to the next. They have the same size.
-pub(super) fn read(
+/// Hand out bitmaps of the same size a few rows at a time, with the number of
+/// bytes from one row to the next.
+pub(super) fn read<const N: usize>(
     gpu: &RenderState,
-    pair: [&Bitmap; 2],
+    bitmaps: [&Bitmap; N],
     cancel: Cancel,
-    mut compare: impl FnMut([&[u8]; 2], usize),
+    mut take: impl FnMut([&[u8]; N], usize),
 ) -> Result<()> {
     const ROWS: u32 = 256;
-    let (width, height) = (pair[0].texture.width(), pair[0].texture.height());
+    let (width, height) = (bitmaps[0].texture.width(), bitmaps[0].texture.height());
     let stride = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let half = u64::from(stride * ROWS);
+    let part = u64::from(stride * ROWS);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image rows"),
-        size: half * 2,
+        size: part * N as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -96,7 +96,7 @@ pub(super) fn read(
         ensure!(!cancel(), "Cancelled");
         let rows = ROWS.min(height - y);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for (i, bitmap) in pair.into_iter().enumerate() {
+        for (i, bitmap) in bitmaps.into_iter().enumerate() {
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     origin: wgpu::Origin3d { x: 0, y, z: 0 },
@@ -105,7 +105,7 @@ pub(super) fn read(
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buffer,
                     layout: wgpu::TexelCopyBufferLayout {
-                        offset: half * i as u64,
+                        offset: part * i as u64,
                         bytes_per_row: Some(stride),
                         rows_per_image: None,
                     },
@@ -124,13 +124,30 @@ pub(super) fn read(
         mapped.recv()??;
         {
             let bytes = buffer.get_mapped_range(..)?;
-            let (before, after) = bytes.split_at(half as usize);
             let used = (stride * rows) as usize;
-            compare([&before[..used], &after[..used]], stride as usize);
+            let rows = std::array::from_fn(|i| &bytes[part as usize * i..][..used]);
+            take(rows, stride as usize);
         }
         buffer.unmap();
     }
     Ok(())
+}
+
+// Undo what the shader does to the light of a pixel in sRGB.
+fn divide(channel: u8, alpha: u8) -> u8 {
+    let srgb = f32::from(channel) / 255.;
+    let light = if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    };
+    let light = light * 255. / f32::from(alpha);
+    let srgb = if light <= 0.0031308 {
+        light * 12.92
+    } else {
+        1.055 * light.powf(1. / 2.4) - 0.055
+    };
+    (srgb * 255.).round() as u8
 }
 
 fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
@@ -158,6 +175,25 @@ pub struct Bitmap {
 impl Bitmap {
     pub fn size(&self) -> Vec2 {
         vec2(self.texture.width() as f32, self.texture.height() as f32)
+    }
+
+    /// Read it back, with the color of each pixel independent of its alpha.
+    pub fn image(&self, textures: &Textures, cancel: Cancel) -> Result<image::RgbaImage> {
+        let (width, height) = (self.texture.width(), self.texture.height());
+        let mut pixels = Vec::with_capacity(4 * width as usize * height as usize);
+        read(&textures.gpu, [self], cancel, |[rows], stride| {
+            for row in rows.chunks(stride) {
+                pixels.extend_from_slice(&row[..4 * width as usize]);
+            }
+        })?;
+        for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
+            if !matches!(alpha, 0 | 255) {
+                for channel in color {
+                    *channel = divide(*channel, *alpha);
+                }
+            }
+        }
+        image::RgbaImage::from_raw(width, height, pixels).context("Invalid image")
     }
 
     /// Replace an opaque video frame.
@@ -380,8 +416,8 @@ impl Frames {
         let extent = crop.size() * ppp;
         let longest = extent.x.max(extent.y);
         let samples = match picture.pixels {
-            Pixels::Vector(_) if longest.round() <= MAX_EDGE as f32 / 2. => 2.,
-            Pixels::Vector(_) => (MAX_EDGE as f32 / longest).min(1.),
+            Pixels::Vector(..) if longest.round() <= MAX_EDGE as f32 / 2. => 2.,
+            Pixels::Vector(..) => (MAX_EDGE as f32 / longest).min(1.),
             _ => 1.,
         };
         let pixels = (extent * samples).round().max(Vec2::splat(1.));
@@ -392,7 +428,7 @@ impl Frames {
         let version = match &picture.pixels {
             Pixels::Bitmap(bitmap) => bitmap.version.load(Ordering::Relaxed),
             Pixels::Preview(preview) => preview.rendered.load(Ordering::Acquire),
-            Pixels::Vector(_) => 0,
+            Pixels::Vector(..) => 0,
         };
 
         let mut frame = self
@@ -429,7 +465,7 @@ impl Frames {
                     let bitmap = preview.bitmap.lock().unwrap().clone();
                     self.textures.sample(&bitmap, target, origin, size);
                 }
-                Pixels::Vector(source) => {
+                Pixels::Vector(source, _) => {
                     let scale = size / picture.size;
                     let place = Affine::translate((origin.x as f64, origin.y as f64))
                         * Affine::scale_non_uniform(scale.x as f64, scale.y as f64);
@@ -446,8 +482,20 @@ impl Frames {
         Ok(id)
     }
 
+    pub fn textures(&self) -> &Textures {
+        &self.textures
+    }
+
     /// Free what is no longer on screen.
     pub fn keep(&mut self, shown: impl Fn(usize) -> bool) {
         self.slots.retain(|slot, _| shown(*slot));
+    }
+}
+
+#[test]
+fn a_translucent_pixel_is_read_as_it_was_written() {
+    // As image.wgsl does it, with light in linear steps.
+    for (light, alpha, premultiplied) in [(255, 128, 188), (0, 90, 0), (188, 128, 137)] {
+        assert!(divide(premultiplied, alpha).abs_diff(light) <= 1);
     }
 }

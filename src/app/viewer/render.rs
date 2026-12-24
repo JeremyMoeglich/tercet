@@ -1,7 +1,7 @@
 //! Paint the active document and dispatch its actions. Each viewer owns
 //! its local interactions. Crossing files and scheduling I/O belong here.
 use super::*;
-use crate::document::Text;
+use crate::document::{Text, media::Picture};
 
 impl App {
     pub(in crate::app) fn viewer(&mut self, ui: &mut Ui) {
@@ -21,9 +21,10 @@ impl App {
             self.run(ui.ctx(), action);
         }
         let active = self.dialog.is_none() && !self.transfer.modal();
+        let pointer = self.parked.or(ui.input(|i| i.pointer.hover_pos()));
         if !matches!(
             self.session.doc,
-            Some(Document::Images(_) | Document::Markdown(_))
+            Some(Document::Images(_) | Document::Pdf(_) | Document::Markdown(_))
         ) {
             self.frames.keep(|_| false);
         }
@@ -103,7 +104,7 @@ impl App {
                 }
             }
             Some(Document::Images(pics)) => {
-                let page = ImageView {
+                let result = ImageView {
                     images: pics,
                     names: session::file_labels(
                         &self.session.location,
@@ -111,37 +112,47 @@ impl App {
                         self.session.s.as_deref(),
                     ),
                     active,
-                    target: self.session.block,
+                    pointer,
                 }
                 .show(
                     ui,
                     &mut self.session.view,
                     &mut self.preferences,
-                    &mut self.jobs.svg,
+                    &self.jobs.pictures,
                     &mut self.frames,
                     &self.icons,
                 );
-                let page = match page {
-                    Ok(page) => page,
+                match result {
+                    Ok(copy) => {
+                        self.session.block = pics.position();
+                        self.copy_picture(ui.ctx(), copy);
+                    }
                     Err(error) => {
                         self.session.doc = Some(Document::Error {
                             info: Some(pics.file_info),
                             error,
                         });
                         ui.ctx().request_repaint();
-                        return;
                     }
-                };
-                if let crate::document::media::Media::Video(player) = &pics.media {
-                    self.session.block = player.position();
-                } else if let (Some(page), Some(pdf)) = (page, pics.pdf()) {
-                    self.session.block = page;
-                    // If the file changed during navigation, read it afresh
-                    // at the requested page instead of reviving stale bytes.
-                    let source = (!matches!(self.loading, Some((_, Loading::File))))
-                        .then(|| Page::Pdf(pdf.source.clone()));
-                    self.load(source);
                 }
+            }
+            Some(Document::Pdf(pages)) => {
+                let copy = pages.show(
+                    ui,
+                    &mut self.preferences,
+                    &self.jobs.pictures,
+                    &mut self.frames,
+                    &self.icons,
+                    session::file_labels(
+                        &self.session.location,
+                        Some(&hit),
+                        self.session.s.as_deref(),
+                    ),
+                    active,
+                    pointer,
+                );
+                self.session.follow_viewer();
+                self.copy_picture(ui.ctx(), copy);
             }
             Some(Document::Missing) => {
                 ui.vertical_centered(|ui| self.missing_file(ui));
@@ -157,6 +168,13 @@ impl App {
                     });
                 }
             }
+        }
+    }
+
+    fn copy_picture(&mut self, ctx: &Context, picture: Option<Arc<Picture>>) {
+        if let Some(picture) = picture {
+            let textures = self.frames.textures().clone();
+            self.transfer.picture(ctx, picture, textures);
         }
     }
 
@@ -190,7 +208,7 @@ impl App {
                     Some((_, Loading::File | Loading::Page)) => false,
                 }
             {
-                self.load(Some(Page::Text(book.clone(), page)));
+                self.load(Some(Page(book.clone(), page)));
                 self.loading = Some((Instant::now(), Loading::Match(page)));
             }
         } else {
@@ -244,7 +262,7 @@ impl App {
                 self.session.view.paging.arrive(t.page);
                 ui.ctx().request_repaint();
             } else {
-                self.load(Some(Page::Text(book.clone(), target.page)));
+                self.load(Some(Page(book.clone(), target.page)));
             }
         }
     }

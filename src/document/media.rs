@@ -3,9 +3,11 @@
 pub mod audio;
 pub mod difference;
 mod frame;
+pub mod pdf;
 pub mod raster;
 pub mod svg;
 pub mod video;
+pub mod worker;
 use super::{Document, Side};
 use crate::{
     format::{FileInfo, Format, is_svg},
@@ -15,7 +17,6 @@ use anyhow::{Context, Result, ensure};
 use difference::Difference;
 use eframe::{egui, egui_wgpu::RenderState};
 pub use frame::{Bitmap, Frames, Texture, Textures};
-use hayro_svg::hayro_syntax::Pdf;
 use std::{collections::VecDeque, sync::Arc};
 
 pub struct Pictures {
@@ -26,17 +27,9 @@ pub struct Pictures {
 pub enum Media {
     /// With how two of the same size compare.
     Image(Option<Difference>),
-    Pdf(Pagination),
     Video(Box<video::Player>),
 }
 impl Pictures {
-    pub fn pdf(&self) -> Option<&Pagination> {
-        if let Media::Pdf(p) = &self.media {
-            Some(p)
-        } else {
-            None
-        }
-    }
     /// The larger of both in each direction.
     pub fn size(&self) -> egui::Vec2 {
         let sizes = self.pics.iter().flatten().map(|pic| pic.size);
@@ -51,7 +44,6 @@ impl Pictures {
     pub fn format(&self) -> Format {
         match self.media {
             Media::Image(_) => Format::Image,
-            Media::Pdf(_) => Format::Pdf,
             Media::Video(ref v) if !v.visual => Format::Audio,
             Media::Video(_) => Format::Video,
         }
@@ -59,21 +51,9 @@ impl Pictures {
     pub fn position(&self) -> usize {
         match &self.media {
             Media::Image(_) => 0,
-            Media::Pdf(p) => p.page,
             Media::Video(v) => v.position(),
         }
     }
-}
-
-pub struct Pagination {
-    pub page: usize,
-    pub counts: [usize; 2],
-    pub source: Arc<PdfPair>,
-}
-
-pub struct PdfPair {
-    file_info: FileInfo,
-    files: [Option<Pdf>; 2],
 }
 
 pub struct Picture {
@@ -89,11 +69,22 @@ impl Picture {
             _ => None,
         }
     }
+
+    /// To use outside of Tercet. A drawing has no pixels of its own and comes
+    /// out large.
+    pub fn image(&self, textures: &Textures, cancel: Cancel) -> Result<image::RgbaImage> {
+        match &self.pixels {
+            Pixels::Bitmap(bitmap) => bitmap.image(textures, cancel),
+            Pixels::Vector(_, bytes) => svg::image(bytes),
+            Pixels::Preview(preview) => svg::image(&preview.bytes),
+        }
+    }
 }
 
 pub enum Pixels {
     Bitmap(Arc<Bitmap>),
-    Vector(Box<vello::Scene>),
+    // With the source that it was made from.
+    Vector(Box<vello::Scene>, Arc<[u8]>),
     Preview(svg::Preview),
 }
 
@@ -124,16 +115,18 @@ impl Cache {
     }
 }
 
-type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
+pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
 
 pub struct Decoder {
+    ctx: egui::Context,
     textures: Textures,
     cache: Cache,
 }
 
 impl Decoder {
-    pub fn new(gpu: RenderState) -> Self {
+    pub fn new(ctx: egui::Context, gpu: RenderState) -> Self {
         Self {
+            ctx,
             textures: Textures::new(gpu),
             cache: Cache::default(),
         }
@@ -201,45 +194,11 @@ impl Decoder {
         self.cache = Default::default();
     }
 
-    pub fn pdf_page(
-        &mut self,
-        pdf: &Arc<PdfPair>,
-        requested: usize,
-        cancel: Cancel,
-    ) -> Result<Document> {
-        let counts = pdf
-            .files
-            .each_ref()
-            .map(|file| file.as_ref().map_or(0, |f| f.pages().len()));
-        let count = counts[0].max(counts[1]);
-        ensure!(count > 0, "PDF contains no pages");
-        let page = requested.min(count - 1);
-        let pages = pdf.files.each_ref().map(|file| {
-            let svg = hayro_svg::convert(
-                file.as_ref()?.pages().get(page)?,
-                &hayro_svg::RenderCache::new(),
-                &Default::default(),
-                &hayro_svg::SvgRenderSettings { bg_color: [255; 4] },
-            );
-            Some(svg.into_bytes())
-        });
-        Ok(Document::Images(Pictures {
-            pics: self.pictures(pages, cancel)?,
-            file_info: pdf.file_info,
-            media: Media::Pdf(Pagination {
-                page,
-                counts,
-                source: pdf.clone(),
-            }),
-        }))
-    }
-
     pub(super) fn preview(
         &mut self,
         sources: &mut [Option<Source>; 2],
         format: Format,
         file_info: FileInfo,
-        page: usize,
         cancel: Cancel,
     ) -> Result<Document> {
         let mut files = [None, None];
@@ -252,16 +211,8 @@ impl Decoder {
         }
         ensure!(files.iter().any(Option::is_some), "The file is empty");
         if format == Format::Pdf {
-            let mut pair = PdfPair {
-                file_info,
-                files: [None, None],
-            };
-            for (i, (pdf, file)) in pair.files.iter_mut().zip(files).enumerate() {
-                if let Some(data) = file {
-                    *pdf = Some(Pdf::new(data).context(Side(i))?);
-                }
-            }
-            self.pdf_page(&Arc::new(pair), page, cancel)
+            pdf::Preview::open(&self.ctx, files, file_info)
+                .map(|pages| Document::Pdf(Box::new(pages)))
         } else {
             let pics = self.pictures(files, cancel)?;
             Ok(Document::Images(Pictures {
@@ -287,7 +238,7 @@ impl Decoder {
 
 fn open(textures: &Textures, data: &Arc<[u8]>, cancel: Cancel) -> Result<Picture> {
     if is_svg(data) {
-        return svg::open(textures, data);
+        return svg::open(textures, data, svg::PREVIEW);
     }
     let limit = textures.gpu.device.limits().max_texture_dimension_2d;
     let image = raster::decode(data, limit, cancel)?;

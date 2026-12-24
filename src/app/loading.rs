@@ -249,7 +249,7 @@ impl App {
         let r = &mut self.session;
         r.pending = match &r.doc {
             // Both revisions share page numbers, playback time and most text.
-            Some(Document::Images(_) | Document::Markdown(_)) => None,
+            Some(Document::Images(_) | Document::Pdf(_) | Document::Markdown(_)) => None,
             Some(Document::Table(_)) => {
                 r.view.options.format = Format::Table;
                 None

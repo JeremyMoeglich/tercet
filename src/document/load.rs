@@ -273,7 +273,7 @@ pub fn open(
             let limit = limit >> 20;
             return Err(anyhow::anyhow!("The file is larger than {limit} MiB")).context(Side(i));
         }
-        let result = media.preview(&mut sources, format, file_info, block, &cancelled);
+        let result = media.preview(&mut sources, format, file_info, &cancelled);
         if result.is_err() && options.format == Format::Auto && file_info.lines {
             // The decoder consumed the inputs. Reopen to show the source.
             request.options.format = Format::Text;

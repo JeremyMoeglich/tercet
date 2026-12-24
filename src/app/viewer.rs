@@ -20,6 +20,7 @@ impl Session {
             Document::Markdown(page) => Some(page.as_ref()),
             Document::Text(_)
             | Document::Images(_)
+            | Document::Pdf(_)
             | Document::Archive(_)
             | Document::Missing
             | Document::Error { .. } => None,
@@ -33,10 +34,28 @@ impl Session {
             Document::Markdown(page) => Some(page.as_mut()),
             Document::Text(_)
             | Document::Images(_)
+            | Document::Pdf(_)
             | Document::Archive(_)
             | Document::Missing
             | Document::Error { .. } => None,
         }
+    }
+
+    /// None if the changes in what is open aren't up to a viewer.
+    pub(super) fn viewer_changes(&self) -> Option<bool> {
+        Some(match self.doc.as_ref()? {
+            Document::Images(pics) => ImageZoom::has_places(pics),
+            Document::Pdf(pages) => pages.has_changes(),
+            _ => self.navigation()?.has_changes(),
+        })
+    }
+
+    pub(super) fn step_viewer(&mut self, back: bool, wrap: bool) -> Option<bool> {
+        Some(match self.doc.as_mut()? {
+            Document::Images(pics) => self.view.zoom.step(pics, back, wrap),
+            Document::Pdf(pages) => pages.step_change(back, wrap),
+            _ => self.navigation_mut()?.step_change(back, wrap),
+        })
     }
 
     pub(super) fn formatted_return(&self) -> bool {
@@ -75,6 +94,7 @@ impl Session {
             Some(Document::Markdown(page)) => (page.info, Format::Markdown, page.encoding),
             Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
             Some(Document::Images(images)) => (images.file_info, images.format(), ""),
+            Some(Document::Pdf(pages)) => (pages.info, Format::Pdf, ""),
             Some(Document::Json(tree)) => {
                 let (file, encoding) = tree.info();
                 (file, Format::JsonExplorer, encoding)

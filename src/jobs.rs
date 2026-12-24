@@ -7,7 +7,10 @@ pub use scan::Preview;
 
 use crate::{
     checkout::{self, Destination, Goal, Plan},
-    document::{Request, Text, media::Decoder},
+    document::{
+        Request, Text,
+        media::{Decoder, worker::Worker},
+    },
     files::Files,
     find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
@@ -157,7 +160,7 @@ pub struct Listing {
 }
 pub struct Jobs {
     events: Inbox,
-    pub svg: crate::document::media::svg::Refiner,
+    pub pictures: Worker,
     filter: Sender<browser::Task>,
     filters: Generation,
     find: Sender<(Ticket, Arc<Text>, bool, Pattern)>,
@@ -266,7 +269,7 @@ impl Jobs {
             load: Some(load),
             ahead: vec![],
             loader: Some(loader),
-            svg: crate::document::media::svg::Refiner::new(ctx, active_file.clone(), textures),
+            pictures: Worker::new(ctx, textures),
             search,
             language,
             source_index: None,
@@ -360,7 +363,7 @@ impl Jobs {
         if let Some(worker) = self.language_worker.take() {
             let _ = worker.join();
         }
-        self.svg.shutdown();
+        self.pictures.shutdown();
         if let Some(worker) = self.loader.take() {
             let _ = worker.join();
         }

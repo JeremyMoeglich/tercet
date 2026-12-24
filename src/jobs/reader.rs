@@ -115,10 +115,9 @@ impl Cache {
         let key = self.key(&request);
         let cancel = || ticket.stale();
         let result = match &request.page {
-            Some(Page::Text(book, page)) => seek(book, *page, request.jump, false, ticket)
+            Some(Page(book, page)) => seek(book, *page, request.jump, false, ticket)
                 .and_then(|page| self.page(book, page, ticket))
                 .map(Document::Text),
-            Some(Page::Pdf(pdf)) => loader.pdf_page(pdf, request.block, &cancel),
             None if let Some(key) = &key
                 && !matches!(request.jump, Some(Jump::JsonField { .. }))
                 && let Some(i) = self.texts.iter().position(|(k, _)| k == key) =>
@@ -165,6 +164,9 @@ impl Cache {
         let ticket = ticket.clone();
         let stale = Arc::new(move || ticket.stale());
         doc.restore(request.jump, request.bookmark.as_deref(), Some(stale));
+        if let Document::Pdf(pages) = &doc {
+            pages.prepare(&loader.textures());
+        }
         Loaded {
             doc,
             remap,

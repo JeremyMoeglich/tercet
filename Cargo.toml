@@ -99,7 +99,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 cpal = "0.18"
 
 [dev-dependencies]

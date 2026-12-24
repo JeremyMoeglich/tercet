@@ -1,7 +1,7 @@
 //! Where two pictures of the same size differ, as a few rectangles.
 use super::{Bitmap, Cancel, frame::read};
 use eframe::{
-    egui::{Rect, Vec2, pos2},
+    egui::{Rect, Vec2, pos2, vec2},
     egui_wgpu::RenderState,
 };
 
@@ -37,6 +37,13 @@ impl Difference {
         let mut scan = Scan::new(extent.x as usize, extent.y as usize);
         read(gpu, pair, cancel, |rows, stride| scan.add(rows, stride)).ok()?;
         Some(scan.finish(size / extent))
+    }
+
+    /// The same for pixels in memory, `extent` of them in each direction.
+    pub(super) fn of(pair: [&[u8]; 2], [width, height]: [usize; 2], size: Vec2) -> Self {
+        let mut scan = Scan::new(width, height);
+        scan.add(pair, width * 4);
+        scan.finish(size / vec2(width as f32, height as f32))
     }
 }
 

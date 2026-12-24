@@ -223,11 +223,11 @@ impl App {
             lasting: false,
             text: vec![(text, color)],
         };
-        if self.transfer.busy() {
-            return Some(working(
-                "Preparing selection   ·   Esc to cancel".into(),
-                DIM,
-            ));
+        // Most copies are done before this could be read.
+        if let Some(since) = self.transfer.since()
+            && overdue(ctx, since, 400)
+        {
+            return Some(working("Copying   ·   Esc to cancel".into(), DIM));
         }
         if let Some((since, note)) = &self.lookup
             && overdue(ctx, *since, 125)

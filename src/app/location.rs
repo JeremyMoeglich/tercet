@@ -225,8 +225,7 @@ impl App {
 
     pub(super) fn can_step_change(&self) -> bool {
         let r = &self.session;
-        r.navigation().is_some_and(|viewer| viewer.has_changes())
-            || matches!(&r.doc, Some(Document::Images(pics)) if ImageZoom::has_places(pics))
+        r.viewer_changes() == Some(true)
             || r.interrupted().is_some()
             || r.change().is_some()
                 && (r.archive.entry.is_some() || matches!(&r.doc, Some(Document::Text(_))))
@@ -280,22 +279,9 @@ impl App {
 
     fn step_change(&mut self, back: bool) {
         let r = &mut self.session;
-        if let Some(viewer) = r.navigation_mut() {
-            if !viewer.step_change(back, false)
-                && !self.cross_file(back)
-                && let Some(viewer) = self.session.navigation_mut()
-            {
-                viewer.step_change(back, true);
-            }
-            return;
-        }
-        if let Some(Document::Images(pics)) = &r.doc {
-            if !r.view.zoom.step(pics, back, false)
-                && !self.cross_file(back)
-                && let r = &mut self.session
-                && let Some(Document::Images(pics)) = &r.doc
-            {
-                r.view.zoom.step(pics, back, true);
+        if let Some(stepped) = r.step_viewer(back, false) {
+            if !stepped && !self.cross_file(back) {
+                self.session.step_viewer(back, true);
             }
             return;
         }
@@ -348,7 +334,7 @@ impl App {
             return;
         }
         if let Some(book) = &t.book {
-            let target = Page::Text(book.clone(), t.page);
+            let target = Page(book.clone(), t.page);
             self.session.pending = Some(jump.into());
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
@@ -399,7 +385,7 @@ impl App {
                 }
                 .into(),
             );
-            let page = Page::Text(book.clone(), t.page);
+            let page = Page(book.clone(), t.page);
             self.load(Some(page));
         } else {
             r.view.jump(t, Some(line), base, column);

@@ -1,20 +1,17 @@
-use super::{Bitmap, Picture, Pixels, Textures, egui};
-use crate::work::{Generation, Ticket};
+use super::{Bitmap, Picture, Pixels, Textures, difference::Difference, egui, worker::Task};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
-use std::{
-    sync::{
-        Arc, LazyLock, Mutex, Weak,
-        atomic::{AtomicU32, Ordering},
-        mpsc,
-    },
-    thread,
+use std::sync::{
+    Arc, LazyLock, Mutex,
+    atomic::{AtomicU32, Ordering},
 };
 use vello::{Scene, peniko::Fill};
 use vello_svg::util;
 
-const PREVIEW: u32 = 128;
+pub const PREVIEW: u32 = 128;
 pub const MAX_EDGE: u32 = 2048;
+// Enough for a letter on a page to matter.
+const COMPARED: u32 = 1024;
 
 fn parse(data: &[u8]) -> Result<usvg::Tree> {
     let mut opts = usvg::Options::default();
@@ -55,21 +52,22 @@ fn render(tree: &usvg::Tree, edge: u32) -> Result<tiny_skia::Pixmap> {
 
 pub struct Preview {
     pub bitmap: Mutex<Arc<Bitmap>>,
-    bytes: Arc<[u8]>,
+    pub(super) bytes: Arc<[u8]>,
     pub rendered: AtomicU32,
 }
 
-pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>) -> Result<Picture> {
+/// `edge` is how large to draw it for now if the graphics card can't.
+pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>, edge: u32) -> Result<Picture> {
     let tree = parse(bytes)?;
     let size = egui::vec2(tree.size().width(), tree.size().height());
     let pixels = if let Some(scene) = textures.compute().then(|| vector_scene(&tree)).flatten() {
-        Pixels::Vector(Box::new(scene))
+        Pixels::Vector(Box::new(scene), bytes.clone())
     } else {
-        let pixels = render(&tree, PREVIEW)?;
+        let pixels = render(&tree, edge)?;
         Pixels::Preview(Preview {
             bitmap: Mutex::new(Arc::new(raster(textures, pixels))),
             bytes: bytes.clone(),
-            rendered: AtomicU32::new(PREVIEW),
+            rendered: AtomicU32::new(edge),
         })
     };
     Ok(Picture { size, pixels })
@@ -80,82 +78,59 @@ fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {
     textures.bitmap(w, h, &pixels.take_demultiplied(), true)
 }
 
-type Batch = [Option<(Weak<Picture>, u32)>; 2];
-
-// The file loader stays available for navigation during expensive renders.
-// Queue both sides together so coalescing a resize never drops one revision.
-pub struct Refiner {
-    current: Generation,
-    last: (u64, [Option<(*const Picture, u32)>; 2]),
-    send: Option<mpsc::Sender<(Ticket, Batch)>>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-impl Refiner {
-    pub fn new(ctx: egui::Context, current: Generation, textures: Textures) -> Self {
-        let (send, rx) = mpsc::channel::<(Ticket, Batch)>();
-        let worker = thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
-                let (id, batch) = rx.try_iter().last().unwrap_or(job);
-                for (weak, edge) in batch.into_iter().flatten() {
-                    if id.stale() {
-                        break;
-                    }
-                    let Some(pic) = weak.upgrade() else { continue };
-                    let Pixels::Preview(source) = &pic.pixels else {
-                        continue;
-                    };
-                    if source.rendered.load(Ordering::Relaxed) >= edge {
-                        continue;
-                    }
-                    let Ok(pixels) = parse(&source.bytes).and_then(|tree| render(&tree, edge))
-                    else {
-                        continue; // Keep the usable preview.
-                    };
-                    *source.bitmap.lock().unwrap() = Arc::new(raster(&textures, pixels));
-                    source.rendered.store(edge, Ordering::Release);
-                    ctx.request_repaint();
-                }
-            }
-        });
-        Self {
-            current,
-            last: (0, [None; 2]),
-            send: Some(send),
-            worker: Some(worker),
-        }
+/// Redraw a picture that is shown larger than it was drawn. `scale` is in
+/// physical pixels per unit of the file.
+pub fn refine(picture: &Arc<Picture>, scale: f32) -> Option<Task> {
+    let Pixels::Preview(shown) = &picture.pixels else {
+        return None;
+    };
+    let edge = (picture.size.max_elem() * scale)
+        .round()
+        .min(MAX_EDGE as f32) as u32;
+    if edge <= shown.rendered.load(Ordering::Relaxed) {
+        return None;
     }
-
-    pub fn request(&mut self, pics: &[Option<Arc<Picture>>; 2], scale: f32) {
-        let id = self.current.current();
-        let targets = pics.each_ref().map(|pic| {
-            let p = pic.as_ref()?;
-            let Pixels::Preview(src) = &p.pixels else {
-                return None;
-            };
-            let extent = p.size.x.max(p.size.y) * scale;
-            let edge = extent.round().min(MAX_EDGE as f32) as u32;
-            (edge > src.rendered.load(Ordering::Relaxed)).then_some((Arc::as_ptr(p), edge))
-        });
-        if self.last == (id.id(), targets) {
+    let picture = Arc::downgrade(picture);
+    Some(Box::new(move |textures| {
+        let Some(picture) = picture.upgrade() else {
+            return;
+        };
+        let Pixels::Preview(shown) = &picture.pixels else {
+            return;
+        };
+        if shown.rendered.load(Ordering::Relaxed) >= edge {
             return;
         }
-        self.last = (id.id(), targets);
-        if targets != [None; 2]
-            && let Some(send) = &self.send
-        {
-            let batch =
-                std::array::from_fn(|i| Some((Arc::downgrade(pics[i].as_ref()?), targets[i]?.1)));
-            let _ = send.send((id, batch));
+        // Without a better one, keep what there is.
+        if let Ok(pixels) = parse(&shown.bytes).and_then(|tree| render(&tree, edge)) {
+            *shown.bitmap.lock().unwrap() = Arc::new(raster(textures, pixels));
         }
-    }
+        shown.rendered.store(edge, Ordering::Release);
+    }))
+}
 
-    pub fn shutdown(&mut self) {
-        self.send.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+/// Drawn on its own, as large as it gets on screen.
+pub fn image(bytes: &[u8]) -> Result<image::RgbaImage> {
+    let pixels = render(&parse(bytes)?, MAX_EDGE)?;
+    let (width, height) = (pixels.width(), pixels.height());
+    image::RgbaImage::from_raw(width, height, pixels.take_demultiplied()).context("Invalid image")
+}
+
+/// Where two drawings of the same size differ.
+pub fn difference(pair: [&Picture; 2]) -> Option<Difference> {
+    let [before, after] = pair.map(|picture| match &picture.pixels {
+        Pixels::Vector(_, bytes) | Pixels::Preview(Preview { bytes, .. }) => Some(bytes),
+        Pixels::Bitmap(_) => None,
+    });
+    let (before, after) = (before?, after?);
+    let size = pair[0].size;
+    if pair[1].size != size {
+        return None;
     }
+    let draw = |bytes| parse(bytes).and_then(|tree| render(&tree, COMPARED));
+    let (before, after) = (draw(before).ok()?, draw(after).ok()?);
+    let extent = [before.width() as usize, before.height() as usize];
+    Some(Difference::of([before.data(), after.data()], extent, size))
 }
 
 // Only submit path artwork that Vello can represent. In particular, adding

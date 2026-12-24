@@ -19,7 +19,7 @@ pub struct Generation(Arc<AtomicU64>);
 #[derive(Clone)]
 pub struct Ticket {
     current: Arc<AtomicU64>,
-    id: u64,
+    pub id: u64,
 }
 
 impl Generation {
@@ -46,10 +46,6 @@ impl Generation {
 impl Ticket {
     pub fn stale(&self) -> bool {
         self.current.load(Ordering::Relaxed) != self.id
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
     }
 }
 

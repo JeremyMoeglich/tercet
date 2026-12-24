@@ -105,10 +105,17 @@ with a meaningful position can carry a typed bookmark through Back and reload.
 Finding it again can take long, so do that on the reader, which can tell when
 nobody waits any more. On the window's thread, leave it for later.
 Keep specialized actions such as copying a JSON pointer local to that format.
-Text has its own paging and selection rules. Media shares a playback or page
+Text has its own paging and selection rules. Media shares a playback
 position across revisions. [Difference](../src/document/media/difference.rs)
 finds where two images differ while they are loaded. The view remembers which
 place it last went to, so a reload keeps it.
+
+A [PDF](../src/document/media/pdf.rs) opens without its pages. Its viewer asks
+the [worker](../src/document/media/worker.rs) for those on screen in every
+frame, which replaces what it asked for before, and
+[compares](../src/document/media/pdf/compare.rs) all of them on other threads.
+The position is relative to the page in the middle of the window, so nothing
+moves when the comparison finds out that other pages belong together.
 
 ## Answering questions about code
 

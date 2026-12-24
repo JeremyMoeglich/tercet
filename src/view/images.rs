@@ -1,9 +1,15 @@
 use super::*;
 use crate::{
-    document::media::{Pagination, Pictures, difference::order},
+    document::media::{
+        Frames, Media, Picture, Pictures,
+        difference::{Difference, order},
+        svg,
+        worker::Worker,
+    },
     icons::{Icon, Icons},
 };
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -13,6 +19,9 @@ pub enum Background {
     Light,
     Checker,
 }
+
+/// Around a picture that fits.
+pub const MARGIN: f32 = 24.;
 
 impl Background {
     fn paint(self, painter: &Painter, icons: &Icons, rect: Rect, step: f32) {
@@ -50,64 +59,25 @@ impl Background {
     }
 }
 
-#[derive(Default)]
-pub struct ImageZoom {
-    // Physical display pixels per source pixel. None tracks the available pane.
-    scale: Option<f32>,
-    pan: Vec2,
-    // The difference last stepped to. It stays marked, and is where the next
-    // step starts, wherever the reader goes from there.
-    place: Option<Rect>,
-    // Go there once the size of the pane is known.
-    approach: bool,
+/// How large something is shown, and where.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Zoom {
+    /// Physical display pixels per source pixel. None tracks the available pane.
+    pub scale: Option<f32>,
+    /// From the middle of the pane to that of the picture.
+    pub pan: Vec2,
 }
 
-// How far to zoom in from the whole picture to look at one place.
-fn closer(place: &Rect, size: Vec2) -> f32 {
-    0.4 * (size / place.size()).min_elem()
-}
-
-impl ImageZoom {
-    fn change(&mut self, fit: f32, factor: f32, anchor: Vec2) {
+impl Zoom {
+    pub fn change(&mut self, fit: f32, factor: f32, anchor: Vec2) {
         let old = self.scale.unwrap_or(fit);
         let new = (old * factor).clamp(fit.min(1.) / 8., fit.max(128.));
         self.pan = anchor + (self.pan - anchor) * (new / old);
         self.scale = Some(new);
     }
 
-    fn fit(&mut self) {
-        self.scale = None;
-        self.pan = Vec2::ZERO;
-    }
-
-    // Leave out a place that fills most of the picture. Going there would show
-    // the same thing again.
-    fn places(images: &Pictures) -> impl DoubleEndedIterator<Item = &Rect> {
-        let size = images.size();
-        let places = images.difference().map(|d| &d.places[..]);
-        places
-            .unwrap_or_default()
-            .iter()
-            .filter(move |place| closer(place, size) > 1.)
-    }
-
-    pub fn has_places(images: &Pictures) -> bool {
-        Self::places(images).next().is_some()
-    }
-
-    /// Go to the next place where the two pictures differ, if there is one.
-    pub fn step(&mut self, images: &Pictures, back: bool, wrap: bool) -> bool {
-        let here = self.place.filter(|_| !wrap);
-        let here = here.as_ref().map(order);
-        let mut places = Self::places(images);
-        let next = if back {
-            places.rfind(|place| here.is_none_or(|here| order(place) < here))
-        } else {
-            places.find(|place| here.is_none_or(|here| order(place) > here))
-        };
-        self.place = next.copied().or(self.place);
-        self.approach |= next.is_some();
-        next.is_some()
+    pub fn fit(&mut self) {
+        *self = Self::default();
     }
 
     // The image can go anywhere as long as an edge of it stays in reach.
@@ -116,7 +86,7 @@ impl ImageZoom {
         self.pan = self.pan.clamp(-limit, limit);
     }
 
-    fn controls(
+    pub fn controls(
         &mut self,
         ui: &mut Ui,
         icons: &Icons,
@@ -168,8 +138,13 @@ impl ImageZoom {
                     self.scale = Some(1.);
                     self.pan = Vec2::ZERO;
                 }
-                if button(ui, "Fit", self.scale.is_none() && self.pan == Vec2::ZERO)
-                    .on_hover_text("Fit image · double-click")
+                let (tip, fits) = if background.is_some() {
+                    ("Fit image · double-click", self.pan == Vec2::ZERO)
+                } else {
+                    ("Fit page · double-click", true)
+                };
+                if button(ui, "Fit", fits && self.scale.is_none())
+                    .on_hover_text(tip)
                     .clicked()
                 {
                     self.fit();
@@ -182,61 +157,261 @@ impl ImageZoom {
     }
 }
 
+#[derive(Default)]
+pub struct ImageZoom {
+    at: Zoom,
+    // The difference last stepped to. It stays marked, and is where the next
+    // step starts, wherever the reader goes from there.
+    place: Option<Rect>,
+    // Go there once the size of the pane is known.
+    approach: bool,
+    copied: Flash,
+}
+
+// How far to zoom in from the whole picture to look at one place.
+fn closer(place: &Rect, size: Vec2) -> f32 {
+    0.4 * (size / place.size()).min_elem()
+}
+
+impl ImageZoom {
+    // Leave out a place that fills most of the picture. Going there would show
+    // the same thing again.
+    fn places(images: &Pictures) -> impl DoubleEndedIterator<Item = &Rect> {
+        let size = images.size();
+        let places = images.difference().map(|d| &d.places[..]);
+        places
+            .unwrap_or_default()
+            .iter()
+            .filter(move |place| closer(place, size) > 1.)
+    }
+
+    pub fn has_places(images: &Pictures) -> bool {
+        Self::places(images).next().is_some()
+    }
+
+    /// Go to the next place where the two pictures differ, if there is one.
+    pub fn step(&mut self, images: &Pictures, back: bool, wrap: bool) -> bool {
+        let here = self.place.filter(|_| !wrap);
+        let here = here.as_ref().map(order);
+        let mut places = Self::places(images);
+        let next = if back {
+            places.rfind(|place| here.is_none_or(|here| order(place) < here))
+        } else {
+            places.find(|place| here.is_none_or(|here| order(place) > here))
+        };
+        self.place = next.copied().or(self.place);
+        self.approach |= next.is_some();
+        next.is_some()
+    }
+}
+
+/// Where two versions are on screen: next to each other, or on top of each
+/// other with a line between them that the reader wipes across.
+pub struct Panes {
+    area: Rect,
+    line: f32,
+    split: bool,
+    wipe: bool,
+}
+
+impl Panes {
+    pub fn new(area: Rect, both: bool, prefs: &Preferences) -> Self {
+        let wipe = both && prefs.wipe;
+        Self {
+            area,
+            line: if wipe {
+                area.left() + area.width() * prefs.wipe_at
+            } else {
+                divider_position(area, prefs.divider)
+            },
+            split: both && !wipe,
+            wipe,
+        }
+    }
+
+    /// The middle of this is the middle of the picture.
+    pub fn cell(&self, side: usize) -> Rect {
+        if self.split {
+            pane(self.area, self.line, side)
+        } else {
+            self.area
+        }
+    }
+
+    /// The part that belongs to one version.
+    pub fn clip(&self, side: usize) -> Rect {
+        if self.wipe {
+            pane(self.area, self.line, side)
+        } else {
+            self.cell(side)
+        }
+    }
+
+    pub fn side(&self, x: f32) -> usize {
+        usize::from(x > self.line)
+    }
+
+    pub fn size(&self) -> Vec2 {
+        self.cell(0).size().min(self.cell(1).size())
+    }
+
+    /// The scale at which all of a picture can be seen.
+    pub fn fit(&self, size: Vec2, ppp: f32) -> f32 {
+        let room = (self.size() - Vec2::splat(2. * MARGIN)).max(Vec2::splat(1.));
+        (room / size).min_elem() * ppp
+    }
+
+    /// Where a picture is while it is this far from the middle.
+    pub fn place(&self, side: usize, size: Vec2, scale: f32, pan: Vec2, ppp: f32) -> Rect {
+        use emath::GuiRounding;
+        // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
+        let display = (size * scale)
+            .round_to_pixels(ppp)
+            .max(Vec2::splat(1. / ppp));
+        let origin = self.cell(side).center() + pan - display * 0.5;
+        Rect::from_min_size(origin.round_to_pixels(ppp), display)
+    }
+
+    pub fn controls(&self, ui: &Ui, prefs: &mut Preferences) {
+        let (r, x) = (self.area, self.line);
+        if self.split {
+            split_divider(ui, r, x, &mut prefs.divider);
+        }
+        if !self.wipe {
+            return;
+        }
+        let handle = Rect::from_x_y_ranges(x - 7. ..=x + 7., r.y_range());
+        let res = ui
+            .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
+            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+        if res.double_clicked() {
+            prefs.wipe_at = 0.5;
+            ui.ctx().request_repaint();
+        } else if res.dragged()
+            && let Some(pos) = res.interact_pointer_pos()
+        {
+            prefs.wipe_at = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
+            ui.ctx().request_repaint();
+        }
+        let p = ui.painter();
+        p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
+        // Out of the way of a difference in the middle.
+        p.rect_filled(
+            Rect::from_center_size(pos2(x, r.bottom() - 36.), vec2(6., 30.)),
+            3,
+            ACCENT,
+        );
+    }
+}
+
+/// Paint the part of a picture that is in the cell.
+pub fn paint_picture(
+    painter: &Painter,
+    frames: &mut Frames,
+    slot: usize,
+    picture: &Arc<Picture>,
+    image: Rect,
+    cell: Rect,
+) {
+    use emath::GuiRounding;
+    let ppp = painter.pixels_per_point();
+    // Scrolling reuses a texture that has all of it.
+    let small = (image.size() * ppp).max_elem() <= svg::MAX_EDGE as f32;
+    let crop = if small {
+        image
+    } else {
+        image.intersect(cell).round_to_pixels(ppp)
+    };
+    if !image.intersects(cell) || !crop.is_positive() {
+        return;
+    }
+    match frames.draw(slot, picture, image, crop, ppp) {
+        Ok(id) => {
+            let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+            painter.image(id, crop, whole, Color32::WHITE);
+        }
+        Err(err) => problem(painter, image.intersect(cell), &err.to_string()),
+    }
+}
+
+pub fn problem(painter: &Painter, area: Rect, text: &str) {
+    let font = FontId::proportional(13.);
+    painter.text(area.center(), Align2::CENTER_CENTER, text, font, MINUS);
+}
+
+fn ink(difference: &Difference, side: usize) -> Color32 {
+    if difference.faint {
+        DIM
+    } else {
+        DIFF[side].sign
+    }
+}
+
+/// Outline where one version differs from the other.
+pub fn outline(
+    painter: &Painter,
+    difference: &Difference,
+    side: usize,
+    image: Rect,
+    scale: f32,
+    current: Option<Rect>,
+) {
+    for place in &difference.places {
+        let corner = |at: Pos2| image.min + at.to_vec2() * scale;
+        let area = Rect::from_min_max(corner(place.min), corner(place.max)).expand(3.);
+        // Stay visible however small the place is on screen.
+        let area = Rect::from_center_size(area.center(), area.size().max(Vec2::splat(12.)));
+        let width = if current == Some(*place) { 2. } else { 1. };
+        frame(painter, area, width, ink(difference, side));
+    }
+}
+
+/// An outline that stands out from whatever is behind it.
+pub fn frame(painter: &Painter, area: Rect, width: f32, ink: Color32) {
+    let edge = Stroke::new(width + 2., Color32::from_black_alpha(150));
+    for stroke in [edge, Stroke::new(width, ink)] {
+        painter.rect_stroke(area, 2, stroke, StrokeKind::Middle);
+    }
+}
+
+pub fn copy_requested(ui: &Ui, active: bool) -> bool {
+    active && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.events.contains(&Event::Copy))
+}
+
+/// Marks for a moment which picture was copied.
+#[derive(Default)]
+pub struct Flash(Option<(usize, Instant)>);
+
+impl Flash {
+    pub fn start(&mut self, slot: usize) {
+        self.0 = Some((slot, Instant::now()));
+    }
+
+    pub fn paint(&mut self, painter: &Painter, slot: usize, image: Rect) {
+        let Some((_, since)) = self.0.filter(|(copied, _)| *copied == slot) else {
+            return;
+        };
+        let left = Duration::from_millis(700).saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.0 = None;
+            return;
+        }
+        painter.ctx().request_repaint_after(left);
+        let area = image.intersect(painter.clip_rect()).shrink(2.);
+        let stroke = Stroke::new(4., ACCENT);
+        painter.rect_stroke(area, 0, stroke, StrokeKind::Middle);
+    }
+}
+
 pub struct ImageView<'a> {
     pub images: &'a mut Pictures,
     pub names: [&'a str; 2],
-    pub target: usize,
     pub active: bool,
+    /// Also while the window ignores it because of a key.
+    pub pointer: Option<Pos2>,
 }
 
 impl ImageView<'_> {
-    fn paging(&self, ui: &mut Ui, icons: &Icons, pdf: &Pagination) -> Option<usize> {
-        let [a, b] = pdf.counts;
-        let count = a.max(b);
-        let target = self.target;
-        let mut page = target + 1;
-        if self.active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
-            ui.input(|i| {
-                for (key, modifiers, _) in crate::keys::presses(i) {
-                    match key {
-                        Key::PageDown if !modifiers.any() => page = (page + 1).min(count),
-                        Key::PageUp if !modifiers.any() => page = page.saturating_sub(1).max(1),
-                        Key::Home if !modifiers.alt && !modifiers.shift => page = 1,
-                        Key::End if !modifiers.alt && !modifiers.shift => page = count,
-                        _ => {}
-                    }
-                }
-            });
-        }
-
-        ui.spacing_mut().item_spacing.x = 3.;
-        let arrow = |ui: &mut Ui, enabled, icon, tip: &str| {
-            ui.add_enabled_ui(enabled, |ui| icons.button(ui, icon, "", false))
-                .inner
-                .on_hover_text(tip)
-                .clicked()
-        };
-        if arrow(ui, page > 1, Icon::ArrowLeft, "Previous page   Page Up") {
-            page -= 1;
-        }
-        ui.add(
-            DragValue::new(&mut page)
-                .range(1..=count)
-                .speed(0.1)
-                .update_while_editing(false),
-        )
-        .on_hover_text("Go to page · Home and End jump to the first and last pages");
-        ui.label(label(format!("of {count}"), DIM));
-        if arrow(ui, page < count, Icon::ArrowRight, "Next page   Page Down") {
-            page += 1;
-        }
-        let (space, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
-        if page != pdf.page + 1 {
-            paint_spinner(ui, space);
-        }
-        (page != target + 1).then_some(page - 1)
-    }
-
     // Two pictures that were compared have the same dimensions, so the second
     // caption has room for this instead.
     fn result(&self) -> Option<String> {
@@ -259,105 +434,62 @@ impl ImageView<'_> {
         prefs: &mut Preferences,
         bar: Rect,
         fit: f32,
-    ) -> Option<usize> {
-        let pdf = self.images.pdf();
-        let backgrounds = pdf.is_none();
-        let mut page = None;
-        let mut start = bar.left();
-        if let Some(pdf) = pdf
-            && pdf.counts.iter().any(|&count| count > 1)
-        {
-            let nav = ui.scope_builder(
-                UiBuilder::new()
-                    .max_rect(bar.shrink2(vec2(8., 0.)))
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| self.paging(ui, icons, pdf),
-            );
-            start = nav.response.rect.right() + 8.;
-            page = nav.inner;
-        }
-        let width = if backgrounds { 276. } else { 158. };
-        let center = pos2(bar.center().x.max(start + width / 2.), bar.center().y);
-        let controls = Rect::from_center_size(center, vec2(width, 28.));
-        view.zoom.controls(
-            ui,
-            icons,
-            controls,
-            fit,
-            backgrounds.then_some(&mut prefs.background),
-        );
+    ) {
+        let center = pos2(bar.center().x.max(bar.left() + 138.), bar.center().y);
+        let controls = Rect::from_center_size(center, vec2(276., 28.));
+        let background = Some(&mut prefs.background);
+        view.zoom.at.controls(ui, icons, controls, fit, background);
         let margin = bar.shrink2(vec2(12., 0.));
         let mut right = margin;
         right.min.x = controls.right() + 6.;
-        if let Some(pdf) = pdf {
-            let [a, b] = pdf.counts;
-            if a != b && a.min(b) > 0 {
-                let [before, after] = self.names;
-                let detail = format!("Pages\n{before}   {a}\n{after}   {b}");
-                let counts = format!("{a} → {b}");
-                let title = format!("{counts} pages");
-                let (ink, variants) = if pdf.page >= a {
-                    (PLUS, ["Added page", "Added", "+"])
-                } else if pdf.page >= b {
-                    (MINUS, ["Removed page", "Removed", "−"])
-                } else {
-                    (
-                        DIM,
-                        [title.as_str(), &counts, if b > a { "+" } else { "−" }],
-                    )
-                };
-                caption(ui, right, true, ink, &variants, &detail);
+        let both = self.images.pics.iter().all(Option::is_some);
+        let result = self.result();
+        let mut left = margin;
+        left.max.x = controls.left() - 6.;
+        for (i, pic) in self.images.pics.iter().enumerate() {
+            let Some(pic) = pic else { continue };
+            let n = self.images.file_info.bytes[i].unwrap_or_default();
+            let mut dimensions = format!("{} × {}", pic.size.x, pic.size.y);
+            if pic.reduced().is_some() {
+                dimensions += " reduced";
             }
-        } else {
-            let both = self.images.pics.iter().all(Option::is_some);
-            let result = self.result();
-            let mut left = margin;
-            left.max.x = controls.left() - 6.;
-            for (i, pic) in self.images.pics.iter().enumerate() {
-                let Some(pic) = pic else { continue };
-                let n = self.images.file_info.bytes[i].unwrap_or_default();
-                let mut dimensions = format!("{} × {}", pic.size.x, pic.size.y);
-                if pic.reduced().is_some() {
-                    dimensions += " reduced";
-                }
-                let name = self.names[i];
-                let size = size_label(n);
-                let end = both && i == 1;
-                let fact = result.as_ref().filter(|_| end).unwrap_or(&dimensions);
-                let info = format!("{fact}    {size}");
-                let title = format!("{name}    {info}");
-                let variants = [title.as_str(), &info, fact, &size];
-                let mut detail = format!("{name}    {dimensions}   ·   {n} bytes");
-                if let Some(result) = result.as_ref().filter(|_| end) {
-                    detail += &format!("   ·   {result}");
-                }
-                if let Some(size) = pic.reduced() {
-                    let (w, h) = (size.x, size.y);
-                    detail += &format!("\nReduced to {w} × {h} to fit in graphics memory");
-                }
-                caption(
-                    ui,
-                    if end { right } else { left },
-                    end,
-                    DIM,
-                    &variants[usize::from(!both)..],
-                    &detail,
-                );
+            let name = self.names[i];
+            let size = size_label(n);
+            let end = both && i == 1;
+            let fact = result.as_ref().filter(|_| end).unwrap_or(&dimensions);
+            let info = format!("{fact}    {size}");
+            let title = format!("{name}    {info}");
+            let variants = [title.as_str(), &info, fact, &size];
+            let mut detail = format!("{name}    {dimensions}   ·   {n} bytes");
+            if let Some(result) = result.as_ref().filter(|_| end) {
+                detail += &format!("   ·   {result}");
             }
+            if let Some(size) = pic.reduced() {
+                let (w, h) = (size.x, size.y);
+                detail += &format!("\nReduced to {w} × {h} to fit in graphics memory");
+            }
+            caption(
+                ui,
+                if end { right } else { left },
+                end,
+                DIM,
+                &variants[usize::from(!both)..],
+                &detail,
+            );
         }
-        page
     }
+
+    /// Returns a version that the reader wants to copy.
     pub fn show(
         self,
         ui: &mut Ui,
         view: &mut View,
         prefs: &mut Preferences,
-        svg: &mut crate::document::media::svg::Refiner,
-        frames: &mut crate::document::media::Frames,
+        worker: &Worker,
+        frames: &mut Frames,
         icons: &Icons,
-    ) -> anyhow::Result<Option<usize>> {
-        use emath::GuiRounding;
-        if let crate::document::media::Media::Video(player) = &mut self.images.media
+    ) -> anyhow::Result<Option<Arc<Picture>>> {
+        if let Media::Video(player) = &mut self.images.media
             && !player.visual
         {
             super::audio::show(
@@ -378,25 +510,21 @@ impl ImageView<'_> {
         }
         let ppp = ui.pixels_per_point();
         let both = pics.iter().all(Option::is_some);
-        let wipe = prefs.wipe && both;
-        let split = both && !wipe;
-        let split_at = divider_position(r, prefs.divider);
-        let cell = |i| if split { pane(r, split_at, i) } else { r };
-        let width = cell(0).width().min(cell(1).width());
+        let panes = Panes::new(r, both, prefs);
         let size = self.images.size();
         if size.x <= 0. || size.y <= 0. {
             return Ok(None);
         }
-        let fit = ((width - 48.).max(1.) / size.x).min((r.height() - 48.).max(1.) / size.y) * ppp;
+        let fit = panes.fit(size, ppp);
         let zoom = &mut view.zoom;
         if std::mem::take(&mut zoom.approach)
             && let Some(place) = zoom.place
         {
-            zoom.fit();
+            zoom.at.fit();
             let scale = (fit * closer(&place, size)).min(4. * ppp);
             if scale > fit {
-                zoom.scale = Some(scale);
-                zoom.pan = (size * 0.5 - place.center().to_vec2()) * scale / ppp;
+                zoom.at.scale = Some(scale);
+                zoom.at.pan = (size * 0.5 - place.center().to_vec2()) * scale / ppp;
             }
         }
         let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
@@ -407,16 +535,16 @@ impl ImageView<'_> {
                 1.125_f32.powf(steps) * i.zoom_delta()
             });
             if factor != 1. {
-                let pane = cell(usize::from(pos.x > split_at));
-                zoom.change(fit, factor, pos - pane.center());
+                let pane = panes.cell(panes.side(pos.x));
+                zoom.at.change(fit, factor, pos - pane.center());
             }
         }
         if response.double_clicked() {
-            zoom.fit();
+            zoom.at.fit();
         } else if response.dragged() {
-            zoom.pan += response.drag_delta();
+            zoom.at.pan += response.drag_delta();
         }
-        let page = if let crate::document::media::Media::Video(player) = &mut self.images.media {
+        if let Media::Video(player) = &mut self.images.media {
             media_bar(
                 ui,
                 icons,
@@ -426,101 +554,50 @@ impl ImageView<'_> {
                 self.names,
                 self.active,
             )?;
-            None
         } else {
-            self.bar(ui, icons, view, prefs, bar, fit)
-        };
+            self.bar(ui, icons, view, prefs, bar, fit);
+        }
         let images = self.images;
-        let pics = &images.pics;
         let zoom = &mut view.zoom;
-        let scale = zoom.scale.unwrap_or(fit) / ppp;
-        zoom.hold(vec2(width, r.height()), size * scale);
+        let mut copy = None;
+        if copy_requested(ui, self.active) {
+            let pointer = self.pointer.filter(|at| both && r.contains(*at));
+            let last = usize::from(images.pics[1].is_some());
+            let side = pointer.map_or(last, |pos| panes.side(pos.x));
+            zoom.copied.start(side);
+            copy = images.pics[side].clone();
+        }
+        let scale = zoom.at.scale.unwrap_or(fit) / ppp;
+        zoom.at.hold(panes.size(), size * scale);
         response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
             CursorIcon::Grabbing
         } else {
             CursorIcon::Grab
         });
-        let x = r.left() + r.width() * prefs.wipe_at;
-        let p = ui.painter();
-        svg.request(pics, scale * ppp);
-        for (i, pic) in pics.iter().enumerate() {
+        let shown = images.pics.iter().flatten();
+        worker.request(
+            shown
+                .filter_map(|pic| svg::refine(pic, scale * ppp))
+                .collect(),
+        );
+        for (i, pic) in images.pics.iter().enumerate() {
             let Some(pic) = pic else { continue };
-            let cell = cell(i);
-            // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
-            let display = (pic.size * scale)
-                .round_to_pixels(ppp)
-                .max(Vec2::splat(1. / ppp));
-            let origin = (cell.center() + zoom.pan - display * 0.5).round_to_pixels(ppp);
-            let image = Rect::from_min_size(origin, display);
-            let crop = image.intersect(cell).round_to_pixels(ppp);
-            let clip = if wipe { pane(cell, x, i) } else { cell };
-            let layer = p.with_clip_rect(clip);
-            if crop.is_positive() {
-                if matches!(images.media, crate::document::media::Media::Image(_)) {
-                    prefs.background.paint(&layer, icons, crop, 20.);
-                }
-                match frames.draw(i, pic, image, crop, ppp) {
-                    Ok(id) => {
-                        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-                        layer.image(id, crop, whole, Color32::WHITE);
-                    }
-                    Err(err) => {
-                        layer.text(
-                            cell.center(),
-                            Align2::CENTER_CENTER,
-                            err.to_string(),
-                            FontId::proportional(13.),
-                            MINUS,
-                        );
-                    }
+            let image = panes.place(i, pic.size, scale, zoom.at.pan, ppp);
+            let (cell, layer) = (panes.cell(i), ui.painter().with_clip_rect(panes.clip(i)));
+            if matches!(images.media, Media::Image(_)) {
+                let area = image.intersect(cell);
+                if area.is_positive() {
+                    prefs.background.paint(&layer, icons, area, 20.);
                 }
             }
+            paint_picture(&layer, frames, i, pic, image, cell);
             if let Some(difference) = images.difference() {
-                let ink = if difference.faint {
-                    DIM
-                } else {
-                    [MINUS, PLUS][i]
-                };
-                for place in &difference.places {
-                    let corner = |at: Pos2| image.min + at.to_vec2() * scale;
-                    let area = Rect::from_min_max(corner(place.min), corner(place.max)).expand(3.);
-                    // Stay visible however small the place is on screen, and
-                    // whatever color is behind it.
-                    let area =
-                        Rect::from_center_size(area.center(), area.size().max(Vec2::splat(12.)));
-                    let width = if zoom.place == Some(*place) { 2. } else { 1. };
-                    let edge = Stroke::new(width + 2., Color32::from_black_alpha(150));
-                    for stroke in [edge, Stroke::new(width, ink)] {
-                        layer.rect_stroke(area, 2, stroke, StrokeKind::Middle);
-                    }
-                }
+                outline(&layer, difference, i, image, scale, zoom.place);
             }
+            zoom.copied.paint(&layer, i, image);
         }
-        if wipe {
-            let handle = Rect::from_x_y_ranges(x - 7. ..=x + 7., r.y_range());
-            let res = ui
-                .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
-                .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-            if res.double_clicked() {
-                prefs.wipe_at = 0.5;
-                ui.ctx().request_repaint();
-            } else if res.dragged()
-                && let Some(pos) = res.interact_pointer_pos()
-            {
-                prefs.wipe_at = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
-                ui.ctx().request_repaint();
-            }
-            p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
-            // Out of the way of a difference in the middle.
-            p.rect_filled(
-                Rect::from_center_size(pos2(x, r.bottom() - 36.), vec2(6., 30.)),
-                3,
-                ACCENT,
-            );
-        } else if split {
-            split_divider(ui, r, split_at, &mut prefs.divider);
-        }
-        Ok(page)
+        panes.controls(ui, prefs);
+        Ok(copy)
     }
 }
 
@@ -639,7 +716,7 @@ fn volume_slider(ui: &mut Ui, area: Rect, settled: &mut u8) {
         .on_hover_text(format!("Volume {volume}%   ↑ / ↓"));
 }
 
-fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], detail: &str) {
+pub fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], detail: &str) {
     if !area.is_positive() {
         return;
     }
@@ -663,7 +740,7 @@ fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], 
 
 #[test]
 fn image_zoom_keeps_the_source_point_under_the_pointer() {
-    let mut zoom = ImageZoom::default();
+    let mut zoom = Zoom::default();
     let fit = 0.75;
     let anchor = vec2(96., -48.);
     zoom.change(fit, 2., anchor);
@@ -675,12 +752,12 @@ fn image_zoom_keeps_the_source_point_under_the_pointer() {
 
 #[test]
 fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
-    use crate::document::media::{Media, Picture, Pixels, difference::Difference};
+    use crate::document::media::Pixels;
     let place = |x: f32, y: f32, size: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(size));
     let compare = |places| {
         let picture = || Picture {
             size: Vec2::splat(100.),
-            pixels: Pixels::Vector(Default::default()),
+            pixels: Pixels::Vector(Default::default(), [].into()),
         };
         Pictures {
             pics: [Some(picture().into()), Some(picture().into())],

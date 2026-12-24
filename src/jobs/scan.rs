@@ -368,7 +368,7 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
             ..
         } = event
         {
-            let id = ticket.unwrap().id();
+            let id = ticket.unwrap().id;
             let _ = events.send((id, snapshot, changes, tree_changed));
             if id == 1 {
                 // Hold the first worker until the second returns a usable snapshot.

@@ -216,6 +216,7 @@ impl Session {
                 .map(|place| Bookmark::Table(place.into())),
             Some(Document::Markdown(page)) => page.take_location().map(Bookmark::Markdown),
             Some(Document::Json(explorer)) => explorer.take_location().map(Bookmark::Json),
+            Some(Document::Pdf(pages)) => pages.take_location().map(Bookmark::Pdf),
             _ => return,
         };
         let moved = place.is_some() && place.as_ref() != self.bookmark.as_deref();

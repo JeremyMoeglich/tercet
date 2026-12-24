@@ -1,5 +1,6 @@
 // egui's X11 backend writes the whole property in a single request. INCR
 // instead lets each paste target pull chunks at its own rate.
+use crate::transfer::Content;
 use anyhow::{Result, ensure};
 use std::{collections::HashMap, fs::File, os::unix::fs::FileExt};
 use x11rb::{
@@ -13,10 +14,11 @@ x11rb::atom_manager! {
     Atoms: Replies {
         CLIPBOARD, TARGETS, INCR, UTF8_STRING,
         UTF8: b"text/plain;charset=utf-8", TEXT: b"text/plain",
+        PNG: b"image/png",
     }
 }
 
-pub fn serve(file: File) -> Result<()> {
+pub fn serve(file: File, content: Content) -> Result<()> {
     let len = file.metadata()?.len();
     let (conn, screen) = x11rb::connect(None)?;
     let atoms = Atoms::new(&conn)?.reply()?;
@@ -43,7 +45,10 @@ pub fn serve(file: File) -> Result<()> {
     );
     std::thread::spawn(move || {
         let run = || -> Result<()> {
-            let targets = [atoms.UTF8_STRING, atoms.UTF8, atoms.TEXT];
+            let targets = match content {
+                Content::Text => vec![atoms.UTF8_STRING, atoms.UTF8, atoms.TEXT],
+                Content::Png => vec![atoms.PNG],
+            };
             let mut transfers = HashMap::new();
             let mut buf = vec![0; 64 * 1024];
             loop {
@@ -61,7 +66,7 @@ pub fn serve(file: File) -> Result<()> {
                                 e.requestor,
                                 prop,
                                 AtomEnum::ATOM,
-                                &[atoms.TARGETS, targets[0], targets[1], targets[2]],
+                                &[&[atoms.TARGETS], &targets[..]].concat(),
                             )?;
                         } else if targets.contains(&e.target) {
                             conn.change_window_attributes(
