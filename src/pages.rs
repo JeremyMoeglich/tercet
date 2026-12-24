@@ -85,6 +85,8 @@ pub struct FileInfo {
     pub language: Language,
     /// Either version can be read and searched by line.
     pub lines: bool,
+    /// This entry names a repository that is checked out here.
+    pub repository: bool,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
@@ -147,6 +149,7 @@ impl FileInfo {
                 bytes,
                 packed,
                 member: false,
+                repository: false,
                 table: crate::table::Input::detect(path, Format::Text),
                 format: Format::Text,
                 language: Language::detect(path, ""),
@@ -183,6 +186,7 @@ impl FileInfo {
             bytes,
             packed,
             member: false,
+            repository: false,
             table: crate::table::Input::detect(path, format).or_else(|| {
                 let mut inputs = sources.iter().flatten().filter(|s| s.size > 0);
                 let database = |s: &Source| s.prefix.starts_with(crate::table::MAGIC);
@@ -316,7 +320,10 @@ impl Source {
         })
     }
     pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Self> {
-        let text = format!("Subproject commit {}\n", git::gitlink(root, rev, path)?);
+        let text = match git::gitlink(root, rev, path)? {
+            Some(id) => format!("Subproject commit {id}\n"),
+            None => "No commits yet\n".into(),
+        };
         Ok(Self::bytes(text.into_bytes()))
     }
     fn from_input(mut input: Input, size: u64) -> Result<Self> {

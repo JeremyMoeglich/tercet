@@ -73,7 +73,9 @@ impl App {
             self.run(ui.ctx(), open);
             return;
         }
-        let alternative = if let Some(crate::table::Problem(kind)) =
+        let alternative = if error.is::<crate::document::Unreadable>() {
+            None
+        } else if let Some(crate::table::Problem(kind)) =
             error.downcast_ref::<crate::table::Problem>()
         {
             use crate::table::Input;

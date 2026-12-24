@@ -1073,18 +1073,13 @@ impl App {
                 Action::History => self.file_history(p, false),
                 Action::Patch => self.copy_patch(ui.ctx(), p, None),
                 Action::Open(mode) => self.open(self.session.tree_hit(&p), mode),
-                Action::FileOnDisk(_) | Action::OpenFolder => {
-                    let Some(root) = self.session.location.root() else {
-                        return;
-                    };
-                    let relative = crate::files::relative(&p);
-                    if let Action::FileOnDisk(kind) = action {
+                Action::FileOnDisk(kind) => {
+                    if let Some(root) = self.session.location.root() {
+                        let relative = crate::files::relative(&p);
                         self.jobs.desktop(kind, root.into(), relative.into_owned());
-                    } else {
-                        let folder = Location::local(root.join(relative), None);
-                        self.select_place(ui.ctx(), folder);
                     }
                 }
+                Action::OpenFolder => self.open_inside(ui.ctx(), &p),
                 Action::SearchFolder => self.search_folder(p),
                 Action::OnlyFolder => {
                     self.session.filter.query = format!("./{p}/");
@@ -1168,7 +1163,12 @@ impl App {
             if muted {
                 icon.set_opacity(0.55);
             }
-            self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
+            if ch.is_some_and(|c| c.modes.contains(&crate::git::GITLINK)) {
+                self.icons
+                    .paint(&icon, Icon::FolderOpen, at(x + 4.), 15., ink.dim);
+            } else {
+                self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
+            }
         }
         let (dir, name) = if row.folder {
             None
@@ -1348,7 +1348,16 @@ impl Session {
                 action(ui, &format!("Show {before}"), Action::Open(Mode::Previous));
             }
         }
-        if !row.folder && !self.disk_list() {
+        if local
+            && ch.is_some_and(|c| c.modes[1] == crate::git::GITLINK)
+            && self
+                .location
+                .root()
+                .is_some_and(|root| crate::git::nested(root, &row.path))
+        {
+            action(ui, "Open repository", Action::OpenFolder);
+        }
+        if !row.folder && self.tree_hit(&row.path).in_comparison(self.s.as_deref()) {
             action(ui, "File history", Action::History);
         }
         if local {

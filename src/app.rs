@@ -593,6 +593,11 @@ pub(crate) fn change_summary(s: &Snapshot, stats: &Stats) -> String {
     if s.bulk {
         text.push_str("\nUntracked files were excluded from rename detection.");
     }
+    if s.exact {
+        text.push_str(
+            "\nOnly identical files are shown as renamed. This clone lacks some contents.",
+        );
+    }
     text
 }
 

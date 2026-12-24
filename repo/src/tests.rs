@@ -693,6 +693,147 @@ fn listing_distinguishes_tag_like_names_and_missing_staged_files() -> Result<()>
 }
 
 #[test]
+fn one_odd_entry_leaves_the_other_changes_complete() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    for name in ["edited", "moved"] {
+        fs::write(root.join(name), "1\n2\n3\n4\n5\n6\n7\n8\n")?;
+    }
+    commit(root);
+    run(root, &["worktree", "add", "-b", "agent", "nested/agent"]);
+    run(root, &["init", "nested/empty"]);
+    fs::write(root.join("edited"), "1\n")?;
+    fs::rename(root.join("moved"), root.join("renamed"))?;
+    fs::write(root.join("secret"), "x")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("secret"), fs::Permissions::from_mode(0o000))?;
+    }
+    let working = git::Local::All.comparison();
+    let s = git::index(root, &working)?;
+    let names: Vec<_> = s.changes.keys().map(String::as_str).collect();
+    let expected = [
+        "edited",
+        "nested/agent",
+        "nested/empty",
+        "renamed",
+        "secret",
+    ];
+    assert_eq!(names, expected);
+    assert_eq!(s.files, expected);
+    assert_eq!(s.changes["renamed"].old.as_deref(), Some("moved"));
+    assert_eq!(git::stats(&s)?["edited"].minus, 7);
+    let head = git::resolve(root, "HEAD")?;
+    assert_eq!(git::gitlink(root, None, "nested/agent")?, Some(head));
+    assert_eq!(git::gitlink(root, None, "nested/empty")?, None);
+    // The picker counts what Changes lists.
+    let tree = &git::worktrees(root, &|| false)?[0];
+    let summary = git::summary(tree, &git::Mainline::read(root, &|| false), &|| false)?;
+    assert_eq!(summary, "5 uncommitted changes");
+    Ok(())
+}
+
+#[test]
+fn a_moved_submodule_is_noticed_and_opens_from_the_recorded_commit() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    let sub = root.join("sub");
+    fs::create_dir(&sub)?;
+    run(&sub, &["init"]);
+    fs::write(sub.join("file"), "first")?;
+    commit(&sub);
+    let first = git::resolve(&sub, "HEAD")?;
+    commit(root);
+    let working = git::Local::All.comparison();
+    let before = git::index(root, &working)?;
+    assert!(before.changes.is_empty());
+    let mut watch = None;
+    Watch::sync(&mut watch, &before, &working, &|| false)?;
+
+    fs::write(sub.join("file"), "second")?;
+    commit(&sub);
+    let log = [(sub.join(".git/logs/HEAD"), false)];
+    let changes = watch
+        .unwrap()
+        .relevant(&before, Changes::Paths(log.into()))
+        .unwrap();
+    assert!(changes.affects(&before, &before, "sub"));
+
+    let live = git::index(root, &working)?;
+    let range = |s: &git::Index| s.changes["sub"].submodule(s.right.is_none());
+    assert_eq!(range(&live), Some(Compare::since(&first)));
+    commit(root);
+    let committed = git::index(root, &Compare::commit("HEAD".into()))?;
+    let expected = Compare {
+        base: first,
+        target: git::resolve(&sub, "HEAD")?,
+    };
+    assert_eq!(range(&committed), Some(expected));
+    Ok(())
+}
+
+#[test]
+fn listing_leaves_out_what_a_sparse_checkout_does() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    for name in ["here", "outside"] {
+        fs::write(root.join(name), name)?;
+    }
+    commit(root);
+    // The same flag also hides local edits to a file that is present.
+    run(
+        root,
+        &["update-index", "--skip-worktree", "here", "outside"],
+    );
+    fs::remove_file(root.join("outside"))?;
+    let s = git::index(root, &git::Local::All.comparison())?;
+    assert_eq!(s.files, ["here"]);
+    assert!(s.changes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_partial_clone_lists_changes_and_names_what_it_lacks() -> Result<()> {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("old"), "1\n2\n3\n4\n")?;
+    fs::write(root.join("kept"), "a\n")?;
+    commit(root);
+    fs::rename(root.join("old"), root.join("new"))?;
+    fs::write(root.join("new"), "1\n2\n3\n5\n")?;
+    fs::write(root.join("kept"), "a\nb\n")?;
+    commit(root);
+    let id = git::line(root, &["rev-parse", "HEAD~1:old"])?;
+    let object = root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    // Git marks objects read-only, which stops Windows from deleting them.
+    fs::rename(&object, root.join("gone"))?;
+    run(root, &["config", "remote.origin.promisor", "true"]);
+    let cmp = Compare {
+        base: "HEAD~1".into(),
+        target: "HEAD".into(),
+    };
+    let s = git::index(root, &cmp)?;
+    let kinds: Vec<_> = s
+        .changes
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.kind))
+        .collect();
+    assert_eq!(kinds, [("kept", 'M'), ("new", 'A'), ("old", 'D')]);
+    let stats = git::stats(&s)?;
+    assert_eq!((stats["kept"].plus, stats["new"].plus), (1, 4));
+    let error = |path| {
+        git::blob(root, &s.left, path, 100, || false)
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert!(error("old").contains(&format!("git fetch origin {id}")));
+    assert_eq!(error("never"), "File not found in Git");
+    Ok(())
+}
+
+#[test]
 fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -> Result<()> {
     use crate::checkout::{Destination, Goal, Plan};
     let t = init();

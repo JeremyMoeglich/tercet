@@ -277,6 +277,10 @@ pub(super) fn bindings(
 }
 
 impl Session {
+    // The open entry stands for another repository in this one.
+    pub(super) fn repository(&self) -> bool {
+        matches!(&self.doc, Some(Document::Text(t)) if t.file_info.repository)
+    }
     pub(super) fn can_open_external(&self, key: &str, ch: Option<&crate::git::Change>) -> bool {
         !self.snapshot()
             && ch.is_none_or(|c| {
@@ -308,7 +312,7 @@ impl App {
             Open(Server) => r.location.scanned(),
             Open(Places | Commands) => true,
             Sidebar => r.location.single_file().is_none(),
-            OpenAround => r.location.single_file().is_some(),
+            OpenAround => r.location.single_file().is_some() || r.repository(),
             PreviousPlace => self.has_previous(),
             OnDisk => r.location.comparison().is_some() && (r.snapshot() || self.unavailable()),
             ReopenPlace => self.forgotten.is_some(),
@@ -481,6 +485,7 @@ impl App {
                 )
                 .into();
             }
+            OpenAround if r.repository() => "Open this repository",
             OpenAround if !r.in_worktree => "Open folder around this file",
             CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
@@ -583,7 +588,7 @@ impl App {
                     Open(Viewer) => "choose viewer language syntax highlighting",
                     PinPlace => "folder",
                     SaveComparison => "pin save comparison",
-                    OpenAround => "folder worktree",
+                    OpenAround => "folder worktree submodule nested",
                     PreviousPlace => "previous folder switch back",
                     ReopenPlace => "forgotten folder",
                     OnDisk => "worktree folder on disk",
@@ -670,7 +675,15 @@ impl App {
             PinPlace => self.toggle_pin(),
             SaveComparison => self.toggle_saved(),
             Saved(index) => self.open_saved(ctx, index),
-            OpenAround => self.open_around(),
+            OpenAround => {
+                if self.session.repository()
+                    && let Some(hit) = &self.session.current
+                {
+                    self.open_inside(ctx, &hit.path.clone());
+                } else {
+                    self.open_around();
+                }
+            }
             PreviousPlace => self.previous_place(ctx),
             OnDisk => self.on_disk(ctx),
             ReopenPlace => self.undo_forget(ctx),

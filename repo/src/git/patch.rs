@@ -44,13 +44,11 @@ pub fn write(
     cmd.arg(crate::files::native(path))
         .args(change.old.as_deref().map(crate::files::native));
     let _index = if s.right.is_none() {
-        let added = (s.bulk || matches!(change.kind, 'A' | 'R')).then(|| path.to_string());
-        Some(worktree_index(
-            &s.root,
-            added.as_slice(),
-            &mut cmd,
-            &cancel,
-        )?)
+        let path = path.to_owned();
+        let added = (s.bulk || matches!(change.kind, 'A' | 'R')).then_some(&path);
+        let (dir, _) = worktree_index(&s.root, added.as_slice(), &cancel)?;
+        super::use_index(&mut cmd, &dir);
+        Some(dir)
     } else {
         None
     };

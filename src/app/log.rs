@@ -166,7 +166,7 @@ impl App {
         self.log.title = match &request {
             Request::Range => "Commits in comparison".into(),
             Request::History => match s.history_tip(false) {
-                Some(id) if s.head.as_deref() != Some(id) || s.branch == "detached" => {
+                Some(id) if s.head.as_deref() != Some(id) => {
                     format!("History through {}", crate::git::ref_label(id))
                 }
                 _ => format!("Commit history · {}", s.branch),

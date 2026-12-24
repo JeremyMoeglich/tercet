@@ -19,8 +19,8 @@ impl Session {
         view.target.strip_prefix("refs/heads/")
     }
 
-    // Don't imply that a revision or a server preview is on the
-    // currently checked-out branch.
+    // Staged changes belong to the branch the commit will land on. Don't
+    // imply that a revision or a server preview is on it as well.
     pub(super) fn worktree_label(&self) -> Option<&str> {
         let view = self.location.comparison()?;
         if self.inspection.is_some() {
@@ -33,7 +33,8 @@ impl Session {
                 None => "Worktree",
             });
         }
-        if !view.live() && self.viewed_branch().is_none() {
+        let layer = view.live() || view.target == crate::git::INDEX;
+        if !layer && self.viewed_branch().is_none() {
             return None;
         }
         self.s

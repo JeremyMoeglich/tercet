@@ -148,6 +148,12 @@ Click the branch beside the folder name or press **Ctrl+W**. When you view anoth
 
 Tercet checks the destination again before switching. It blocks tracked edits, locks, unfinished Git operations and detached work that needs saving. Untracked and ignored files can stay if Git can switch without overwriting them. Tercet never stashes your work. New worktrees are ordinary Git worktrees. Manage them with `git worktree list` and `git worktree remove <path>`.
 
+### Repositories inside a repository
+
+A submodule, an agent's worktree or any other repository inside this one is a single entry in **Changes**. It names a commit, not the files in it. Click **Open repository** or press Enter to read those. A submodule opens from its recorded commit to what is there now, a new repository with its own last comparison. **Ctrl+Tab** returns. New commits in it show up here by themselves. Press Ctrl+R after other edits.
+
+If Git won't read a repository, for example because it belongs to another user, Tercet shows Git's explanation and can still browse the files. In a partial clone, contents that were never downloaded are named with the `git fetch` command that gets them. Without them only identical files are paired as renames.
+
 ## Hosted reviews
 
 Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste an HTTPS link into **Ctrl+O** or pass it to the CLI.

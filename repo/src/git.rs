@@ -6,7 +6,7 @@ pub use worktree::*;
 
 use crate::files::{git_paths, native};
 use crate::process::{capture, collect, pipe};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -72,7 +72,10 @@ pub(crate) fn run(c: &mut Command, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context(Unavailable)?;
+        .map_err(|e| match c.get_current_dir() {
+            Some(dir) if !dir.is_dir() => anyhow!("Not a folder · {}", dir.display()),
+            _ => anyhow::Error::new(e).context(Unavailable),
+        })?;
     let writer = stdin.map(|data| {
         let mut input = child.stdin.take().unwrap();
         std::thread::spawn(move || input.write_all(&data))
@@ -142,6 +145,32 @@ pub(crate) fn empty_tree(root: &Path) -> Result<String> {
 
 pub fn repository(path: &Path) -> Result<PathBuf> {
     Ok(line(path, &["rev-parse", "--show-toplevel"])?.into())
+}
+
+// A repository stays one when Git can't read it, for example because it
+// belongs to another user. Opening it then shows Git's explanation. The
+// insides of a .git folder and bare repositories have no files to compare.
+pub fn enclosing(path: &Path) -> Option<PathBuf> {
+    if let Ok(root) = repository(path) {
+        return Some(root);
+    }
+    if line(path, &["rev-parse", "--git-dir"]).is_ok() {
+        return None;
+    }
+    path.ancestors()
+        .find(|dir| {
+            let git = dir.join(".git");
+            git.is_file() || git.join("HEAD").exists()
+        })
+        .map(Path::to_owned)
+}
+
+// A repository checked out at a path inside this one, whether or not it
+// was ever added as a submodule.
+pub fn nested(root: &Path, path: &str) -> bool {
+    let path = crate::files::relative(path);
+    crate::files::entry_type(root, &path).is_some_and(|ty| ty.is_dir())
+        && root.join(path).join(".git").exists()
 }
 
 pub(crate) fn line(root: &Path, args: &[&str]) -> Result<String> {
@@ -511,6 +540,22 @@ pub struct Change {
 }
 
 impl Change {
+    // What a submodule went through, as a comparison inside it. On disk that
+    // includes its uncommitted edits. A new one has no earlier commit.
+    pub fn submodule(&self, live: bool) -> Option<Compare> {
+        if self.conflict.is_some() {
+            return None;
+        }
+        let [old, new] = self.modes.map(|mode| mode == GITLINK);
+        let ids = || self.blobs.split_ascii_whitespace();
+        let base = ids().next().filter(|_| old);
+        let target = ids().next_back().filter(|_| new && !live);
+        (base.is_some() || target.is_some()).then(|| Compare {
+            base: base.unwrap_or_default().into(),
+            target: target.unwrap_or_default().into(),
+        })
+    }
+
     // Conflicts are index state. The diff against the chosen base may
     // independently be an addition, modification, deletion or even empty.
     pub fn status(&self) -> char {
@@ -549,6 +594,8 @@ pub struct Snapshot {
     pub changes: BTreeMap<String, Change>,
     pub files: Vec<String>,
     pub bulk: bool,
+    // Only identical files were paired as renames.
+    pub exact: bool,
     pub statuses: BTreeMap<char, usize>,
     pub deferred: usize,
 }
@@ -599,17 +646,15 @@ impl Snapshot {
             &self.root,
             head,
             indexed.then_some(INDEX),
+            self.exact,
             &["--raw", "--diff-filter=R"],
         );
         let _index = if indexed {
             None
         } else {
-            Some(worktree_index(
-                &self.root,
-                &[name.into()],
-                &mut cmd,
-                cancel,
-            )?)
+            let (dir, _) = worktree_index(&self.root, &[&name.to_owned()], cancel)?;
+            use_index(&mut cmd, &dir);
+            Some(dir)
         };
         let mut renamed = raw(&scan_output(cancel, &mut cmd, None)?, indexed)?;
         Ok(renamed.remove(name).and_then(|c| c.old))
@@ -724,14 +769,14 @@ fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
     c.arg("--");
 }
 
-fn diff(root: &Path, left: &str, right: Option<&str>, format: &[&str]) -> Command {
+fn diff(root: &Path, left: &str, right: Option<&str>, exact: bool, format: &[&str]) -> Command {
     let mut c = git(root);
     c.args([
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "-z",
-        "-M",
+        if exact { "-M100%" } else { "-M" },
         "-l250",
         "--no-abbrev",
     ])
@@ -829,7 +874,7 @@ fn paths(listing: Vec<u8>) -> Result<Vec<String>> {
         .collect())
 }
 
-pub(super) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf> {
+pub(crate) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf> {
     let dir = root.join(".git");
     if dir.is_dir() {
         return Ok(dir);
@@ -838,13 +883,17 @@ pub(super) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf>
     Ok(root.join(native(git_paths(&path)?.trim_end_matches('\n'))))
 }
 
+fn use_index(command: &mut Command, dir: &tempfile::TempDir) {
+    command.env("GIT_INDEX_FILE", dir.path().join("index"));
+}
+
 // Even with --no-optional-locks, git diff can refresh the index after
 // a file was rewritten with identical contents. Disabling refresh reports
 // spurious changes. Let raw, stats and patch reads refresh a private copy.
+// Returns whether the new paths could be added to it.
 fn worktree_index(
     root: &Path,
-    new: &[String],
-    cmd: &mut Command,
+    new: &[&String],
     cancel: &dyn Fn() -> bool,
 ) -> Result<(tempfile::TempDir, bool)> {
     let mut builder = tempfile::Builder::new();
@@ -865,14 +914,14 @@ fn worktree_index(
         std::io::copy(&mut original, &mut copy)?;
         copy.set_modified(original.metadata()?.modified()?)?;
     }
-    cmd.env("GIT_INDEX_FILE", &dst);
     // Intent-to-add includes new paths in rename detection without
-    // staging their contents. List mass imports separately instead.
-    if new.is_empty() || new.len() > 4096 {
-        return Ok((dir, !new.is_empty()));
+    // staging their contents.
+    if new.is_empty() {
+        return Ok((dir, true));
     }
     let mut add = git(root);
-    add.env("GIT_INDEX_FILE", &dst).args([
+    use_index(&mut add, &dir);
+    add.args([
         "-c",
         "core.splitIndex=false",
         "add",
@@ -880,8 +929,97 @@ fn worktree_index(
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ]);
-    let bulk = scan_output(cancel, &mut add, Some(nul(new.iter().map(String::as_str)))).is_err();
-    Ok((dir, bulk))
+    let paths = nul(new.iter().map(|p| p.as_str()));
+    let added = scan_output(cancel, &mut add, Some(paths)).is_ok();
+    Ok((dir, added))
+}
+
+// Git gives up on every file of a batch when it cannot open one of them.
+fn readable(root: &Path, path: &str) -> Option<u64> {
+    let path = root.join(native(path));
+    let info = fs::symlink_metadata(&path).ok()?;
+    (!info.is_file() || fs::File::open(path).is_ok()).then_some(info.len())
+}
+
+struct Diff {
+    changes: BTreeMap<String, Change>,
+    exact: bool,
+    bulk: bool,
+    temp: Option<tempfile::TempDir>,
+}
+
+// The comparison and the worktree picker both count what this returns.
+fn changes(
+    root: &Path,
+    left: &str,
+    right: Option<&str>,
+    state: &worktree::Status,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Diff> {
+    let mut temp = None;
+    let mut unlisted: Vec<&String> = vec![];
+    let mut bulk = false;
+    if right.is_none() {
+        let (new, unreadable): (Vec<_>, Vec<_>) = if state.new.len() > 4096 {
+            bulk = true;
+            (vec![], state.new.iter().collect())
+        } else {
+            state.new.iter().partition(|p| readable(root, p).is_some())
+        };
+        let (dir, listed) = worktree_index(root, &new, cancel)?;
+        unlisted = unreadable;
+        if !listed {
+            bulk = true;
+            unlisted.extend(new);
+        }
+        temp = Some(dir);
+    }
+    let list = |exact| {
+        let mut cmd = diff(root, left, right, exact, &["--raw"]);
+        if let Some(dir) = &temp {
+            use_index(&mut cmd, dir);
+        }
+        raw(&scan_output(cancel, &mut cmd, None)?, right.is_some())
+    };
+    // Similar files are found by reading them. A partial clone may lack
+    // old contents, but it always has their IDs.
+    let (mut changes, exact) = match list(false) {
+        Ok(changes) => (changes, false),
+        Err(e) if cancel() => return Err(e),
+        Err(_) => (list(true)?, true),
+    };
+    for path in unlisted {
+        changes
+            .entry(path.clone())
+            .and_modify(|ch| ch.kind = 'M')
+            .or_insert(Change {
+                kind: 'A',
+                ..Default::default()
+            });
+    }
+    for path in &state.nested {
+        changes.entry(path.clone()).or_insert(Change {
+            kind: 'A',
+            modes: [0, GITLINK],
+            ..Default::default()
+        });
+    }
+    for (path, reason) in &state.unmerged {
+        let ch = changes.entry(path.clone()).or_insert_with(|| Change {
+            kind: 'U',
+            ..Default::default()
+        });
+        ch.conflict = Some(*reason);
+        if left == INDEX {
+            ch.kind = 'U';
+        }
+    }
+    Ok(Diff {
+        changes,
+        exact,
+        bulk,
+        temp,
+    })
 }
 
 pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
@@ -894,11 +1032,22 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
     std::thread::scope(|scope| {
         let tracked = compare.live().then(|| {
             scope.spawn(|| {
-                paths(scan_output(
+                let listing = scan_output(
                     cancel,
-                    git(root).args(["ls-files", "-z", "--cached"]),
+                    git(root).args(["ls-files", "-z", "-t", "--cached"]),
                     None,
-                )?)
+                )?;
+                // A sparse checkout keeps index entries for the files it
+                // leaves out. Git tags them S.
+                let present = |path| root.join(native(path)).symlink_metadata().is_ok();
+                anyhow::Ok(
+                    git_paths(&listing)?
+                        .split_terminator('\0')
+                        .filter_map(|row| row.split_once(' '))
+                        .filter(|&(tag, path)| tag != "S" || present(path))
+                        .map(|(_, path)| path.to_owned())
+                        .collect::<Vec<_>>(),
+                )
             })
         });
         let state = compare
@@ -920,7 +1069,12 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 .or(name)
                 .or_else(|| line(root, &["symbolic-ref", "-q", "HEAD"]).ok())
                 .filter(|n| n != "HEAD");
-            (id, name.as_deref().map_or("detached", ref_label).to_owned())
+            let label = match (&name, &id) {
+                (Some(name), _) => ref_label(name).to_owned(),
+                (None, Some(id)) => worktree::detached(id),
+                (None, None) => String::new(),
+            };
+            (id, label)
         };
         let (automatic, left, right) = if compare.automatic() {
             // Resolve the branch once. The fork, diff and list of files all
@@ -950,7 +1104,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 compare.endpoints(root, false, head.as_deref(), &operation, cancel)?;
             (None, left, right)
         };
-        let mut state = state
+        let state = state
             .map(|s| s.join().unwrap())
             .transpose()?
             .unwrap_or_default();
@@ -979,45 +1133,16 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 None,
             )?)?
         } else {
-            std::mem::take(&mut state.new)
+            [state.new.as_slice(), &state.nested].concat()
         };
-        let mut cmd = diff(root, &left, right.as_deref(), &["--raw"]);
-        let (temp, bulk) = if right.is_none() {
-            let (dir, bulk) = worktree_index(root, &files, &mut cmd, cancel)?;
-            (Some(dir), bulk)
-        } else {
-            (None, false)
-        };
-        let mut changes = if right.as_ref() == Some(&left) {
-            BTreeMap::new()
-        } else {
-            raw(&scan_output(cancel, &mut cmd, None)?, right.is_some())?
-        };
-
-        if bulk {
-            for file in &files {
-                changes
-                    .entry(file.clone())
-                    .and_modify(|ch| ch.kind = 'M')
-                    .or_insert(Change {
-                        kind: 'A',
-                        ..Default::default()
-                    });
-            }
-        }
+        let Diff {
+            mut changes,
+            exact,
+            bulk,
+            temp,
+        } = changes(root, &left, right.as_deref(), &state, cancel)?;
         if let Some(tracked) = tracked {
-            let tracked = tracked.join().unwrap()?;
-            for (path, reason) in state.unmerged {
-                let ch = changes.entry(path).or_insert_with(|| Change {
-                    kind: 'U',
-                    ..Default::default()
-                });
-                ch.conflict = Some(reason);
-                if left == INDEX {
-                    ch.kind = 'U';
-                }
-            }
-            files.extend(tracked);
+            files.extend(tracked.join().unwrap()?);
             if !state.missing.is_empty() {
                 files.retain(|p| !state.missing.contains(p));
             }
@@ -1065,6 +1190,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 changes,
                 files,
                 bulk,
+                exact,
                 statuses,
                 deferred,
             }),
@@ -1153,8 +1279,10 @@ impl Drop for Objects {
 
 // A gitlink is a commit ID, not a blob in the parent repository. Ask
 // the parent for the recorded pointer even if the submodule is absent.
-pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
+// A nested repository without a commit has no pointer yet.
+pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<Option<String>> {
     let format = "--format=%(objectmode) %(objectname)";
+    let nested = rev.is_none() && nested(root, path);
     let path = native(path);
     let mut cmd = git(root);
     if let Some(rev) = rev.filter(|r| *r != INDEX) {
@@ -1163,21 +1291,23 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
         cmd.args(["ls-files", format, "--"]);
     }
     let record = output_line(cmd.arg(&path))?;
+    // Git has no record of a repository that was never added. An unmerged
+    // index lists up to three objects. None of those stages reliably
+    // identifies the submodule checkout on disk.
+    if nested && (record.is_empty() || record.contains('\n')) {
+        let dir = root.join(&path);
+        return match resolve(&dir, "HEAD") {
+            Err(_) if line(&dir, &["symbolic-ref", "-q", "HEAD"]).is_ok() => Ok(None),
+            id => id.map(Some),
+        };
+    }
     let id = record
         .strip_prefix("160000 ")
         .context("Not a Git submodule")?;
-    // An unmerged index lists up to three objects. None of those
-    // stages reliably identifies the submodule checkout on disk.
-    if id.contains('\n') {
-        let dir = root.join(&path);
-        ensure!(
-            rev.is_none()
-                && crate::files::entry_type(root, Path::new(&path)).is_some_and(|ty| ty.is_dir())
-                && dir.join(".git").exists(),
-            "No checked-out submodule for this conflict"
-        );
-        return resolve(&dir, "HEAD");
-    }
+    ensure!(
+        !id.contains('\n'),
+        "No checked-out submodule for this conflict"
+    );
     if rev.is_none() {
         let patch = output_line(
             git(root)
@@ -1196,10 +1326,10 @@ pub fn gitlink(root: &Path, rev: Option<&str>, path: &str) -> Result<String> {
             .lines()
             .find_map(|l| l.strip_prefix("+Subproject commit "))
         {
-            return Ok(new.into());
+            return Ok(Some(new.into()));
         }
     }
-    Ok(id.into())
+    Ok(Some(id.into()))
 }
 
 pub enum Blob {
@@ -1244,6 +1374,34 @@ impl Drop for BlobReader {
     }
 }
 
+// Git reports a path that never existed and contents that a partial clone
+// left on the server the same way. Only the first has no ID.
+fn absent(root: &Path, rev: &str, path: &str) -> anyhow::Error {
+    let name = native(&format!("{rev}:{path}")).into_owned();
+    let id = output_line(git(root).args(["rev-parse", "--verify", "-q"]).arg(name));
+    let Some(id) = id.ok().filter(|id| oid(id)) else {
+        return anyhow!("File not found in Git");
+    };
+    let promisor = line(
+        root,
+        &[
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^remote\..*\.promisor$",
+        ],
+    );
+    match promisor.ok().as_deref().and_then(|name| {
+        let name = name.lines().next()?;
+        name.strip_prefix("remote.")?.strip_suffix(".promisor")
+    }) {
+        Some(remote) => anyhow!(
+            "This partial clone hasn't downloaded these contents. To get them, run\ngit fetch {remote} {id}"
+        ),
+        None => anyhow!("These contents are missing from the clone · {id}"),
+    }
+}
+
 // One lookup provides both the size and contents. In particular, re-staging
 // a path cannot pair one blob's size with another blob's contents. Large
 // inputs continue through the pager by immutable object ID.
@@ -1265,7 +1423,7 @@ pub fn blob(
         let (id, size) = std::str::from_utf8(&header)?
             .split_once(" blob ")
             .filter(|(id, _)| oid(id))
-            .context("File not found in Git")?;
+            .ok_or_else(|| absent(root, rev, path))?;
         let size: u64 = size.parse()?;
         if size > limit {
             return Ok((
@@ -1349,7 +1507,7 @@ fn bounded<'a>(
                 queries.extend_from_slice(native(path).as_encoded_bytes());
             }
             queries.push(0);
-        } else if size(&s.root, None, p).is_ok_and(|n| n <= 4 * 1024 * 1024) {
+        } else if readable(&s.root, p).is_some_and(|n| n <= 4 * 1024 * 1024) {
             keep.insert(p);
         }
     }
@@ -1393,9 +1551,15 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
     let all = paths.len() == s.changes.len() && (s.right.is_some() || paths.len() >= 128);
     let mut remaining = paths.as_slice();
     while !remaining.is_empty() {
-        let mut c = diff(&s.root, &s.left, s.right.as_deref(), &["--numstat"]);
+        let mut c = diff(
+            &s.root,
+            &s.left,
+            s.right.as_deref(),
+            s.exact,
+            &["--numstat"],
+        );
         if let Some(dir) = &s.temp {
-            c.env("GIT_INDEX_FILE", dir.path().join("index"));
+            use_index(&mut c, dir);
         }
         let count = if all {
             remaining.len()

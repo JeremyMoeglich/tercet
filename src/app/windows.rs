@@ -290,6 +290,24 @@ impl App {
         self.session.leave_text();
     }
 
+    // Open a folder of this project on its own. A repository shows what this
+    // comparison says about it, or its own last comparison.
+    pub(super) fn open_inside(&mut self, ctx: &Context, path: &str) {
+        let r = &self.session;
+        let Some(root) = r.location.root() else {
+            return;
+        };
+        let folder = root.join(crate::files::relative(path));
+        let change = r.s.as_ref().and_then(|s| s.changes.get(path));
+        if let Some(cmp) = change.and_then(|c| c.submodule(!r.snapshot())) {
+            self.select_place(ctx, Location::local(folder, Some(cmp)));
+        } else if folder.join(".git").exists() {
+            self.open_folder(Folder::Open(folder));
+        } else {
+            self.select_place(ctx, Location::local(folder, None));
+        }
+    }
+
     // Continue in the folder or worktree around a single file.
     pub(super) fn open_around(&mut self) {
         let Some(file) = self.session.location.single_file().map(Path::to_owned) else {

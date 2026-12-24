@@ -30,6 +30,13 @@ impl App {
             Some(Document::Text(t)) => {
                 let t = t.clone();
                 self.draw_text(ui, &t, &hit, detected, active);
+                if active
+                    && t.file_info.repository
+                    && ui.memory(|m| m.focused().is_none())
+                    && ui.input(keys::enter)
+                {
+                    self.run(ui.ctx(), commands::Action::OpenAround);
+                }
             }
             Some(Document::Archive(dir)) => {
                 if let Some(name) =

@@ -22,6 +22,8 @@ pub(in crate::app) fn git_info(change: &crate::git::Change) -> Option<String> {
     let [a, b] = change.modes;
     let mode = |value| match value {
         SYMLINK => "Symbolic link",
+        // Git has an ID for everything it was told about.
+        GITLINK if a == 0 && change.blobs.is_empty() => "Nested repository",
         GITLINK => "Submodule",
         0o100755 => "Executable",
         _ => "Regular file",
@@ -33,7 +35,7 @@ pub(in crate::app) fn git_info(change: &crate::git::Change) -> Option<String> {
     if a != 0 && b != 0 && a != b {
         notes.push(format!("{} {a:06o}  →  {} {b:06o}", mode(a), mode(b)));
     } else if matches!(a.max(b), SYMLINK | GITLINK | 0o100755) {
-        notes.push(format!("{}   {:06o}", mode(a.max(b)), a.max(b)));
+        notes.push(mode(a.max(b)).into());
     }
     (!notes.is_empty()).then(|| notes.join("    ·    "))
 }
@@ -133,7 +135,8 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
     }
     let ignoring = r.change().is_some()
         && matches!(&r.doc, Some(Document::Text(t)) if t.comparison == crate::document::Comparison::IgnoreSpace);
-    if notes.is_empty() && !ignoring && !partial {
+    let repository = r.repository();
+    if notes.is_empty() && !ignoring && !partial && !repository {
         return None;
     }
     let message = notes.join("    ·    ");
@@ -144,9 +147,22 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                if repository
+                    && button(ui, "Open repository", true)
+                        .on_hover_ui(|ui| {
+                            let range = change.and_then(|c| c.submodule(!r.snapshot()));
+                            ui.label(
+                                range.map_or_else(|| "Open its own changes".into(), |c| c.label()),
+                            );
+                            ui.weak("Enter");
+                        })
+                        .clicked()
+                {
+                    action = Some(commands::Action::OpenAround);
+                }
                 if partial
                     && button(ui, "Staged version differs", true)
-                        .on_hover_text("Session the staged version that would go in a commit")
+                        .on_hover_text("Review the staged version that would go in a commit")
                         .clicked()
                 {
                     action = Some(commands::Action::Working(Local::Staged));

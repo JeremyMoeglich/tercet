@@ -1,5 +1,5 @@
 //! Branch comparisons and worktree listings only read local Git state.
-use super::{fields, git, ref_label, scan_output};
+use super::{Local, fields, git, ref_label, scan_output};
 use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -56,6 +56,8 @@ impl Operation {
             "cherry-picking"
         } else if dir.join("REVERT_HEAD").is_file() {
             "reverting"
+        } else if dir.join("BISECT_LOG").is_file() {
+            "bisecting"
         } else {
             ""
         };
@@ -260,6 +262,10 @@ pub fn working_base(root: &Path, cancel: &dyn Fn() -> bool) -> Option<(String, S
         .map(|(name, id)| (name.to_owned(), id))
 }
 
+pub(super) fn detached(id: &str) -> String {
+    format!("detached · {}", ref_label(id))
+}
+
 #[derive(Debug, Clone)]
 pub struct Worktree {
     pub root: PathBuf,
@@ -294,7 +300,7 @@ pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>
             }
             if let Some(hash) = field.strip_prefix("HEAD ") {
                 w.head = hash.into();
-                w.branch = format!("detached · {}", &hash[..8])
+                w.branch = detached(hash)
             }
             if field == "locked" || field.starts_with("locked ") {
                 w.locked = true;
@@ -439,10 +445,11 @@ impl Conflict {
 #[derive(Default)]
 pub(super) struct Status {
     pub new: Vec<String>,
+    // Repositories inside this one that were never added to it.
+    pub nested: Vec<String>,
     pub missing: HashSet<String>,
     pub unmerged: Vec<(String, Conflict)>,
     pub partial: BTreeSet<String>,
-    count: usize,
 }
 
 pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
@@ -462,10 +469,13 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
     let mut deleted = HashSet::new();
     for row in listing.split_terminator('\0') {
         let path = row.get(3..).context("Missing status path")?;
-        state.count += 1;
         let xy = &row[..2];
         match (xy, Conflict::from_status(xy)) {
-            ("??", _) => state.new.push(path.into()),
+            // Git doesn't look inside another repository.
+            ("??", _) => match path.strip_suffix('/') {
+                Some(dir) => state.nested.push(dir.into()),
+                None => state.new.push(path.into()),
+            },
             (_, Some(why)) => {
                 if root
                     .join(crate::files::relative(path))
@@ -493,7 +503,6 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
     // untracked path. A commit would still remove it.
     for path in &state.new {
         if deleted.contains(path.as_str()) {
-            state.count -= 1;
             state.partial.insert(path.clone());
         }
     }
@@ -510,7 +519,14 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
             .is_some_and(|s| ref_label(s) == w.branch);
     let op = Operation::read(root, cancel);
     let base = choices.closest_fork(root, on_mainline, "HEAD", &op, cancel);
-    let changes = status(root, cancel)?.count;
+    let (left, _) = Local::All
+        .comparison()
+        .endpoints(root, false, None, &op, cancel)?;
+    let state = status(root, cancel)?;
+    let listed = super::changes(root, &left, None, &state, cancel)?.changes;
+    // Staged and unstaged edits can cancel out and still be uncommitted.
+    let hidden = state.partial.iter().filter(|p| !listed.contains_key(*p));
+    let changes = listed.len() + hidden.count();
     let mut parts = vec![];
     if !op.label.is_empty() {
         parts.push(op.label);

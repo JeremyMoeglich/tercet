@@ -174,13 +174,15 @@ impl Observer {
 
 // A directory can receive its first file long after mkdir. Start with
 // the folders Git identified and check the remaining children in batches,
-// pruning ignored output and nested worktrees before descending.
+// pruning ignored output before descending. Returns the repositories met on
+// the way instead of entering them.
 fn include_empty(
     s: &Snapshot,
     dirs: &mut HashSet<PathBuf>,
     mut visit: Vec<PathBuf>,
     cancel: &dyn Fn() -> bool,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
+    let mut nested = Vec::new();
     let known = dirs.len();
     while !visit.is_empty() {
         let mut children = Vec::new();
@@ -194,25 +196,30 @@ fn include_empty(
                     continue;
                 }
                 let path = entry.path();
-                if !dirs.contains(&path) && !path.join(".git").exists() {
+                if !dirs.contains(&path) {
                     children.push(path.strip_prefix(&s.root)?.to_owned());
                 }
             }
         }
         let ignored = git::ignored(&s.root, children.iter().map(|p| p.as_path().into()), cancel)?;
         for child in children {
-            if !ignored.contains(child.as_os_str().as_encoded_bytes()) {
-                ensure!(
-                    dirs.len() - known < MAX_DIRS,
-                    "Too many empty folders to watch"
-                );
-                let path = s.root.join(child);
-                dirs.insert(path.clone());
-                visit.push(path);
+            if ignored.contains(child.as_os_str().as_encoded_bytes()) {
+                continue;
             }
+            let path = s.root.join(child);
+            if path.join(".git").exists() {
+                nested.push(path);
+                continue;
+            }
+            ensure!(
+                dirs.len() - known < MAX_DIRS,
+                "Too many empty folders to watch"
+            );
+            dirs.insert(path.clone());
+            visit.push(path);
         }
     }
-    Ok(())
+    Ok(nested)
 }
 
 pub struct Watch<'a> {
@@ -221,6 +228,9 @@ pub struct Watch<'a> {
     git_dir: PathBuf,
     common: PathBuf,
     metadata: HashSet<PathBuf>,
+    // The log each repository inside this one keeps of its commits and
+    // checkouts, with its folder.
+    nested: HashMap<PathBuf, PathBuf>,
     ignored: HashSet<PathBuf>,
     resubscribe: bool,
 }
@@ -270,6 +280,7 @@ impl<'a> Watch<'a> {
             git_dir: root.join(git_dir),
             common: root.join(common),
             metadata: HashSet::new(),
+            nested: HashMap::new(),
             ignored: HashSet::new(),
             resubscribe: true,
         })
@@ -325,6 +336,7 @@ impl<'a> Watch<'a> {
                 "MERGE_HEAD",
                 "CHERRY_PICK_HEAD",
                 "REVERT_HEAD",
+                "BISECT_LOG",
                 "rebase-merge/msgnum",
                 "rebase-apply/next",
             ] {
@@ -352,7 +364,15 @@ impl<'a> Watch<'a> {
         // made while discovering empty folders must reach the next batch.
         if !worktree.is_empty() {
             self.observer.subscribe(dirs.clone())?;
-            include_empty(s, &mut dirs, worktree, self.cancel)?;
+            self.nested.clear();
+            for folder in include_empty(s, &mut dirs, worktree, self.cancel)? {
+                let Ok(dir) = git::git_dir(&folder, self.cancel) else {
+                    continue;
+                };
+                let log = dir.join("logs/HEAD");
+                dirs.extend(log.ancestors().find(|p| p.is_dir()).map(Path::to_owned));
+                self.nested.insert(log, folder);
+            }
             if self.observer.dirs.len() == dirs.len() {
                 return Ok(());
             }
@@ -372,7 +392,16 @@ impl<'a> Watch<'a> {
         };
         let mut git_changed = false;
         let mut unknown = Vec::new();
+        let mut moved = Vec::new();
         paths.retain(|path, created| {
+            // The first commit also creates the folder of the log.
+            let mut nested = self.nested.iter();
+            if let Some((_, folder)) =
+                nested.find(|(log, _)| *log == path || (*created && log.starts_with(path)))
+            {
+                moved.push(folder.clone());
+                return false;
+            }
             if self.metadata.contains(path)
                 || (*created && self.metadata.iter().any(|p| p.starts_with(path)))
             {
@@ -440,6 +469,8 @@ impl<'a> Watch<'a> {
                 }
             }
         }
+        self.resubscribe |= !moved.is_empty();
+        paths.extend(moved.into_iter().map(|folder| (folder, false)));
         // Content edits and ordinary file creates leave subscriptions intact.
         self.resubscribe |= git_changed;
         // Index replacement can change an unchanged file too. Git doesn't

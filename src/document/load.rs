@@ -1,7 +1,7 @@
 //! Resolve both sides once, walk any archive members, then dispatch by
 //! format. An explicit format reports errors. Automatic detection may retry
 //! with a less specialized viewer.
-use super::{Comparison, Document, Jump, Mode, Request, Side, Text, media};
+use super::{Comparison, Document, Jump, Mode, Request, Side, Text, Unreadable, media};
 use crate::{
     language::Language,
     pages::{Book, FileInfo, Format, Source, archive::Stack},
@@ -50,6 +50,11 @@ pub fn open(
             Source::from_git(root, rev, name, &cancelled)
         }
     };
+    let read = |side, rev, name| {
+        source(side, rev, name)
+            .context(Unreadable)
+            .context(Side(side))
+    };
     let depth = request.members.len();
     let archives = &mut request.archives;
     let browse = options.format == Format::Archive
@@ -72,10 +77,10 @@ pub fn open(
         || {
             Ok([
                 read_old
-                    .then(|| source(0, s.map(|s| s.left.as_str()), old))
+                    .then(|| read(0, s.map(|s| s.left.as_str()), old))
                     .transpose()?,
                 read_new
-                    .then(|| source(1, s.and_then(|s| s.right.as_deref()), path))
+                    .then(|| read(1, s.and_then(|s| s.right.as_deref()), path))
                     .transpose()?,
             ])
         },
@@ -92,6 +97,8 @@ pub fn open(
         .map_or(name, |src| src.inner(name));
     let mut file_info = FileInfo::detect(name, &sources, options.encoding);
     file_info.member = member.is_some();
+    file_info.repository =
+        modes[1] == crate::git::GITLINK && crate::git::nested(root, &request.path);
     if modes
         .iter()
         .any(|&m| matches!(m, crate::git::SYMLINK | crate::git::GITLINK))

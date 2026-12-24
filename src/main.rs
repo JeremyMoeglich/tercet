@@ -70,19 +70,12 @@ fn project(path: &Path, folder: bool) -> Result<location::Location> {
         );
         return Ok(location::Location::file(canonicalize(path)?));
     }
-    if !folder {
-        match git::repository(path) {
-            Ok(root) => return Ok(app::remembered(root)),
-            // Keep a repository a project even if Git cannot start. A retry
-            // can then restore its comparison without reopening the folder.
-            Err(e) if e.is::<git::Unavailable>() && path.join(".git").exists() => {
-                return Ok(app::remembered(canonicalize(path)?));
-            }
-            _ => {}
-        }
+    let path = canonicalize(path)?;
+    if !folder && let Some(root) = git::enclosing(&path) {
+        return Ok(app::remembered(root));
     }
-    std::fs::read_dir(path)?;
-    Ok(location::Location::local(canonicalize(path)?, None))
+    std::fs::read_dir(&path)?;
+    Ok(location::Location::local(path, None))
 }
 
 // An editor or compiler can name a line. The literal name comes first.

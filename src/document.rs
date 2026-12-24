@@ -46,6 +46,16 @@ impl std::fmt::Display for Side {
     }
 }
 
+// The stored contents could not be opened, so no other viewer can show them.
+#[derive(Debug)]
+pub struct Unreadable;
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cannot read file")
+    }
+}
+
 pub enum Document {
     Missing,
     Error(anyhow::Error),
