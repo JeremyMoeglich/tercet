@@ -6,7 +6,6 @@ use crate::{
     search::{Hit, paths},
 };
 use std::{
-    borrow::Cow,
     ops::Range,
     path::{Component, Path, PathBuf},
 };
@@ -162,7 +161,7 @@ pub fn at(line: &str, at: usize, prose: bool) -> Option<Candidates> {
             && let Some(end) = line[at..].find(quote).map(|i| at + i)
         {
             let rest = line[end + 1..].strip_prefix(", line ").unwrap_or("");
-            add(start + 1..end, digits(rest));
+            add(start + 1..end, paths::digits(rest));
         }
     }
     let bracket =
@@ -178,39 +177,6 @@ pub fn at(line: &str, at: usize, prose: bool) -> Option<Candidates> {
         add(span, "");
     }
     (!list.is_empty()).then_some(Candidates(list))
-}
-
-fn digits(text: &str) -> &str {
-    let end = text.find(|c: char| !c.is_ascii_digit());
-    &text[..end.unwrap_or(text.len())]
-}
-
-// The ways to read a path with a position, the literal name first.
-fn readings(text: &str) -> Vec<(Cow<'_, str>, Option<usize>, usize)> {
-    let number = |s: &str| s.trim().parse::<usize>().ok().map(|n| n.saturating_sub(1));
-    let mut list: Vec<_> = paths::locations(text)
-        .map(|(name, line, column)| (Cow::Borrowed(name), line, column))
-        .collect();
-    if let Some((name, at)) = text.strip_suffix(')').and_then(|t| t.rsplit_once('(')) {
-        let (line, column) = at.split_once(',').unwrap_or((at, "1"));
-        if let (Some(line), Some(column)) = (number(line), number(column)) {
-            list.push((name.into(), Some(line), column));
-        }
-    }
-    if let Some((name, anchor)) = text.split_once('#') {
-        let line = anchor.strip_prefix('L').and_then(|n| number(digits(n)));
-        list.push((name.into(), line, 0));
-    }
-    for i in 0..list.len() {
-        let (name, line, column) = &list[i];
-        if name.contains('%')
-            && let Ok(decoded) = percent_encoding::percent_decode_str(name).decode_utf8()
-        {
-            let decoded = Cow::Owned(decoded.into_owned());
-            list.push((decoded, *line, *column));
-        }
-    }
-    list
 }
 
 impl Origin {
@@ -301,7 +267,7 @@ impl Candidates {
             let target = if let Some(url) = web(text) {
                 Some(Target::Url(url))
             } else {
-                readings(text)
+                paths::readings(text)
                     .iter()
                     .take_while(|_| !cancel())
                     .find_map(|(name, line, column)| origin.find(name, *line, *column))

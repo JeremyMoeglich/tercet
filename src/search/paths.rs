@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{Context, Result};
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use std::{
+    borrow::Cow,
     path::Path,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -33,7 +34,55 @@ pub fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usiz
 }
 
 pub fn location(input: &str) -> (&str, Option<usize>, usize) {
-    locations(input).last().unwrap()
+    match bracket(input) {
+        // A lone number is more often a copy, such as report(1).
+        Some((name, line, Some(column))) => (name, Some(line), column),
+        _ => locations(input).last().unwrap(),
+    }
+}
+
+fn number(text: &str) -> Option<usize> {
+    Some(text.trim().parse::<usize>().ok()?.saturating_sub(1))
+}
+
+// Some compilers write main.ts(12,5) or main.cpp(12).
+fn bracket(text: &str) -> Option<(&str, usize, Option<usize>)> {
+    let (name, at) = text.strip_suffix(')')?.rsplit_once('(')?;
+    Some(match at.split_once(',') {
+        Some((line, column)) => (name, number(line)?, Some(number(column)?)),
+        None => (name, number(at)?, None),
+    })
+}
+
+// The ways to read a path with a position, the literal name first. Web
+// links write guide.md#L12.
+pub fn readings(text: &str) -> Vec<(Cow<'_, str>, Option<usize>, usize)> {
+    let mut list: Vec<_> = locations(text)
+        .map(|(name, line, column)| (Cow::Borrowed(name), line, column))
+        .collect();
+    if let Some((name, line, column)) = bracket(text) {
+        list.push((name.into(), Some(line), column.unwrap_or(0)));
+    }
+    if let Some((name, anchor)) = text.split_once('#') {
+        let line = anchor.strip_prefix('L').and_then(|n| number(digits(n)));
+        list.push((name.into(), line, 0));
+    }
+    for i in 0..list.len() {
+        let (name, line, column) = &list[i];
+        if name.contains('%')
+            && let Ok(decoded) = percent_encoding::percent_decode_str(name).decode_utf8()
+        {
+            let decoded = Cow::Owned(decoded.into_owned());
+            list.push((decoded, *line, *column));
+        }
+    }
+    list.retain(|(name, ..)| !name.is_empty());
+    list
+}
+
+pub fn digits(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_ascii_digit());
+    &text[..end.unwrap_or(text.len())]
 }
 
 pub const LIMIT: usize = 200;
@@ -334,11 +383,24 @@ pub fn literal(source: &Files, name: &str, changes: bool) -> Option<Hit> {
 }
 
 fn resolve_path(source: &Files, path: &Path, changes: bool, quoted: bool) -> Result<Option<Hit>> {
-    let path = if path.is_absolute() {
-        path.strip_prefix(source.root())
-            .context("Path is outside this project")?
-    } else {
+    let real;
+    let path = if !path.is_absolute() {
         path.strip_prefix(".").unwrap_or(path)
+    } else if let Ok(inside) = path.strip_prefix(source.root()) {
+        inside
+    } else {
+        // The way here can lead through a link.
+        real = path.canonicalize().unwrap_or_default();
+        let Ok(inside) = real.strip_prefix(source.root()) else {
+            return Ok(files::display(path)
+                .filter(|_| real.is_file())
+                .map(|name| Hit {
+                    disk: true,
+                    external: true,
+                    ..Hit::file(name)
+                }));
+        };
+        inside
     };
     let key = files::display(path).context("Invalid file path")?;
     // A literal backslash takes priority over a displayed byte escape.
@@ -366,8 +428,8 @@ pub fn lookup(
     let explicit = quoted || path.is_absolute() || path.starts_with(".");
     // On disk an exact match also avoids walking the dependency tree.
     if explicit || query.contains(['/', ':', '\\']) {
-        for (name, line, column) in locations(query) {
-            let Some(path) = files::unquote(name) else {
+        for (name, line, column) in readings(query) {
+            let Some(path) = files::unquote(&name) else {
                 continue;
             };
             if let Some(hit) = resolve_path(source, &path, changes, quoted)? {

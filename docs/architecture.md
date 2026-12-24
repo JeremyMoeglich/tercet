@@ -7,13 +7,17 @@ survive new features, with no promise of compatibility for outside callers.
 
 ## Following a file from disk to the screen
 
-1. **Identify the source.** [Location](../repo/src/location.rs) records what the
-   user chose. Its place is the folder, file or hosted review, whichever
-   comparison is showing. A [Snapshot](../repo/src/git.rs) describes the result of a scan.
-   A branch may move between scans. Preserve the choice in history and use
-   the resolved snapshot for reads. All files reads the directory independently
-   of Git. [Checkout](../repo/src/checkout.rs) owns worktree creation and
-   switching, including the final checks immediately before mutation.
+1. **Identify the source.** [Name](../src/open.rs) turns a path from the
+   [command line](../src/cli.rs), the picker, a dialog or a drop into a
+   location and a position. Nothing else interprets one, and its errors give
+   the reason and the path. [Location](../repo/src/location.rs) records what
+   the user chose. Its place is the folder, file or hosted review, whichever
+   comparison is showing. A [Snapshot](../repo/src/git.rs) describes the
+   result of a scan. A branch may move between scans. Preserve the choice in
+   history and use the resolved snapshot for reads. All files reads the
+   directory independently of Git. [Checkout](../repo/src/checkout.rs) owns
+   worktree creation and switching, including the final checks immediately
+   before mutation.
 2. **Read and position.** The app sends a [Request](../src/document.rs).
    The [reader](../src/jobs/reader.rs) owns page reuse, prefetch and the small
    text cache. [Document loading](../src/document/load.rs) chooses sources,

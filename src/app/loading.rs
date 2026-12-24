@@ -83,8 +83,8 @@ impl App {
         let focus = self.focus_after_scan.take();
         if let Some(Focus::Source(source)) = focus {
             self.read_source(source, false);
-        } else if let Some(Focus::Arrive(file)) = focus {
-            self.arrive(ctx, file);
+        } else if let Some(Focus::Position(file)) = focus {
+            self.open_position(file);
         } else if let Some(Focus::File(hit, jump)) = focus
             && !self
                 .session

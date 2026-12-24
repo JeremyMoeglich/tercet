@@ -124,7 +124,9 @@ impl App {
             if button(ui, hint(ui, "Next change", keys::NEXT_CHANGE), true).clicked() {
                 self.step_changes(1);
             }
-        } else if button(ui, hint(ui, "Go to file", keys::FILES), false).clicked() {
+        } else if self.available(commands::Action::Open(Dialog::Paths))
+            && button(ui, hint(ui, "Go to file", keys::FILES), false).clicked()
+        {
             self.dialog(Dialog::Paths);
         }
     }

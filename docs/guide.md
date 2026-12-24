@@ -43,7 +43,7 @@ Revision options override the remembered comparison. For example, to see the net
 | `--snapshot origin/main` | Browse the last fetched files for that branch |
 | `--folder` | Browse this directory even inside a larger worktree |
 
-`tercet src/cart.rs:42:7` opens [one file](#open-a-file) at a line and column. Use `--inspect` to print a summary without opening a window. With no argument Tercet opens the current repository or shows recent places.
+`tercet src/cart.rs:42:7` opens [one file](#open-a-file) at a line and column. Add any of these options to see it in that comparison instead, even if it has since been deleted. For example, `tercet src/cart.rs:42 --base main` opens the diff at that line. Use `--inspect` to print a summary without opening a window. With no argument Tercet opens the current repository or shows recent places.
 
 ## Read a change
 
@@ -92,7 +92,7 @@ This works in working files in Rust, TypeScript and JavaScript. Other languages 
 
 | Key | Action |
 | --- | --- |
-| Ctrl+P | Find a file by name or path. Append `:line:column` or a range like `:40-52` |
+| Ctrl+P | Find a file by name or path. Append `:line:column` or a range like `:40-52`. An absolute path can lead outside the project |
 | Ctrl+G | Go to a line, `line:column`, a relative line like `+10` or a hex offset |
 | Ctrl+L | Filter the sidebar. Try `src/ .rs !tests` or a rooted folder like `./src/` |
 | Ctrl+Shift+E / Ctrl+B | Reveal the current file / toggle the sidebar |
@@ -130,13 +130,17 @@ Right-click a path for **Show in file manager**. **Open with default app** hands
 
 Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file or folder dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back. If you drop several, the first one opens. Dropping doesn't work on GNOME with Wayland.
 
+A file of the project in that window stays in the project. You see its changes, or the file in **All files**. A snapshot gives way to the files on disk, and Back returns to it.
+
+**Ctrl+O**, **Ctrl+P** and the command line all take a path as a compiler or an agent prints it, such as `/work/shop/cart.rs:42:7` or `cart.ts(42,7)`.
+
 **Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
 
 Installing Tercet adds it to **Open with** and leaves your defaults alone. To change one, open such a file and choose **Make Tercet the default for .csv** from the menu beside the filename. Windows asks you to confirm in Settings, which needs the installed version. macOS can't pass files to Tercet from Finder yet. Use the terminal or drop the file on a window.
 
 ## Folders and worktrees
 
-**Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. Paste a directory and press Enter to open its worktree, or Shift+Enter to browse exactly that directory. **Ctrl+Tab** returns to the previous place in this window.
+**Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. Paste a path and press Enter to open the file or the worktree around the folder, or Shift+Enter to browse exactly that folder. **Ctrl+Tab** returns to the previous place in this window.
 
 **Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open.
 
@@ -275,7 +279,7 @@ Tercet draws on the processor when there is no GPU. Windows and macOS need nothi
 sudo apt install libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 mesa-vulkan-drivers
 ```
 
-This works over a remote desktop or a forwarded X11 display. OpenGL is used when Vulkan is missing or can't draw on that display.
+This works over a remote desktop or a forwarded X11 display (`ssh -X`). OpenGL is used when Vulkan is missing or can't draw on that display.
 
 ## Build from source
 

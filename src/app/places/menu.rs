@@ -1,5 +1,6 @@
 //! Open a recent place or a new one, from the welcome screen or Ctrl+O.
 use super::*;
+use crate::open::Name;
 use std::borrow::Cow;
 
 const ROW: f32 = 52.;
@@ -85,19 +86,6 @@ enum Choice {
     Link(crate::remote::Link),
     Browse(Dialog),
     Undo,
-}
-
-fn entered_path(input: &str, root: &Path) -> Option<PathBuf> {
-    let path = Path::new(input);
-    if path.is_absolute() {
-        Some(path.into())
-    } else if let Ok(tail) = path.strip_prefix("~") {
-        Some(dirs::home_dir()?.join(tail))
-    } else if path.starts_with(".") || path.starts_with("..") {
-        Some(root.join(path))
-    } else {
-        None
-    }
 }
 
 impl App {
@@ -317,13 +305,9 @@ impl App {
             .filter(|row| row.contains(&query))
             .collect();
         items.sort_by_key(|row| !row.entry.pinned);
-        let path = entered_path(
-            &self.query,
-            self.session
-                .location
-                .root()
-                .unwrap_or_else(|| Path::new(".")),
-        );
+        let path = Some(self.query.trim())
+            .filter(|text| crate::open::is_path(text))
+            .map(|text| Name::new(text, self.session.location.root().unwrap_or(Path::new("."))));
         // Treat an explicit path as the first choice. A saved entry at a
         // longer path (or a pinned sibling) must not intercept Enter.
         let first = usize::from(path.is_some());

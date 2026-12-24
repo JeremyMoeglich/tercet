@@ -250,7 +250,7 @@ fn picker_list(
 
 enum Focus {
     File(Hit, Option<Jump>),
-    Arrive(crate::claim::Position),
+    Position(crate::claim::Position),
     Source(crate::remote::Source),
 }
 
@@ -422,11 +422,12 @@ impl App {
         };
         if a.session.location.empty() {
             a.clear_session(&cc.egui_ctx);
-        } else if a.session.location.single_file().is_some() {
-            a.scan(None);
-            a.open_single_file(Some(file.unwrap_or_default()));
         } else {
             a.scan(None);
+            match file {
+                Some(file) => a.open_position(file),
+                None => a.open_single_file(None),
+            }
         }
         Ok(a)
     }
@@ -712,7 +713,7 @@ impl eframe::App for App {
             && let Some(path) = dropped
         {
             self.close();
-            self.open_folder(Folder::Open(path));
+            self.open_folder(Folder::Open(path.into()));
         }
         self.transfer.receive(&ctx);
         self.shortcuts(&ctx);

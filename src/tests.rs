@@ -714,10 +714,16 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
         let lookup = |q| search::paths::lookup(&scope, q, true, &[], &names, || false);
         assert!(lookup("./lib.rs:3")?.is_empty());
         assert_eq!(lookup("lib.rs:3")?[0].location(None), "src/lib.rs:3");
+        assert_eq!(lookup("lib.rs(3,1)")?[0].location(None), "src/lib.rs:3");
         assert_eq!(
             lookup("./former.txt")?.first().is_some_and(|h| h.base),
             scope.comparison().is_some()
         );
+        // A pasted path can lead out of the project.
+        let other = tempfile::NamedTempFile::new()?;
+        let query = format!("{}:2", other.path().display());
+        let found = search::paths::lookup(&scope, &query, true, &[], &names, || false)?;
+        assert!(found[0].external && found[0].line == Some(1));
     }
     Ok(())
 }

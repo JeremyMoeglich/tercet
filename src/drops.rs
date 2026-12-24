@@ -33,7 +33,7 @@ impl Drops {
         );
         // Several may be waiting. Leave none for a later frame.
         let dropped: Vec<_> = dropped.collect();
-        dropped.into_iter().find(|p| p.is_dir() || p.is_file())
+        dropped.into_iter().next()
     }
 }
 

@@ -15,6 +15,7 @@ use crate::{
     language::Language as Syntax,
     links::{self, Candidates, Link},
     lsp::{self, Position, Target},
+    open::{self, Name, Opened},
     remote,
     revisions::{Choice, History, Pick},
     search::{self, Hit, Origin},
@@ -57,7 +58,7 @@ pub enum Event {
     Log(Result<history::Page, String>),
     Revisions(Result<History, String>),
     Range(Result<Choice, String>),
-    Folder(Result<Option<Opened>, String>),
+    Folder(anyhow::Result<Option<Opened>>),
     Found(Result<Matches, String>),
     Snapshot {
         snapshot: Arc<Snapshot>,
@@ -89,12 +90,11 @@ pub enum Event {
     Worktrees(Result<git::Checkouts, String>),
     Summary(PathBuf, String),
 }
-type Opened = (crate::location::Location, Option<crate::claim::Position>);
 pub enum Folder {
     Choose(PathBuf),
     ChooseFile(PathBuf),
-    Open(PathBuf),
-    Exact(PathBuf),
+    Open(Name),
+    Exact(Name),
     Worktree(PathBuf),
     // The project of a single file, at the same line.
     Around(PathBuf, Option<usize>, usize),
@@ -557,42 +557,21 @@ impl Jobs {
     }
     pub fn folder(&self, request: Folder) {
         self.lookup(move |_| {
-            let exact = matches!(request, Folder::Exact(_));
-            let mut file = None;
-            let dir = match request {
-                Folder::Choose(start) => rfd::FileDialog::new()
-                    .set_title("Open folder")
-                    .set_directory(start)
-                    .pick_folder(),
-                Folder::ChooseFile(start) => rfd::FileDialog::new()
-                    .set_title("Open file")
-                    .set_directory(start)
-                    .pick_file(),
-                Folder::Open(path) | Folder::Exact(path) => Some(path),
-                Folder::Worktree(root) => {
-                    let location = crate::location::Location::worktree(root);
-                    return Event::Folder(Ok(Some((location, None))));
+            let pick = |title, start| rfd::FileDialog::new().set_title(title).set_directory(start);
+            let picked = |path: Option<PathBuf>| path.map(|p| Name::from(p).open());
+            Event::Folder(
+                match request {
+                    Folder::Choose(start) => picked(pick("Open folder", start).pick_folder()),
+                    Folder::ChooseFile(start) => picked(pick("Open file", start).pick_file()),
+                    Folder::Open(name) => Some(name.open()),
+                    Folder::Exact(name) => Some(name.folder()),
+                    Folder::Worktree(root) => {
+                        Some(Ok((crate::location::Location::worktree(root), None)))
+                    }
+                    Folder::Around(file, line, column) => Some(open::around(&file, line, column)),
                 }
-                Folder::Around(path, line, column) => {
-                    let parent = path.parent().map(Into::into);
-                    file = Some((path, line, column));
-                    parent
-                }
-            };
-            let open = |dir: PathBuf| {
-                let location = crate::project(&dir, exact)?;
-                let position = file.and_then(|(path, line, column)| {
-                    let relative = path.strip_prefix(location.root()?).ok()?;
-                    Some(crate::claim::Position {
-                        path: crate::files::display(relative)?.into_owned(),
-                        line,
-                        column,
-                    })
-                });
-                anyhow::Ok((location, position))
-            };
-            let result = dir.map(open).transpose().map_err(|e| e.to_string());
-            Event::Folder(result)
+                .transpose(),
+            )
         });
     }
     pub fn project_branches(&self, roots: std::collections::BTreeSet<PathBuf>) {

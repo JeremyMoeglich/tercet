@@ -1,0 +1,276 @@
+//! Reads the command line. A summary is printed here. Anything else says
+//! which place to open and what to show in it.
+use crate::{claim::Request, git, location::Location, open::Name, remote, tree};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const HELP: &str = "\
+tercet [DIRECTORY] [VIEW] [--inspect]
+tercet FILE[:LINE[:COLUMN]] [VIEW]
+tercet URL [--instance-path /gitlab] [--inspect]
+
+Open a project, a single file or a hosted review. A directory remembers its
+last comparison. Choose a view to override it, or to see a file in it. A window
+that already has the same thing open comes to the front.
+
+  --folder          Browse this directory, even inside a Git worktree
+  --snapshot REF    Browse the files at a branch, tag or commit
+  --commit REF      Compare one commit with its first parent
+  --working         Compare HEAD with the working tree, including untracked files
+  --staged          Compare HEAD (or --base REF) with the staging area
+  --unstaged        Compare the staging area with the working tree
+
+  --base REF        Start at this revision or the fork with this branch
+  --target REF      End at this revision instead of the working tree
+  --direct          Start at the branch tip instead of its fork
+
+Omit --base to use the default branch. For example, --target feature shows
+that branch's committed changes without switching the checkout.
+
+  --inspect         Print a summary without opening a window
+  --version         Print the installed version";
+
+#[derive(Default)]
+struct Options {
+    // A file, folder or review, as it was typed.
+    name: Option<OsString>,
+    folder: bool,
+    direct: bool,
+    inspect: bool,
+    instance: String,
+    base: Option<String>,
+    target: String,
+    local: Option<git::Local>,
+    commit: Option<String>,
+    snapshot: Option<String>,
+}
+
+fn value(args: &mut impl Iterator<Item = OsString>, what: &str) -> Result<String> {
+    let value = args.next().and_then(|arg| arg.into_string().ok());
+    value.with_context(|| format!("Expected {what}"))
+}
+
+/// Nothing is left to open after printing help or a summary.
+pub fn parse(args: Vec<OsString>) -> Result<Option<(Location, Request)>> {
+    let mut o = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--version" | "-V") => {
+                println!("tercet {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            Some("--help" | "-h") => {
+                println!("{HELP}");
+                return Ok(None);
+            }
+            Some("--base") => o.base = Some(value(&mut args, "a base revision")?),
+            Some("--target") => o.target = value(&mut args, "a target revision")?,
+            Some("--commit") => o.commit = Some(value(&mut args, "a revision")?),
+            Some("--snapshot") => o.snapshot = Some(value(&mut args, "a revision")?),
+            Some(flag @ ("--staged" | "--unstaged" | "--working")) => {
+                ensure!(o.local.is_none(), "Choose one working comparison");
+                o.local = Some(match flag {
+                    "--staged" => git::Local::Staged,
+                    "--unstaged" => git::Local::Unstaged,
+                    _ => git::Local::All,
+                });
+            }
+            Some("--instance-path") => o.instance = value(&mut args, "an installation path")?,
+            Some("--folder") => o.folder = true,
+            Some("--direct") => o.direct = true,
+            Some("--inspect") => o.inspect = true,
+            Some(flag) if flag.starts_with('-') => bail!("Unknown option {flag}"),
+            _ if o.name.is_some() => bail!("Expected one file, folder or review URL"),
+            _ => o.name = Some(arg),
+        }
+    }
+    let url = o.name.as_ref().and_then(|name| name.to_str());
+    if let Some(url) = url.filter(|s| s.starts_with("https://")) {
+        ensure!(
+            !o.folder && !o.revisions(),
+            "Use a review, branch or commit URL on its own"
+        );
+        return o.hosted(remote::Link::parse(url)?);
+    }
+    ensure!(
+        o.instance.is_empty(),
+        "--instance-path requires a remote URL"
+    );
+    o.on_disk()
+}
+
+fn opening(location: &Location) -> Request {
+    Request {
+        place: location.place(),
+        view: None,
+        file: None,
+        source: None,
+        token: None,
+    }
+}
+
+impl Options {
+    fn range(&self) -> bool {
+        self.local.is_some() || self.base.is_some() || !self.target.is_empty() || self.direct
+    }
+
+    fn revisions(&self) -> bool {
+        self.range() || self.commit.is_some() || self.snapshot.is_some()
+    }
+
+    fn hosted(&self, link: remote::Link) -> Result<Option<(Location, Request)>> {
+        let remote = link.remote(&self.instance)?;
+        if !self.inspect {
+            let location = Location::Remote { remote };
+            let request = Request {
+                source: link.source,
+                ..opening(&location)
+            };
+            return Ok(Some((location, request)));
+        }
+        let session = remote::Session::default();
+        let s = session.load(&remote, None, None, || false)?.unwrap();
+        if let Some(source) = &link.source
+            && !source.path.is_empty()
+        {
+            ensure!(
+                s.files.binary_search(&source.path).is_ok() || source.folder(&s.files),
+                "Path missing at this commit · {}",
+                source.path
+            );
+            println!("{}", source.path);
+        }
+        let counts = git::stats(&s)?;
+        println!(
+            "{} · {} Git paths, {} changes, {} counts",
+            remote.url(),
+            s.files.len(),
+            s.changes.len(),
+            counts.len()
+        );
+        println!("{} → {}", s.left, s.right.as_deref().unwrap_or_default());
+        for (p, c) in &s.changes {
+            println!("{}  {p}", c.kind);
+        }
+        Ok(None)
+    }
+
+    fn on_disk(self) -> Result<Option<(Location, Request)>> {
+        let here = std::env::current_dir();
+        let name = match &self.name {
+            Some(name) => Name::new(name, &here.unwrap_or_default()),
+            None => Name::new("", &here.context("The current folder is not available")?),
+        };
+        let (location, file) = if self.revisions() {
+            // Supplying a revision must be reproducible, independent of the
+            // comparison or hosted checkout last opened in this directory.
+            ensure!(
+                !self.folder,
+                "--folder cannot be combined with Git revisions"
+            );
+            let (root, file) = name.repository()?;
+            let cmp = self.comparison(&root)?;
+            (Location::local(root, Some(cmp)), file)
+        } else if self.folder {
+            name.folder()?
+        } else {
+            name.open()?
+        };
+        if self.inspect {
+            ensure!(
+                file.is_none() && location.single_file().is_none(),
+                "--inspect summarizes a folder or a hosted review"
+            );
+            inspect(&location)?;
+            return Ok(None);
+        }
+        if self.name.is_none() && !self.folder && location.folder() {
+            let welcome = Location::local(PathBuf::new(), None);
+            return Ok(Some((welcome.clone(), opening(&welcome))));
+        }
+        let request = Request {
+            // Naming a comparison replaces what an open window is showing.
+            view: self.revisions().then(|| location.clone()),
+            file,
+            ..opening(&location)
+        };
+        Ok(Some((location, request)))
+    }
+
+    fn comparison(&self, root: &Path) -> Result<git::Compare> {
+        let single = self.commit.is_some() || self.snapshot.is_some();
+        ensure!(
+            !(single && self.range() || self.commit.is_some() && self.snapshot.is_some()),
+            "Use --commit REF or --snapshot REF on its own"
+        );
+        if let Some(rev) = &self.commit {
+            return Ok(git::Compare::commit(git::resolve(root, rev)?));
+        }
+        if let Some(rev) = &self.snapshot {
+            return Ok(git::Compare::snapshot(rev.clone()));
+        }
+        let (base, target) = (self.base.clone(), self.target.clone());
+        let mut cmp = if let Some(local) = self.local {
+            ensure!(
+                target.is_empty() && (base.is_none() || local == git::Local::Staged),
+                "Use --staged with an optional --base, or --unstaged or --working on its own"
+            );
+            let mut cmp = local.comparison();
+            if let Some(base) = base {
+                cmp.base = base;
+            }
+            cmp
+        } else if let Some(base) = base {
+            git::Compare { base, target }
+        } else if self.direct {
+            git::Compare {
+                base: git::Mainline::read(root, &|| false).default_ref(),
+                target,
+            }
+        } else {
+            git::Compare::through(target)
+        };
+        if self.direct {
+            cmp.qualify(root);
+            if git::branch_ref(&cmp.base) {
+                cmp.base = git::resolve(root, &cmp.base)?;
+            }
+        }
+        Ok(cmp)
+    }
+}
+
+fn inspect(location: &Location) -> Result<()> {
+    let repo = location.root().unwrap();
+    let start = Instant::now();
+    let all = tree::Filter::default().folder(repo, &Default::default(), || false, |_| {});
+    let rows = all.rows(&Default::default(), true).len();
+    let Some(mut cmp) = location.comparison().cloned() else {
+        println!("{rows} disk rows in {:.2?}", start.elapsed());
+        return Ok(());
+    };
+    cmp.qualify(repo);
+    let s = git::index(repo, &cmp)?;
+    let t = tree::Filter::default().build(
+        &s,
+        &Default::default(),
+        &Default::default(),
+        Default::default(),
+    );
+    println!(
+        "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
+        s.files.len(),
+        s.changes.len(),
+        t.rows(&Default::default(), false).len(),
+        rows,
+        start.elapsed()
+    );
+    let stats = git::stats(&s)?;
+    println!("{} counts in {:.2?} total", stats.len(), start.elapsed());
+    Ok(())
+}

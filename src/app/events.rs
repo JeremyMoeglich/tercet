@@ -16,14 +16,14 @@ impl App {
                     self.searching = false;
                     match result {
                         Ok(Some((location, file))) => {
-                            self.open_place(ctx, location, Switch::Recent, file);
+                            self.opened(ctx, location, file);
                         }
                         Ok(None) => self.focus = true,
                         Err(e) if self.dialog.is_some() => {
-                            self.search_error = e;
+                            self.search_error = e.to_string();
                             self.focus = true;
                         }
-                        Err(e) => self.warn(e),
+                        Err(e) => self.warn(format!("{e:#}")),
                     }
                 }
                 Event::Log(result) => {

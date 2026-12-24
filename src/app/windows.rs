@@ -125,7 +125,8 @@ impl App {
     pub(super) fn hand_over(&mut self, location: Location, file: Option<Position>) {
         // A checkout already changed the files on disk. Otherwise the
         // other window keeps the comparison it is showing.
-        let view = matches!(location, Location::Checkout { .. }).then(|| location.clone());
+        let checkout = file.is_none() && matches!(location, Location::Checkout { .. });
+        let view = checkout.then(|| location.clone());
         self.handover = Some(Handover {
             request: Request {
                 place: location.place(),
@@ -201,26 +202,32 @@ impl App {
         } = request;
         if place != self.session.place() {
             // This window moved on just after the request was read.
-            let location = view.unwrap_or_else(|| match place {
+            let location = view.clone().unwrap_or_else(|| match place {
                 Place::Folder(root) => places::remembered(root),
                 Place::File(file) => Location::file(file),
                 Place::Hosted(remote) => Location::Remote { remote },
             });
-            self.open_place(ctx, location, Switch::Recent, file);
-            return;
+            if !self.open_place(ctx, location, Switch::Recent, None) {
+                return;
+            }
         }
-        if let Some(view) = view
-            && view != self.session.location
+        if let Some(view) = &view
+            && *view != self.session.location
         {
             let checkout = matches!(view, Location::Checkout { .. });
-            self.compare_to(ctx, view, Switch::Compare);
+            self.compare_to(ctx, view.clone(), Switch::Compare);
             if checkout {
                 self.edits = Default::default();
                 self.session.leave_text();
             }
         }
         if let Some(file) = file {
-            self.arrive(ctx, file);
+            if view.is_some() {
+                self.close();
+                self.open_position(file);
+            } else {
+                self.arrive(ctx, file);
+            }
         } else if let Some(source) = source {
             if self.session.s.is_some() {
                 self.close();
@@ -231,14 +238,28 @@ impl App {
         }
     }
 
-    // Open a file on disk in the place just entered, at its changes if it
-    // has any.
+    // A file of the project being read opens in it.
+    pub(super) fn opened(&mut self, ctx: &Context, location: Location, file: Option<Position>) {
+        let here = &self.session.location;
+        let inside = location
+            .single_file()
+            .filter(|_| !here.empty() && here.single_file().is_none())
+            .zip(here.root())
+            .and_then(|(path, root)| {
+                let (line, column) = file.as_ref().map_or((None, 0), |p| (p.line, p.column));
+                crate::open::within(root, path, line, column)
+            });
+        if let Some(file) = inside {
+            self.arrive(ctx, file);
+        } else {
+            self.open_place(ctx, location, Switch::Recent, file);
+        }
+    }
+
+    // Open a file on disk in this place, leaving a snapshot for the
+    // working files.
     pub(super) fn arrive(&mut self, ctx: &Context, file: Position) {
         self.close();
-        if self.session.location.single_file().is_some() {
-            self.open_single_file(Some(file));
-            return;
-        }
         if self.session.snapshot()
             && let Some(root) = self.session.location.root().map(Path::to_owned)
         {
@@ -246,8 +267,18 @@ impl App {
             let view = Some(view.unwrap_or_else(Compare::branch));
             self.compare_to(ctx, Location::local(root, view), Switch::Compare);
         }
+        self.open_position(file);
+    }
+
+    // Open a file in the comparison being shown, at its changes if it has
+    // any.
+    pub(super) fn open_position(&mut self, file: Position) {
+        if self.session.location.single_file().is_some() {
+            self.open_single_file(Some(file));
+            return;
+        }
         if self.session.location.scanned() && self.session.s.is_none() {
-            self.focus_after_scan = Some(Focus::Arrive(file));
+            self.focus_after_scan = Some(Focus::Position(file));
             return;
         }
         let mut hit = Hit {
@@ -261,7 +292,7 @@ impl App {
             if !self.session.filter.all {
                 self.show_all(true);
             }
-            hit.disk = true;
+            hit.disk = !self.session.snapshot();
             self.open(hit, Mode::Current);
         }
         self.session.leave_text();
@@ -302,7 +333,7 @@ impl App {
         if let Some(cmp) = change.and_then(|c| c.submodule(!r.snapshot())) {
             self.select_place(ctx, Location::local(folder, Some(cmp)));
         } else if folder.join(".git").exists() {
-            self.open_folder(Folder::Open(folder));
+            self.open_folder(Folder::Open(folder.into()));
         } else {
             self.select_place(ctx, Location::local(folder, None));
         }

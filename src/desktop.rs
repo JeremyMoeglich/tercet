@@ -2,6 +2,8 @@
 //! the containing directory if a path no longer exists on disk.
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
@@ -79,6 +81,34 @@ pub fn document(path: &Path) -> bool {
     }) && path
         .components()
         .all(|c| matches!(c,std::path::Component::Normal(p) if !p.eq_ignore_ascii_case(".git")))
+}
+
+/// Says why no window opened if nobody would read it in a terminal.
+pub fn alert(title: &str, text: &str) {
+    // Don't keep a script or an agent waiting for someone to close it.
+    #[cfg(target_os = "linux")]
+    {
+        let zenity = ["--no-markup", "--error", "--title", title, "--text", text];
+        let kdialog = ["--title", title, "--error", text];
+        for (program, args) in [("zenity", &zenity[..]), ("kdialog", &kdialog)] {
+            let mut dialog = crate::command(program);
+            if dialog
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    rfd::MessageDialog::new()
+        .set_title(title)
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(text)
+        .show();
 }
 
 fn check(root: &Path, relative: &Path) -> Result<()> {
