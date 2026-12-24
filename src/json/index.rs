@@ -435,6 +435,7 @@ impl Index {
         }
         let mut words = Vec::new();
         self.describe(id, true, &mut words);
+        words.retain(|word| !word.is_empty());
         if words.is_empty() {
             let values = self.nodes[id].children.clone().take(32);
             words.extend(
@@ -442,7 +443,7 @@ impl Index {
                     .map(|n| self.value(n))
                     .filter(|raw| array::scalar_id(raw))
                     .map(phrase)
-                    .filter(|word| !word.trim().is_empty())
+                    .filter(|word| !word.is_empty())
                     .take(3),
             );
         }
@@ -453,7 +454,7 @@ impl Index {
         let node = &self.nodes[id];
         let side = node.side();
         let (mut kinds, mut named) = (false, false);
-        let (mut key, mut prose) = (None, None);
+        let (mut key, mut slug, mut prose) = (None, None, None);
         let mut inner = Vec::new();
         for child in node.children.clone().take(32) {
             let raw = self.raw(child, side);
@@ -471,8 +472,12 @@ impl Index {
             match field {
                 "name" | "title" | "label" => named = true,
                 "type" | "kind" | "event" | "role" | "level" => kinds = true,
-                "id" | "key" | "slug" => {
+                "id" | "key" => {
                     key.get_or_insert(raw);
+                    continue;
+                }
+                "slug" => {
+                    slug = Some(raw);
                     continue;
                 }
                 "message" | "msg" | "text" | "content" => {
@@ -497,8 +502,9 @@ impl Index {
         }
         if let Some(prose) = prose {
             words.push(phrase(prose));
-        } else if !named {
-            inner.into_iter().any(|n| self.describe(n, false, words));
+        } else if !named && !inner.into_iter().any(|n| self.describe(n, false, words)) {
+            // The records of a transcript all share the slug of their session.
+            words.extend(slug.filter(|_| outer && key.is_none()).map(phrase));
         }
         found
     }
@@ -539,7 +545,7 @@ pub(super) fn snippet(value: &str) -> String {
     }
 }
 
-// The start of a scalar as plain text.
+// The start of a scalar as plain text on one line.
 fn phrase(raw: &str) -> String {
     if !raw.starts_with('"') {
         return raw.to_owned();
@@ -551,7 +557,8 @@ fn phrase(raw: &str) -> String {
     // The cut can split an escape, and with it a surrogate pair.
     (0..12)
         .map(|n| &raw[..raw.floor_char_boundary(end.saturating_sub(n))])
-        .find_map(|s| serde_json::from_str(&format!("{s}\"")).ok())
+        .find_map(|s| serde_json::from_str::<String>(&format!("{s}\"")).ok())
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
 }
 
@@ -660,17 +667,18 @@ mod tests {
             (r#"{"on":true,"id":"a\u00e9"}"#, "aé"),
             (r#"{"type":"object","record":13,"id":4}"#, "object 4"),
             (
-                r#"{"time":1,"level":"warn","msg":"Slow\nquery"}"#,
-                "warn Slow\nquery",
+                r#"{"time":1,"level":"warn","msg":"  Slow\n\tquery"}"#,
+                "warn Slow query",
             ),
             (
                 r#"{"user":{"role":"user","content":"Hi"},"type":"user"}"#,
                 "user Hi",
             ),
             (
-                r#"{"usage":{"in":1},"message":{"id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"type":"x"}}]},"type":"assistant"}"#,
+                r#"{"usage":{"in":1},"message":{"id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"type":"x"}}]},"type":"assistant","slug":"s"}"#,
                 "assistant tool_use Bash",
             ),
+            (r#"{"type":"post","slug":"first"}"#, "post first"),
             (
                 r#"{"ts":2,"payload":{"type":"token_count"}}"#,
                 "token_count",
@@ -680,6 +688,7 @@ mod tests {
                 "1 two 4",
             ),
             (r#"{"on":true,"list":[1]}"#, "2 keys"),
+            (r#"{"name":" ","n":1}"#, "1"),
             (&format!(r#"{{"text":"{long}"}}"#), &"é".repeat(255)),
         ];
         for (record, words) in cases {
