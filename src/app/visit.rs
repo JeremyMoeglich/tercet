@@ -220,6 +220,7 @@ impl Session {
             _ if visit.options.format == Format::Archive => "Archive",
             _ if matches!(visit.bookmark.as_deref(), Some(Bookmark::Table(_))) => "Table",
             _ if visit.options.format == Format::JsonExplorer => "Explorer",
+            _ if visit.options.format == Format::Markdown => "Preview",
             _ if visit.hit.external => "Read-only",
             _ if !self.has_comparison() => "",
             _ if !visit.hit.in_comparison(self.s.as_deref()) => "On disk",
@@ -323,6 +324,15 @@ impl App {
             if options.format != Format::Text {
                 options.format = Format::Lines;
             }
+        }
+        // Links between pages keep the reader in the preview.
+        if route == Route::Lookup
+            && hit.line.is_none()
+            && matches!(self.session.doc, Some(Document::Markdown(_)))
+            && crate::language::Language::detect(&hit.path, "")
+                == crate::language::Language::MARKDOWN
+        {
+            options.format = Format::Markdown;
         }
         let split = self.session.view.split;
         let resume = prior.filter(|v| hit.line.is_none() && jump.is_none() && v.viewport.is_some());

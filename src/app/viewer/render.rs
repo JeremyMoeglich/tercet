@@ -20,6 +20,12 @@ impl App {
             self.run(ui.ctx(), action);
         }
         let active = self.dialog.is_none() && !self.transfer.modal();
+        if !matches!(
+            self.session.doc,
+            Some(Document::Images(_) | Document::Markdown(_))
+        ) {
+            self.frames.keep(|_| false);
+        }
         match &mut self.session.doc {
             Some(Document::Text(t)) => {
                 let t = t.clone();
@@ -45,6 +51,19 @@ impl App {
                         language: None,
                         ..self.session.view.options
                     });
+                }
+            }
+            Some(Document::Markdown(page)) => {
+                let action = page.show(ui, &self.icons, &mut self.frames, active);
+                if let Some(location) = page.take_location() {
+                    self.session.bookmark = Some(Arc::new(Bookmark::Markdown(location)));
+                }
+                match action {
+                    Some(crate::markdown::Action::Source) => self.switch_view(),
+                    Some(crate::markdown::Action::Open(url)) => {
+                        self.look_for_link(crate::links::Candidates::exact(&url), None)
+                    }
+                    None => (),
                 }
             }
             Some(Document::Json(explorer)) => {

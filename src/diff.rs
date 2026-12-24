@@ -151,7 +151,7 @@ fn matching_edge<T: Eq>(
     }
 }
 
-fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
+pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
     use crate::selection::columns;
     use unicode_segmentation::UnicodeSegmentation;
 

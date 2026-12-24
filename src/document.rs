@@ -54,12 +54,14 @@ pub enum Document {
     Json(Box<crate::json::Explorer>),
     Archive(crate::pages::archive::Listing),
     Table(Box<crate::table::Table>),
+    Markdown(Box<crate::markdown::Preview>),
 }
 
 #[derive(PartialEq)]
 pub enum Bookmark {
     Json(crate::json::Location),
     Table(crate::table::Location),
+    Markdown(crate::markdown::Location),
 }
 
 /// Structured viewers own their selection and search. A step that reaches
@@ -84,6 +86,10 @@ impl Document {
                 table.restore(jump, Some(cell))
             }
             (Self::Table(table), jump, _) => table.restore(jump, None),
+            (Self::Markdown(page), jump, Some(Bookmark::Markdown(place))) => {
+                page.restore(jump, Some(place))
+            }
+            (Self::Markdown(page), jump, _) => page.restore(jump, None),
             _ => (),
         }
     }

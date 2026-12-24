@@ -117,9 +117,12 @@ impl Table {
             f.open = false;
             return;
         }
-        let next = f.lookup.update(ui, input, |ctx, query| {
-            super::search(ctx, self.sheets.clone(), query, f.case)
-        });
+        let next = f.lookup.update(
+            ui,
+            input,
+            |_| false,
+            |ctx, query| super::search(ctx, self.sheets.clone(), query, f.case),
+        );
         if let Some(next) = next {
             self.select(next, false);
         }

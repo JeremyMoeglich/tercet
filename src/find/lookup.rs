@@ -9,6 +9,8 @@ pub struct Lookup<T> {
     pub query: String,
     matches: Work<Vec<T>>,
     index: isize,
+    // The first match depends on where the reader was.
+    fresh: bool,
     reveal: bool,
 }
 
@@ -50,6 +52,7 @@ impl<T: Send + Sync + Copy + 'static> Lookup<T> {
 
     pub fn restart(&mut self) {
         self.index = 0;
+        self.fresh = true;
         self.reveal = true;
         self.matches = Work::Empty;
     }
@@ -67,6 +70,7 @@ impl<T: Send + Sync + Copy + 'static> Lookup<T> {
         &mut self,
         ui: &mut Ui,
         input: Input,
+        passed: impl Fn(&T) -> bool,
         start: impl FnOnce(&Context, &str) -> Work<Vec<T>>,
     ) -> Option<T> {
         if input.changed {
@@ -80,6 +84,10 @@ impl<T: Send + Sync + Copy + 'static> Lookup<T> {
         }
         if let Some(back) = input.step {
             self.step(back);
+        }
+        if self.fresh && self.matches.get().is_some() {
+            self.fresh = false;
+            self.index += self.hits().partition_point(passed) as isize;
         }
         input.status(ui, self.position(), None);
         if !self.reveal {

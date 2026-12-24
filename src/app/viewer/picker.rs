@@ -23,6 +23,9 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
         add(file.format, None);
     }
     add(Format::Text, Some(file.language));
+    if file.language == Language::MARKDOWN {
+        add(Format::Markdown, None);
+    }
     if file.language == Language::JSON
         || options.language == Some(Language::JSON)
         || options.format == Format::JsonExplorer
@@ -60,6 +63,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
         Format::Table,
         Format::Archive,
         Format::JsonExplorer,
+        Format::Markdown,
     ] {
         let c = Options {
             format,
@@ -103,6 +107,7 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
                     "workbook",
                     "cells",
                 ],
+                Format::Markdown => &["md", "preview", "rendered", "readme"],
                 Format::Hex => &["binary", "bytes"],
                 Format::Compressed => &["raw", "gzip", "zstd"],
                 Format::Archive => &["zip", "tar", "tgz", "jar"],
@@ -269,6 +274,10 @@ impl App {
                             }
                             Format::JsonExplorer => {
                                 self.icons.paint(&p, Icon::Braces, icon, 15., ink.dim);
+                                ""
+                            }
+                            Format::Markdown => {
+                                self.icons.paint(&p, Icon::FileText, icon, 15., ink.dim);
                                 ""
                             }
                             Format::Text => {

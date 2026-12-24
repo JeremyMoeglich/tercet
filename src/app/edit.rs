@@ -607,6 +607,19 @@ impl App {
             self.message(text.into());
             return;
         }
+        if matches!(r.doc, Some(Document::Markdown(_)))
+            && ctx.input(|i| {
+                i.events.iter().any(|e| match e {
+                    // Space turns the page.
+                    Input::Text(text) => text != " ",
+                    Input::Cut | Input::Paste(_) => true,
+                    _ => false,
+                })
+            })
+        {
+            self.message("Preview is read-only · Enter opens this place in Source".into());
+            return;
+        }
         if matches!(r.doc, Some(Document::Text(_))) {
             let actions = ctx.input(|i| i.events.iter().filter_map(input).collect::<Vec<_>>());
             if !actions.is_empty() {

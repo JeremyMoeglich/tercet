@@ -180,6 +180,7 @@ impl Language {
     pub const PLAIN: Self = Self("Plain Text");
     pub const XML: Self = Self("XML");
     pub const JSON: Self = Self("JSON");
+    pub const MARKDOWN: Self = Self("Markdown");
 
     pub fn detect(path: &str, head: &str) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -223,6 +224,19 @@ impl Language {
                 .flatten()
         });
         detected.map(Self::from_syntax).unwrap_or_default()
+    }
+
+    /// The language named after the opening fence of a code block.
+    pub fn fence(tag: &str) -> Option<Self> {
+        let name = tag.trim_start().split([',', ' ', '\t', '{']).next()?;
+        if name.is_empty() {
+            return None;
+        }
+        if matches!(name, "shell" | "console" | "zsh") {
+            return Some(Self("Shell Script"));
+        }
+        let named = Self::all().iter().find(|l| l.0.eq_ignore_ascii_case(name));
+        Some(named.map_or_else(|| Self::detect(name, ""), |l| *l))
     }
 
     fn from_syntax(s: &'static SyntaxReference) -> Self {

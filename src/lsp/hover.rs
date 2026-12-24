@@ -11,18 +11,6 @@ fn mono(color: Color32) -> TextFormat {
     TextFormat::simple(FontId::monospace(14.), color)
 }
 
-fn code_language(tag: &str, source: Language) -> Language {
-    let name = tag.split([',', ' ', '\t']).next().unwrap_or_default();
-    if name.is_empty() {
-        return source;
-    }
-    Language::all()
-        .iter()
-        .find(|lang| lang.0.eq_ignore_ascii_case(name))
-        .copied()
-        .unwrap_or_else(|| Language::detect(name, ""))
-}
-
 // tsserver and Pyright annotate fragments with their role. Prefix bare
 // TypeScript types and methods for the grammar only.
 fn fragment<'a>(job: &mut LayoutJob, lang: Language, line: &'a str) -> (&'static str, &'a str) {
@@ -125,7 +113,7 @@ pub(super) fn render(contents: &Value, source: Language) -> Option<LayoutJob> {
         };
         let mut code = part["language"]
             .as_str()
-            .map(|tag| Highlighter::new(code_language(tag, source)));
+            .map(|tag| Highlighter::new(Language::fence(tag).unwrap_or(source)));
         let plain = part["kind"] == "plaintext";
         for line in text.lines() {
             let line = line.trim_end();
@@ -133,7 +121,7 @@ pub(super) fn render(contents: &Value, source: Language) -> Option<LayoutJob> {
                 code = if code.is_some() {
                     None
                 } else {
-                    Some(Highlighter::new(code_language(tag.trim(), source)))
+                    Some(Highlighter::new(Language::fence(tag).unwrap_or(source)))
                 };
                 continue;
             }

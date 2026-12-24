@@ -52,7 +52,7 @@ detected file type distinct from the chosen display, since an XLSX workbook
 can also be read as a ZIP.
 
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
-its own Find and change positions. JSON and tables implement it. A format
+its own Find and change positions. JSON, tables and Markdown implement it. A format
 with a meaningful position can carry a typed bookmark through Back and reload.
 Keep specialized actions such as copying a JSON pointer local to that format.
 Text has its own paging and selection rules. Media shares a playback or page

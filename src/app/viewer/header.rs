@@ -76,7 +76,7 @@ impl App {
                             match new_format {
                                 Format::JsonExplorer => "Explore",
                                 Format::JsonFormatted => "Formatted",
-                                Format::Image => "Preview",
+                                Format::Image | Format::Markdown => "Preview",
                                 Format::Text => "Source",
                                 Format::Archive => "Archive",
                                 Format::Table => "Table",
@@ -85,7 +85,7 @@ impl App {
                         },
                         false,
                     )
-                    .on_hover_text(title)
+                    .on_hover_text(hint(ui, title, keys::SWITCH_VIEW))
                     .clicked()
             {
                 options.format = new_format;
@@ -392,6 +392,7 @@ impl App {
             Format::Hex => Some("Hex"),
             Format::Archive => Some("Archive"),
             Format::Table => Some("Table"),
+            Format::Markdown => Some("Preview"),
             _ => None,
         };
         let title = match format {

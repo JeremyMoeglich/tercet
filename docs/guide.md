@@ -187,7 +187,15 @@ Historical revisions and files without a server use labelled text matches. Verif
 
 ## File viewers
 
-The menu beside the filename shows the active view. Use **Open as** for alternatives. If one side fails to decode, try the other version on its own. Tercet doesn't download Git LFS objects for previews.
+The menu beside the filename shows the active view. Use **Open as** for alternatives. **Alt+P** or the button beside the menu switches between the source and its preview at the same place. If one side fails to decode, try the other version on its own. Tercet doesn't download Git LFS objects for previews.
+
+### Markdown
+
+Markdown opens as source, where you can edit it. Press **Alt+P** or choose **Preview** to read it as a page, with tables, task lists, footnotes, alerts and highlighted code. Enter returns to the source of what you're reading.
+
+A comparison shows both versions of each changed paragraph, list item, table row or line of code, with the words that differ marked. Alt+Down steps through them. Rewrapped lines and renumbered lists don't count, so check the source for those.
+
+Click a link to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML such as `<img>` and centered blocks is laid out, other tags are left out and nothing runs. Previews are read-only and limited to 2 MiB per version.
 
 ### JSON and schemas
 
@@ -258,6 +266,6 @@ A manual [release workflow](https://github.com/JeremyMoeglich/tercet/actions/wor
 
 ## Credits
 
-Tercet uses Noto Sans 2.015 (SIL Open Font License 1.1), Hack from egui and system fonts for fallback. Icons come from [Lucide](https://lucide.dev/) and [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0. Highlighting uses syntect and the definitions bundled with two-face. JSON uses a dedicated highlighter, the [Oxc](https://oxc.rs/) formatter and [SchemaStore](https://github.com/SchemaStore/schemastore/tree/9953c64ebd074d60d5dd3305a9a41d18fb74dfb7/src/schemas/json) configuration schemas.
+Tercet uses Noto Sans 2.015 (SIL Open Font License 1.1), Hack from egui and system fonts for fallback. Icons come from [Lucide](https://lucide.dev/) and [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0. Markdown is parsed by [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark). Highlighting uses syntect and the definitions bundled with two-face. JSON uses a dedicated highlighter, the [Oxc](https://oxc.rs/) formatter and [SchemaStore](https://github.com/SchemaStore/schemastore/tree/9953c64ebd074d60d5dd3305a9a41d18fb74dfb7/src/schemas/json) configuration schemas.
 
 See `assets/LICENSE-*` and [Apache-2.0](../LICENSE-APACHE) in the source tree or `THIRD-PARTY.txt` in the distribution. To refresh the bundled icons or schemas, run `python3 tools/import-icons.py` or `python3 tools/import-schemas.py`. Neither importer runs at build time or launch.

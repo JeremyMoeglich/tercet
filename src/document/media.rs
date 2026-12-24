@@ -88,7 +88,7 @@ impl Decoder {
         self.textures.clone()
     }
 
-    fn picture(&mut self, data: Vec<u8>) -> Result<Arc<Picture>> {
+    pub(super) fn picture(&mut self, data: Vec<u8>) -> Result<Arc<Picture>> {
         if is_svg(&data) {
             return self.svgs.open(&self.textures, data);
         }

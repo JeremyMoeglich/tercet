@@ -7,9 +7,12 @@ use eframe::{
     egui::{self, TextureId, Vec2, vec2},
     egui_wgpu::RenderState,
 };
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicU32, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 use vello::{Scene, kurbo::Affine};
 use wgpu::{TextureFormat, TextureUsages, util::DeviceExt};
@@ -261,7 +264,7 @@ pub struct Frames {
     textures: Textures,
     // Compiling the shaders takes a moment, so wait for the first vector.
     renderer: Option<vello::Renderer>,
-    sides: [Option<Frame>; 2],
+    slots: HashMap<usize, Frame>,
 }
 
 impl Frames {
@@ -269,7 +272,7 @@ impl Frames {
         Self {
             textures,
             renderer: None,
-            sides: [None, None],
+            slots: HashMap::new(),
         }
     }
 
@@ -304,7 +307,7 @@ impl Frames {
     /// Draw the part of the image inside `crop`. Both are in points.
     pub fn draw(
         &mut self,
-        side: usize,
+        slot: usize,
         picture: &Arc<Picture>,
         image: egui::Rect,
         crop: egui::Rect,
@@ -328,8 +331,9 @@ impl Frames {
             Pixels::Vector(_) => 0,
         };
 
-        let mut frame = self.sides[side]
-            .take()
+        let mut frame = self
+            .slots
+            .remove(&slot)
             .filter(|f| f.target.texture().width() == w && f.target.texture().height() == h)
             .unwrap_or_else(|| {
                 let gpu = &self.textures.gpu;
@@ -374,7 +378,12 @@ impl Frames {
             (frame.version, frame.origin, frame.size) = (version, origin, size);
         }
         let id = frame.texture.id;
-        self.sides[side] = Some(frame);
+        self.slots.insert(slot, frame);
         Ok(id)
+    }
+
+    /// Free what is no longer on screen.
+    pub fn keep(&mut self, shown: impl Fn(usize) -> bool) {
+        self.slots.retain(|slot, _| shown(*slot));
     }
 }

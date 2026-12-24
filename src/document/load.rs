@@ -7,7 +7,12 @@ use crate::{
     pages::{Book, FileInfo, Format, Source, archive::Stack},
 };
 use anyhow::{Context, Result, ensure};
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 type Sources = [Option<Source>; 2];
 
@@ -36,7 +41,7 @@ pub fn open(
         );
     }
     let modes = ch.map_or([0; 2], |c| c.modes);
-    let source = |side: usize, rev, name| {
+    let source = |side: usize, rev: Option<&str>, name: &str| {
         if s.is_none() {
             Source::disk(root, name)
         } else if modes[side] == crate::git::GITLINK {
@@ -133,6 +138,32 @@ pub fn open(
     if format == Format::Video {
         return media.video(sources, file_info, block, &cancelled);
     }
+    if format == Format::Markdown {
+        let mut images = Images::default();
+        let mut picture = |side: usize, url: &str| {
+            let place = place(root, [old, path][side], url).filter(|_| member.is_none())?;
+            let rev = s.map(|s| [Some(s.left.as_str()), s.right.as_deref()][side]);
+            let source = if let Ok(inside) = place.strip_prefix(root) {
+                source(side, rev.flatten(), &crate::files::display(inside)?)
+            } else if rev.flatten().is_none() {
+                Source::disk(
+                    place.parent()?,
+                    &crate::files::display(place.file_name()?.as_ref())?,
+                )
+            } else {
+                return None;
+            };
+            images.open(source.ok()?, media)
+        };
+        let page = crate::markdown::Preview::load(
+            &mut sources,
+            file_info,
+            options.encoding,
+            &mut picture,
+            &cancelled,
+        )?;
+        return Ok(Document::Markdown(Box::new(page)));
+    }
     if format == Format::Archive {
         let dir = crate::pages::archive::Directory::open(sources, file_info, &cancelled)?;
         archives.push(dir.clone());
@@ -190,6 +221,64 @@ pub fn open(
         );
     }
     text(request, sources, file_info, format, kind, &cancelled)
+}
+
+// Limit what one document can load. Equal images share a texture.
+#[derive(Default)]
+struct Images {
+    bytes: u64,
+    pixels: f32,
+    opened: HashMap<u64, Option<Arc<media::Picture>>>,
+}
+
+impl Images {
+    fn open(
+        &mut self,
+        mut source: Source,
+        media: &mut media::Decoder,
+    ) -> Option<(Arc<media::Picture>, u64)> {
+        self.bytes += source.size;
+        if self.bytes > 64 << 20 || self.pixels > (64 << 20) as f32 {
+            return None;
+        }
+        let data = source.all().ok()?;
+        let mut key = DefaultHasher::new();
+        data.hash(&mut key);
+        let key = key.finish();
+        let picture = self.opened.entry(key).or_insert_with(|| {
+            let picture = media.picture(data).ok()?;
+            self.pixels += picture.size.x * picture.size.y;
+            Some(picture)
+        });
+        Some((picture.clone()?, key))
+    }
+}
+
+// Where an address in a document points on disk. A leading slash means the
+// top of the project. Never touch other hosts, not even network shares.
+fn place(root: &Path, from: &str, url: &str) -> Option<PathBuf> {
+    let url = url.split(['?', '#']).next()?;
+    let url = percent_encoding::percent_decode_str(url)
+        .decode_utf8()
+        .ok()?;
+    if url.is_empty() || url.starts_with("//") || url.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let mut full = root.to_owned();
+    if !url.starts_with('/') {
+        full.push(crate::files::relative(from));
+        full.pop();
+    }
+    for part in url.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => {
+                full.pop();
+            }
+            part => full.push(part),
+        }
+    }
+    Some(full)
 }
 
 fn read_sources(
@@ -408,4 +497,31 @@ fn text(
         text
     };
     Ok(Document::Text(Arc::new(t)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_only_come_from_local_paths() {
+        let at = |url| place(Path::new("/p"), "docs/a.md", url);
+        for (url, expected) in [
+            ("b%20c.png?raw=true#x", "/p/docs/b c.png"),
+            ("../b.png", "/p/b.png"),
+            ("/b.png", "/p/b.png"),
+        ] {
+            assert_eq!(at(url).as_deref(), Some(Path::new(expected)), "{url}");
+        }
+        for url in [
+            "https://a.dev/b.png",
+            "//a.dev/b.png",
+            "%2F%2Fa/b",
+            r"\\a\b",
+            "data:,",
+            "",
+        ] {
+            assert_eq!(at(url), None, "{url}");
+        }
+    }
 }

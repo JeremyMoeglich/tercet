@@ -36,6 +36,7 @@ pub(super) enum Action {
     StepFile(bool),
     StepChange(bool),
     ExploreJson,
+    SwitchView,
     JsonPointer,
     JsonValue,
     StepResult(bool),
@@ -69,6 +70,11 @@ const COMMANDS: &[Command] = &[
         "Inspect JSON field in explorer",
         Some(keys::DEFINITION),
         ExploreJson,
+    ),
+    (
+        "Switch between source and preview",
+        Some(keys::SWITCH_VIEW),
+        SwitchView,
     ),
     (
         "Go to definition or open link",
@@ -400,6 +406,7 @@ impl App {
                         _ => false,
                     }
             }
+            SwitchView => self.can_switch_view(),
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find => r.can_find() || matches!(&r.doc, Some(Document::Archive(_))),
             StepMatch(_) => r.can_find(),
@@ -728,6 +735,7 @@ impl App {
                 }
             }
             ExploreJson => self.explore_json(),
+            SwitchView => self.switch_view(),
             StepMatch(back) => self.session.step_match(back),
             JsonPointer => {
                 if let Some(Document::Json(e)) = &self.session.doc {

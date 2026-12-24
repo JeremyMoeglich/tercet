@@ -231,8 +231,8 @@ impl App {
         self.close();
         let r = &mut self.session;
         r.pending = match &r.doc {
-            // Page numbers and playback time are shared by both revisions.
-            Some(Document::Images(_)) => None,
+            // Both revisions share page numbers, playback time and most text.
+            Some(Document::Images(_) | Document::Markdown(_)) => None,
             Some(Document::Table(_)) => {
                 r.view.options.format = Format::Table;
                 None

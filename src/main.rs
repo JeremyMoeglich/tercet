@@ -13,6 +13,7 @@ mod keys;
 mod language;
 mod links;
 mod lsp;
+mod markdown;
 mod marks;
 mod minimap;
 mod moves;

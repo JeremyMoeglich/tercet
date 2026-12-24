@@ -21,6 +21,8 @@ pub const ACCENT: Color32 = rgb(0xcbc0ff);
 pub const PLUS: Color32 = rgb(0x7de5b1);
 pub const MINUS: Color32 = rgb(0xff969d);
 
+pub const BOLD: &str = "bold";
+
 pub struct RowInk {
     pub fg: Color32,
     pub dim: Color32,
@@ -281,10 +283,17 @@ pub fn install(ctx: &Context) {
             "../assets/NotoSans-Regular.ttf"
         ))),
     );
-    defs.families
-        .get_mut(&FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "Noto".into());
+    defs.font_data.insert(
+        "Noto Bold".into(),
+        std::sync::Arc::new(FontData::from_static(include_bytes!(
+            "../assets/NotoSans-Bold.ttf"
+        ))),
+    );
+    let regular = defs.families.get_mut(&FontFamily::Proportional).unwrap();
+    let mut bold = regular.clone();
+    regular.insert(0, "Noto".into());
+    bold.insert(0, "Noto Bold".into());
+    defs.families.insert(FontFamily::Name(BOLD.into()), bold);
     ctx.set_fonts(defs);
     ctx.set_theme(Theme::Dark);
     ctx.global_style_mut(|s| {

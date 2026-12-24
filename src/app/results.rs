@@ -298,7 +298,13 @@ impl App {
             return;
         };
         if let Some(link) = link {
-            return self.open_target(link.target);
+            let section = name.split_once('#').map(|(_, section)| section);
+            let section = section.filter(|_| matches!(&link.target, links::Target::File(_)));
+            self.open_target(link.target);
+            if let Some(section) = section {
+                self.session.go_to_section(section);
+            }
+            return;
         }
         let action = otherwise.map(|(at, action)| {
             if let Some(at) = at {

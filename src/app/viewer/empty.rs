@@ -81,6 +81,8 @@ impl App {
             } else {
                 ("Show source", Format::Text)
             })
+        } else if format == Format::Markdown {
+            Some(("Show source", Format::Text))
         } else if error.is::<crate::pages::Compression>() {
             Some(("Show compressed bytes", Format::Compressed))
         } else if failed.is_some()

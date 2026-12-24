@@ -113,9 +113,12 @@ impl Search {
         if input.close {
             return (None, true);
         }
-        let pick = self.update(ui, input, |ctx, query| {
-            search(ctx, data.clone(), query, changes)
-        });
+        let pick = self.update(
+            ui,
+            input,
+            |_| false,
+            |ctx, query| search(ctx, data.clone(), query, changes),
+        );
         (pick, false)
     }
 }

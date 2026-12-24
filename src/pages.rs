@@ -61,6 +61,7 @@ pub enum Format {
     Pdf,
     JsonExplorer,
     JsonFormatted,
+    Markdown,
 }
 
 impl Format {
@@ -68,7 +69,7 @@ impl Format {
         matches!(self, Self::Text | Self::JsonFormatted)
     }
     pub fn has_encoding(self) -> bool {
-        self.is_text() || self == Self::JsonExplorer
+        self.is_text() || matches!(self, Self::JsonExplorer | Self::Markdown)
     }
 }
 

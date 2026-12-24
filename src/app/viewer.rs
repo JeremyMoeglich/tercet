@@ -17,6 +17,7 @@ impl Session {
         match self.doc.as_ref()? {
             Document::Json(e) => Some(e.as_ref()),
             Document::Table(t) => Some(t.as_ref()),
+            Document::Markdown(page) => Some(page.as_ref()),
             Document::Text(_)
             | Document::Images(_)
             | Document::Archive(_)
@@ -29,6 +30,7 @@ impl Session {
         match self.doc.as_mut()? {
             Document::Json(e) => Some(e.as_mut()),
             Document::Table(t) => Some(t.as_mut()),
+            Document::Markdown(page) => Some(page.as_mut()),
             Document::Text(_)
             | Document::Images(_)
             | Document::Archive(_)
@@ -72,6 +74,7 @@ impl Session {
                 (t.file_info, format, t.encoding)
             }
             Some(Document::Table(table)) => (table.info, Format::Table, table.encoding),
+            Some(Document::Markdown(page)) => (page.info, Format::Markdown, page.encoding),
             Some(Document::Archive(dir)) => (dir.index.info, Format::Archive, ""),
             Some(Document::Images(images)) => (images.file_info, images.format(), ""),
             Some(Document::Json(tree)) => {
@@ -88,6 +91,29 @@ impl Session {
             format,
             encoding,
         }
+    }
+
+    pub(super) fn go_to_section(&mut self, name: &str) {
+        if self.view.options.format != Format::Markdown {
+            return;
+        }
+        if let Some(Document::Markdown(page)) = &mut self.doc {
+            page.follow(name);
+        } else {
+            let place = crate::markdown::Location::anchor(name);
+            self.bookmark = Some(Arc::new(Bookmark::Markdown(place)));
+        }
+    }
+
+    fn switched(&self) -> Option<Options> {
+        let info = self.display_info(&self.current.as_ref()?.path);
+        let options = self.view.options;
+        let (_, _, format, language) = alternative(self, info.file, info.format, options)?;
+        Some(Options {
+            format,
+            language,
+            ..options
+        })
     }
 }
 
@@ -128,6 +154,7 @@ fn name(format: Format, lang: Language, svg: bool) -> &'static str {
         Format::Pdf => "PDF pages",
         Format::JsonExplorer => "JSON explorer",
         Format::JsonFormatted => "Formatted JSON",
+        Format::Markdown => "Markdown preview",
         Format::Text => lang.0,
     }
 }
@@ -145,7 +172,7 @@ fn alternative(
         }
         (Format::Table, _) => Some((
             Icon::CodeXml,
-            "Show this cell in the source   Enter",
+            "Show this cell in the source",
             Format::Text,
             Some(file.language),
         )),
@@ -163,22 +190,31 @@ fn alternative(
         }
         (Format::Text | Format::JsonFormatted, _) if source == Language::JSON => Some((
             Icon::Braces,
-            "Inspect JSON field in explorer   F12",
+            "Inspect JSON field in explorer",
             Format::JsonExplorer,
             None,
         )),
         (Format::JsonExplorer, _) if session.formatted_return() => Some((
             Icon::CodeXml,
-            "Show field in formatted JSON   F12",
+            "Show field in formatted JSON",
             Format::JsonFormatted,
             Some(Language::JSON),
         )),
         (Format::JsonExplorer, _) => Some((
             Icon::CodeXml,
-            "Show field in JSON source   F12",
+            "Show field in JSON source",
             Format::Text,
             Some(Language::JSON),
         )),
+        (Format::Markdown, _) => Some((
+            Icon::CodeXml,
+            "Show this place in the source",
+            Format::Text,
+            Some(Language::MARKDOWN),
+        )),
+        (Format::Text, _) if source == Language::MARKDOWN => {
+            Some((Icon::FileText, "Preview the page", Format::Markdown, None))
+        }
         (Format::Hex, Format::Pdf) => Some((Icon::FileText, "View PDF pages", Format::Pdf, None)),
         _ => None,
     }
@@ -204,7 +240,19 @@ impl App {
         self.interpret(options);
     }
 
-    // Follow the same field between source, table and JSON views.
+    pub(super) fn can_switch_view(&self) -> bool {
+        self.loading.is_none()
+            && !matches!(self.session.doc, None | Some(Document::Missing))
+            && self.session.switched().is_some()
+    }
+
+    pub(super) fn switch_view(&mut self) {
+        if let Some(options) = self.session.switched() {
+            self.interpret(options);
+        }
+    }
+
+    // Follow the same place between source, table, JSON and Markdown views.
     fn navigate_format(&mut self, options: Options) -> Option<()> {
         let r = &self.session;
         let view = &r.view;
@@ -215,6 +263,13 @@ impl App {
         let text = target.is_text();
         let position = match doc {
             Document::Table(t) if text => t.source(),
+            Document::Markdown(page) if text => page.source(),
+            Document::Text(t) if target == Format::Markdown && t.file_info.source_lines() => {
+                let top = view.scroll == Vec2::ZERO && view.mode != Mode::Compare;
+                (view.selection.is_some() || !top)
+                    .then(|| view.reading_position(t))
+                    .flatten()
+            }
             Document::Text(t) if target == Format::Table && t.file_info.table.is_some() => {
                 // In a diff, the initial scroll is to a changed row,
                 // not necessarily its first changed column.
@@ -254,6 +309,9 @@ impl App {
         visit.viewport = None;
         visit.block = 0;
         visit.hit.line = None;
+        if target == Format::Markdown {
+            visit.bookmark = None;
+        }
         let jump = position.map(|(side, line, column)| {
             visit.hit.base = side == 0;
             visit.bookmark = None;

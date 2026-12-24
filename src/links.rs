@@ -284,6 +284,14 @@ impl Origin {
 }
 
 impl Candidates {
+    /// The destination of a link in a document, where a leading slash
+    /// usually means the top of the project.
+    pub fn exact(url: &str) -> Self {
+        let inside = url.strip_prefix('/').filter(|rest| !rest.starts_with('/'));
+        let list = inside.into_iter().chain([url]);
+        Self(list.map(|text| (0..0, text.to_owned())).collect())
+    }
+
     pub fn name(&self) -> &str {
         &self.0[0].1
     }
