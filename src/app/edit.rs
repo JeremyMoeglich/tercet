@@ -170,8 +170,13 @@ impl Edit {
 // and then everything above stays.
 fn steady(old: &str, new: &str, target: &Range<usize>) -> Option<(usize, usize)> {
     let whole = |s: &str| s.is_empty() || s.ends_with('\n');
+    let removed = &old[target.clone()];
     let added = &new[target.start..new.len() - (old.len() - target.end)];
-    let lines = whole(&old[..target.start]) && whole(&old[target.clone()]) && whole(added);
+    let count = |s: &str| line_at(s, s.len());
+    let lines = count(removed) != count(added)
+        && [&old[..target.start], removed, added]
+            .into_iter()
+            .all(whole);
     let line = line_at(old, target.start);
     (!lines).then_some((line, line))
 }
@@ -800,10 +805,12 @@ impl App {
                 }
                 let select = |view: &mut View, t: &Text| {
                     view.place(t, head.0, false, head.1);
-                    if anchor != head {
+                    // Shifted lines stay in sight, wherever their end is.
+                    if anchor == head {
+                        view.reveal_caret = true;
+                    } else {
                         view.extend(t, anchor.0, anchor.1);
                     }
-                    view.reveal_caret = true;
                 };
                 let Some((data, version)) = edit.data else {
                     select(&mut r.view, t);
@@ -823,9 +830,16 @@ impl App {
                     text.lines[1].len()
                 };
                 let view = &mut r.view;
-                let pin = edit
-                    .steady
-                    .and_then(|(line, after)| Some((after, view.pin(&text, line)?)));
+                let pin = edit.steady.and_then(|(line, after)| {
+                    // Of many lines, hold the first one in sight.
+                    let hidden = if shift {
+                        let shown = view.rows(&text).get(view.top()..)?;
+                        shown.iter().find_map(|r| r.b)?.saturating_sub(line)
+                    } else {
+                        0
+                    };
+                    Some((after + hidden, view.pin(&text, line + hidden)?))
+                });
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
                 if !view.updates.is_empty() && before != after.lines[1].len() {
                     let delta = after.lines[1].len() as isize - before as isize;
@@ -922,6 +936,7 @@ mod tests {
         assert_eq!(edit(5..5, "x"), Some((1, 1)));
         assert_eq!(edit(7..7, "\n"), Some((1, 1)));
         assert_eq!(edit(3..4, ""), Some((0, 0)));
+        assert_eq!(edit(4..8, "  two\n"), Some((1, 1)));
         assert_eq!(edit(4..8, ""), None);
         assert_eq!(edit(8..8, "new\n"), None);
     }
