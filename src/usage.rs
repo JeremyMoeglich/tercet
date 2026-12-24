@@ -32,8 +32,13 @@ pub struct Member {
 
 pub struct Declaration {
     pub kind: Kind,
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
     // Fields, enum variants and the fields of those variants.
     pub members: Vec<Member>,
+    // The one that was asked about, if it wasn't the type itself.
+    pub member: Option<usize>,
 }
 
 pub struct Usage {
@@ -79,6 +84,22 @@ fn above(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(node.parent(), |n| n.parent())
 }
 
+fn declares_type(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "struct_item"
+            | "union_item"
+            | "enum_item"
+            | "trait_item"
+            | "type_item"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "enum_declaration"
+    )
+}
+
 impl<'a> Source<'a> {
     pub fn parse(language: Language, text: &'a str) -> Option<Self> {
         let tree = parser(language)?.parse(text, None)?;
@@ -121,6 +142,8 @@ impl<'a> Source<'a> {
             .map_or("", |n| self.text(n))
     }
 
+    /// What the name at this position declares. A field or variant leads to
+    /// the type that has it.
     pub fn declaration(&self, line: usize, column: usize) -> Option<Declaration> {
         let at = self.byte(line, column)?;
         let name = self
@@ -128,10 +151,31 @@ impl<'a> Source<'a> {
             .root_node()
             .descendant_for_byte_range(at, at + 1)?;
         let node = name.parent()?;
-        let mut members = vec![];
+        let declares = is(node, "name", name) || is(node, "key", name);
+        if let Some(outer) = above(name).find(|n| declares_type(*n)) {
+            let own = outer == node && declares;
+            let mut members = vec![];
+            for part in children(outer) {
+                self.members(part, "", &mut members);
+            }
+            let here = self.position(name);
+            let member = members.iter().position(|m| (m.line, m.column) == here);
+            if (own || member.is_some())
+                && let Some(title) = outer.child_by_field_name("name")
+            {
+                let (line, column) = self.position(title);
+                return Some(Declaration {
+                    kind: Kind::Type,
+                    name: self.text(title).into(),
+                    line,
+                    column,
+                    members,
+                    member: member.filter(|_| !own),
+                });
+            }
+        }
         let kind = match node.kind() {
-            "required_parameter" | "optional_parameter" if property(node) => Kind::Field,
-            _ if !is(node, "name", name) && !is(node, "key", name) => return None,
+            _ if !declares => return None,
             "function_item"
             | "function_signature_item"
             | "function_declaration"
@@ -141,33 +185,19 @@ impl<'a> Source<'a> {
             | "method_signature"
             | "abstract_method_signature" => Kind::Function,
             "variable_declarator" if function_value(node) => Kind::Function,
-            "struct_item"
-            | "union_item"
-            | "enum_item"
-            | "trait_item"
-            | "type_item"
-            | "interface_declaration"
-            | "type_alias_declaration"
-            | "class_declaration"
-            | "abstract_class_declaration"
-            | "enum_declaration" => {
-                for part in children(node) {
-                    self.members(part, "", &mut members);
-                }
-                Kind::Type
-            }
-            "enum_variant" => {
-                for part in children(node) {
-                    self.members(part, "", &mut members);
-                }
-                Kind::Variant
-            }
             "field_declaration" | "property_signature" | "public_field_definition" | "pair" => {
                 Kind::Field
             }
             _ => Kind::Value,
         };
-        Some(Declaration { kind, members })
+        Some(Declaration {
+            kind,
+            name: self.text(name).into(),
+            line,
+            column,
+            members: vec![],
+            member: None,
+        })
     }
 
     // Stop at each member. An object type nested in a field has its own fields.
@@ -200,18 +230,18 @@ impl<'a> Source<'a> {
         } else {
             format!("{parent}.{label}")
         };
+        let (line, column) = self.position(name);
+        out.push(Member {
+            name: label.clone(),
+            kind,
+            line,
+            column,
+        });
         if node.kind() == "enum_variant"
             && let Some(body) = node.child_by_field_name("body")
         {
             self.members(body, &label, out);
         }
-        let (line, column) = self.position(name);
-        out.push(Member {
-            name: label,
-            kind,
-            line,
-            column,
-        });
     }
 
     /// `variants` lists the enum variants that are looked up on their own.
@@ -712,6 +742,41 @@ match e { E::‹Say›(n) | E::‹Say› => 1 } matches!(e, E::‹Say›(_)); if
     }
 
     #[test]
+    fn a_member_leads_to_its_type() {
+        let owner = |language, text: &str| {
+            let at = text.find('‹').unwrap();
+            let source = text.replace('‹', "");
+            let source = Source::parse(Language(language), &source).unwrap();
+            let found = source.declaration(0, at).unwrap();
+            let member = found.member.map(|m| found.members[m].name.clone());
+            (found.name, member)
+        };
+        let some = |name: &str, member: &str| (name.to_owned(), Some(member.to_owned()));
+        for (language, text, expected) in [
+            ("Rust", "struct S { a: u8, ‹b: u8 }", some("S", "b")),
+            ("Rust", "enum E { A, ‹B(u8) }", some("E", "B")),
+            ("Rust", "enum E { A { ‹x: u8 } }", some("E", "A.x")),
+            ("TypeScript", "type T = { ‹a: 1 };", some("T", "a")),
+            ("TypeScript", "enum E { ‹A, B = 2 }", some("E", "A")),
+            ("TypeScript", "enum E { A, ‹B = 2 }", some("E", "B")),
+            (
+                "TypeScript",
+                "class C { constructor(private ‹w: number) {} }",
+                some("C", "w"),
+            ),
+            // An object type inside a field has no name to lead to.
+            (
+                "TypeScript",
+                "type T = { a: { ‹b: 1 } };",
+                ("b".into(), None),
+            ),
+            ("TypeScript", "class C { ‹go() {} }", ("go".into(), None)),
+        ] {
+            assert_eq!(owner(language, text), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn members_stop_at_each_field() {
         let names = |language, text: &str, column| {
             let source = Source::parse(Language(language), text).unwrap();
@@ -725,7 +790,7 @@ match e { E::‹Say›(n) | E::‹Say› => 1 } matches!(e, E::‹Say›(_)); if
         let text = "class C { size = 1; constructor(private w: number, z: 1) {} go() { x = 1 } }";
         assert_eq!(names("TypeScript", text, 6), "size w");
         let text = "enum E { Move { by: i32 }, Stop, Say(String) }";
-        assert_eq!(names("Rust", text, 5), "Move.by Move Stop Say");
+        assert_eq!(names("Rust", text, 5), "Move Move.by Stop Say");
         assert_eq!(names("Rust", "struct S { a: Vec<u8>, b: u8 }", 7), "a b");
     }
 }

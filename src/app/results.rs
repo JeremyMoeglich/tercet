@@ -29,6 +29,11 @@ impl Search {
         format!("{item} {} of {}{more}", index + 1, hits.len())
     }
 
+    // The listed name as it appears in code.
+    pub(super) fn word(&self) -> &str {
+        (self.uses.as_ref().and_then(|u| u.member())).unwrap_or(&self.symbol)
+    }
+
     pub fn invalidate(&mut self) {
         self.origin = Origin::Search;
         self.hits.clear();
@@ -506,7 +511,7 @@ impl App {
         if self.dialog == Some(Dialog::Content) {
             let search = &mut self.session.search;
             if search.origin == Origin::References {
-                self.query.clone_from(&search.symbol);
+                self.query = search.word().to_owned();
             }
             search.origin = origin;
         }
@@ -605,7 +610,7 @@ impl App {
             "{}   ·   {}   ·   {keys}",
             short(
                 if saved.uses.is_some() {
-                    &saved.symbol
+                    saved.word()
                 } else {
                     &saved.query
                 },

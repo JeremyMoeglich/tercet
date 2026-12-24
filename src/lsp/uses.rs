@@ -4,7 +4,7 @@ use super::{navigation::preview, *};
 use crate::{
     files,
     search::Hit,
-    usage::{Kind, Role, Source},
+    usage::{Kind, Member, Role, Source},
 };
 use std::{collections::HashSet, io::Read};
 
@@ -25,7 +25,9 @@ pub struct Use {
 
 pub struct Uses {
     pub kind: Kind,
-    pub members: Vec<String>,
+    pub members: Vec<Member>,
+    // The type and the member of it that was asked about.
+    pub owner: Option<(String, usize)>,
     pub items: Vec<Use>,
     pub limited: bool,
 }
@@ -38,31 +40,52 @@ impl Session {
             .settle(&cancel)?;
         let declared = self.lookup(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
-        let mut found = vec![];
-        let reply = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
-        collect(root, &reply, None, &mut found);
+        let direct = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
+        let places = server.query("textDocument/definition", pos.line, pos.column, &cancel)?;
 
-        let mut kind = Kind::Value;
-        let mut members = vec![];
-        if let Some(at) = declared.filter(|h| !h.external) {
+        let declared = declared.filter(|h| !h.external).and_then(|at| {
             let path = at.relative().into_owned();
             let language = Language::detect(&at.path, "");
-            let text = read(root, &path, &mut BYTES.clone()).unwrap_or_default();
-            if let Some(source) = Source::parse(language, &text)
-                && let Some(d) = source.declaration(at.line.unwrap_or(0), at.column)
+            let text = read(root, &path, &mut BYTES.clone())?;
+            let declaration =
+                Source::parse(language, &text)?.declaration(at.line.unwrap_or(0), at.column)?;
+            Some((path, language, declaration))
+        });
+        let mut found = vec![];
+        let mut kind = Kind::Value;
+        let mut members = vec![];
+        let mut owner = None;
+        if let Some((path, language, d)) = declared {
+            kind = d.kind;
+            members = d.members;
+            members.truncate(MEMBERS.max(d.member.map_or(0, |m| m + 1)));
+            owner = d.member.map(|m| (d.name, m));
+            // A field read through a union belongs to several types, so none
+            // of them can stand for it.
+            if let Some((_, m)) = owner
+                && places.as_array().is_some_and(|p| p.len() > 1)
             {
-                kind = d.kind;
-                members = d.members;
+                kind = members[m].kind;
+                members.clear();
+                owner = None;
             }
-            members.truncate(MEMBERS);
             if !members.is_empty() {
                 let server = self.document(root, &path, language, false, &cancel)?;
+                let mut references = |line, column, member| -> Result<()> {
+                    let reply = server.query("textDocument/references", line, column, &cancel)?;
+                    collect(root, &reply, member, &mut found);
+                    Ok(())
+                };
+                if owner.is_some() {
+                    references(d.line, d.column, None)?;
+                }
                 for (i, m) in members.iter().enumerate() {
-                    let reply =
-                        server.query("textDocument/references", m.line, m.column, &cancel)?;
-                    collect(root, &reply, Some(i), &mut found);
+                    references(m.line, m.column, Some(i))?;
                 }
             }
+        }
+        if owner.is_none() {
+            collect(root, &direct, None, &mut found);
         }
         found.sort_by(|(a, i), (b, j)| {
             (&a.path, a.line, a.column, i).cmp(&(&b.path, b.line, b.column, j))
@@ -153,7 +176,8 @@ impl Session {
         items.sort_by_key(|u| u.test);
         Ok(Uses {
             kind,
-            members: members.into_iter().map(|m| m.name).collect(),
+            members,
+            owner,
             items,
             limited,
         })

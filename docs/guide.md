@@ -72,8 +72,11 @@ After a lookup, press **Ctrl+Enter** or click the return arrow to go back withou
 **Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Each result names the function around it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
 
 - On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code.
-- On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field to see only that one. An enum lists its variants the same way.
-- On a field or variable, the list shows where it is set, changed and read.
+- On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one.
+- On a field or enum variant, the list covers its type with that one chosen in the menu.
+- On a variable, the list shows where it is set, changed and read.
+
+A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name, directly or from what it is passed to, isn't listed as constructed.
 
 This works in working files in Rust, TypeScript and JavaScript. Other languages with a server get a plain list. A change made through another name for the same value counts as a read. TypeScript counts `push`, `set` and similar built-in methods as changes, but it can't tell whether your own methods change a value. Rust results wait for rust-analyzer to finish loading the project.
 

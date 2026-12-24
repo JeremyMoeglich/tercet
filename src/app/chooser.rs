@@ -27,7 +27,7 @@ impl App {
             ));
             let text = button(ui, "Search as text", false).clicked();
             if text {
-                self.query.clone_from(&state.symbol);
+                self.query = state.word().to_owned();
             }
             return text;
         }

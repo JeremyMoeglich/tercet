@@ -24,14 +24,16 @@ const ROLES: [Role; 6] = [
 
 impl UsesList {
     fn new(uses: Uses) -> Self {
+        let member = uses.owner.as_ref().map(|(_, m)| *m);
+        let kind = member.map_or(uses.kind, |m| uses.members[m].kind);
         let mut list = Self {
             uses,
             role: None,
-            member: None,
+            member,
             shown: vec![],
         };
         // Start with what the name is for, if it has any.
-        let first = match list.uses.kind {
+        let first = match kind {
             Kind::Function => Role::Call,
             Kind::Type | Kind::Variant => Role::Construct,
             Kind::Field | Kind::Value => return list,
@@ -69,6 +71,12 @@ impl UsesList {
             .map_or("", |&i| self.uses.items[i].within.as_str())
     }
 
+    // The chosen field or variant, without the variant that has it.
+    pub fn member(&self) -> Option<&str> {
+        let name = &self.uses.members[self.member?].name;
+        name.rsplit('.').next()
+    }
+
     fn label(&self, role: Role) -> &'static str {
         match role {
             Role::Call => "Calls",
@@ -91,6 +99,9 @@ impl App {
         self.searching = false;
         let search = &mut self.session.search;
         search.more = uses.limited;
+        if let Some((name, _)) = &uses.owner {
+            search.symbol.clone_from(name);
+        }
         search.uses = Some(UsesList::new(uses));
         self.filter_uses();
     }
@@ -146,7 +157,10 @@ impl App {
             }
             if !list.uses.members.is_empty() {
                 let name = |m: Option<usize>| match m {
-                    Some(m) => list.uses.members[m].as_str(),
+                    Some(m) => list.uses.members[m].name.as_str(),
+                    None if list.uses.members.iter().any(|m| m.kind == Kind::Variant) => {
+                        "Every variant"
+                    }
                     None => "Every field",
                 };
                 let mut member = list.member;

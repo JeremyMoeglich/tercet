@@ -245,7 +245,7 @@ fn read_message(r: &mut impl BufRead) -> Result<Value> {
 enum Incoming {
     Response(Value),
     Indexing(bool),
-    Settled(bool),
+    Settled { ready: bool, failed: bool },
 }
 
 fn listen(
@@ -277,7 +277,10 @@ fn listen(
                 progress.starting = v["params"]["quiescent"] == false;
                 progress.publish();
                 tx.send(Incoming::Indexing(progress.starting))?;
-                tx.send(Incoming::Settled(!progress.starting))?;
+                tx.send(Incoming::Settled {
+                    ready: !progress.starting,
+                    failed: v["params"]["health"] == "error",
+                })?;
             }
             Some(method) if !v["id"].is_null() => {
                 let result = if method == "workspace/configuration" {
@@ -319,6 +322,8 @@ struct Server {
     indexing: bool,
     // rust-analyzer answers early, before it has resolved everything.
     settled: bool,
+    // It couldn't load the project, so it finds nothing outside this file.
+    failed: bool,
     incremental: bool,
     // The bit that marks a mutable method in semantic tokens.
     mutable: Option<usize>,
@@ -393,6 +398,7 @@ impl Server {
             id: 0,
             indexing: false,
             settled: name != RA,
+            failed: false,
             incremental: false,
             mutable: None,
             file: None,
@@ -455,8 +461,9 @@ impl Server {
                     self.indexing = active;
                     return Ok(Value::Null);
                 }
-                Ok(Incoming::Settled(settled)) => {
-                    self.settled = settled;
+                Ok(Incoming::Settled { ready, failed }) => {
+                    self.settled = ready;
+                    self.failed = failed;
                     return Ok(Value::Null);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -497,6 +504,7 @@ impl Server {
         while !self.settled {
             self.receive(end, cancel)?;
         }
+        ensure!(!self.failed, "The project did not load");
         Ok(())
     }
 

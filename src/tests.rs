@@ -1269,6 +1269,12 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
 
 // List "path:line member role" for each use of the marked name.
 fn uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<Vec<String>> {
+    Ok(all_uses(files, path, word)?.0)
+}
+
+type Owner = Option<(String, usize)>;
+
+fn all_uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<(Vec<String>, Owner)> {
     let dir = init();
     let root = dir.path();
     for (path, text) in files {
@@ -1291,12 +1297,12 @@ fn uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<Vec<String>> {
     };
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     let uses = client.uses(root, &pos, || false)?;
-    Ok(uses
+    let items = uses
         .items
         .iter()
         .map(|u| {
             let member = match u.member {
-                Some(m) => uses.members[m].as_str(),
+                Some(m) => uses.members[m].name.as_str(),
                 None => "",
             };
             let part = if u.part { " part" } else { "" };
@@ -1307,7 +1313,8 @@ fn uses(files: &[(&str, &str)], path: &str, word: &str) -> Result<Vec<String>> {
                 u.role.unwrap()
             )
         })
-        .collect())
+        .collect();
+    Ok((items, uses.owner))
 }
 
 #[test]
@@ -1358,6 +1365,23 @@ pub fn go() -> usize {
             "src/lib.rs:4 tags Construct part",
         ]
     );
+    let shape = [
+        (
+            "Cargo.toml",
+            "[package]\nname=\"fixture\"\nversion=\"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub enum Shape { Dot, Line { to: u8 } }
+pub fn go(s: &Shape) -> u8 { match s { Shape::Dot => 0, Shape::Line { to } => *to } }
+",
+        ),
+    ];
+    let whole = all_uses(&shape, "src/lib.rs", "Shape")?;
+    let variant = all_uses(&shape, "src/lib.rs", "Line")?;
+    assert_eq!(whole.1, None);
+    assert_eq!(variant.1, Some(("Shape".into(), 1)));
+    assert_eq!(whole.0, variant.0);
     Ok(())
 }
 
@@ -1399,6 +1423,45 @@ p.tags.push('a');
             "go.ts:7 tags Write",
             "go.test.ts:2 x Read",
         ]
+    );
+    // From a use of the field, the list is the same as from the type.
+    let files = [
+        ("tsconfig.json", "{}"),
+        ("a.ts", "export type P = { x: number; y: number };\n"),
+        (
+            "b.ts",
+            "import type { P } from './a';\nexport const f = (p: P) => p.x + p.y;\n",
+        ),
+    ];
+    let field = all_uses(&files, "b.ts", "x +")?;
+    assert_eq!(field.1, Some(("P".into(), 0)));
+    assert_eq!(field.0, all_uses(&files, "a.ts", "P")?.0);
+    // A field belongs to the type a value has where it is used. Fields that
+    // share a name stay apart, even when one type satisfies the other.
+    let text = "export type A = { x: number; y: 1 };
+export type B = { x: number };
+export const b = (v: B) => v.x;
+export const a = (v: A) => b(v) + v.x;
+export const both = (v: A | B) => [v.x];
+";
+    let x = |word| -> Result<_> {
+        let (mut found, owner) =
+            all_uses(&[("tsconfig.json", "{}"), ("p.ts", text)], "p.ts", word)?;
+        found.retain(|u| u.contains("Read"));
+        Ok((found.join(", "), owner))
+    };
+    let of = |name: &str| Some((name.to_owned(), 0));
+    assert_eq!(
+        x("x: number; y")?,
+        ("p.ts:4 x Read, p.ts:5 x Read".into(), of("A"))
+    );
+    assert_eq!(
+        x("x]")?,
+        ("p.ts:3  Read, p.ts:4  Read, p.ts:5  Read".into(), None)
+    );
+    assert_eq!(
+        x("x: number };")?,
+        ("p.ts:3 x Read, p.ts:5 x Read".into(), of("B"))
     );
     Ok(())
 }
