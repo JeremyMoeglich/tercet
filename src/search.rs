@@ -139,14 +139,18 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
 // "def f()" or "n" in "fn n()". Both readers verify the same syntax.
 fn declaration(word: &str) -> String {
     let w = regex::escape(word);
-    let keyword = "fn|def|func|function|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define";
+    let keyword = r"fn|def|func|function\*?|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define";
     let named = format!(
         r"(?:^|[\]\s;){{}}/])(?:{keyword}|func\s*\([^)]*\))\s+(?:mut\s+)?({w})(?:[^\w$]|$)"
     );
     let typed =
         format!(r"^\s*(?:[[:alnum:]_<>:,*&]*[[:alnum:]_>*&]\s+)+({w})\s*\([^;]*\)[^;]*(?:$|\{{)");
     let binding = format!(r"^\s*({w})\s*(?::(?:[^:]|$)|=(?:[^=>]|$)|\(.*\)\s*\{{)");
-    format!("{named}|{typed}|{binding}")
+    // The parameters of a method can start on the next line.
+    let method = format!(
+        r"^\s*(?:(?:public|private|protected|static|override|async|get|set)\s+)+({w})\s*(?:<.*)?\("
+    );
+    format!("{named}|{typed}|{binding}|{method}")
 }
 
 fn line_match(
@@ -205,7 +209,7 @@ fn line_match(
     let first = prefix.split_whitespace().next().unwrap_or_default();
     if source.is_none()
         && line[0].is_ascii_whitespace()
-        && matches!(first, "" | "let" | "const" | "var")
+        && (matches!(first, "" | "let" | "var") || first == "const" && language.0 != "Rust")
     {
         let rest = std::str::from_utf8(&line[name.end()..]).ok()?.trim();
         let value = rest.split_once('=').map_or("", |(_, value)| value.trim());

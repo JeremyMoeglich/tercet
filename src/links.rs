@@ -233,6 +233,9 @@ pub fn readings(text: &str) -> Vec<Reading<'_>> {
         {
             list.push((decoded.into_owned().into(), line, column));
         }
+    }
+    for i in 0..list.len() {
+        let (name, line, column) = list[i].clone();
         // Git puts these in front of the two sides of a patch.
         if let Some(name) = name.strip_prefix("a/").or(name.strip_prefix("b/")) {
             list.push((name.to_owned().into(), line, column));
@@ -353,9 +356,7 @@ impl Origin {
             ..Hit::file(key)
         }))
     }
-}
 
-impl Origin {
     fn listed(&self, key: &str) -> Option<Hit> {
         if let Files::Comparison(s) = &self.files
             && let Some(base) = [false, true]
@@ -547,6 +548,10 @@ mod tests {
             (
                 "https://github.com/o/r/blob/main/docs/guide.md?plain=1#L4",
                 "docs/guide.md:4:1",
+            ),
+            (
+                "https://github.com/o/r/blob/main/app/%5Bid%5D/a%20b.ts#L4",
+                "app/[id]/a b.ts:4:1",
             ),
             (outside.to_str().unwrap(), "outside"),
         ] {

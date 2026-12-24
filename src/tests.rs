@@ -143,11 +143,11 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         ("src/load.test.ts", "function load() {}\n"),
         (
             "src/page.ts",
-            "class Page {\n\tload(n: number) {\n\t\tconst load = 1;\n\t\treturn {\n\t\t\tload: load(n),\n\t\t};\n\t}\n\tonClick: () => void;\n\tsave() {\n\t\tconst onClick = async () => {};\n",
+            "class Page {\n\tload(n: number) {\n\t\tconst load = 1;\n\t\treturn {\n\t\t\tload: load(n),\n\t\t};\n\t}\n\tonClick: () => void;\n\tprivate async save(\n\t\tconst onClick = async () => {};\nfunction* walk<T>(\n",
         ),
         (
             "src/pages.rs",
-            "    pub(super) fn load(&self) {\n        let load = 1;\n",
+            "    pub(super) fn load(&self) {\n        let load = 1;\n    const SIZE: usize = 1;\n",
         ),
         ("vendor/load.ts", "export function load() {}\n"),
     ] {
@@ -171,6 +171,9 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         assert_eq!(find("load")?, all);
         assert_eq!(find("`Page::load()`")?, all);
         assert_eq!(find("onClick")?, ["src/page.ts:10:9"]);
+        assert_eq!(find("save")?, ["src/page.ts:9:16"]);
+        assert_eq!(find("walk")?, ["src/page.ts:11:11"]);
+        assert_eq!(find("SIZE")?, ["src/pages.rs:3:11"]);
         assert!(find("page.ts")?.is_empty());
         assert!(find("loa")?.is_empty());
     }
