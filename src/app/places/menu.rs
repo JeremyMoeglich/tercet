@@ -1,6 +1,5 @@
 //! Open a recent place or a new one, from the welcome screen or Ctrl+O.
-use super::*;
-use crate::open::Name;
+use super::{path::Typed, *};
 use std::borrow::Cow;
 
 const ROW: f32 = 52.;
@@ -78,7 +77,7 @@ impl<'a> Row<'a> {
     }
 }
 
-enum Choice {
+pub(super) enum Choice {
     Open(Location),
     Pin(Entry),
     Forget(Entry),
@@ -86,6 +85,10 @@ enum Choice {
     Link(crate::remote::Link),
     Browse(Dialog),
     Undo,
+}
+
+pub(super) fn field() -> Id {
+    Id::unique("place")
 }
 
 impl App {
@@ -224,15 +227,20 @@ impl App {
 
     fn place_filter(&mut self, ui: &mut Ui) -> bool {
         let placeholder = if self.places.0.is_empty() {
-            "Paste a folder, file or review URL"
+            "Type a path or paste a review URL"
         } else {
-            "Find a recent folder or branch, or paste a path or review URL"
+            "Find a recent folder or branch, type a path or paste a review URL"
         };
         let reset =
             std::mem::take(&mut self.focus) || ui.input_mut(|i| keys::consume(i, keys::PLACES));
+        // Tab completes a path and otherwise moves on to the buttons.
+        let path = crate::open::is_path(self.query.trim());
         let field = search_field(
             ui,
-            query_field(&mut self.query).hint_text(placeholder),
+            query_field(&mut self.query)
+                .id(field())
+                .lock_focus(path)
+                .hint_text(placeholder),
             reset,
         );
         if field.changed() {
@@ -286,6 +294,10 @@ impl App {
             }
             return pick;
         }
+        let root = self.session.location.root().unwrap_or(Path::new("."));
+        if let Some(typed) = Typed::new(&self.query, root) {
+            return self.path_list(ui, &typed, enter, exact).or(pick);
+        }
         let query = self.query.trim().to_lowercase();
         let mut items: Vec<_> = self
             .places
@@ -305,18 +317,12 @@ impl App {
             .filter(|row| row.contains(&query))
             .collect();
         items.sort_by_key(|row| !row.entry.pinned);
-        let path = Some(self.query.trim())
-            .filter(|text| crate::open::is_path(text))
-            .map(|text| Name::new(text, self.session.location.root().unwrap_or(Path::new("."))));
-        // Treat an explicit path as the first choice. A saved entry at a
-        // longer path (or a pinned sibling) must not intercept Enter.
-        let first = usize::from(path.is_some());
-        let room = ui.ctx().content_rect().height() - 205. - first as f32 * 34.;
+        let room = ui.ctx().content_rect().height() - 205.;
         let height = room.clamp(ROW, ROW * 9.);
         // Never let a comparison containing "since main" intercept Enter
         // while Git is still finding the worktree on main. Paths and URLs
         // open immediately, as do clicks and Ctrl+O followed by Enter.
-        let waiting = first == 0 && !query.is_empty() && self.project_branches.is_none();
+        let waiting = !query.is_empty() && self.project_branches.is_none();
         let ListKeys {
             step,
             enter,
@@ -328,7 +334,7 @@ impl App {
             ui.label(label("Looking up worktrees…", DIM));
             return pick;
         }
-        if first == 0 && (reset || reveal) {
+        if reset || reveal {
             let previous = self.previous_places().next();
             self.chosen = if query.is_empty() && !home {
                 previous.and_then(|previous| {
@@ -350,34 +356,8 @@ impl App {
         self.chosen = self
             .chosen
             .saturating_add_signed(step)
-            .min((items.len() + first).saturating_sub(1));
-        if let Some(path) = path {
-            ui.horizontal(|ui| {
-                let open = self.chosen == 0;
-                let label = if open {
-                    "Open path   Enter"
-                } else {
-                    "Open path"
-                };
-                if button(ui, label, open)
-                    .on_hover_text("Open this file, or the Git worktree around this folder")
-                    .clicked()
-                    || (enter && open)
-                {
-                    pick = Some(Choice::Folder(Folder::Open(path.clone())));
-                }
-                if button(ui, "Browse as folder   Shift+Enter", false)
-                    .on_hover_text("Browse this exact directory without Git")
-                    .clicked()
-                    || exact
-                {
-                    pick = Some(Choice::Folder(Folder::Exact(path)));
-                }
-            });
-            if pick.is_some() || items.is_empty() {
-                return pick;
-            }
-        } else if items.is_empty() {
+            .min(items.len().saturating_sub(1));
+        if items.is_empty() {
             if self.query.is_empty() {
                 ui.label(label(
                     "Drop a folder or file here, or press Enter to choose a folder",
@@ -393,11 +373,9 @@ impl App {
         }
 
         if enter {
-            return Some(Choice::Open(
-                items[self.chosen - first].entry.location.clone(),
-            ));
+            return Some(Choice::Open(items[self.chosen].entry.location.clone()));
         }
-        self.place_rows(ui, &items, height, first, reveal || reset || step != 0)
+        self.place_rows(ui, &items, height, reveal || reset || step != 0)
             .or(pick)
     }
 
@@ -406,7 +384,6 @@ impl App {
         ui: &mut Ui,
         items: &[Row<'_>],
         height: f32,
-        first: usize,
         reveal: bool,
     ) -> Option<Choice> {
         let mut pick = None;
@@ -431,7 +408,7 @@ impl App {
                 }
                 let active = entry.matches(&self.session);
                 let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
-                let selected = self.chosen == i + first;
+                let selected = self.chosen == i;
                 if reveal && selected {
                     ui.scroll_to_rect(row, None);
                 }

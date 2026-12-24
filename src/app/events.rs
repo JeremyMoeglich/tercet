@@ -26,6 +26,10 @@ impl App {
                         Err(e) => self.warn(format!("{e:#}")),
                     }
                 }
+                Event::Browse(start) => {
+                    self.searching = false;
+                    self.browse(ctx, &start);
+                }
                 Event::Log(result) => {
                     self.searching = false;
                     match result {

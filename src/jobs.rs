@@ -62,6 +62,8 @@ pub enum Event {
     Revisions(Result<History, String>),
     Range(Result<Choice, String>),
     Folder(anyhow::Result<Option<Opened>>),
+    // There is no system dialog to choose with. Start in this folder.
+    Browse(PathBuf),
     Found(Result<Matches, String>),
     Snapshot {
         snapshot: Arc<Snapshot>,
@@ -104,6 +106,23 @@ pub enum Folder {
     // The project of a single file, at the same line.
     Around(PathBuf, Option<usize>, usize),
 }
+fn choose(start: PathBuf, pick: fn(rfd::FileDialog) -> Option<PathBuf>) -> Event {
+    // Over SSH, the desktop's own service would open it on the wrong screen.
+    let remote = cfg!(target_os = "linux") && std::env::var_os("SSH_CONNECTION").is_some();
+    let asked = Instant::now();
+    if !remote {
+        if let Some(path) = pick(rfd::FileDialog::new().set_directory(&start)) {
+            return Event::Folder(Name::from(path).open().map(Some));
+        }
+        // A missing dialog looks like a cancelled one. Nobody cancels it
+        // this quickly.
+        if asked.elapsed() > Duration::from_millis(300) {
+            return Event::Folder(Ok(None));
+        }
+    }
+    Event::Browse(start)
+}
+
 pub enum Query {
     Paths(String, bool, Vec<String>, search::paths::DiskPaths),
     Content(
@@ -567,12 +586,14 @@ impl Jobs {
     }
     pub fn folder(&self, request: Folder) {
         self.lookup(move |_| {
-            let pick = |title, start| rfd::FileDialog::new().set_title(title).set_directory(start);
-            let picked = |path: Option<PathBuf>| path.map(|p| Name::from(p).open());
             Event::Folder(
                 match request {
-                    Folder::Choose(start) => picked(pick("Open folder", start).pick_folder()),
-                    Folder::ChooseFile(start) => picked(pick("Open file", start).pick_file()),
+                    Folder::Choose(start) => {
+                        return choose(start, |d| d.set_title("Open folder").pick_folder());
+                    }
+                    Folder::ChooseFile(start) => {
+                        return choose(start, |d| d.set_title("Open file").pick_file());
+                    }
                     Folder::Open(name) => Some(name.open()),
                     Folder::Exact(name) => Some(name.folder()),
                     Folder::Worktree(root) => {

@@ -156,7 +156,9 @@ Installing Tercet adds it to **Open with** and leaves your defaults alone. To ch
 
 ## Folders and worktrees
 
-**Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. Paste a path and press Enter to open the file or the worktree around the folder, or Shift+Enter to browse exactly that folder. **Ctrl+Tab** returns to the previous place in this window.
+**Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. **Ctrl+Tab** returns to the previous place in this window.
+
+Start with `/`, `~/` or `./` to open something by its path. The list shows what is in that folder. **Tab** completes the selected name and goes into a folder. **Enter** opens a file, or the worktree around a folder. **Shift+Enter** browses exactly that folder without Git. Type a dot to list hidden names.
 
 **Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open. If the other window is on [another display](#run-on-a-server), such as the desktop you left before connecting with SSH, the place moves to you instead. The other window keeps its position, and **Ctrl+Tab** there takes the place back.
 
@@ -306,6 +308,8 @@ sudo apt install libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 mesa-vulkan-d
 OpenGL is used when Vulkan is missing or can't draw on that display.
 
 **To see the window** on another computer, use a remote desktop. `ssh -X server tercet .` also works, but only a local network is fast enough for it. Every frame waits for about twenty answers from your display before it is sent, so with 20 ms between the computers the window falls seconds behind while you scroll. From a Wayland desktop, `waypipe ssh server tercet .` should avoid that wait. It has not been tested with Tercet yet.
+
+**File…** and **Folder…** need a file dialog, which a server rarely has. Without one, or over SSH, they list the current folder in **Ctrl+O** so you can [go on from there](#folders-and-worktrees).
 
 ## Build from source
 

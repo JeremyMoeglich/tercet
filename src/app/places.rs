@@ -5,9 +5,11 @@ use super::*;
 use crate::{claim::Position, config, location::Place};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{fs, path::MAIN_SEPARATOR};
 
 mod menu;
+mod path;
+pub(super) use path::Entered;
 
 const RECENT: usize = 30;
 

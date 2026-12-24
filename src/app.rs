@@ -335,6 +335,7 @@ pub struct App {
     listing: Arc<crate::search::paths::Listing>,
     checkouts: crate::git::Checkouts,
     project_branches: Option<crate::git::ProjectBranches>,
+    entered: places::Entered,
     outline: crate::lsp::Outline,
     chosen: usize,
     picker_keys: ListKeys,
@@ -410,6 +411,7 @@ impl App {
             listing: Default::default(),
             checkouts: Default::default(),
             project_branches: None,
+            entered: Default::default(),
             outline: Default::default(),
             chosen: 0,
             picker_keys: ListKeys::default(),
@@ -525,6 +527,7 @@ impl App {
         self.search_error.clear();
         self.checkouts = Default::default();
         self.project_branches = None;
+        self.entered = Default::default();
         self.server.clear();
         self.destination = Default::default();
         self.outline = Default::default();

@@ -10,6 +10,13 @@ use std::{
 
 pub type Opened = (Location, Option<Position>);
 
+pub fn expand(path: &Path, from: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), dirs::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => from.join(path),
+    }
+}
+
 /// The name of a file or folder as it was given.
 #[derive(Clone)]
 pub struct Name {
@@ -72,13 +79,7 @@ impl Name {
         let Some(text) = self.text.to_str().filter(|_| !literal.exists()) else {
             return (literal, None, 0);
         };
-        let full = |name: &str| {
-            let path = files::unquote(name)?;
-            Some(match (path.strip_prefix("~"), dirs::home_dir()) {
-                (Ok(rest), Some(home)) => home.join(rest),
-                _ => self.from.join(path),
-            })
-        };
+        let full = |name: &str| Some(expand(&files::unquote(name)?, &self.from));
         links::readings(text)
             .into_iter()
             .filter(|(name, ..)| !name.is_empty())
