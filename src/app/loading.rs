@@ -190,7 +190,7 @@ impl App {
             None => (files, hit.path.clone()),
         };
         self.jobs.load(Request {
-            ignore_space: r.view.ignore_space,
+            ignore_space: self.preferences.ignore_space,
             files,
             read_only: hit.external,
             path,

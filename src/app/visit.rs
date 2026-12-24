@@ -334,13 +334,11 @@ impl App {
         {
             options.format = Format::Markdown;
         }
-        let split = self.session.view.split;
         let resume = prior.filter(|v| hit.line.is_none() && jump.is_none() && v.viewport.is_some());
-        // When the layout differs, use source coordinates instead of a
-        // display row from a different projection of this file.
+        // Another version has other rows. Use source coordinates instead.
         let jump = jump.or_else(|| {
             let v = resume?;
-            if v.mode == mode && (mode != Mode::Compare || v.split == split) {
+            if v.mode == mode {
                 return None;
             }
             Some(Jump::Restore {
@@ -360,7 +358,7 @@ impl App {
             archive: prior.map(|v| v.archive.clone()).unwrap_or_default(),
             viewport: resume.and_then(|v| v.viewport),
             mode,
-            split,
+            split: resume.map_or(self.preferences.split, |v| v.split),
             options,
             block: resume.map_or(0, |v| v.block),
         };

@@ -2,7 +2,7 @@
 //! showed and any comparisons kept in its menu. Files on their own, positions
 //! and history are never written.
 use super::*;
-use crate::{claim::Position, location::Place};
+use crate::{claim::Position, config, location::Place};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -17,12 +17,6 @@ pub(super) enum Switch {
     Inspect,
     Compare,
     Preview(crate::remote::Preview),
-}
-
-fn config() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tercet")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -111,30 +105,20 @@ impl Places {
     }
 
     pub fn load() -> Self {
-        Self::read(&config()).unwrap_or_default()
+        Self::read(&config::dir()).unwrap_or_default()
     }
 
     // Merge with other windows' latest choices instead of writing the
     // whole list we loaded at startup. Never overwrite unreadable settings.
     fn update(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Result<()> {
-        let dir = config();
-        fs::create_dir_all(&dir)?;
-        // The atomic rename changes the file itself. Lock a stable, empty
-        // neighbor for the full read/modify/write across windows.
-        let lock = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("places.lock"))?;
-        lock.lock()?;
+        let dir = config::dir();
+        let _lock = config::lock(&dir)?;
         let mut latest = Self::read(&dir)?;
         let before = latest.0.clone();
         f(&mut latest.0);
         let path = dir.join("places.json");
         if latest.0 != before || !path.exists() {
-            let file = tempfile::NamedTempFile::new_in(&dir)?;
-            std::io::Write::write_all(&mut file.as_file(), &serde_json::to_vec_pretty(&latest)?)?;
-            file.persist(path)?;
+            config::write(&path, &latest)?;
         }
         *self = latest;
         Ok(())
@@ -426,8 +410,17 @@ impl App {
         self.focus_filter = false;
         self.tree_nav = Default::default();
         self.loading = None;
-        if self.session.filtering && !self.session.disk_list() {
+        let r = &self.session;
+        if !r.filter.all && r.tree.order != self.preferences.order {
+            // It was left before the reader chose another order.
+            self.sort(self.preferences.order);
+        } else if r.filtering && !r.disk_list() {
             self.filter();
+        }
+        if let Some(Document::Text(t)) = &self.session.doc
+            && t.comparison.outdated(self.preferences.ignore_space)
+        {
+            self.load(None);
         }
         match how {
             Switch::Preview(preview) => self.scan(Some(preview)),

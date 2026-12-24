@@ -38,6 +38,16 @@ pub enum Comparison {
     Same,
     IgnoreSpace,
 }
+impl Comparison {
+    // Whether another look at the files could compare them differently.
+    pub fn outdated(self, ignore_space: bool) -> bool {
+        match self {
+            Self::Exact => ignore_space,
+            Self::IgnoreSpace => !ignore_space,
+            Self::Same => false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Text {

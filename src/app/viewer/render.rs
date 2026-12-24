@@ -103,6 +103,7 @@ impl App {
                 .show(
                     ui,
                     &mut self.session.view,
+                    &mut self.preferences,
                     &mut self.jobs.svg,
                     &mut self.frames,
                     &self.icons,
@@ -150,9 +151,10 @@ impl App {
     }
 
     fn draw_text(&mut self, ui: &mut Ui, t: &Arc<Text>, hit: &Hit, detected: Format, active: bool) {
-        if self.session.view.find.open {
-            let split = self.session.view.split && self.session.view.mode == Mode::Compare;
-            let view = &mut self.session.view;
+        let view = &mut self.session.view;
+        view.follow_split(t, self.preferences.split);
+        if view.find.open {
+            let split = view.split && view.mode == Mode::Compare;
             view.find
                 .bar(ui, &self.icons, &self.jobs, t, split, view.top());
         }
@@ -203,6 +205,7 @@ impl App {
             } else {
                 TextInput::Active
             },
+            &mut self.preferences,
         );
         if let Some(action) = action {
             self.text_action(ui.ctx(), t, hit, action);

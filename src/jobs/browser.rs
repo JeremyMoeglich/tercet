@@ -89,7 +89,7 @@ pub(super) fn start(current: Generation, emit: Emit) -> Sender<Task> {
                     let mut visited = HashSet::new();
                     let mut full = false;
                     let tree = match &f.files {
-                        Files::Comparison(s) => f.filter.build(s, &f.reviewed, &f.stats),
+                        Files::Comparison(s) => f.filter.build(s, &f.reviewed, &f.stats, f.order),
                         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, |dir| {
                             // New matches can appear even in directories where
                             // the current filter found nothing.

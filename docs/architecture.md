@@ -40,7 +40,14 @@ window may draw no frames.
 they need no merging. A session reads them again after its window has been
 elsewhere. Anything else saved for a place should follow the same rule. The
 list of [recent places](../src/app/places.rs) belongs to every window and is
-merged under its own lock.
+merged under a lock.
+
+[Preferences](../src/preferences.rs) are how the reader likes to read. The app
+owns one set and lends it to whatever is drawn. A new option that isn't about
+one file or project belongs there rather than in a session or view. A window
+reads them once, when it opens, and saves only those it changed. A view does
+remember whether its positions count rows of Unified or Split, and carries
+them over before drawing if the preference has changed since.
 
 ## Adding a viewer
 

@@ -298,7 +298,12 @@ fn filter_file_folder_and_path_across_modes() -> Result<()> {
         let tree = if all {
             filter.folder(root, &Default::default(), || false, |_| {})
         } else {
-            filter.build(&s, &Default::default(), &Default::default())
+            filter.build(
+                &s,
+                &Default::default(),
+                &Default::default(),
+                Default::default(),
+            )
         };
         let rows = tree.rows(&Default::default(), all);
         assert_eq!(tree.files.len(), count);
@@ -366,6 +371,36 @@ fn change_navigation_reaches_edits_inside_a_long_line() {
         assert_eq!((view.anchor.side, view.anchor.column), (1, start));
         assert!(view.step(&t, true, false));
         assert_eq!(view.anchor.row, 0);
+    }
+}
+
+#[test]
+fn a_jump_lands_on_its_line_after_the_layout_changed_elsewhere() {
+    use crate::document::{Jump, Mode};
+    let lines = |word: &str| -> String {
+        (0..90)
+            .map(|i| format!("{} {i}\n", if i % 9 == 0 { word } else { "same" }))
+            .collect()
+    };
+    let t = Text::new(&lines("old"), &lines("new"), "txt");
+    let mut view = crate::view::View {
+        mode: Mode::Compare,
+        ..Default::default()
+    };
+    for (side, line, split) in [(1, 60, true), (0, 63, false), (1, 9, true)] {
+        view.reading.row = 5;
+        let jump = Jump::Line {
+            side,
+            line,
+            column: 2,
+        };
+        view.land(&t, jump, None);
+        view.follow_split(&t, split);
+        let row = |i: usize| view.rows(&t)[i].line(side);
+        assert_eq!(row(view.anchor.row), Some(line));
+        let caret = view.selection.unwrap();
+        assert_eq!((row(caret.head.0), caret.head.1), (Some(line), 2));
+        assert_eq!(caret.pane, split.then_some(side));
     }
 }
 
@@ -558,14 +593,14 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let unavailable = crate::app::change_summary(&s, &Default::default());
     assert!(unavailable.contains("Line counts unavailable"));
     assert!(!unavailable.contains("Added"));
-    let tree = Filter::default().build(&s, &Default::default(), &stats);
+    let tree = Filter::default().build(&s, &Default::default(), &stats, Default::default());
     assert!(!tree.rows(&Default::default(), false)[0].open);
     assert_eq!(
         Filter {
             query: "gen/4095".into(),
             ..Default::default()
         }
-        .build(&s, &Default::default(), &stats)
+        .build(&s, &Default::default(), &stats, Default::default())
         .files
         .len(),
         1
@@ -838,7 +873,6 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
             let mut view = View {
                 mode: Mode::Compare,
                 split,
-                split_fraction: 0.5,
                 ..Default::default()
             };
             let input = RawInput {
@@ -853,6 +887,7 @@ fn moves_preserve_diff_colors_and_text_positions() -> Result<()> {
                     None,
                     links,
                     TextInput::Blocked,
+                    &mut Default::default(),
                 );
             });
             let mut colors = vec![];
@@ -908,7 +943,6 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
     let mut view = View {
         mode: Mode::Compare,
         split: true,
-        split_fraction: 0.5,
         selection: Some(Selection {
             pane: Some(0),
             head: (0, 8),
@@ -931,6 +965,7 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
                 Some(&snapshot),
                 &[],
                 TextInput::Hover,
+                &mut Default::default(),
             );
         });
         assert!(
@@ -982,7 +1017,7 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
 
 #[test]
 fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
-    use crate::{document::Mode, search::Hit, view::View};
+    use crate::{document::Mode, preferences::Preferences, search::Hit, view::View};
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
     let text = std::sync::Arc::new(Text::single(
         &format!("{}\n", "token ".repeat(35)).repeat(500),
@@ -991,12 +1026,10 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
     ));
     let ctx = Context::default();
     let mut view = View {
-        wrap: true,
-        minimap: true,
         mode: Mode::Current,
         ..Default::default()
     };
-    let frame = |view: &mut View, events| {
+    let frame = |view: &mut View, wrap, events| {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(940., 440.))),
             events,
@@ -1010,11 +1043,15 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
                 None,
                 &[],
                 TextInput::Hover,
+                &mut Preferences {
+                    wrap,
+                    ..Default::default()
+                },
             );
         })
         .drop_without_applying_deltas();
     };
-    frame(&mut view, vec![]);
+    frame(&mut view, true, vec![]);
     // Well inside the overview, away from the narrow scrollbar at the edge.
     let pos = pos2(870., 220.);
     let press = |pressed| Event::PointerButton {
@@ -1023,23 +1060,20 @@ fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
         pressed,
         modifiers: Modifiers::NONE,
     };
-    frame(&mut view, vec![Event::PointerMoved(pos), press(true)]);
-    frame(&mut view, vec![press(false)]);
-    frame(&mut view, vec![]);
+    frame(&mut view, true, vec![Event::PointerMoved(pos), press(true)]);
+    frame(&mut view, true, vec![press(false)]);
+    frame(&mut view, true, vec![]);
     let row = view.top();
     assert!((240..251).contains(&row), "landed on row {row}");
-    view.wrap = false;
-    frame(&mut view, vec![]);
+    frame(&mut view, false, vec![]);
     assert_eq!(view.top(), row);
-    view.wrap = true;
-    frame(&mut view, vec![]);
+    frame(&mut view, true, vec![]);
     assert_eq!(view.top(), row);
     view.offset = Some(vec2(0., 1e6));
-    frame(&mut view, vec![]);
+    frame(&mut view, true, vec![]);
     assert_eq!(view.top(), text.unified.len() - 1);
     assert!(view.scroll.y > view.top() as f32 * crate::view::HEIGHT);
-    view.wrap = false;
-    frame(&mut view, vec![]);
+    frame(&mut view, false, vec![]);
     assert_eq!(view.top(), text.unified.len() - 1);
 }
 
@@ -1068,6 +1102,7 @@ fn overscroll_is_manual_and_dragging_below_the_file_selects_to_eof() {
                     None,
                     &[],
                     TextInput::Hover,
+                    &mut Default::default(),
                 );
             },
         )

@@ -402,10 +402,3 @@ impl Session {
         self.view.mode != Mode::Previous && self.only().is_none() && self.change().is_some()
     }
 }
-
-impl App {
-    pub(super) fn toggle_ignore_space(&mut self) {
-        self.session.view.ignore_space ^= true;
-        self.load(None);
-    }
-}

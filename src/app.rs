@@ -31,6 +31,7 @@ use crate::{
     location::Location,
     pages::{ENCODINGS, Format, Options},
     paint::{Foil, Surface},
+    preferences::{Preferences, SIDEBAR},
     revisions::Pick,
     search::{Hit, Origin},
     selection::SelectionKind,
@@ -341,6 +342,9 @@ pub struct App {
     place_pending: bool,
     owner: windows::Owner,
     drops: crate::drops::Drops,
+    preferences: Preferences,
+    // As this window last saved or read them.
+    saved: Preferences,
     handover: Option<windows::Handover>,
 }
 impl App {
@@ -361,6 +365,9 @@ impl App {
         let frames = loader.frames();
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let places = places::Places::load();
+        let preferences = Preferences::load();
+        cc.egui_ctx.set_zoom_factor(preferences.zoom.clamp(0.2, 5.));
+        crate::document::media::audio::set_volume(preferences.volume.clamp(1, 100));
         let mut a = Self {
             place_pending: location.single_file().is_none(),
             session: Session::new(location),
@@ -405,6 +412,8 @@ impl App {
             places,
             owner: windows::Owner::new(cc, held),
             drops: crate::drops::Drops::new(cc),
+            saved: preferences.clone(),
+            preferences,
             handover: None,
             server: Default::default(),
             destination: Default::default(),
@@ -420,6 +429,17 @@ impl App {
             a.scan(None);
         }
         Ok(a)
+    }
+    // Once the pointer lets go. A drag passes many values on its way.
+    fn save_preferences(&mut self, ctx: &Context) {
+        self.preferences.zoom = ctx.zoom_factor();
+        if self.preferences != self.saved && !ctx.input(|i| i.pointer.any_down()) {
+            // Forgetting one is no reason to interrupt.
+            if let Err(e) = self.preferences.save(&self.saved) {
+                eprintln!("Could not save preferences · {e}");
+            }
+            self.saved = self.preferences.clone();
+        }
     }
     fn sources_changed(&mut self, changes: crate::watch::Changes) {
         // A type can come from an imported file. Requery even when the
@@ -680,7 +700,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.exchange_places(&ctx);
         if self.session.filter.all && self.follows_changes() {
-            self.session.prepare_changes(&ctx);
+            self.session.prepare_changes(&ctx, self.preferences.order);
         }
         if self.queued_changes != 0 && self.loading.is_none() && !self.session.filtering_changes() {
             let count = std::mem::take(&mut self.queued_changes);
@@ -724,11 +744,25 @@ impl eframe::App for App {
                 )
                 .show(ui, |ui| self.toolbar(ui));
             if !self.sidebar_hidden && self.session.location.single_file().is_none() {
-                Panel::left("sidebar")
-                    .default_size(314.)
-                    .size_range(220.0..=(ui.available_width() * 0.5).clamp(220., 560.))
+                // A narrow window limits the sidebar without forgetting
+                // the width that was chosen.
+                let limit = (ui.available_width() * 0.5).clamp(220., 560.);
+                let panel = Panel::left("sidebar")
+                    .resizable(false)
+                    .exact_size(self.preferences.sidebar.clamp(220., limit))
                     .frame(Frame::new().fill(PANEL))
-                    .show(ui, |ui| self.sidebar(ui));
+                    .show(ui, |ui| self.sidebar(ui))
+                    .response
+                    .rect;
+                if let Some(x) = divider(
+                    ui,
+                    "sidebar-edge",
+                    panel.right() - 0.5,
+                    panel.y_range(),
+                    panel.left() + SIDEBAR,
+                ) {
+                    self.preferences.sidebar = (x - panel.left()).clamp(220., 560.);
+                }
             }
         }
         CentralPanel::no_frame()
@@ -744,6 +778,7 @@ impl eframe::App for App {
             self.modal(&ctx, d);
         }
         self.save_marks();
+        self.save_preferences(&ctx);
 
         // Text and images apply the wheel before drawing. An egui scroll
         // area consumes it after layout. Show its new offset now and

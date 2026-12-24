@@ -244,6 +244,12 @@ impl Session {
             .position(|row| !row.folder && *row.path == hit.path);
     }
 
+    // The largest changes are at the top, wherever the open file is.
+    pub(super) fn list_from_top(&mut self) {
+        self.reveal = false;
+        self.reset_scroll = true;
+    }
+
     pub(super) fn change_tree(&self) -> Option<&Tree> {
         if self.filter.all {
             self.change_order.get().map(Box::as_ref)
@@ -263,7 +269,7 @@ impl Session {
 
     // A disk listing must never wait for Git. Only prepare the other
     // order when the open file actually has review actions.
-    pub(super) fn prepare_changes(&mut self, ctx: &Context) {
+    pub(super) fn prepare_changes(&mut self, ctx: &Context, order: Order) {
         use crate::work::Work;
         if !matches!(self.change_order, Work::Empty) {
             return;
@@ -274,7 +280,7 @@ impl Session {
         let small = s.changes.len() <= 512;
         let s = s.clone();
         let stats = self.stats.clone();
-        let build = move || Box::new(filter.build(&s, &Default::default(), &stats));
+        let build = move || Box::new(filter.build(&s, &Default::default(), &stats, order));
         self.change_order = if small {
             Work::Ready(build())
         } else {
@@ -351,6 +357,7 @@ impl App {
             self.jobs.filter(
                 files,
                 r.filter.clone(),
+                self.preferences.order,
                 r.stats.clone(),
                 r.expansions[r.folds()].clone(),
                 if r.filter.hides_reviewed() {
@@ -372,6 +379,14 @@ impl App {
         self.session.reset_scroll = true;
         self.session.reveal = !self.session.filter.active();
         self.filter();
+    }
+
+    pub(super) fn sort(&mut self, order: Order) {
+        self.preferences.order = order;
+        self.refilter();
+        if order == Order::Size {
+            self.session.list_from_top();
+        }
     }
 
     pub(super) fn show_all(&mut self, all: bool) {
@@ -519,6 +534,7 @@ impl App {
         {
             let f = &mut self.session.filter;
             let mut changed = false;
+            let mut order = self.preferences.order;
             if s.statuses.len() > 1 || f.kind.is_some() {
                 let kinds = s.statuses.iter().map(|(&kind, &count)| (Some(kind), count));
                 for (kind, count) in std::iter::once((None, s.changes.len())).chain(kinds) {
@@ -552,20 +568,21 @@ impl App {
             if reviewed || deferred {
                 ui.separator();
             }
-            for (order, label) in [
+            for (choice, label) in [
                 (Order::Folders, "Folder tree"),
                 (Order::Paths, "Flat list by path"),
                 (Order::Size, "Largest changes first"),
             ] {
-                let item = ui.selectable_value(&mut f.order, order, label);
-                changed |= item.changed();
-                if order == Order::Size {
+                let item = ui.selectable_value(&mut order, choice, label);
+                if choice == Order::Size {
                     item.on_hover_text(
                         "Sort by added and removed lines, code before tests before data",
                     );
                 }
             }
-            if changed {
+            if order != self.preferences.order {
+                self.sort(order);
+            } else if changed {
                 self.refilter();
             }
             ui.separator();
@@ -703,9 +720,9 @@ impl App {
             "Generated files hidden"
         } else if let Some(kind) = f.kind {
             change_name(kind)
-        } else if f.order == Order::Size {
+        } else if self.preferences.order == Order::Size {
             "Largest changes first"
-        } else if f.order == Order::Paths {
+        } else if self.preferences.order == Order::Paths {
             "Flat list by path"
         } else {
             "Filter paths"
@@ -1259,11 +1276,12 @@ impl App {
             FontId::proportional(13.),
             color,
         );
-        if !dir.is_empty() && label.right() + 12. < end {
+        let room = end - label.right() - 8.;
+        if !dir.is_empty() && room > 28. {
             text.text(
-                at(label.right() + 8.),
+                pos2(label.right() + 8., r.center().y),
                 Align2::LEFT_CENTER,
-                dir,
+                fit_at(ui, dir, room, 12.),
                 FontId::proportional(12.),
                 ink.dim,
             );

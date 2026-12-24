@@ -11,7 +11,7 @@ use std::{
     io::Read,
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         mpsc,
     },
@@ -131,17 +131,8 @@ impl Sound {
 /// Muting lasts until the window closes.
 static MUTED: AtomicBool = AtomicBool::new(false);
 
-/// In percent. The next file starts with the one that was last settled on.
-static VOLUME: LazyLock<[AtomicU8; 2]> = LazyLock::new(|| {
-    let saved = std::fs::read_to_string(volume_file()).ok();
-    let saved = saved.and_then(|s| s.trim().parse().ok());
-    let saved: u8 = saved.filter(|v| (1..=100).contains(v)).unwrap_or(100);
-    [saved.into(), saved.into()]
-});
-
-fn volume_file() -> PathBuf {
-    crate::marks::dir().with_file_name("volume")
-}
+/// In percent, as heard now. Follows the slider while it is dragged.
+static VOLUME: AtomicU8 = AtomicU8::new(100);
 
 pub fn muted() -> bool {
     MUTED.load(Ordering::Relaxed)
@@ -154,28 +145,23 @@ pub fn volume() -> u8 {
     if muted() {
         0
     } else {
-        VOLUME[0].load(Ordering::Relaxed)
+        VOLUME.load(Ordering::Relaxed)
     }
 }
 pub fn set_volume(volume: u8) {
     mute(volume == 0);
     if volume > 0 {
-        VOLUME[0].store(volume, Ordering::Relaxed);
+        VOLUME.store(volume, Ordering::Relaxed);
     }
 }
 /// Keep this volume, now that the slider has been let go.
-pub fn settle_volume() {
-    let [current, settled] = &*VOLUME;
+pub fn settle_volume(settled: &mut u8) {
     if muted() {
         // Unmuting goes back to before the slider was dragged to the end.
-        current.store(settled.load(Ordering::Relaxed), Ordering::Relaxed);
-        return;
+        VOLUME.store(*settled, Ordering::Relaxed);
+    } else {
+        *settled = volume();
     }
-    settled.store(volume(), Ordering::Relaxed);
-    let file = volume_file();
-    // Forgetting it is no reason to interrupt.
-    let _ = file.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(file, volume().to_string());
 }
 
 // Loudness is heard in ratios, so an even slider needs a curve.

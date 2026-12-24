@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod config;
 mod desktop;
 mod diff;
 mod document;
@@ -20,6 +21,7 @@ mod minimap;
 mod moves;
 mod pages;
 mod paint;
+mod preferences;
 mod raise;
 mod scroll;
 mod search;
@@ -307,7 +309,12 @@ that branch's committed changes without switching the checkout.
     };
     cmp.qualify(repo);
     let s = git::index(repo, &cmp)?;
-    let t = tree::Filter::default().build(&s, &Default::default(), &Default::default());
+    let t = tree::Filter::default().build(
+        &s,
+        &Default::default(),
+        &Default::default(),
+        Default::default(),
+    );
     println!(
         "{} Git paths, {} changes, {} changed rows / {} disk rows in {:.2?}",
         s.files.len(),

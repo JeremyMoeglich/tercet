@@ -330,6 +330,7 @@ impl View {
         height: f32,
         pages: [Option<Layout<'_>>; 3],
         visible: Option<Selection>,
+        wrap: bool,
     ) {
         // Follow a visible selection or hunk before falling back to the
         // middle of the viewport. The point can be in an adjacent page.
@@ -372,7 +373,7 @@ impl View {
             let mut center = layout.center_anchor(top, height, lines);
             // Toggling wrap after a horizontal pan should keep the exact
             // column, even when it falls in the middle of a wrapped row.
-            if self.wrap
+            if wrap
                 && page.page == self.reading_page
                 && (center.row, center.side) == (self.reading.row, self.reading.side)
                 && layout.visual(center.row, center.side, self.reading.column)

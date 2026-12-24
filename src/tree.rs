@@ -2,7 +2,8 @@ use crate::git::{Counts, Snapshot, Stats};
 use crate::language::Purpose;
 use std::{cmp::Reverse, collections::HashSet, ops::Range, sync::Arc};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Order {
     #[default]
     Folders,
@@ -13,7 +14,6 @@ pub enum Order {
 #[derive(Clone, Default)]
 pub struct Filter {
     pub all: bool,
-    pub order: Order,
     pub query: String,
     pub kind: Option<char>,
     pub hide_deferred: bool,
@@ -75,7 +75,13 @@ impl Filter {
         path_filter(&self.query)
     }
 
-    pub fn build(&self, s: &Snapshot, reviewed: &HashSet<String>, stats: &Stats) -> Tree {
+    pub fn build(
+        &self,
+        s: &Snapshot,
+        reviewed: &HashSet<String>,
+        stats: &Stats,
+        order: Order,
+    ) -> Tree {
         let mut root = Folder::default();
         let mut hidden = Hidden::default();
         let matches = self.matches();
@@ -98,7 +104,7 @@ impl Filter {
                     hidden.kind |= kind;
                     hidden.generated |= generated;
                     hidden.reviewed |= marked;
-                } else if self.order == Order::Folders {
+                } else if order == Order::Folders {
                     root.insert(path, ch.deferred, false);
                 } else {
                     root.files.push(path.as_str().into());
@@ -107,12 +113,15 @@ impl Filter {
         }
         let mut tree = root.finish(
             !self.query.trim().is_empty(),
-            self.all || self.order == Order::Folders,
+            self.all || order == Order::Folders,
         );
         tree.hidden = hidden;
-        if !self.all && self.order == Order::Size && !stats.is_empty() {
+        if self.all {
+            return tree;
+        }
+        tree.order = order;
+        if order == Order::Size && !stats.is_empty() {
             // Files with no usable counts go last. Ties keep path order.
-            tree.size_order = true;
             tree.files.sort_by_cached_key(|p| {
                 let size = stats.get(p.as_ref()).map(|c| c.plus + c.minus);
                 (size.is_none(), size.map(|n| (Purpose::of(p), Reverse(n))))
@@ -213,7 +222,7 @@ pub struct Tree {
     pub warning: Option<String>,
     pub files: Vec<Arc<str>>,
     root: Folder<Range<usize>>,
-    size_order: bool,
+    pub order: Order,
 }
 
 // Gather names in the order Git or the filesystem supplies them. The
@@ -323,7 +332,7 @@ impl Tree {
     }
 
     pub fn position(&self, path: &str) -> Option<usize> {
-        if self.size_order {
+        if self.order == Order::Size {
             return self.files.iter().position(|p| p.as_ref() == path);
         }
         let node = match path.rsplit_once('/') {
@@ -469,11 +478,7 @@ fn largest_first_lists_the_code_before_its_tests_and_data() {
             stats.insert(path.into(), Counts { plus, minus: 0 });
         }
     }
-    let filter = Filter {
-        order: Order::Size,
-        ..Default::default()
-    };
-    let tree = filter.build(&s, &Default::default(), &stats);
+    let tree = Filter::default().build(&s, &Default::default(), &stats, Order::Size);
     let listed: Vec<_> = tree.files.iter().map(AsRef::as_ref).collect();
     assert_eq!(
         listed,

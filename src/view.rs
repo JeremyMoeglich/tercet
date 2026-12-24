@@ -11,6 +11,7 @@ use crate::{
     links::Candidates,
     lsp::{Position, Target},
     moves::{self, Link},
+    preferences::Preferences,
     search::Hit,
     selection::{Selection, SelectionKind},
     text_menu,
@@ -47,19 +48,15 @@ pub struct Hover {
 pub struct View {
     pub gutter: Option<crate::gutter::Gutter>,
     pub hover: Option<Hover>,
-    pub wrap: bool,
-    pub whitespace: bool,
-    pub collapse: bool,
-    pub ignore_space: bool,
-    pub minimap: bool,
     pub anchor: crate::wrap::Anchor,
     pub reading: crate::wrap::Anchor,
     pub reading_page: usize,
     pub layouts: crate::wrap::Cache,
     pub overview: crate::minimap::Overview,
     pub mode: Mode,
+    // The rows that positions here count in. The preference can change
+    // while this view is out of sight.
     pub split: bool,
-    pub split_fraction: f32,
     pub offset: Option<Vec2>,
     pub scroll: Vec2,
     pub paging: crate::scroll::Paging,
@@ -68,10 +65,7 @@ pub struct View {
     pub updates: std::collections::BTreeMap<usize, usize>,
     pub find: crate::find::Find,
     pub options: crate::pages::Options,
-    pub wipe: bool,
     pub zoom: ImageZoom,
-    pub background: Background,
-    pub fraction: f32,
     pub preferred_column: Option<usize>,
     pub selection: Option<Selection>,
     pub clicks: crate::selection::Clicks,
@@ -113,7 +107,12 @@ impl View {
         self.offset = None;
     }
 
-    pub fn change_split(&mut self, t: &Text, split: bool) {
+    // Carry every position over to the layout the reader has chosen.
+    pub fn follow_split(&mut self, t: &Text, split: bool) {
+        if self.split == split || self.mode != Mode::Compare {
+            self.split = split;
+            return;
+        }
         let before = self.rows(t);
         let after = if split { &t.split } else { &t.unified };
         let remap = |i: usize, pane: Option<usize>| {
@@ -122,7 +121,10 @@ impl View {
             let n = row.line(side)?;
             after.iter().position(|r| r.line(side) == Some(n))
         };
-        self.restore_reading(t);
+        // A jump that just landed is ahead of the last reading position.
+        if !self.anchor.jumping() {
+            self.restore_reading(t);
+        }
         self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
             .or_else(|| remap(self.anchor.row, None))
             .unwrap_or_default();
@@ -155,11 +157,10 @@ impl View {
         self.preferred_column = None;
         self.split = split;
     }
-    pub fn toggle_context(&mut self, t: &Text) {
-        self.collapse ^= true;
+    pub fn show_context(&mut self, t: &Text, all: bool) {
         self.offset = None;
         self.anchor.restore();
-        if self.collapse {
+        if !all {
             // Keep the active hunk. A caret left in unchanged text should
             // not immediately open the interval we just collapsed.
             self.focus = self
@@ -181,6 +182,7 @@ impl View {
                 == crate::language::Language::JSON
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -189,6 +191,7 @@ impl View {
         snapshot: Option<&crate::git::Snapshot>,
         links: &[Link],
         input: TextInput,
+        prefs: &mut Preferences,
     ) -> Option<TextAction> {
         let active = !matches!(input, TextInput::Blocked);
         let mut action = None;
@@ -208,7 +211,7 @@ impl View {
         let unified = !split && self.mode == Mode::Compare;
         let language = self.options.language.unwrap_or(t.file_info.language);
         let hex = t.book.as_ref().is_some_and(|b| b.hex);
-        let wrap = self.wrap && !hex;
+        let wrap = prefs.wrap && !hex;
         let (count, tail_rows, last_page) = t
             .book
             .as_ref()
@@ -230,7 +233,7 @@ impl View {
             })
             .unwrap_or((1, 0, 0));
         let outer = ui.available_rect_before_wrap();
-        let rail = if self.minimap {
+        let rail = if prefs.minimap {
             (outer.width() * 0.095).clamp(46., 112.)
         } else {
             14.
@@ -239,7 +242,7 @@ impl View {
             outer.split_left_right_at_x((outer.right() - rail).max(outer.left()));
         let w = viewport.width();
         let left = viewport.left();
-        let split_at = divider_position(viewport, self.split_fraction);
+        let split_at = divider_position(viewport, prefs.divider);
         let [prev, next] = self.paging.neighbors.clone();
         let texts = [prev.as_ref(), Some(t), next.as_ref()]
             .into_iter()
@@ -281,7 +284,7 @@ impl View {
         } else {
             [0, usize::from(split)]
         };
-        let collapsed = self.collapse && self.mode == Mode::Compare && t.book.is_none();
+        let collapsed = prefs.collapse && self.mode == Mode::Compare && t.book.is_none();
         let mut flow = self.layouts.get(t, widths, collapsed);
         let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths, false));
         let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths, false));
@@ -392,7 +395,7 @@ impl View {
         } else {
             w
         };
-        let spaces = self.whitespace && !hex;
+        let spaces = prefs.whitespace && !hex;
         let file_text = numbers
             && !hit
                 .change(snapshot)
@@ -1016,7 +1019,7 @@ impl View {
                     let missing = file_text
                         && n + 1 == t.lines[side].len()
                         && t.missing_newline(side)
-                        && (self.whitespace
+                        && (prefs.whitespace
                             || (self.mode == Mode::Compare
                                 && row.changed
                                 && !t.missing_newline(1 - side)));
@@ -1057,15 +1060,15 @@ impl View {
             });
         }
         let visible = visible_mark.or_else(|| horizontal.map(|(_, point)| point));
-        self.remember_position(viewport.height(), page_rows, visible);
-        let (rail, content) = extent.overview(track, self.minimap);
-        if self.minimap {
+        self.remember_position(viewport.height(), page_rows, visible, prefs.wrap);
+        let (rail, content) = extent.overview(track, prefs.minimap);
+        if prefs.minimap {
             ui.painter().rect_filled(track, 0, HEADER);
             ui.painter()
                 .vline(track.left(), track.y_range(), Stroke::new(1., BORDER));
         }
-        if self.minimap || self.mode == Mode::Compare {
-            let ink = if !self.minimap {
+        if prefs.minimap || self.mode == Mode::Compare {
+            let ink = if !prefs.minimap {
                 crate::minimap::Ink::Marks
             } else if self.mode == Mode::Compare {
                 crate::minimap::Ink::Changes
@@ -1076,7 +1079,7 @@ impl View {
                 .paint(ui, content, (t, rows), ink, &flow, extent);
         }
         self.paging
-            .bar(ui, track, self.minimap.then_some(rail), extent, y);
+            .bar(ui, track, prefs.minimap.then_some(rail), extent, y);
         if t.book.is_none()
             && let Some(target) = self.paging.target.take()
         {
@@ -1086,7 +1089,7 @@ impl View {
             offset.y = self.scroll.y;
         }
         if split {
-            divider(ui, out.inner_rect, split_at, &mut self.split_fraction);
+            split_divider(ui, out.inner_rect, split_at, &mut prefs.divider);
         }
         if let Some(sel) = &mut self.selection
             && sel.kind == SelectionKind::Dragging
@@ -1178,28 +1181,34 @@ fn pane(mut r: Rect, x: f32, side: usize) -> Rect {
     r
 }
 
-fn divider(ui: &Ui, r: Rect, x: f32, fraction: &mut f32) {
-    let handle = Rect::from_x_y_ranges(x - 5. ..=x + 5., r.y_range());
-    let res = ui
-        .interact(
-            handle,
-            ui.scope_id().with("split-divider"),
-            Sense::click_and_drag(),
-        )
-        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-    if res.double_clicked() {
-        *fraction = 0.5;
-        ui.ctx().request_repaint();
-    } else if res.dragged()
-        && let Some(ptr) = res.interact_pointer_pos()
-    {
-        *fraction = (divider_position(r, (ptr.x - r.left()) / r.width()) - r.left()) / r.width();
-        ui.ctx().request_repaint();
+fn split_divider(ui: &Ui, r: Rect, x: f32, fraction: &mut f32) {
+    if let Some(x) = divider(ui, "split-divider", x, r.y_range(), r.center().x) {
+        *fraction = (divider_position(r, (x - r.left()) / r.width()) - r.left()) / r.width();
     }
+}
+
+// Returns where the reader drags the line. A double-click puts it back.
+pub fn divider(ui: &Ui, id: &str, x: f32, y: Rangef, home: f32) -> Option<f32> {
+    let handle = Rect::from_x_y_ranges(x - 5. ..=x + 5., y);
+    let res = ui
+        .interact(handle, ui.scope_id().with(id), Sense::click_and_drag())
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
     let stroke = if res.hovered() || res.dragged() {
         Stroke::new(2., ACCENT)
     } else {
         Stroke::new(1., BORDER)
     };
-    ui.painter().vline(x, r.y_range(), stroke);
+    ui.painter().vline(x, y, stroke);
+    let to = if res.double_clicked() {
+        Some(home)
+    } else {
+        // The last movement can arrive together with the release.
+        res.interact_pointer_pos()
+            .filter(|_| res.dragged() || res.drag_stopped())
+            .map(|p| p.x)
+    };
+    if to.is_some() {
+        ui.ctx().request_repaint();
+    }
+    to
 }

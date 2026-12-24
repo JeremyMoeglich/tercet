@@ -3,8 +3,10 @@ use crate::{
     document::media::{Pagination, Pictures},
     icons::{Icon, Icons},
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Background {
     #[default]
     Dark,
@@ -195,6 +197,7 @@ impl ImageView<'_> {
         ui: &mut Ui,
         icons: &Icons,
         view: &mut View,
+        prefs: &mut Preferences,
         bar: Rect,
         fit: f32,
     ) -> Option<usize> {
@@ -222,7 +225,7 @@ impl ImageView<'_> {
             icons,
             controls,
             fit,
-            backgrounds.then_some(&mut view.background),
+            backgrounds.then_some(&mut prefs.background),
         );
         let margin = bar.shrink2(vec2(12., 0.));
         let mut right = margin;
@@ -277,6 +280,7 @@ impl ImageView<'_> {
         self,
         ui: &mut Ui,
         view: &mut View,
+        prefs: &mut Preferences,
         svg: &mut crate::document::media::svg::Refiner,
         frames: &mut crate::document::media::Frames,
         icons: &Icons,
@@ -285,7 +289,14 @@ impl ImageView<'_> {
         if let crate::document::media::Media::Video(player) = &mut self.images.media
             && !player.visual
         {
-            super::audio::show(ui, icons, player, self.names, self.active)?;
+            super::audio::show(
+                ui,
+                icons,
+                player,
+                &mut prefs.volume,
+                self.names,
+                self.active,
+            )?;
             return Ok(None);
         }
         let pics = &self.images.pics;
@@ -296,9 +307,9 @@ impl ImageView<'_> {
         }
         let ppp = ui.pixels_per_point();
         let both = pics.iter().all(Option::is_some);
-        let wipe = view.wipe && both;
+        let wipe = prefs.wipe && both;
         let split = both && !wipe;
-        let split_at = divider_position(r, view.split_fraction);
+        let split_at = divider_position(r, prefs.divider);
         let cell = |i| if split { pane(r, split_at, i) } else { r };
         let width = cell(0).width().min(cell(1).width());
         let size = pics
@@ -329,10 +340,18 @@ impl ImageView<'_> {
             zoom.pan += response.drag_delta();
         }
         let page = if let crate::document::media::Media::Video(player) = &mut self.images.media {
-            media_bar(ui, icons, player, bar, self.names, self.active)?;
+            media_bar(
+                ui,
+                icons,
+                player,
+                &mut prefs.volume,
+                bar,
+                self.names,
+                self.active,
+            )?;
             None
         } else {
-            self.bar(ui, icons, view, bar, fit)
+            self.bar(ui, icons, view, prefs, bar, fit)
         };
         let images = self.images;
         let pics = &images.pics;
@@ -344,7 +363,7 @@ impl ImageView<'_> {
         } else {
             CursorIcon::Grab
         });
-        let x = r.left() + r.width() * view.fraction;
+        let x = r.left() + r.width() * prefs.wipe_at;
         let p = ui.painter();
         svg.request(pics, scale * ppp);
         for (i, pic) in pics.iter().enumerate() {
@@ -361,7 +380,7 @@ impl ImageView<'_> {
             let layer = p.with_clip_rect(clip);
             if crop.is_positive() {
                 if matches!(images.media, crate::document::media::Media::Image) {
-                    view.background.paint(&layer, icons, crop, 20.);
+                    prefs.background.paint(&layer, icons, crop, 20.);
                 }
                 match frames.draw(i, pic, image, crop, ppp) {
                     Ok(id) => {
@@ -386,12 +405,12 @@ impl ImageView<'_> {
                 .interact(handle, ui.scope_id().with("wipe"), Sense::click_and_drag())
                 .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
             if res.double_clicked() {
-                view.fraction = 0.5;
+                prefs.wipe_at = 0.5;
                 ui.ctx().request_repaint();
             } else if res.dragged()
                 && let Some(pos) = res.interact_pointer_pos()
             {
-                view.fraction = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
+                prefs.wipe_at = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
                 ui.ctx().request_repaint();
             }
             p.vline(x, r.y_range(), Stroke::new(1.5, ACCENT));
@@ -401,7 +420,7 @@ impl ImageView<'_> {
                 ACCENT,
             );
         } else if split {
-            divider(ui, r, split_at, &mut view.split_fraction);
+            split_divider(ui, r, split_at, &mut prefs.divider);
         }
         Ok(page)
     }
@@ -411,6 +430,7 @@ pub(super) fn media_bar(
     ui: &mut Ui,
     icons: &Icons,
     player: &mut crate::document::media::video::Player,
+    volume: &mut u8,
     bar: Rect,
     names: [&str; 2],
     active: bool,
@@ -420,7 +440,7 @@ pub(super) fn media_bar(
     if (0..2).any(|i| player.sound(i).is_some()) && bar.width() > 520. {
         let slider;
         (bar, slider) = bar.split_left_right_at_x(bar.right() - 84.);
-        volume_slider(ui, slider);
+        volume_slider(ui, slider, volume);
     }
     let spare = (bar.width() - 274.).max(0.);
     let width = if both {
@@ -430,7 +450,7 @@ pub(super) fn media_bar(
     };
     let (left, rest) = bar.split_left_right_at_x(bar.left() + if both { width } else { 0. });
     let (center, right) = rest.split_left_right_at_x(bar.right() - width);
-    player.controls(ui, center, icons, active)?;
+    player.controls(ui, center, icons, volume, active)?;
     for (i, track) in player.tracks().into_iter().enumerate() {
         let Some(track) = track else {
             continue;
@@ -488,7 +508,7 @@ pub(super) fn media_bar(
     Ok(())
 }
 
-fn volume_slider(ui: &mut Ui, area: Rect) {
+fn volume_slider(ui: &mut Ui, area: Rect, settled: &mut u8) {
     use crate::document::media::audio;
     let track = Rect::from_center_size(area.center(), vec2(area.width() - 24., 3.));
     let response = ui.interact(
@@ -503,7 +523,7 @@ fn volume_slider(ui: &mut Ui, area: Rect) {
         audio::set_volume(volume.round() as u8);
     }
     if response.drag_stopped() || response.clicked() {
-        audio::settle_volume();
+        audio::settle_volume(settled);
     }
     let volume = audio::volume();
     let color = if response.hovered() || response.dragged() {

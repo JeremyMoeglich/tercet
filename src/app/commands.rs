@@ -48,6 +48,9 @@ pub(super) enum Action {
     Whitespace,
     IgnoreSpace,
     Minimap,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
     Split,
     Collapse,
     SetMode(Mode),
@@ -215,6 +218,13 @@ const COMMANDS: &[Command] = &[
     ("Show current version", None, SetMode(Mode::Current)),
     ("Ignore whitespace in diff", None, IgnoreSpace),
     ("Show minimap", None, Minimap),
+    ("Zoom in", Some(gui_zoom::kb_shortcuts::ZOOM_IN), ZoomIn),
+    ("Zoom out", Some(gui_zoom::kb_shortcuts::ZOOM_OUT), ZoomOut),
+    (
+        "Reset zoom",
+        Some(gui_zoom::kb_shortcuts::ZOOM_RESET),
+        ResetZoom,
+    ),
     (
         "Copy path and line",
         Some(keys::COPY_LOCATION),
@@ -331,7 +341,9 @@ impl App {
             }
             FileHistory => r.in_comparison(),
             List(all) => r.has_comparison() && all != r.filter.all,
-            Sort(order) => !r.filter.all && r.filter.order != order && !r.tree.files.is_empty(),
+            Sort(order) => {
+                !r.filter.all && self.preferences.order != order && !r.tree.files.is_empty()
+            }
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
             Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
@@ -418,6 +430,8 @@ impl App {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex))
             }
             Minimap => matches!(&r.doc, Some(Document::Text(_))),
+            ZoomIn | ZoomOut => true,
+            ResetZoom => self.preferences.zoom != 1.,
             StepChange(_) => self.can_step_change(),
             Collapse => {
                 r.view.mode == Mode::Compare
@@ -446,6 +460,7 @@ impl App {
 
     fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
         let r = &self.session;
+        let p = &self.preferences;
         let name = match action {
             Commits => self.commit_list().0,
             EndInspection => self
@@ -472,12 +487,12 @@ impl App {
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",
             Sidebar if self.sidebar_hidden => "Show sidebar",
-            Wrap if r.view.wrap => "Stop wrapping long lines",
-            Whitespace if r.view.whitespace => "Hide whitespace",
-            IgnoreSpace if r.view.ignore_space => "Include whitespace in diff",
-            Minimap if r.view.minimap => "Hide minimap",
-            Split if r.view.split => "Use unified diff",
-            Collapse if r.view.collapse => "Show unchanged lines",
+            Wrap if p.wrap => "Stop wrapping long lines",
+            Whitespace if p.whitespace => "Hide whitespace",
+            IgnoreSpace if p.ignore_space => "Include whitespace in diff",
+            Minimap if p.minimap => "Hide minimap",
+            Split if p.split => "Use unified diff",
+            Collapse if p.collapse => "Show unchanged lines",
             ResumeReview if !r.archive.path.is_empty() => "Return to archive",
             Mark(true) if r.skip_mark() => "Next unreviewed file",
             Mark(true) if matches!(r.doc, Some(Document::Archive(_))) => {
@@ -584,6 +599,9 @@ impl App {
                     IgnoreSpace => "ignore include comparison",
                     Minimap | Unreviewed => "show hide",
                     Whitespace => "show hide line endings",
+                    ZoomIn => "larger bigger text font size scale",
+                    ZoomOut => "smaller text font size scale",
+                    ResetZoom => "normal text font size scale",
                     Collapse => "show collapse",
                     SetMode(Mode::Compare) => "unified split compare",
                     Split => "split unified",
@@ -669,8 +687,7 @@ impl App {
             Fold(open) => self.fold(None, open),
             Sort(order) => {
                 self.sidebar_hidden = false;
-                self.session.filter.order = order;
-                self.refilter();
+                self.sort(order);
             }
             List(all) => {
                 self.sidebar_hidden = false;
@@ -757,22 +774,29 @@ impl App {
                     table.edit_filter();
                 }
             }
-            Whitespace => self.session.view.whitespace ^= true,
-            IgnoreSpace => self.toggle_ignore_space(),
-            Minimap => self.session.view.minimap ^= true,
-            Wrap | Split | Collapse => {
+            Whitespace => self.preferences.whitespace ^= true,
+            IgnoreSpace => {
+                self.preferences.ignore_space ^= true;
+                self.load(None);
+            }
+            Minimap => self.preferences.minimap ^= true,
+            Split => self.preferences.split ^= true,
+            Wrap => {
+                self.preferences.wrap ^= true;
                 if let Some(Document::Text(t)) = &self.session.doc {
-                    let view = &mut self.session.view;
-                    if matches!(action, Wrap) {
-                        view.wrap ^= true;
-                        view.restore_reading(t);
-                    } else if matches!(action, Collapse) {
-                        view.toggle_context(t);
-                    } else {
-                        view.change_split(t, !view.split);
-                    }
+                    self.session.view.restore_reading(t);
                 }
             }
+            Collapse => {
+                self.preferences.collapse ^= true;
+                if let Some(Document::Text(t)) = &self.session.doc {
+                    let view = &mut self.session.view;
+                    view.show_context(t, !self.preferences.collapse);
+                }
+            }
+            ZoomIn => gui_zoom::zoom_in(ctx),
+            ZoomOut => gui_zoom::zoom_out(ctx),
+            ResetZoom => ctx.set_zoom_factor(1.),
             SetMode(mode) => self.choose_mode(mode),
             FileOnDisk(action) => {
                 if let Some(hit) = &self.session.current

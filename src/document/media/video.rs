@@ -767,6 +767,7 @@ impl Player {
         ui: &mut eframe::egui::Ui,
         bar: eframe::egui::Rect,
         icons: &crate::icons::Icons,
+        settled: &mut u8,
         active: bool,
     ) -> Result<()> {
         use crate::{
@@ -801,7 +802,7 @@ impl Player {
                     if louder != 0 {
                         let volume = audio::volume().saturating_add_signed(louder).min(100);
                         audio::set_volume(volume);
-                        audio::settle_volume();
+                        audio::settle_volume(settled);
                         continue;
                     }
                     let by = if m.shift { skip } else { step }.round() as usize;

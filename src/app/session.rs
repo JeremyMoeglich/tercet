@@ -161,13 +161,7 @@ impl Session {
             doc: None,
             file_mode: Mode::Compare,
             block: 0,
-            view: View {
-                fraction: 0.5,
-                split_fraction: 0.5,
-                wrap: true,
-                minimap: true,
-                ..Default::default()
-            },
+            view: Default::default(),
             history: Default::default(),
             bookmark: None,
             archive: Default::default(),
@@ -367,23 +361,14 @@ impl Recent {
                 })
                 .and_then(|i| self.0.remove(i))
         };
-        let mut next = if let Some(mut prior) = prior {
+        let next = if let Some(mut prior) = prior {
             if prior.inspection.is_none() {
                 prior.location = location;
             }
             prior
         } else {
-            let mut next = Session::new(location);
-            next.view.split = current.view.split;
-            next
+            Session::new(location)
         };
-        next.view.wrap = current.view.wrap;
-        next.view.whitespace = current.view.whitespace;
-        next.view.minimap = current.view.minimap;
-        next.view.fraction = current.view.fraction;
-        next.view.split_fraction = current.view.split_fraction;
-        next.view.wipe = current.view.wipe;
-        next.view.background = current.view.background;
         let mut old = std::mem::replace(current, next);
         const MAX_PATHS: usize = 500_000;
         // A temporary commit belongs to its original comparison. Only
@@ -449,7 +434,9 @@ mod tests {
             ..Default::default()
         });
         r.filter.query = "main".into();
-        r.tree = r.filter.build(&s, &Default::default(), &r.stats);
+        r.tree = r
+            .filter
+            .build(&s, &Default::default(), &r.stats, Default::default());
         r.rows = r.tree.rows(&r.expansions[1], r.filter.all);
         r.s = Some(s);
         r.current = Some(Hit::file("src/main.rs"));
@@ -473,7 +460,6 @@ mod tests {
         );
         assert!(active.s.is_none() && active.rows.is_empty() && active.doc.is_none());
         assert!(!active.filter.active());
-        active.view.wrap = false;
         recent.switch(&mut active, session("first").location, &Switch::Open);
         assert!(Arc::ptr_eq(active.s.as_ref().unwrap(), &snapshot));
         assert!(matches!(active.doc, Some(Document::Text(t)) if Arc::ptr_eq(&text, &t)));
@@ -482,7 +468,7 @@ mod tests {
         assert_eq!(active.filter.query, "main");
         assert_eq!(active.view.top(), 1);
         assert_eq!(active.view.selection.unwrap().head, (1, 2));
-        assert!(active.view.split && !active.view.wrap);
+        assert!(active.view.split);
         assert_eq!(
             recent.iter().map(Session::origin).collect::<Vec<_>>(),
             [&Location::local("second".into(), None)]

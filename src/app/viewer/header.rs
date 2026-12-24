@@ -186,22 +186,16 @@ impl App {
             return None;
         }
         if let Some((mode, paired)) = layout {
-            let view = &mut self.session.view;
             if mode == Mode::Compare {
-                match &self.session.doc {
-                    Some(Document::Text(t))
-                        if view.mode == Mode::Compare && paired != view.split =>
-                    {
-                        view.change_split(t, paired)
+                match format {
+                    Format::Image | Format::Pdf | Format::Video => self.preferences.wipe = paired,
+                    _ if format.is_text() || format == Format::Hex => {
+                        self.preferences.split = paired
                     }
-                    _ if matches!(format, Format::Image | Format::Pdf | Format::Video) => {
-                        view.wipe = paired
-                    }
-                    _ if format.is_text() || format == Format::Hex => view.split = paired,
                     _ => {}
                 }
             }
-            if mode != view.mode {
+            if mode != self.session.view.mode {
                 action = Some(Action::SetMode(mode));
             }
         }
@@ -355,9 +349,11 @@ impl App {
         let [before, after] = r.file_labels();
         let (first, second, paired) = match info.format {
             Format::Text | Format::JsonFormatted | Format::Hex => {
-                ("Unified", "Split", r.view.split)
+                ("Unified", "Split", self.preferences.split)
             }
-            Format::Image | Format::Pdf | Format::Video => ("Side by side", "Wipe", r.view.wipe),
+            Format::Image | Format::Pdf | Format::Video => {
+                ("Side by side", "Wipe", self.preferences.wipe)
+            }
             _ => ("Compare", "", false),
         };
         // The last hunk can disappear while reading or editing. Keep its
@@ -529,15 +525,15 @@ impl App {
             options.language = language;
             ui.close();
         }
-        let v = &self.session.view;
+        let p = &self.preferences;
         if format.is_text() || format == Format::Hex {
             ui.separator();
             for (a, on) in [
-                (Action::Wrap, v.wrap),
-                (Action::Minimap, v.minimap),
-                (Action::Whitespace, v.whitespace),
-                (Action::Collapse, v.collapse),
-                (Action::IgnoreSpace, v.ignore_space),
+                (Action::Wrap, p.wrap),
+                (Action::Minimap, p.minimap),
+                (Action::Whitespace, p.whitespace),
+                (Action::Collapse, p.collapse),
+                (Action::IgnoreSpace, p.ignore_space),
             ] {
                 if self.command_item(ui, a, Some(on)) {
                     *action = Some(a);

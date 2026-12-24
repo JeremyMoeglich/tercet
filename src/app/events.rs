@@ -129,13 +129,17 @@ impl App {
                     }
                 }
                 Event::Stats(stats) => {
-                    let reorder = self.session.filter.order == tree::Order::Size
-                        && *self.session.stats != stats;
+                    let reorder =
+                        self.preferences.order == tree::Order::Size && *self.session.stats != stats;
+                    let first = self.session.stats.is_empty();
                     self.session.stats = Arc::new(stats);
                     if reorder {
                         if self.session.filter.all {
                             self.session.change_order = Default::default();
                         } else {
+                            if first {
+                                self.session.list_from_top();
+                            }
                             self.filter();
                         }
                     }
