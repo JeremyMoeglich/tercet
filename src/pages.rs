@@ -2,6 +2,7 @@
 // diff rows. Live binary files can be read directly by offset.
 pub mod archive;
 mod compressed;
+mod spool;
 pub mod terminal;
 use crate::{
     document::{Comparison, Mode, Text},
@@ -11,12 +12,14 @@ use crate::{
 use anyhow::{Result, ensure};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+use spool::Store;
+pub use spool::{Spool, unnamed};
 use std::{
     fmt::Write as _,
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[cfg(windows)]
@@ -74,14 +77,13 @@ impl Source {
     // Archive directories and video decoders need random access. Use an
     // existing regular file directly, including large worktree files.
     pub fn into_file(self, cancel: &dyn Fn() -> bool) -> Result<File> {
-        let mut file = if let Input::File(file, _) = &self.input {
-            file.try_clone()?
-        } else {
-            let mut reader = compressed::Limited::new(Cursor::new(self.prefix).chain(self.input));
-            spool(&mut reader, cancel)?
-        };
-        file.rewind()?;
-        Ok(file)
+        if let Input::File(file, _) = &self.input {
+            let mut file = file.try_clone()?;
+            file.rewind()?;
+            return Ok(file);
+        }
+        let mut reader = compressed::Limited::new(Cursor::new(self.prefix).chain(self.input));
+        spool(&mut reader, cancel)
     }
 
     /// One side of a comparison.
@@ -201,7 +203,7 @@ impl Source {
             && book.at_end(1, last.page)
         {
             let now = Side {
-                store: Store::File(file.try_clone()?.into()),
+                store: file.try_clone()?.into(),
                 direct: None,
                 index: side.index.clone(),
                 inks: None,
@@ -348,36 +350,6 @@ struct Index {
     done: bool,
     error: Option<String>,
 }
-/// Where blocks are read from. What came from memory stays there.
-#[derive(Clone)]
-enum Store {
-    File(Arc<File>),
-    Memory(Arc<RwLock<Vec<u8>>>),
-}
-impl Store {
-    fn read(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        match self {
-            Self::File(file) => file.read_exact_at(buf, offset),
-            Self::Memory(data) => {
-                let data = data.read().unwrap();
-                let bytes = data.get(offset as usize..).unwrap_or_default();
-                let bytes = bytes.get(..buf.len());
-                buf.copy_from_slice(bytes.ok_or(io::ErrorKind::UnexpectedEof)?);
-                Ok(())
-            }
-        }
-    }
-    fn append(&self, bytes: &[u8], end: u64) -> io::Result<()> {
-        match self {
-            Self::File(file) => file.write_all_at(bytes, end),
-            Self::Memory(data) => {
-                data.write().unwrap().extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-    }
-}
-
 struct Side {
     store: Store,
     direct: Option<u64>,
@@ -385,47 +357,43 @@ struct Side {
     inks: Option<terminal::SharedInks>,
 }
 fn spool(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<File> {
-    let mut file = scratch()?;
+    let mut out = Spool::default();
     let mut buffer = vec![0; 65536];
     loop {
         ensure!(!cancel(), "Cancelled");
         let n = reader.read(&mut buffer)?;
         if n == 0 {
-            return Ok(file);
+            return Ok(out.finish()?);
         }
-        file.write_all(&buffer[..n])?;
+        out.write_all(&buffer[..n])?;
     }
 }
 
-pub fn scratch() -> Result<File> {
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tercet");
-    fs::create_dir_all(&dir)?;
-    Ok(tempfile::tempfile_in(dir)?)
-}
 impl Side {
     fn new(mut source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
         if hex && let Input::File(f, _) = &source.input {
             return Ok(Self {
-                store: Store::File(f.try_clone()?.into()),
+                store: f.try_clone()?.into(),
                 direct: Some(source.size),
                 index: Default::default(),
                 inks: None,
             });
         }
-        let (store, live) = match &source.input {
-            Input::File(f, _) if encoding == UTF_8 => {
-                (Store::File(f.try_clone()?.into()), Some(f.try_clone()?))
+        let (store, mut output) = match &source.input {
+            Input::File(f, _) if encoding == UTF_8 => (f.try_clone()?.into(), None),
+            input => {
+                let output = match input {
+                    // What came from memory stays there.
+                    Input::Empty => Spool::holding(u64::MAX),
+                    _ => Spool::default(),
+                };
+                (output.reader(), Some(output))
             }
-            Input::Empty => (Store::Memory(Default::default()), None),
-            _ => (Store::File(scratch()?.into()), None),
         };
-        let output = store.clone();
         let inks = source.inks.clone();
         let mut start = Block::default();
         let mut blocks = vec![];
-        if live.is_some()
+        if output.is_none()
             && let Some(last) = source.known.pop()
         {
             start = Block { len: 0, ..last };
@@ -439,11 +407,13 @@ impl Side {
         }));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
-            let result = if let Some(live) = live {
-                index_utf8(live, &weak, start)
-            } else {
-                let reader = Cursor::new(source.prefix).chain(source.input);
-                stream(reader, &output, &weak, hex, encoding)
+            let result = match (source.input, &mut output) {
+                (Input::File(live, _), None) => index_utf8(live, &weak, start),
+                (input, Some(output)) => {
+                    let reader = Cursor::new(source.prefix).chain(input);
+                    stream(reader, output, &weak, hex, encoding)
+                }
+                (_, None) => unreachable!("only files are read in place"),
             };
             if let Some(index) = weak.upgrade() {
                 let mut idx = index.lock().unwrap();
@@ -568,7 +538,7 @@ fn index_utf8(file: File, weak: &Weak<Mutex<Index>>, mut block: Block) -> Result
 
 fn stream(
     mut input: impl Read,
-    output: &Store,
+    output: &mut Spool,
     weak: &Weak<Mutex<Index>>,
     hex: bool,
     encoding: &'static Encoding,
@@ -584,7 +554,7 @@ fn stream(
         if !block.is_empty()
             && let Some(index) = weak.upgrade()
         {
-            output.append(block, offset)?;
+            output.write_all(block)?;
             let mut index = index.lock().unwrap();
             index.blocks.push(Block {
                 offset,
@@ -1484,18 +1454,16 @@ mod tests {
     }
 
     #[test]
-    fn what_was_in_memory_is_paged_without_a_file() -> Result<()> {
+    fn what_was_in_memory_is_paged() -> Result<()> {
         let data = "line\n".repeat(4 * ROWS).into_bytes();
         for (hex, expected) in [(true, "00004000  "), (false, "line")] {
             let side = Side::new(Source::bytes(data.clone()), hex, UTF_8)?;
-            assert!(matches!(side.store, Store::Memory(_)) && side.direct.is_none());
             while !side.count()?.1 {
                 std::thread::yield_now();
             }
             let (text, _) = side.read(usize::from(hex), hex, &mut vec![])?;
             assert!(text.starts_with(expected));
         }
-        assert!(Store::Memory(Default::default()).read(&mut [0], 0).is_err());
         Ok(())
     }
 

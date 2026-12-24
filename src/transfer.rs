@@ -2,7 +2,7 @@
 // data out of egui's String-based clipboard and off the rendering thread.
 use crate::{
     document::Text,
-    pages,
+    pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
     theme::{BORDER, DIM, MINUS, POPUP, button, label},
 };
@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
 use std::{
     fs::File,
-    io::{self, Seek, Write},
+    io::{self, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -83,9 +83,8 @@ impl Request {
             return Ok(Prepared::Ask(self, size));
         }
         result?;
-        if let Some(mut out) = buf.spool {
-            out.rewind()?;
-            Ok(Prepared::Large(out.into_inner()?))
+        if let Some(out) = buf.spool {
+            Ok(Prepared::Large(out.into_inner()?.finish()?))
         } else {
             Ok(Prepared::Small(String::from_utf8(buf.data)?))
         }
@@ -94,7 +93,7 @@ impl Request {
 #[derive(Default)]
 struct Preview {
     data: Vec<u8>,
-    spool: Option<io::BufWriter<File>>,
+    spool: Option<io::BufWriter<Spool>>,
     len: usize,
     exceeded: bool,
 }
@@ -106,7 +105,7 @@ impl Write for Preview {
         }
         self.len += bytes.len();
         if self.len > INLINE && self.spool.is_none() {
-            let mut out = io::BufWriter::new(pages::scratch().map_err(io::Error::other)?);
+            let mut out = io::BufWriter::new(Spool::default());
             out.write_all(&self.data)?;
             self.data = Vec::new();
             self.spool = Some(out);
@@ -289,8 +288,12 @@ impl Transfer {
             #[cfg(target_os = "linux")]
             Ok(Prepared::Large(file)) => {
                 let result = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                    Command::new("wl-copy")
-                        .args(["--foreground", "--type", "text/plain;charset=utf-8"])
+                    let mut copy = Command::new("wl-copy");
+                    // It makes a copy to serve, which belongs in memory too.
+                    if let Some(dir) = dirs::runtime_dir() {
+                        copy.env("TMPDIR", dir);
+                    }
+                    copy.args(["--foreground", "--type", "text/plain;charset=utf-8"])
                         .stdin(Stdio::from(file))
                         .spawn()
                         .context("Could not start wl-copy")
@@ -382,13 +385,9 @@ impl Transfer {
                     temp.persist(path)?;
                     Ok(Prepared::Saved)
                 } else {
-                    let mut file = pages::scratch()?;
-                    let mut out = io::BufWriter::new(&mut file);
+                    let mut out = io::BufWriter::new(Spool::default());
                     req.write(&mut out, cancelled)?;
-                    out.flush()?;
-                    drop(out);
-                    file.rewind()?;
-                    Ok(Prepared::Large(file))
+                    Ok(Prepared::Large(out.into_inner()?.finish()?))
                 }
             });
         } else if response.should_close() {

@@ -977,7 +977,8 @@ fn worktree_index(
     cancel: &dyn Fn() -> bool,
 ) -> Result<(Scratch, bool)> {
     let dir = Scratch::new()?;
-    let src = git_dir(root, cancel)?.join("index");
+    let git_dir = git_dir(root, cancel)?;
+    let src = git_dir.join("index");
     let dst = dir.path().join("index");
     if src.try_exists()? {
         // Git rechecks same-size edits as new as the index. A fresh copy
@@ -992,8 +993,22 @@ fn worktree_index(
     if new.is_empty() {
         return Ok((dir, true));
     }
+    // Git saves an empty object along with them. Keep it out of the
+    // repository, which may also be read-only.
+    let shared = fs::read_to_string(git_dir.join("commondir")).unwrap_or_default();
+    let objects = dir.path().join("objects");
+    fs::create_dir_all(objects.join("info"))?;
+    fs::write(
+        objects.join("info/alternates"),
+        git_dir
+            .join(shared.trim_end())
+            .join("objects")
+            .as_os_str()
+            .as_encoded_bytes(),
+    )?;
     let mut add = git(root);
     use_index(&mut add, &dir);
+    add.env("GIT_OBJECT_DIRECTORY", objects);
     add.args([
         "-c",
         "core.splitIndex=false",

@@ -10,6 +10,7 @@ use crate::{
     git::Snapshot,
     language::Language,
     process::{launcher, on_path},
+    scratch::Scratch,
     search::Hit,
     watch::Changes,
 };
@@ -347,6 +348,8 @@ struct Server {
     // The bit that marks a mutable method in semantic tokens.
     mutable: Option<usize>,
     file: Option<OpenFile>,
+    // Whatever it leaves in its temporary folder goes when it does.
+    _temp: Scratch,
 }
 
 impl Drop for Server {
@@ -359,10 +362,18 @@ impl Drop for Server {
 impl Server {
     fn start(root: &Path, name: &'static str, program: &Path, report: Report) -> Result<Self> {
         let label = program.file_stem().unwrap_or_default().to_string_lossy();
+        let temp = Scratch::new()?;
         let mut cmd = crate::command(program);
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env(name, temp.path());
+        }
         match name {
             "clangd" => {
-                cmd.args(["--background-index=false", "--enable-config=false"]);
+                cmd.args([
+                    "--background-index=false",
+                    "--enable-config=false",
+                    "--pch-storage=memory",
+                ]);
             }
             RA => {
                 cmd.env("CARGO_NET_OFFLINE", "true");
@@ -415,6 +426,7 @@ impl Server {
             incremental: false,
             mutable: None,
             file: None,
+            _temp: temp,
         };
         let uri = Url::from_directory_path(root).map_err(|_| anyhow::anyhow!("Invalid root"))?;
         let init = if name == RA {

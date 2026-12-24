@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{Vec2, vec2};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::{
-    io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     sync::LazyLock,
 };
 
@@ -176,13 +176,8 @@ fn ffmpeg(data: &[u8], format: &Foreign, cancel: impl Fn() -> bool) -> Result<Pi
     let name = format.name;
     let program = process::on_path("ffmpeg")
         .with_context(|| format!("Install FFmpeg with ffmpeg on PATH to show {name} images"))?;
-    // FFmpeg needs a file it can seek in. This one has no name.
-    #[cfg(target_os = "linux")]
-    let mut file: std::fs::File =
-        rustix::fs::memfd_create("image", rustix::fs::MemfdFlags::CLOEXEC)?.into();
-    #[cfg(not(target_os = "linux"))]
-    let mut file = crate::pages::scratch()?;
-    file.write_all(data)?;
+    // FFmpeg needs a file it can seek in.
+    let mut file = crate::pages::unnamed(data)?;
     let head = &data[..data.len().min(1 << 16)];
     let contains = |text: &[u8]| head.windows(text.len()).any(|w| w == text);
     let grid = format.demuxer == "mov" && contains(b"infe\x02\0\0\0") && contains(b"grid");

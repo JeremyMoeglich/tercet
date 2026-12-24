@@ -452,9 +452,9 @@ pub fn reopen(file: &File, path: Option<&std::path::Path>) -> Result<File> {
         let copy = || {
             let mut file = file.try_clone()?;
             std::io::Seek::rewind(&mut file)?;
-            let mut out = crate::pages::scratch()?;
+            let mut out = crate::pages::Spool::default();
             std::io::copy(&mut file, &mut out)?;
-            anyhow::Ok(out)
+            anyhow::Ok(out.finish()?)
         };
         // The path could name a newer file by now.
         let same = |other: &File| -> Result<bool> {

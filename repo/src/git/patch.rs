@@ -1,6 +1,7 @@
 //! Copy a file or one Git hunk. Let Git quote names and preserve original
 //! encodings, line endings, mode bits and missing-newline markers.
 use super::{Change, Snapshot, git, raw, stream, worktree_index};
+use crate::scratch::Scratch;
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -101,12 +102,12 @@ fn folders(
     path: &str,
     change: &Change,
     cmd: &mut std::process::Command,
-) -> Result<tempfile::TempDir> {
+) -> Result<Scratch> {
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
     #[cfg(windows)]
     use std::os::windows::fs::symlink_dir as symlink;
-    let dir = tempfile::Builder::new().prefix("tercet-").tempdir()?;
+    let dir = Scratch::new()?;
     cmd.current_dir(dir.path())
         .args(["--no-prefix", "--no-index", "--"]);
     let old = change.old.as_deref().unwrap_or(path);

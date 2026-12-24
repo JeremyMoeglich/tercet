@@ -28,6 +28,8 @@ fn live_tree_rename_stats_and_index_integrity() -> Result<()> {
     assert_eq!(stats[RENAMED].minus, 0);
     assert!(!stats.contains_key("src/data.bulk"));
     assert_eq!(index, fs::read(root.join(".git/index"))?);
+    // Git would save an empty object for the untracked files.
+    assert!(!root.join(".git/objects/e6").exists());
     Ok(())
 }
 #[test]
