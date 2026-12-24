@@ -250,7 +250,7 @@ cargo test --locked --workspace --release -- --include-ignored
 
 See the [architecture guide](architecture.md) for module boundaries. Run `cargo test --locked -p tercet-repo` to test repository access independently of the desktop app.
 
-On Linux, `./tools/install-desktop` builds and registers the release binary. Rebuild after source changes. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
+On Linux, `./tools/install-desktop` builds Tercet and installs it for your user in `~/.local/bin` with a desktop entry. Run it again to update. Install `wl-clipboard` for large Wayland clipboard transfers. On macOS, add `/Applications/tercet.app/Contents/MacOS` to PATH to use an installed app from a terminal.
 
 A manual [release workflow](https://github.com/JeremyMoeglich/tercet/actions/workflows/release.yml) run builds and tests packages without publishing. Pushing a `v` tag matching the version in `Cargo.toml` publishes the downloads and `SHA256SUMS` after verification.
 

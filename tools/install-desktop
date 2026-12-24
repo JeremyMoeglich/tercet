@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$(readlink -f "$0")")/.."
 cargo build --locked --release --target-dir target
+# A copy keeps working while target/ is rebuilt or cleaned.
+bin="$HOME/.local/bin/tercet"
+install -Dm755 target/release/tercet "$bin"
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 theme="$data/icons/hicolor"
 
@@ -13,5 +16,6 @@ done
 touch "$theme"
 entry=$(mktemp)
 trap 'rm -f "$entry"' EXIT
-sed "s|^Exec=.*|Exec=\"$PWD/target/release/tercet\" %f|" assets/tercet.desktop >"$entry"
+sed "s|^Exec=.*|Exec=\"$bin\" %f|" assets/tercet.desktop >"$entry"
 packaging/register.sh "$entry"
+printf 'Installed %s\n' "$bin"
