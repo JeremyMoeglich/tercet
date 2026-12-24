@@ -213,7 +213,7 @@ Drag or hold Shift to select. Ctrl+C copies tab-separated cells. Ctrl+F searches
 
 ### Images, PDFs and video
 
-Scroll to zoom, drag to pan and double-click to fit. Compare versions **Side by side** or drag the **Wipe** divider. Toggle between SVG and XML to inspect an illustration's source. Page Up and Page Down turn PDF pages.
+Scroll to zoom, drag to move the image and double-click to fit. A reduced image shows the exact average of the light under each screen pixel, so fine text and patterns don't break up. An enlarged image keeps its pixels distinct. Compare versions **Side by side** or drag the **Wipe** divider. Toggle between SVG and XML to inspect an illustration's source. Page Up and Page Down turn PDF pages.
 
 Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` and `ffprobe` with `fd` input support on PATH. MP4, MOV, WebM, Matroska and AVI support depends on that installation's codecs.
 

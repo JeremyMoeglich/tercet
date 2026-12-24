@@ -72,7 +72,7 @@ impl App {
                     ui,
                     &mut self.session.view,
                     &mut self.jobs.svg,
-                    &mut self.vectors,
+                    &mut self.frames,
                     &self.icons,
                 );
                 let page = match page {

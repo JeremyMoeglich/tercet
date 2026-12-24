@@ -150,6 +150,7 @@ impl Jobs {
             }
         });
         let (load, rx) = mpsc::channel();
+        let textures = loader.textures();
         let emit = send.clone();
         let loader = thread::spawn(move || reader::run(loader, rx, emit));
         let (find, rx) = mpsc::channel::<(Ticket, Arc<Text>, bool, Pattern)>();
@@ -212,7 +213,7 @@ impl Jobs {
             scan,
             load: Some(load),
             loader: Some(loader),
-            svg: crate::document::media::svg::Refiner::new(ctx, active_file.clone()),
+            svg: crate::document::media::svg::Refiner::new(ctx, active_file.clone(), textures),
             search,
             language,
             source_index: None,

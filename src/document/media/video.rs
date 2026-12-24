@@ -1,12 +1,11 @@
 //! Optional local video decoding. The decoder sees a seekable descriptor,
 //! never a project path, URL, archive name or playlist.
-use super::{Media, Picture, Pictures, Pixels, Side, Texture, texture, upload};
+use super::{Bitmap, Media, Picture, Pictures, Pixels, Side, Textures};
 use crate::{
     pages::{FileInfo, Source},
     process::{self, command},
 };
 use anyhow::{Context, Result, ensure};
-use eframe::egui_wgpu::RenderState;
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -274,7 +273,7 @@ impl Decode {
 struct Clip {
     commands: Option<mpsc::Sender<Decode>>,
     worker: Option<std::thread::JoinHandle<()>>,
-    texture: wgpu::Texture,
+    bitmap: Arc<Bitmap>,
     info: Info,
     track: Track,
 }
@@ -290,7 +289,7 @@ impl Drop for Clip {
 
 impl Clip {
     fn open(
-        gpu: &RenderState,
+        textures: &Textures,
         source: Source,
         program: PathBuf,
         ffprobe: &std::path::Path,
@@ -298,15 +297,12 @@ impl Clip {
     ) -> Result<(Self, Arc<Picture>)> {
         let mut file = source.into_file(cancel)?;
         let (info, track) = probe(&mut file, ffprobe, cancel)?;
-        let texture = texture(gpu, info.width, info.height, wgpu::TextureUsages::COPY_DST);
+        let bitmap = Arc::new(textures.blank(info.width, info.height, true));
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
             size: eframe::egui::vec2(info.width as f32, info.height as f32)
                 * (1920. / info.width.max(info.height) as f32),
-            pixels: Pixels::Bitmap(Texture::register(
-                gpu,
-                &texture.create_view(&Default::default()),
-            )),
+            pixels: Pixels::Bitmap(bitmap.clone()),
         });
         // A cloned descriptor shares a cursor. Finish reaping the previous
         // decoder before rewinding the same file for the next seek.
@@ -324,7 +320,7 @@ impl Clip {
             Self {
                 commands: Some(tx),
                 worker: Some(worker),
-                texture,
+                bitmap,
                 info,
                 track,
             },
@@ -360,7 +356,7 @@ pub struct Player {
 
 impl Player {
     pub fn open(
-        gpu: &RenderState,
+        textures: &Textures,
         sources: [Option<Source>; 2],
         file_info: FileInfo,
         ms: usize,
@@ -375,7 +371,7 @@ impl Player {
                 continue;
             };
             let (clip, picture) =
-                Clip::open(gpu, src, ffmpeg.clone(), &ffprobe, cancel).context(Side(i))?;
+                Clip::open(textures, src, ffmpeg.clone(), &ffprobe, cancel).context(Side(i))?;
             duration = duration.max(clip.info.duration);
             fps = fps.max(clip.info.fps);
             clips[i] = Some(clip);
@@ -386,7 +382,7 @@ impl Player {
         let mut player = Self {
             session: None,
             clips,
-            queue: gpu.queue.clone(),
+            queue: textures.gpu.queue.clone(),
             frame: 0,
             fps,
             last,
@@ -514,7 +510,7 @@ impl Player {
         }
         for (clip, pixels) in self.clips.iter().zip(latest) {
             if let (Some(c), Some(data)) = (clip, pixels) {
-                upload(&self.queue, &c.texture, &data);
+                c.bitmap.write(&self.queue, &data);
             }
         }
         if done {

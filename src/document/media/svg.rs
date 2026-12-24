@@ -1,21 +1,21 @@
-use super::{Picture, Pixels, RenderState, Texture, Textures, egui, rgba, texture};
+use super::{Bitmap, Picture, Pixels, Textures, egui};
 use crate::work::{Generation, Ticket};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, LazyLock, Weak,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
     thread,
 };
-use vello::{Scene, kurbo::Affine, peniko::Fill};
+use vello::{Scene, peniko::Fill};
 use vello_svg::util;
 
 const PREVIEW: u32 = 128;
-const MAX_EDGE: u32 = 2048;
+pub const MAX_EDGE: u32 = 2048;
 
 fn parse(data: &[u8]) -> Result<usvg::Tree> {
     let mut opts = usvg::Options::default();
@@ -54,20 +54,10 @@ fn render(tree: &usvg::Tree, edge: u32) -> Result<tiny_skia::Pixmap> {
     Ok(pixels)
 }
 
-pub fn upload(gpu: &RenderState, pixels: &tiny_skia::Pixmap) -> wgpu::TextureView {
-    rgba(
-        gpu,
-        pixels.width(),
-        pixels.height(),
-        pixels.data(),
-        wgpu::TextureUsages::empty(),
-    )
-}
-
 pub struct Preview {
-    pub texture: Texture,
+    pub bitmap: Mutex<Arc<Bitmap>>,
     bytes: Arc<[u8]>,
-    rendered: AtomicU32,
+    pub rendered: AtomicU32,
 }
 
 // The exact bytes are the cache key across revisions and working tree edits.
@@ -75,7 +65,7 @@ pub struct Preview {
 pub(super) struct Cache(VecDeque<(Arc<[u8]>, Arc<Picture>)>);
 
 impl Cache {
-    pub(super) fn open(&mut self, gpu: &RenderState, bytes: Vec<u8>) -> Result<Arc<Picture>> {
+    pub(super) fn open(&mut self, textures: &Textures, bytes: Vec<u8>) -> Result<Arc<Picture>> {
         if let Some(i) = self.0.iter().position(|(data, _)| **data == bytes) {
             let entry = self.0.remove(i).unwrap();
             let picture = entry.1.clone();
@@ -85,12 +75,13 @@ impl Cache {
         let bytes: Arc<[u8]> = bytes.into();
         let tree = parse(&bytes)?;
         let size = egui::vec2(tree.size().width(), tree.size().height());
-        let pixels = if let Some(scene) = compute(gpu).then(|| vector_scene(&tree)).flatten() {
-            Pixels::Vector(scene)
+        let pixels = if let Some(scene) = textures.compute().then(|| vector_scene(&tree)).flatten()
+        {
+            Pixels::Vector(Box::new(scene))
         } else {
             let pixels = render(&tree, PREVIEW)?;
             Pixels::Preview(Preview {
-                texture: Texture::register(gpu, &upload(gpu, &pixels)),
+                bitmap: Mutex::new(Arc::new(raster(textures, pixels))),
                 bytes: bytes.clone(),
                 rendered: AtomicU32::new(PREVIEW),
             })
@@ -104,11 +95,9 @@ impl Cache {
     }
 }
 
-// Vello runs in compute shaders. A processor draws faster with resvg, without
-// compiling those shaders first.
-fn compute(gpu: &RenderState) -> bool {
-    let info = gpu.adapter.get_info();
-    info.device_type != wgpu::DeviceType::Cpu && info.backend != wgpu::Backend::Gl
+fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {
+    let (w, h) = (pixels.width(), pixels.height());
+    textures.bitmap(w, h, &pixels.take_demultiplied(), true)
 }
 
 type Batch = [Option<(Weak<Picture>, u32)>; 2];
@@ -117,13 +106,13 @@ type Batch = [Option<(Weak<Picture>, u32)>; 2];
 // Queue both sides together so coalescing a resize never drops one revision.
 pub struct Refiner {
     current: Generation,
-    last: (u64, [Option<(egui::TextureId, u32)>; 2]),
+    last: (u64, [Option<(*const Picture, u32)>; 2]),
     send: Option<mpsc::Sender<(Ticket, Batch)>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Refiner {
-    pub fn new(ctx: egui::Context, current: Generation) -> Self {
+    pub fn new(ctx: egui::Context, current: Generation, textures: Textures) -> Self {
         let (send, rx) = mpsc::channel::<(Ticket, Batch)>();
         let worker = thread::spawn(move || {
             while let Ok(job) = rx.recv() {
@@ -143,15 +132,8 @@ impl Refiner {
                     else {
                         continue; // Keep the usable preview.
                     };
-                    let gpu = &source.texture.state;
-                    let view = upload(gpu, &pixels);
-                    gpu.renderer.write().update_egui_texture_from_wgpu_texture(
-                        &gpu.device,
-                        &view,
-                        wgpu::FilterMode::Linear,
-                        source.texture.id,
-                    );
-                    source.rendered.store(edge, Ordering::Relaxed);
+                    *source.bitmap.lock().unwrap() = Arc::new(raster(&textures, pixels));
+                    source.rendered.store(edge, Ordering::Release);
                     ctx.request_repaint();
                 }
             }
@@ -173,7 +155,7 @@ impl Refiner {
             };
             let extent = p.size.x.max(p.size.y) * scale;
             let edge = extent.round().min(MAX_EDGE as f32) as u32;
-            (edge > src.rendered.load(Ordering::Relaxed)).then_some((src.texture.id, edge))
+            (edge > src.rendered.load(Ordering::Relaxed)).then_some((Arc::as_ptr(p), edge))
         });
         if self.last == (id.id(), targets) {
             return;
@@ -301,119 +283,6 @@ fn fill_rule(fill: &usvg::Fill) -> Fill {
     match fill.rule() {
         usvg::FillRule::EvenOdd => Fill::EvenOdd,
         usvg::FillRule::NonZero => Fill::NonZero,
-    }
-}
-
-struct Frame {
-    picture: Weak<Picture>,
-    transform: Affine,
-    target: wgpu::TextureView,
-    texture: Texture,
-}
-
-pub struct Vectors {
-    textures: Textures,
-    // Compiling the shaders takes a moment, so wait for the first picture.
-    renderer: Option<vello::Renderer>,
-    frames: [Option<Frame>; 2],
-}
-
-impl Vectors {
-    pub(super) fn new(textures: Textures) -> Self {
-        Self {
-            textures,
-            renderer: None,
-            frames: [None, None],
-        }
-    }
-
-    fn target(&self, w: u32, h: u32) -> wgpu::TextureView {
-        texture(
-            &self.textures.gpu,
-            w,
-            h,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::STORAGE_BINDING,
-        )
-        .create_view(&Default::default())
-    }
-
-    fn draw(&mut self, target: &wgpu::TextureView, scene: &Scene) -> Result<()> {
-        let gpu = &self.textures.gpu;
-        if self.renderer.is_none() {
-            self.renderer = Some(vello::Renderer::new(
-                &gpu.device,
-                vello::RendererOptions {
-                    use_cpu: false,
-                    antialiasing_support: vello::AaSupport::area_only(),
-                    ..Default::default()
-                },
-            )?);
-        }
-        self.renderer.as_mut().unwrap().render_to_texture(
-            &gpu.device,
-            &gpu.queue,
-            scene,
-            target,
-            &vello::RenderParams {
-                width: target.texture().width(),
-                height: target.texture().height(),
-                base_color: vello::peniko::Color::TRANSPARENT,
-                antialiasing_method: vello::AaConfig::Area,
-            },
-        )?;
-        self.textures.premultiply(target);
-        Ok(())
-    }
-
-    // Render only the visible crop, in physical pixels. Cache the result
-    // through repaints and wipe gestures, which only change the scissor.
-    pub fn frame(
-        &mut self,
-        side: usize,
-        pic: &Arc<Picture>,
-        source: &Scene,
-        image: egui::Rect,
-        crop: egui::Rect,
-        ppp: f32,
-    ) -> Result<egui::TextureId> {
-        let extent = crop.size() * ppp;
-        let longest = extent.x.max(extent.y);
-        let samples = if longest.round() <= MAX_EDGE as f32 / 2. {
-            2.
-        } else {
-            (MAX_EDGE as f32 / longest).min(1.)
-        };
-        let size = (extent * samples).round().max(egui::Vec2::splat(1.));
-        let [w, h] = [size.x as u32, size.y as u32];
-        let ratio = size / crop.size();
-        let offset = (image.min - crop.min) * ratio;
-        let scale = image.size() * ratio / pic.size;
-        let transform = Affine::translate((offset.x as f64, offset.y as f64))
-            * Affine::scale_non_uniform(scale.x as f64, scale.y as f64);
-        let picture = Arc::downgrade(pic);
-        let mut frame = self.frames[side]
-            .take()
-            .filter(|f| f.target.texture().width() == w && f.target.texture().height() == h)
-            .unwrap_or_else(|| {
-                let target = self.target(w, h);
-                let texture = Texture::register(&self.textures.gpu, &target);
-                Frame {
-                    picture: Weak::new(),
-                    transform: Affine::IDENTITY,
-                    target,
-                    texture,
-                }
-            });
-        if !frame.picture.ptr_eq(&picture) || frame.transform != transform {
-            let mut scene = Scene::new();
-            scene.append(source, Some(transform));
-            self.draw(&frame.target, &scene)?;
-            frame.picture = picture;
-            frame.transform = transform;
-        }
-        let id = frame.texture.id;
-        self.frames[side] = Some(frame);
-        Ok(id)
     }
 }
 

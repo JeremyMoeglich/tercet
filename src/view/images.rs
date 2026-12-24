@@ -63,6 +63,12 @@ impl ImageZoom {
         self.scale = Some(new);
     }
 
+    // The image can go anywhere as long as an edge of it stays in reach.
+    fn hold(&mut self, pane: Vec2, image: Vec2) {
+        let limit = (pane + image) * 0.5 - image.min(Vec2::splat(48.));
+        self.pan = self.pan.clamp(-limit, limit);
+    }
+
     fn controls(
         &mut self,
         ui: &mut Ui,
@@ -115,7 +121,7 @@ impl ImageZoom {
                     self.scale = Some(1.);
                     self.pan = Vec2::ZERO;
                 }
-                if button(ui, "Fit", self.scale.is_none())
+                if button(ui, "Fit", self.scale.is_none() && self.pan == Vec2::ZERO)
                     .on_hover_text("Fit image · double-click")
                     .clicked()
                 {
@@ -272,10 +278,9 @@ impl ImageView<'_> {
         ui: &mut Ui,
         view: &mut View,
         svg: &mut crate::document::media::svg::Refiner,
-        vectors: &mut crate::document::media::svg::Vectors,
+        frames: &mut crate::document::media::Frames,
         icons: &Icons,
     ) -> anyhow::Result<Option<usize>> {
-        use crate::document::media::Pixels;
         use emath::GuiRounding;
         let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -327,15 +332,12 @@ impl ImageView<'_> {
         let pics = &images.pics;
         let zoom = &mut view.zoom;
         let scale = zoom.scale.unwrap_or(fit) / ppp;
-        let limit = (size * (scale - fit / ppp) * 0.5).max(Vec2::ZERO);
-        zoom.pan = zoom.pan.clamp(-limit, limit);
-        if limit != Vec2::ZERO {
-            response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
-                CursorIcon::Grabbing
-            } else {
-                CursorIcon::Grab
-            });
-        }
+        zoom.hold(vec2(width, r.height()), size * scale);
+        response.on_hover_and_drag_cursor(if ui.input(|i| i.pointer.any_down()) {
+            CursorIcon::Grabbing
+        } else {
+            CursorIcon::Grab
+        });
         let x = r.left() + r.width() * view.fraction;
         let p = ui.painter();
         svg.request(pics, scale * ppp);
@@ -355,29 +357,21 @@ impl ImageView<'_> {
                 if matches!(images.media, crate::document::media::Media::Image) {
                     view.background.paint(&layer, icons, crop, 20.);
                 }
-                let (id, rect) = match &pic.pixels {
-                    Pixels::Bitmap(tex) => (tex.id, image),
-                    Pixels::Preview(preview) => (preview.texture.id, image),
-                    Pixels::Vector(scene) => match vectors.frame(i, pic, scene, image, crop, ppp) {
-                        Ok(id) => (id, crop),
-                        Err(err) => {
-                            layer.text(
-                                cell.center(),
-                                Align2::CENTER_CENTER,
-                                err.to_string(),
-                                FontId::proportional(13.),
-                                MINUS,
-                            );
-                            continue;
-                        }
-                    },
-                };
-                layer.image(
-                    id,
-                    rect,
-                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
-                );
+                match frames.draw(i, pic, image, crop, ppp) {
+                    Ok(id) => {
+                        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+                        layer.image(id, crop, whole, Color32::WHITE);
+                    }
+                    Err(err) => {
+                        layer.text(
+                            cell.center(),
+                            Align2::CENTER_CENTER,
+                            err.to_string(),
+                            FontId::proportional(13.),
+                            MINUS,
+                        );
+                    }
+                }
             }
         }
         if wipe {

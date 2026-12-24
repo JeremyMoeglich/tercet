@@ -1,5 +1,5 @@
 use crate::{
-    document::media::{Texture, svg},
+    document::media::Texture,
     theme::{ACCENT, FG, label},
 };
 use anyhow::Context as _;
@@ -147,7 +147,7 @@ impl Icons {
             TextureOptions::NEAREST_REPEAT,
         );
         Ok(Self {
-            atlas: Texture::register(gpu, &svg::upload(gpu, &atlas)),
+            atlas: Texture::new(gpu, atlas.width(), atlas.height(), atlas.data()),
             types,
             rows,
             checker,

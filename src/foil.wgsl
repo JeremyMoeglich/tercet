@@ -1,14 +1,8 @@
-// The same covering triangle handles image conversion and the clipped UI pieces.
+// One triangle covers the clipped area.
 fn corner(i: u32) -> vec4f {
     let v = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
     return vec4f(v[i], 0, 1);
 }
-
-@vertex fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return corner(i);
-}
-
-@fragment fn zero() -> @location(0) vec4f { return vec4f(0); }
 
 struct Strip {
     @builtin(position) pos: vec4f,

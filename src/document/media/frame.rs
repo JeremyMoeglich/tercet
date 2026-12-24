@@ -1,0 +1,380 @@
+//! Draws the visible part of a picture at the resolution of the display.
+//! egui then shows the result pixel for pixel.
+use super::{Picture, Pixels, svg::MAX_EDGE};
+use crate::paint::pipeline;
+use anyhow::Result;
+use eframe::{
+    egui::{self, TextureId, Vec2, vec2},
+    egui_wgpu::RenderState,
+};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU32, Ordering},
+};
+use vello::{Scene, kurbo::Affine};
+use wgpu::{TextureFormat, TextureUsages, util::DeviceExt};
+
+/// A texture that egui can draw.
+pub struct Texture {
+    pub id: TextureId,
+    state: RenderState,
+}
+
+impl Drop for Texture {
+    fn drop(&mut self) {
+        self.state.renderer.write().free_texture(&self.id);
+    }
+}
+
+impl Texture {
+    fn register(gpu: &RenderState, view: &wgpu::TextureView) -> Self {
+        let id = gpu.renderer.write().register_native_texture(
+            &gpu.device,
+            view,
+            wgpu::FilterMode::Linear,
+        );
+        Self {
+            id,
+            state: gpu.clone(),
+        }
+    }
+
+    /// Color is multiplied by alpha, as egui expects.
+    pub fn new(gpu: &RenderState, w: u32, h: u32, pixels: &[u8]) -> Self {
+        let usage = TextureUsages::COPY_DST;
+        let texture = texture(gpu, w, h, TextureFormat::Rgba8Unorm, usage);
+        upload(&gpu.queue, &texture, pixels);
+        Self::register(gpu, &texture.create_view(&Default::default()))
+    }
+}
+
+fn texture(
+    gpu: &RenderState,
+    w: u32,
+    h: u32,
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("review image"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        view_formats: &[],
+        usage: TextureUsages::TEXTURE_BINDING | usage,
+    })
+}
+
+fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * texture.width()),
+            rows_per_image: None,
+        },
+        texture.size(),
+    );
+}
+
+/// Source pixels in sRGB, with their light multiplied by alpha.
+pub struct Bitmap {
+    texture: wgpu::Texture,
+    // Blend neighboring pixels when enlarged. Otherwise each stays distinct.
+    smooth: bool,
+    // Counts the frames of a video.
+    version: AtomicU32,
+}
+
+impl Bitmap {
+    /// Replace an opaque video frame.
+    pub fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) {
+        upload(queue, &self.texture, pixels);
+        self.version.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone)]
+pub struct Textures {
+    pub gpu: RenderState,
+    premultiply: wgpu::RenderPipeline,
+    premultiply_light: wgpu::RenderPipeline,
+    area: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+}
+
+impl Textures {
+    pub fn new(gpu: RenderState) -> Self {
+        let draw = |fragment, format, blend| {
+            pipeline(
+                &gpu.device,
+                wgpu::include_wgsl!("image.wgsl"),
+                "cover",
+                fragment,
+                &[],
+                wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: if blend.is_some() {
+                        wgpu::ColorWrites::COLOR
+                    } else {
+                        wgpu::ColorWrites::ALL
+                    },
+                },
+            )
+        };
+        // Multiply the color by its alpha in place without a second texture.
+        // An sRGB target blends in linear light.
+        let premultiply = |format| {
+            let blend = wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::DstAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            };
+            draw("zero", format, Some(blend))
+        };
+        Self {
+            premultiply: premultiply(TextureFormat::Rgba8Unorm),
+            premultiply_light: premultiply(TextureFormat::Rgba8UnormSrgb),
+            area: draw("area", TextureFormat::Rgba8Unorm, None),
+            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            gpu,
+        }
+    }
+
+    // Vello runs in compute shaders. A processor draws faster with resvg,
+    // without compiling those shaders first.
+    pub fn compute(&self) -> bool {
+        let info = self.gpu.adapter.get_info();
+        info.device_type != wgpu::DeviceType::Cpu && info.backend != wgpu::Backend::Gl
+    }
+
+    /// An empty bitmap to write video frames to.
+    pub fn blank(&self, w: u32, h: u32, smooth: bool) -> Bitmap {
+        let usage = TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+        Bitmap {
+            texture: texture(&self.gpu, w, h, TextureFormat::Rgba8UnormSrgb, usage),
+            smooth,
+            version: AtomicU32::new(0),
+        }
+    }
+
+    pub fn bitmap(&self, w: u32, h: u32, pixels: &[u8], smooth: bool) -> Bitmap {
+        let bitmap = self.blank(w, h, smooth);
+        upload(&self.gpu.queue, &bitmap.texture, pixels);
+        let view = bitmap.texture.create_view(&Default::default());
+        self.pass(&view, &self.premultiply_light, None);
+        bitmap
+    }
+
+    fn pass(
+        &self,
+        view: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        bindings: Option<&wgpu::BindGroup>,
+    ) {
+        let gpu = &self.gpu;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Draw image"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bindings, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    // Place the image at `origin` and give it `size`, in pixels of the target.
+    fn sample(&self, bitmap: &Bitmap, target: &wgpu::TextureView, origin: Vec2, size: Vec2) {
+        let device = &self.gpu.device;
+        let source = &bitmap.texture;
+        let scale = vec2(source.width() as f32, source.height() as f32) / size;
+        // Averaging a whole texel or more blends neighbors when enlarged.
+        let least = if bitmap.smooth { 1. } else { 0. };
+        let place = [origin.x, origin.y, scale.x, scale.y, least, 0., 0., 0.];
+        let place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Image placement"),
+            contents: place.map(f32::to_ne_bytes).as_flattened(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Image"),
+            layout: &self.area.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &source.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: place.as_entire_binding(),
+                },
+            ],
+        });
+        self.pass(target, &self.area, Some(&bindings));
+    }
+}
+
+struct Frame {
+    // What the target shows, so repaints and wipe gestures can reuse it.
+    picture: Weak<Picture>,
+    version: u32,
+    origin: Vec2,
+    size: Vec2,
+    target: wgpu::TextureView,
+    texture: Texture,
+}
+
+pub struct Frames {
+    textures: Textures,
+    // Compiling the shaders takes a moment, so wait for the first vector.
+    renderer: Option<vello::Renderer>,
+    sides: [Option<Frame>; 2],
+}
+
+impl Frames {
+    pub(super) fn new(textures: Textures) -> Self {
+        Self {
+            textures,
+            renderer: None,
+            sides: [None, None],
+        }
+    }
+
+    fn draw_vector(&mut self, target: &wgpu::TextureView, scene: &Scene) -> Result<()> {
+        let gpu = &self.textures.gpu;
+        if self.renderer.is_none() {
+            self.renderer = Some(vello::Renderer::new(
+                &gpu.device,
+                vello::RendererOptions {
+                    use_cpu: false,
+                    antialiasing_support: vello::AaSupport::area_only(),
+                    ..Default::default()
+                },
+            )?);
+        }
+        self.renderer.as_mut().unwrap().render_to_texture(
+            &gpu.device,
+            &gpu.queue,
+            scene,
+            target,
+            &vello::RenderParams {
+                width: target.texture().width(),
+                height: target.texture().height(),
+                base_color: vello::peniko::Color::TRANSPARENT,
+                antialiasing_method: vello::AaConfig::Area,
+            },
+        )?;
+        self.textures.pass(target, &self.textures.premultiply, None);
+        Ok(())
+    }
+
+    /// Draw the part of the image inside `crop`. Both are in points.
+    pub fn draw(
+        &mut self,
+        side: usize,
+        picture: &Arc<Picture>,
+        image: egui::Rect,
+        crop: egui::Rect,
+        ppp: f32,
+    ) -> Result<TextureId> {
+        let extent = crop.size() * ppp;
+        let longest = extent.x.max(extent.y);
+        let samples = match picture.pixels {
+            Pixels::Vector(_) if longest.round() <= MAX_EDGE as f32 / 2. => 2.,
+            Pixels::Vector(_) => (MAX_EDGE as f32 / longest).min(1.),
+            _ => 1.,
+        };
+        let pixels = (extent * samples).round().max(Vec2::splat(1.));
+        let [w, h] = [pixels.x as u32, pixels.y as u32];
+        let ratio = pixels / crop.size();
+        let origin = (image.min - crop.min) * ratio;
+        let size = image.size() * ratio;
+        let version = match &picture.pixels {
+            Pixels::Bitmap(bitmap) => bitmap.version.load(Ordering::Relaxed),
+            Pixels::Preview(preview) => preview.rendered.load(Ordering::Acquire),
+            Pixels::Vector(_) => 0,
+        };
+
+        let mut frame = self.sides[side]
+            .take()
+            .filter(|f| f.target.texture().width() == w && f.target.texture().height() == h)
+            .unwrap_or_else(|| {
+                let gpu = &self.textures.gpu;
+                let mut usage = TextureUsages::RENDER_ATTACHMENT;
+                if self.textures.compute() {
+                    usage |= TextureUsages::STORAGE_BINDING;
+                }
+                let target = texture(gpu, w, h, TextureFormat::Rgba8Unorm, usage)
+                    .create_view(&Default::default());
+                Frame {
+                    picture: Weak::new(),
+                    version,
+                    origin,
+                    size,
+                    texture: Texture::register(gpu, &target),
+                    target,
+                }
+            });
+        let weak = Arc::downgrade(picture);
+        if !frame.picture.ptr_eq(&weak)
+            || (frame.version, frame.origin, frame.size) != (version, origin, size)
+        {
+            let target = &frame.target;
+            match &picture.pixels {
+                Pixels::Bitmap(bitmap) => {
+                    self.textures.sample(bitmap, target, origin, size);
+                }
+                Pixels::Preview(preview) => {
+                    let bitmap = preview.bitmap.lock().unwrap().clone();
+                    self.textures.sample(&bitmap, target, origin, size);
+                }
+                Pixels::Vector(source) => {
+                    let scale = size / picture.size;
+                    let place = Affine::translate((origin.x as f64, origin.y as f64))
+                        * Affine::scale_non_uniform(scale.x as f64, scale.y as f64);
+                    let mut scene = Scene::new();
+                    scene.append(source, Some(place));
+                    self.draw_vector(target, &scene)?;
+                }
+            }
+            frame.picture = weak;
+            (frame.version, frame.origin, frame.size) = (version, origin, size);
+        }
+        let id = frame.texture.id;
+        self.sides[side] = Some(frame);
+        Ok(id)
+    }
+}

@@ -1,14 +1,13 @@
 //! GPU-backed previews. Keep texture registration, playback and decoder
 //! lifetimes out of file selection and text loading.
+mod frame;
 pub mod svg;
 pub mod video;
 use super::{Document, Side};
 use crate::pages::{FileInfo, Format, Source, is_svg};
 use anyhow::{Context, Result, ensure};
-use eframe::{
-    egui::{self, TextureId},
-    egui_wgpu::RenderState,
-};
+use eframe::{egui, egui_wgpu::RenderState};
+pub use frame::{Bitmap, Frames, Texture, Textures};
 use hayro_svg::hayro_syntax::Pdf;
 use std::{io::Cursor, sync::Arc};
 
@@ -63,109 +62,9 @@ pub struct Picture {
 }
 
 pub enum Pixels {
-    Bitmap(Texture),
-    Vector(vello::Scene),
+    Bitmap(Arc<Bitmap>),
+    Vector(Box<vello::Scene>),
     Preview(svg::Preview),
-}
-
-pub struct Texture {
-    pub id: TextureId,
-    state: RenderState,
-}
-
-impl Drop for Texture {
-    fn drop(&mut self) {
-        self.state.renderer.write().free_texture(&self.id);
-    }
-}
-
-impl Texture {
-    pub fn register(gpu: &RenderState, view: &wgpu::TextureView) -> Self {
-        let id = gpu.renderer.write().register_native_texture(
-            &gpu.device,
-            view,
-            wgpu::FilterMode::Linear,
-        );
-        Self {
-            id,
-            state: gpu.clone(),
-        }
-    }
-}
-
-fn texture(gpu: &RenderState, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
-    let extent = wgpu::Extent3d {
-        width: w,
-        height: h,
-        depth_or_array_layers: 1,
-    };
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("review image"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        view_formats: &[],
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
-    })
-}
-
-fn rgba(
-    gpu: &RenderState,
-    w: u32,
-    h: u32,
-    pixels: &[u8],
-    usage: wgpu::TextureUsages,
-) -> wgpu::TextureView {
-    let texture = texture(gpu, w, h, wgpu::TextureUsages::COPY_DST | usage);
-    upload(&gpu.queue, &texture, pixels);
-    texture.create_view(&Default::default())
-}
-
-fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
-    queue.write_texture(
-        texture.as_image_copy(),
-        pixels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * texture.width()),
-            rows_per_image: None,
-        },
-        texture.size(),
-    );
-}
-
-#[derive(Clone)]
-struct Textures {
-    gpu: RenderState,
-    premultiply: wgpu::RenderPipeline,
-}
-impl Textures {
-    // Vello and bitmap decoders need this pass. resvg
-    // already produces the premultiplied RGBA that egui samples.
-    fn premultiply(&self, view: &wgpu::TextureView) {
-        let gpu = &self.gpu;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Premultiply image"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.premultiply);
-            pass.draw(0..3, 0..1);
-        }
-        gpu.queue.submit([encoder.finish()]);
-    }
 }
 
 pub struct Decoder {
@@ -175,20 +74,23 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(gpu: RenderState) -> Self {
-        let premultiply = crate::paint::premultiply(&gpu.device);
         Self {
-            textures: Textures { gpu, premultiply },
+            textures: Textures::new(gpu),
             svgs: svg::Cache::default(),
         }
     }
 
-    pub fn vectors(&self) -> svg::Vectors {
-        svg::Vectors::new(self.textures.clone())
+    pub fn frames(&self) -> Frames {
+        Frames::new(self.textures.clone())
+    }
+
+    pub fn textures(&self) -> Textures {
+        self.textures.clone()
     }
 
     fn picture(&mut self, data: Vec<u8>) -> Result<Arc<Picture>> {
         if is_svg(&data) {
-            return self.svgs.open(&self.textures.gpu, data);
+            return self.svgs.open(&self.textures, data);
         }
         let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
         let mut limits = image::Limits::default();
@@ -202,17 +104,9 @@ impl Decoder {
             w > 0 && h > 0 && w <= 8192 && h <= 8192,
             "Unsupported image dimensions"
         );
-        let view = rgba(
-            &self.textures.gpu,
-            w,
-            h,
-            &img,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        self.textures.premultiply(&view);
         Ok(Arc::new(Picture {
             size: egui::vec2(w as f32, h as f32),
-            pixels: Pixels::Bitmap(Texture::register(&self.textures.gpu, &view)),
+            pixels: Pixels::Bitmap(Arc::new(self.textures.bitmap(w, h, &img, false))),
         }))
     }
 
@@ -239,7 +133,7 @@ impl Decoder {
                 );
                 pics[i] = Some(
                     self.svgs
-                        .open(&self.textures.gpu, svg.into_bytes())
+                        .open(&self.textures, svg.into_bytes())
                         .context(Side(i))?,
                 );
             }
@@ -300,7 +194,7 @@ impl Decoder {
         block: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Document> {
-        video::Player::open(&self.textures.gpu, sources, info, block, cancel)
+        video::Player::open(&self.textures, sources, info, block, cancel)
             .map(Document::Images)
             .context(video::Problem)
     }

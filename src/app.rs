@@ -299,7 +299,7 @@ pub struct App {
     revisions: picker::Picker,
     revision_button: Rect,
     icons: Icons,
-    vectors: crate::document::media::svg::Vectors,
+    frames: crate::document::media::Frames,
     foil: Foil,
     jobs: Jobs,
     go_base: bool,
@@ -352,7 +352,7 @@ impl App {
         let foil = Foil::new(&gpu);
         let icons = Icons::new(&gpu, &cc.egui_ctx)?;
         let loader = crate::document::media::Decoder::new(gpu);
-        let vectors = loader.vectors();
+        let frames = loader.frames();
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let places = places::Places::load();
         let mut a = Self {
@@ -368,7 +368,7 @@ impl App {
             revision_button: Rect::NOTHING,
             jobs,
             icons,
-            vectors,
+            frames,
             foil,
             go_base: false,
             focus_filter: false,

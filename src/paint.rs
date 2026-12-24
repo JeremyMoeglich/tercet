@@ -4,14 +4,15 @@ use eframe::{
     egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor},
 };
 
-fn pipeline(
+pub fn pipeline(
     device: &wgpu::Device,
+    shader: wgpu::ShaderModuleDescriptor,
     vertex: &str,
     fragment: &str,
     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     target: wgpu::ColorTargetState,
 ) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::include_wgsl!("foil.wgsl"));
+    let module = device.create_shader_module(shader);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: None,
@@ -33,28 +34,6 @@ fn pipeline(
         multiview_mask: None,
         cache: None,
     })
-}
-
-/// Multiply destination RGB by its alpha in place without a second texture.
-pub fn premultiply(device: &wgpu::Device) -> wgpu::RenderPipeline {
-    pipeline(
-        device,
-        "cover",
-        "zero",
-        &[],
-        wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            blend: Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::DstAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent::REPLACE,
-            }),
-            write_mask: wgpu::ColorWrites::COLOR,
-        },
-    )
 }
 
 // At most one active selection per group. The shader also uses the instance
@@ -111,6 +90,7 @@ impl Foil {
     pub fn new(gpu: &RenderState) -> Self {
         let pipeline = pipeline(
             &gpu.device,
+            wgpu::include_wgsl!("foil.wgsl"),
             "strip",
             if gpu.target_format.is_srgb() {
                 "foil_srgb"
