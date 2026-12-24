@@ -37,7 +37,7 @@ impl Highlighter {
         }
     }
 
-    // Bound the cost of copying nested scope stacks for autosave.
+    // Bound the cost of copying nested scope stacks into checkpoints.
     pub fn can_cache(&self) -> bool {
         self.styles.path.len() <= 32
     }

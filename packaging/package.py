@@ -40,8 +40,8 @@ def notices(target, destination):
             if path.is_file() and path.name.lower().startswith(("license", "licence", "notice", "copying")):
                 text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
                 texts.setdefault(text, []).append(name)
-        if package["name"] == "epaint_default_fonts":
-            for path in sorted((root / "fonts").glob("*.txt")):
+        if bundled := {"epaint_default_fonts": "fonts/*.txt", "onig_sys": "oniguruma/COPYING"}.get(package["name"]):
+            for path in sorted(root.glob(bundled)):
                 texts.setdefault(path.read_text(encoding="utf-8").strip(), []).append(name)
     apache = Path("LICENSE-APACHE").read_text(encoding="utf-8").strip()
     texts.setdefault(apache, []).append("SchemaStore package.json and tsconfig.json schemas")
