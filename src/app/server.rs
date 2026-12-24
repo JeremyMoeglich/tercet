@@ -396,7 +396,7 @@ impl App {
                         self.fetch_listing(true);
                     }
                     if self.picker.searching {
-                        ui.spinner();
+                        spinner(ui, 18.);
                     }
                 });
             });

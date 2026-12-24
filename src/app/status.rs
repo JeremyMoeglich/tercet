@@ -18,7 +18,7 @@ pub(super) struct Warning<'a> {
 impl Warning<'_> {
     pub fn control(&self, ui: &mut Ui, busy: bool) -> Option<Action> {
         if busy && matches!(self.action, Action::Refresh) {
-            ui.spinner();
+            spinner(ui, 18.);
             return None;
         }
         let mut response = ui.button(self.button.as_ref());
@@ -167,17 +167,10 @@ impl App {
                 ctx.request_repaint_after(left);
             }
         }
-        let ready = |since: &Instant, ms| {
-            let delay = Duration::from_millis(ms).saturating_sub(since.elapsed());
-            if !delay.is_zero() {
-                ctx.request_repaint_after(delay);
-            }
-            delay.is_zero()
-        };
         let lookup = self
             .lookup
             .as_ref()
-            .filter(|(since, _)| ready(since, 125))
+            .filter(|(since, _)| overdue(ctx, *since, 125))
             .map(|(_, note)| note);
         let indexing = match &self.session.doc {
             Some(Document::Text(t)) => t.book.as_ref().map(|b| b.status()),
@@ -187,7 +180,7 @@ impl App {
         let progress = self
             .progress
             .iter()
-            .find(|(_, (since, _))| ready(since, 750));
+            .find(|(_, (since, _))| overdue(ctx, *since, 750));
         let warnings = [
             self.warning().filter(|_| !self.unavailable()),
             self.checkout_notice(),
@@ -236,10 +229,10 @@ impl App {
                         }
                     }
                     if self.transfer.busy() {
-                        ui.add(Spinner::new().size(12.));
+                        spinner(ui, 14.);
                         ui.label(label("Preparing selection   ·   Esc to cancel", DIM));
                     } else if let Some(note) = lookup {
-                        ui.add(Spinner::new().size(12.));
+                        spinner(ui, 14.);
                         let task = match note {
                             Lookup::Definition(word) | Lookup::Link(word, _) => {
                                 format!("Finding {}", short(word, 24))
@@ -255,13 +248,13 @@ impl App {
                         };
                         ui.add(Label::new(message).truncate());
                     } else if let Some((name, (_, stage))) = progress {
-                        ui.add(Spinner::new().size(12.));
+                        spinner(ui, 14.);
                         ui.label(label(name, ACCENT));
                         ui.add(Label::new(label(stage, DIM)).truncate());
                     } else if let Some(result) = indexing {
                         match result {
                             Ok(_) => {
-                                ui.add(Spinner::new().size(12.));
+                                spinner(ui, 14.);
                                 ui.label(label("Indexing file", DIM));
                             }
                             Err(e) => {

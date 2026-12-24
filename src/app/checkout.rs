@@ -190,7 +190,7 @@ impl App {
             ui.add_space(6.);
             if self.picker.searching || picker.applying {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    spinner(ui, 18.);
                     ui.label(if self.picker.searching {
                         "Checking revision and worktrees…"
                     } else {

@@ -187,7 +187,7 @@ impl ImageView<'_> {
         }
         let (space, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
         if page != pdf.page + 1 {
-            Spinner::new().paint_at(ui, space);
+            paint_spinner(ui, space);
         }
         (page != target + 1).then_some(page - 1)
     }

@@ -5,248 +5,266 @@ use super::*;
 impl App {
     pub(super) fn receive(&mut self, ctx: &Context) {
         while let Some(event) = self.jobs.next_event() {
-            match event {
-                Event::Found(result) => {
-                    if let Some(Document::Text(t)) = &self.session.doc {
-                        let view = &mut self.session.view;
-                        view.find.receive(result, t, view.rows(t), view.top());
+            self.apply(ctx, event);
+        }
+    }
+
+    // Most files are ready within milliseconds. Take one in the frame that
+    // asked for it, since an empty page in between is a visible flash.
+    pub(super) fn settle(&mut self, ctx: &Context) {
+        let Some((since, _)) = self.loading else {
+            return;
+        };
+        let until = since + Duration::from_millis(50);
+        while self.session.doc.is_none()
+            && self.loading.is_some()
+            && let Some(event) = self.jobs.event_before(until)
+        {
+            self.apply(ctx, event);
+        }
+    }
+
+    fn apply(&mut self, ctx: &Context, event: Event) {
+        match event {
+            Event::Found(result) => {
+                if let Some(Document::Text(t)) = &self.session.doc {
+                    let view = &mut self.session.view;
+                    view.find.receive(result, t, view.rows(t), view.top());
+                }
+            }
+            Event::Folder(result) => {
+                self.picker.searching = false;
+                self.lookup = None;
+                match result {
+                    Ok(Some((location, file))) => {
+                        self.opened(ctx, location, file);
                     }
-                }
-                Event::Folder(result) => {
-                    self.picker.searching = false;
-                    self.lookup = None;
-                    match result {
-                        Ok(Some((location, file))) => {
-                            self.opened(ctx, location, file);
-                        }
-                        Ok(None) => self.picker.focus = true,
-                        Err(e) if self.dialog.is_some() => {
-                            self.picker.error = e.to_string();
-                            self.picker.focus = true;
-                        }
-                        Err(e) => self.warn(format!("{e:#}")),
+                    Ok(None) => self.picker.focus = true,
+                    Err(e) if self.dialog.is_some() => {
+                        self.picker.error = e.to_string();
+                        self.picker.focus = true;
                     }
+                    Err(e) => self.warn(format!("{e:#}")),
                 }
-                Event::Browse(start) => {
-                    self.picker.searching = false;
-                    self.browse(ctx, &start);
+            }
+            Event::Browse(start) => {
+                self.picker.searching = false;
+                self.browse(ctx, &start);
+            }
+            Event::Log(result) => {
+                self.picker.searching = false;
+                match result {
+                    Ok((page, reviewed)) => self.log_loaded(ctx, page, reviewed),
+                    Err(error) => self.picker.error = error,
                 }
-                Event::Log(result) => {
-                    self.picker.searching = false;
-                    match result {
-                        Ok((page, reviewed)) => self.log_loaded(ctx, page, reviewed),
-                        Err(error) => self.picker.error = error,
-                    }
+            }
+            Event::Revisions(rows) => {
+                self.revisions_loaded(rows);
+            }
+            Event::Range(result) => {
+                self.range_ready(ctx, result);
+            }
+            Event::DefaultBranch(branch) => {
+                self.session.default_branch = branch;
+            }
+            Event::Qualified(location) => {
+                if self.session.location == location {
+                    return;
                 }
-                Event::Revisions(rows) => {
-                    self.revisions_loaded(rows);
+                self.session.location = location;
+                if let Some(Dialog::Revisions(pick)) = self.dialog {
+                    self.load_revisions(pick);
                 }
-                Event::Range(result) => {
-                    self.range_ready(ctx, result);
+            }
+            Event::DiskWatch(error) => {
+                self.session.disk_warning = error;
+            }
+            Event::Disk(changes) => {
+                let r = &self.session;
+                let update = r.current.as_ref().is_some_and(|h| {
+                    h.disk
+                        && r.location
+                            .root()
+                            .is_some_and(|root| changes.touches(&root.join(h.relative())))
+                });
+                let paths = r.disk_list() && changes.structural();
+                self.refresh_results(true, paths, r.search.disk);
+                if paths {
+                    self.filter();
                 }
-                Event::DefaultBranch(branch) => {
-                    self.session.default_branch = branch;
+                if self.session.disk() {
+                    self.sources_changed(changes);
                 }
-                Event::Qualified(location) => {
-                    if self.session.location == location {
-                        continue;
-                    }
-                    self.session.location = location;
-                    if let Some(Dialog::Revisions(pick)) = self.dialog {
-                        self.load_revisions(pick);
-                    }
+                if update {
+                    self.load(None);
                 }
-                Event::DiskWatch(error) => {
-                    self.session.disk_warning = error;
-                }
-                Event::Disk(changes) => {
-                    let r = &self.session;
-                    let update = r.current.as_ref().is_some_and(|h| {
-                        h.disk
-                            && r.location
-                                .root()
-                                .is_some_and(|root| changes.touches(&root.join(h.relative())))
-                    });
-                    let paths = r.disk_list() && changes.structural();
-                    self.refresh_results(true, paths, r.search.disk);
-                    if paths {
-                        self.filter();
-                    }
-                    if self.session.disk() {
-                        self.sources_changed(changes);
-                    }
-                    if update {
-                        self.load(None);
-                    }
-                }
-                Event::Ignored(paths) => {
-                    for (i, path) in paths {
-                        if let Some(row) = self.session.rows.get_mut(i)
-                            && row.path == path
-                        {
-                            row.ignored = true;
-                        }
-                    }
-                }
-                Event::Filtered(tree, rows) => {
-                    if !self.session.location.scanned()
-                        && (tree.warning.is_none() || !rows.is_empty())
+            }
+            Event::Ignored(paths) => {
+                for (i, path) in paths {
+                    if let Some(row) = self.session.rows.get_mut(i)
+                        && row.path == path
                     {
-                        self.activate_place();
-                    }
-                    self.tree_nav.reanchor(ctx, &self.session.rows, &rows);
-                    self.session.tree = tree;
-                    self.session.replace_rows(rows);
-                    self.session.filtering = false;
-                    self.session.reveal_file();
-                    if let Some(cursor) = self.tree_nav.row {
-                        self.session.scroll_to = Some(cursor);
+                        row.ignored = true;
                     }
                 }
-                Event::Snapshot {
-                    snapshot: s,
-                    changes,
-                    tree_changed,
-                    repeats,
-                } => {
-                    if self.session.location.preview() {
-                        self.session.tracking.next = None;
-                    }
-                    self.apply_snapshot(ctx, s, changes, tree_changed, repeats);
+            }
+            Event::Filtered(tree, rows) => {
+                if !self.session.location.scanned() && (tree.warning.is_none() || !rows.is_empty())
+                {
+                    self.activate_place();
                 }
-                // A scan can produce several snapshots. The same review can
-                // already be displaying a newer one.
-                Event::Repeats(snapshot, repeats) => {
-                    if self.session.shows(&snapshot) {
-                        let regroup = !repeats.same_files(&self.session.repeats);
-                        self.session.repeats = Arc::new(repeats);
-                        if regroup {
-                            self.relist();
-                        }
-                    }
+                self.tree_nav.reanchor(ctx, &self.session.rows, &rows);
+                self.session.tree = tree;
+                self.session.replace_rows(rows);
+                self.session.filtering = false;
+                self.session.reveal_file();
+                if let Some(cursor) = self.tree_nav.row {
+                    self.session.scroll_to = Some(cursor);
                 }
-                Event::Moves(snapshot, links) => {
-                    if self.session.shows(&snapshot) {
-                        self.session.moves = Some(links);
-                    }
+            }
+            Event::Snapshot {
+                snapshot: s,
+                changes,
+                tree_changed,
+                repeats,
+            } => {
+                if self.session.location.preview() {
+                    self.session.tracking.next = None;
                 }
-                Event::Marks(check) => {
-                    if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
-                        self.filter();
-                    }
-                }
-                Event::Stats(stats) => {
-                    let reorder =
-                        self.preferences.order == tree::Order::Size && *self.session.stats != stats;
-                    let first = self.session.stats.is_empty();
-                    self.session.stats = Arc::new(stats);
-                    if reorder {
-                        if first && !self.session.filter.all {
-                            self.session.list_from_top();
-                        }
+                self.apply_snapshot(ctx, s, changes, tree_changed, repeats);
+            }
+            // A scan can produce several snapshots. The same review can
+            // already be displaying a newer one.
+            Event::Repeats(snapshot, repeats) => {
+                if self.session.shows(&snapshot) {
+                    let regroup = !repeats.same_files(&self.session.repeats);
+                    self.session.repeats = Arc::new(repeats);
+                    if regroup {
                         self.relist();
                     }
                 }
-                Event::Error(msg) => self.warn(msg),
-                Event::Message(msg) => self.message(msg),
-                Event::Current => self.preview_ready(),
-                Event::Done(issue) => {
-                    if matches!(issue, Some((crate::jobs::Issue::Git, _)))
-                        && self.session.s.is_none()
-                        && !self.session.filter.all
-                        && self.session.comparison().is_some_and(Compare::live)
-                    {
-                        self.show_all(true);
+            }
+            Event::Moves(snapshot, links) => {
+                if self.session.shows(&snapshot) {
+                    self.session.moves = Some(links);
+                }
+            }
+            Event::Marks(check) => {
+                if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
+                    self.filter();
+                }
+            }
+            Event::Stats(stats) => {
+                let reorder =
+                    self.preferences.order == tree::Order::Size && *self.session.stats != stats;
+                let first = self.session.stats.is_empty();
+                self.session.stats = Arc::new(stats);
+                if reorder {
+                    if first && !self.session.filter.all {
+                        self.session.list_from_top();
                     }
-                    self.session.issue = issue;
-                    self.busy = false;
-                    if self.session.location.preview() {
-                        self.session.tracking.defer();
-                    }
+                    self.relist();
                 }
-                Event::Neighbor(text) => self.neighbor(text),
-                Event::Progress(name, Some(status)) => {
-                    self.progress
-                        .entry(name)
-                        .or_insert_with(|| (Instant::now(), String::new()))
-                        .1 = status;
+            }
+            Event::Error(msg) => self.warn(msg),
+            Event::Message(msg) => self.message(msg),
+            Event::Current => self.preview_ready(),
+            Event::Done(issue) => {
+                if matches!(issue, Some((crate::jobs::Issue::Git, _)))
+                    && self.session.s.is_none()
+                    && !self.session.filter.all
+                    && self.session.comparison().is_some_and(Compare::live)
+                {
+                    self.show_all(true);
                 }
-                Event::Progress(name, None) => {
-                    self.progress.remove(&name);
+                self.session.issue = issue;
+                self.busy = false;
+                if self.session.location.preview() {
+                    self.session.tracking.defer();
                 }
-                Event::Hover(text) => {
-                    if let Some(hover) = &mut self.session.view.hover
-                        && hover.requested
-                    {
-                        hover.text = Some(text);
-                    }
+            }
+            Event::Neighbor(text) => self.neighbor(text),
+            Event::Progress(name, Some(status)) => {
+                self.progress
+                    .entry(name)
+                    .or_insert_with(|| (Instant::now(), String::new()))
+                    .1 = status;
+            }
+            Event::Progress(name, None) => {
+                self.progress.remove(&name);
+            }
+            Event::Hover(text) => {
+                if let Some(hover) = &mut self.session.view.hover
+                    && hover.requested
+                {
+                    hover.text = Some(text);
                 }
-                Event::Link(link) => {
-                    if let Some(hover) = &mut self.session.view.hover
-                        && hover.requested
-                    {
-                        hover.link = link;
-                    }
+            }
+            Event::Link(link) => {
+                if let Some(hover) = &mut self.session.view.hover
+                    && hover.requested
+                {
+                    hover.link = link;
                 }
-                Event::Open(link) => self.link_found(link),
-                Event::File(file) => self.loaded(ctx, file),
-                Event::Outline(result) => {
-                    self.picker.searching = false;
-                    match result {
-                        Ok(outline) => self.outline_received(outline),
-                        Err(e) => {
-                            self.picker.outline = Default::default();
-                            self.picker.error = e;
-                        }
-                    }
-                }
-                Event::Results(hits, origin) => {
-                    self.search_results(ctx, origin, hits);
-                }
-                Event::Definitions(hits) => self.definitions_found(ctx, hits),
-                Event::Uses(uses) => self.show_uses(uses),
-                Event::Prepared(result) => self.checkout_ready(ctx, result),
-                Event::CheckedOut(result) => self.checkout_finished(ctx, result),
-                Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),
-                Event::ServerTip(tip) => self.session.tracking.checked(tip),
-                Event::Remotes(result) => {
-                    self.picker.searching = false;
-                    match result {
-                        Ok(list) => self.set_remotes(list),
-                        Err(e) => self.picker.error = e,
-                    }
-                }
-                Event::Listing(result) => {
-                    self.picker.searching = false;
-                    match result {
-                        Ok(list) => self.listing_received(list),
-                        Err(e) => self.picker.error = e,
-                    }
-                }
-                Event::ProjectBranches(names) => {
-                    self.picker.branches = Some(names);
-                    self.picker.keys.reveal = !self.picker.list.query.is_empty();
-                }
-                Event::Worktrees(result) => {
-                    self.picker.searching = false;
-                    match result {
-                        Ok(list) => {
-                            self.picker.checkouts = list;
-                            self.picker.keys.reveal = true;
-                        }
-                        Err(e) => self.picker.error = e,
+            }
+            Event::Open(link) => self.link_found(link),
+            Event::File(file) => self.loaded(ctx, file),
+            Event::Outline(result) => {
+                self.picker.searching = false;
+                match result {
+                    Ok(outline) => self.outline_received(outline),
+                    Err(e) => {
+                        self.picker.outline = Default::default();
+                        self.picker.error = e;
                     }
                 }
-                Event::Summary(root, status) => {
-                    if let Some(w) = self
-                        .picker
-                        .checkouts
-                        .trees
-                        .iter_mut()
-                        .find(|w| w.root == root)
-                    {
-                        w.summary = status
+            }
+            Event::Results(hits, origin) => {
+                self.search_results(ctx, origin, hits);
+            }
+            Event::Definitions(hits) => self.definitions_found(ctx, hits),
+            Event::Uses(uses) => self.show_uses(uses),
+            Event::Prepared(result) => self.checkout_ready(ctx, result),
+            Event::CheckedOut(result) => self.checkout_finished(ctx, result),
+            Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),
+            Event::ServerTip(tip) => self.session.tracking.checked(tip),
+            Event::Remotes(result) => {
+                self.picker.searching = false;
+                match result {
+                    Ok(list) => self.set_remotes(list),
+                    Err(e) => self.picker.error = e,
+                }
+            }
+            Event::Listing(result) => {
+                self.picker.searching = false;
+                match result {
+                    Ok(list) => self.listing_received(list),
+                    Err(e) => self.picker.error = e,
+                }
+            }
+            Event::ProjectBranches(names) => {
+                self.picker.branches = Some(names);
+                self.picker.keys.reveal = !self.picker.list.query.is_empty();
+            }
+            Event::Worktrees(result) => {
+                self.picker.searching = false;
+                match result {
+                    Ok(list) => {
+                        self.picker.checkouts = list;
+                        self.picker.keys.reveal = true;
                     }
+                    Err(e) => self.picker.error = e,
+                }
+            }
+            Event::Summary(root, status) => {
+                if let Some(w) = self
+                    .picker
+                    .checkouts
+                    .trees
+                    .iter_mut()
+                    .find(|w| w.root == root)
+                {
+                    w.summary = status
                 }
             }
         }

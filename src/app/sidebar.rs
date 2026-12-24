@@ -933,7 +933,7 @@ impl App {
                 } else {
                     "Reading changes"
                 };
-                ui.add_sized(vec2(28., 27.), Spinner::new().size(15.).color(ACCENT))
+                ui.add_sized(vec2(28., 27.), |ui: &mut Ui| spinner(ui, 15.))
                     .on_hover_text(task);
             } else if self
                 .icons
@@ -1247,10 +1247,8 @@ impl App {
         let at = |x| pos2(r.left() + x, r.center().y);
         let x = (14. + 14. * row.indent as f32).min((r.width() - 160.).clamp(14., 154.));
 
-        if active && self.loading.is_some() {
-            Spinner::new()
-                .color(ink.accent)
-                .paint_at(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
+        if active && self.loading_slowly(ui.ctx()) {
+            paint_spinner(ui, Rect::from_center_size(at(x + 4.), Vec2::splat(15.)));
         } else if !row.folder {
             let mut icon = paint.clone();
             if muted {

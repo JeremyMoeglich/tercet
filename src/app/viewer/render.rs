@@ -5,6 +5,7 @@ use crate::document::Text;
 
 impl App {
     pub(in crate::app) fn viewer(&mut self, ui: &mut Ui) {
+        self.settle(ui.ctx());
         let Some(hit) = self.session.current.clone() else {
             ui.vertical_centered(|ui| self.empty_viewer(ui));
             return;
@@ -133,7 +134,7 @@ impl App {
                     self.session.block = page;
                     // If the file changed during navigation, read it afresh
                     // at the requested page instead of reviving stale bytes.
-                    let source = (!matches!(self.loading, Some(Loading::File)))
+                    let source = (!matches!(self.loading, Some((_, Loading::File))))
                         .then(|| Page::Pdf(pdf.source.clone()));
                     self.load(source);
                 }
@@ -145,12 +146,20 @@ impl App {
                 ui.vertical_centered(|ui| self.file_error(ui));
             }
             None => {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.35);
-                    ui.spinner();
-                });
+                if self.loading.is_none() || self.loading_slowly(ui.ctx()) {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(ui.available_height() * 0.35);
+                        spinner(ui, 18.);
+                    });
+                }
             }
         }
+    }
+
+    // Say nothing about the many files that open at once.
+    pub(in crate::app) fn loading_slowly(&self, ctx: &Context) -> bool {
+        let since = self.loading.as_ref().map(|(since, _)| *since);
+        since.is_some_and(|since| overdue(ctx, since, 150))
     }
 
     fn request_schema(&mut self, hit: &Hit, mut request: crate::json::schema::Request) {
@@ -173,12 +182,12 @@ impl App {
             if let Some(book) = &t.book
                 && match self.loading {
                     None => true,
-                    Some(Loading::Match(p)) => p != page,
-                    Some(Loading::File | Loading::Page) => false,
+                    Some((_, Loading::Match(p))) => p != page,
+                    Some((_, Loading::File | Loading::Page)) => false,
                 }
             {
                 self.load(Some(Page::Text(book.clone(), page)));
-                self.loading = Some(Loading::Match(page));
+                self.loading = Some((Instant::now(), Loading::Match(page)));
             }
         } else {
             self.session.remember_find();

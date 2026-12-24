@@ -184,11 +184,12 @@ impl App {
         }
         r.view.hover = None;
         self.jobs.cancel_hover();
-        self.loading = Some(if page.is_some() {
+        let loading = if page.is_some() {
             Loading::Page
         } else {
             Loading::File
-        });
+        };
+        self.loading = Some((Instant::now(), loading));
         let jump = r.pending.as_ref().map(|a| a.jump);
         // Limit the reader and file watch to the external file’s parent.
         // Project searches and the language server stay rooted at the caller.
@@ -310,7 +311,7 @@ impl App {
         }
         self.session.archive.follow(&archives);
         self.session.archives = archives;
-        let loading = self.loading.take();
+        let loading = self.loading.take().map(|(_, loading)| loading);
         let arrival = self.session.pending.take();
         // A new query, Escape or reversing direction can leave the
         // latest match in the block that's still on screen.

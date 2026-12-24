@@ -306,7 +306,7 @@ impl App {
                 // Keep widget IDs stable if a reply arrives while a menu is open.
                 let (_, pending) = ui.allocate_space(Vec2::splat(14.));
                 if self.picker.searching {
-                    Spinner::new().size(14.).paint_at(ui, pending);
+                    paint_spinner(ui, pending);
                 }
                 if d == Dialog::Content {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

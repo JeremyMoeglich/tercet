@@ -2,9 +2,12 @@
 //! freshness in the worker to save work and again at delivery for correctness.
 //! Handling one result can invalidate the next one already in the queue.
 use super::{Event, Ticket};
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver},
+use std::{
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    time::Instant,
 };
 
 // None is for events independent of a request, such as a confirmed checkout.
@@ -26,6 +29,16 @@ impl Inbox {
         self.0
             .try_iter()
             .find_map(|(ticket, event)| ticket.is_none_or(|t| !t.stale()).then_some(event))
+    }
+
+    pub fn next_before(&self, until: Instant) -> Option<Event> {
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let (ticket, event) = self.0.recv_timeout(left).ok()?;
+            if ticket.is_none_or(|t| !t.stale()) {
+                return Some(event);
+            }
+        }
     }
 }
 

@@ -170,7 +170,7 @@ impl Code {
             };
         }
         let Some(starts) = rows.starts.get() else {
-            ui.spinner();
+            spinner(ui, 18.);
             return;
         };
         area.show_rows(ui, h, starts.len() - 1, |ui, range| {
@@ -466,7 +466,7 @@ impl Preview {
                                 ui.label(label(e, MINUS));
                             }
                             None => {
-                                ui.spinner();
+                                spinner(ui, 18.);
                             }
                         }
                     });

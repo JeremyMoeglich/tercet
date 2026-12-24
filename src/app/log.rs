@@ -558,7 +558,7 @@ impl App {
                         .on_hover_text("Close   Esc")
                         .clicked();
                     if self.picker.searching {
-                        ui.spinner();
+                        spinner(ui, 18.);
                     } else if log.page.more || (shallow && self.session.location.preview()) {
                         let (title, tip) = if log.page.more {
                             (

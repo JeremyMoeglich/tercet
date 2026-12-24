@@ -77,7 +77,7 @@ impl Picker {
                 ui.label(RichText::new(title).size(16.).strong());
             }
             if !self.loaded || self.checking {
-                ui.add(Spinner::new().size(14.));
+                spinner(ui, 14.);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (tab, name) in [

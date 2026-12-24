@@ -317,6 +317,36 @@ pub fn steady(ui: &mut Ui, text: RichText, width: f32) -> Response {
     .inner
 }
 
+/// Shows that something is still running.
+pub fn spinner(ui: &mut Ui, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_spinner(ui, rect);
+    response
+}
+
+// Turn in steps. Each one redraws the whole window, and whatever we are
+// waiting for needs the processor more than a smooth motion does.
+pub fn paint_spinner(ui: &Ui, rect: Rect) {
+    const DOTS: usize = 8;
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let turn = ui.input(|i| i.time) * DOTS as f64;
+    // egui wakes up to a frame early.
+    let step = (turn + 0.2).floor();
+    ui.ctx()
+        .request_repaint_after_secs(((step + 1. - turn) / DOTS as f64) as f32);
+    let dot = rect.height().min(rect.width()) / 10.;
+    let radius = 4. * dot;
+    for i in 0..DOTS {
+        let angle = Vec2::angled(std::f32::consts::TAU * i as f32 / DOTS as f32);
+        let age = (step as usize + DOTS - i) % DOTS;
+        let ink = ACCENT.gamma_multiply(1. - 0.8 * (age as f32 / DOTS as f32).sqrt());
+        ui.painter()
+            .circle_filled(rect.center() + radius * angle, dot, ink);
+    }
+}
+
 pub fn button(ui: &mut Ui, t: impl Into<String>, on: bool) -> Response {
     ui.add(
         Button::new(label(t, if on { ACCENT } else { FG }))

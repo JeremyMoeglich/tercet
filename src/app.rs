@@ -50,6 +50,16 @@ use std::{
 };
 pub use windows::{Held, Start};
 
+// Whether something has taken long enough to say so. Otherwise look again
+// once it has.
+fn overdue(ctx: &Context, since: Instant, ms: u64) -> bool {
+    let left = Duration::from_millis(ms).saturating_sub(since.elapsed());
+    if !left.is_zero() {
+        ctx.request_repaint_after(left);
+    }
+    left.is_zero()
+}
+
 fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
     format!("{action}   {}", ui.ctx().format_shortcut(&shortcut))
 }
@@ -350,7 +360,7 @@ pub struct App {
     lookup: Option<(Instant, Lookup)>,
     progress: BTreeMap<String, (Instant, String)>,
     wheel: Vec2,
-    loading: Option<Loading>,
+    loading: Option<(Instant, Loading)>,
     dialog: Option<Dialog>,
     picker: Picker,
     hover_rows: bool,
@@ -718,6 +728,7 @@ impl eframe::App for App {
         self.transfer.receive(&ctx);
         self.shortcuts(&ctx);
         self.check_server(&ctx);
+        self.settle(&ctx);
         // The modal supplies its own backdrop. Keep a tooltip that was
         // open before a keyboard shortcut from floating over the dialog.
         if self.transfer.modal()

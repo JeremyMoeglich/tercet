@@ -26,7 +26,9 @@ survive new features, with no promise of compatibility for outside callers.
    unwraps archive members and dispatches to a decoder. The result carries
    the document, any position mapping and the bookmark used for the read.
    A refresh can finish after the reader moves again. [Apply the result](../src/app/loading.rs)
-   against the current position.
+   against the current position. The frame that opens a file
+   [waits briefly](../src/app/events.rs) for the result, so files that load
+   quickly replace each other without an empty page in between.
 3. **Display and navigate.** [Session](../src/app/session.rs) holds the state
    that travels together when switching comparisons. [Viewer](../src/app/viewer.rs)
    connects that state to the active format. A viewer can move within a file.

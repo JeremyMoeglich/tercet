@@ -6,9 +6,12 @@ use crate::{
 };
 use eframe::egui::Color32;
 use imara_diff::Hunk;
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicUsize, Ordering::Relaxed},
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 
 pub type Spans = Vec<(usize, Color32)>;
@@ -31,6 +34,9 @@ pub struct Styles {
     sides: [Blocks; 2],
     // Only while the worker is still coloring.
     draft: Option<[Draft; 2]>,
+    // Until when a frame waits for the colors of the rows it shows, so a
+    // new file doesn't appear without any first.
+    patience: Option<Instant>,
 }
 
 struct Draft {
@@ -108,6 +114,7 @@ impl Text {
             language,
             sides,
             draft,
+            patience: Some(Instant::now() + Duration::from_millis(25)),
         }));
         true
     }
@@ -119,6 +126,7 @@ impl Text {
             language: Language::TERMINAL,
             sides: self.lines.each_ref().map(|lines| blocks(lines.len())),
             draft: None,
+            patience: None,
         };
         for (side, inks) in inks.into_iter().enumerate() {
             let Some((inks, start)) = inks else { continue };
@@ -239,6 +247,7 @@ impl Text {
             language,
             sides: styles.sides.clone(),
             draft: None,
+            patience: None,
         }));
         repaint();
     }
@@ -309,6 +318,7 @@ impl Styles {
             language: self.language,
             sides,
             draft: Some(draft),
+            patience: None,
         }
     }
 
@@ -324,13 +334,17 @@ impl Styles {
 
     /// The colors of a row on screen. The worker turns to it if it has none.
     pub fn show(&self, side: usize, n: usize) -> Option<&Spans> {
-        let spans = self.get(side, n);
-        if spans.is_none()
-            && let Some(draft) = &self.draft
-        {
+        loop {
+            let spans = self.get(side, n);
+            let Some(draft) = self.draft.as_ref().filter(|_| spans.is_none()) else {
+                return spans;
+            };
             draft[side].wanted.fetch_min(n, Relaxed);
+            if self.patience.is_none_or(|until| Instant::now() >= until) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_micros(100));
         }
-        spans
     }
 
     pub fn complete(&self) -> bool {

@@ -197,7 +197,7 @@ impl App {
                 pick = Some(Choice::Browse(Dialog::Server));
             }
             if self.picker.searching {
-                ui.spinner();
+                spinner(ui, 18.);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self

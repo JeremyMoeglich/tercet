@@ -272,6 +272,9 @@ impl Jobs {
     pub fn next_event(&self) -> Option<Event> {
         self.events.next()
     }
+    pub fn event_before(&self, until: Instant) -> Option<Event> {
+        self.events.next_before(until)
+    }
 
     pub fn cancel_find(&self) {
         self.finds.cancel();
