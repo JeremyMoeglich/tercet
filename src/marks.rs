@@ -9,7 +9,7 @@ use crate::{
     repeats::Repeats,
     watch::Changes,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -85,7 +85,9 @@ pub struct Marks {
     saved: HashMap<String, Mark>,
     total: usize,
     serial: u64,
-    // Known once the saved marks have been read.
+    read: bool,
+    // Unknown until the saved marks have been read. If they can't be, they
+    // stay as they are and new marks last as long as the window.
     file: Option<PathBuf>,
     unsaved: bool,
 }
@@ -128,14 +130,15 @@ impl Marks {
     // Another window may have had this place in the meantime. What it
     // saved replaces ours, but don't blink where they agree.
     pub fn read(&mut self, dir: &Path, location: &Location) -> Result<()> {
-        if self.file.is_some() {
+        if std::mem::replace(&mut self.read, true) {
             return Ok(());
         }
         let file = file(dir, location);
-        let saved = Saved::read(&file);
+        let saved =
+            Saved::read(&file).with_context(|| format!("Cannot read {}", file.display()))?;
         self.file = Some(file);
-        let mut old = std::mem::take(&mut self.saved);
-        self.saved = saved?.map(|s| s.marks).unwrap_or_default();
+        let saved = saved.map(|s| s.marks).unwrap_or_default();
+        let mut old = std::mem::replace(&mut self.saved, saved);
         for (path, mark) in &mut self.saved {
             match old.remove(path) {
                 Some(m) if m.change == mark.change && m.disk == mark.disk => *mark = m,
@@ -180,6 +183,7 @@ impl Marks {
     // Leave the file to whichever window has the place next.
     pub fn release(&mut self) {
         self.file = None;
+        self.read = false;
     }
 
     pub fn complete(&self) -> bool {
@@ -397,6 +401,17 @@ fn another_window_continues_with_the_saved_marks() -> Result<()> {
     first.set(&s, &["a".into()], false, None, &none);
     first.save()?;
     assert_eq!(fs::read_dir(dir)?.count(), 0);
+
+    // A damaged file may still be worth something to its owner.
+    first.release();
+    let damaged = file(dir, &view("main"));
+    fs::write(&damaged, "{bad")?;
+    assert!(open(&mut first, "main", &s).is_err());
+    open(&mut first, "main", &s)?;
+    first.set(&s, &["a".into()], true, None, &none);
+    first.save()?;
+    assert!(first.active.contains("a"));
+    assert_eq!(fs::read(damaged)?, b"{bad");
     Ok(())
 }
 

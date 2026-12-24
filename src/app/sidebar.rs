@@ -572,7 +572,7 @@ impl App {
     pub(super) fn read_marks(&mut self) {
         let r = &mut self.session;
         if let Err(e) = r.marks.read(&crate::marks::dir(), &r.location) {
-            self.warn(format!("Could not read review marks · {e}"));
+            self.warn(format!("Review marks won’t be saved · {e}"));
         }
     }
 
