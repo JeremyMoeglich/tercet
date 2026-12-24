@@ -222,6 +222,16 @@ Video uses your local [FFmpeg](https://ffmpeg.org/download.html). Put `ffmpeg` a
 - **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
+## Run without a GPU
+
+Tercet draws on the processor when there is no GPU. Windows and macOS need nothing extra. A Linux desktop usually has what it needs. A bare server lacks the window libraries and Mesa's software driver. On Debian or Ubuntu:
+
+```sh
+sudo apt install libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 mesa-vulkan-drivers
+```
+
+This works over a remote desktop or a forwarded X11 display. OpenGL is used when Vulkan is missing or can't draw on that display.
+
 ## Build from source
 
 Install rustup and your platform's build tools. The repository pins Rust. On Debian or Ubuntu install `build-essential pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`.

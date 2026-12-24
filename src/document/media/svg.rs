@@ -54,7 +54,7 @@ fn render(tree: &usvg::Tree, edge: u32) -> Result<tiny_skia::Pixmap> {
     Ok(pixels)
 }
 
-fn upload(gpu: &RenderState, pixels: &tiny_skia::Pixmap) -> wgpu::TextureView {
+pub fn upload(gpu: &RenderState, pixels: &tiny_skia::Pixmap) -> wgpu::TextureView {
     rgba(
         gpu,
         pixels.width(),
@@ -85,7 +85,7 @@ impl Cache {
         let bytes: Arc<[u8]> = bytes.into();
         let tree = parse(&bytes)?;
         let size = egui::vec2(tree.size().width(), tree.size().height());
-        let pixels = if let Some(scene) = vector_scene(&tree) {
+        let pixels = if let Some(scene) = compute(gpu).then(|| vector_scene(&tree)).flatten() {
             Pixels::Vector(scene)
         } else {
             let pixels = render(&tree, PREVIEW)?;
@@ -102,6 +102,13 @@ impl Cache {
         }
         Ok(picture)
     }
+}
+
+// Vello runs in compute shaders. A processor draws faster with resvg, without
+// compiling those shaders first.
+fn compute(gpu: &RenderState) -> bool {
+    let info = gpu.adapter.get_info();
+    info.device_type != wgpu::DeviceType::Cpu && info.backend != wgpu::Backend::Gl
 }
 
 type Batch = [Option<(Weak<Picture>, u32)>; 2];
@@ -306,25 +313,18 @@ struct Frame {
 
 pub struct Vectors {
     textures: Textures,
-    renderer: vello::Renderer,
+    // Compiling the shaders takes a moment, so wait for the first picture.
+    renderer: Option<vello::Renderer>,
     frames: [Option<Frame>; 2],
 }
 
 impl Vectors {
-    pub(super) fn new(textures: Textures) -> Result<Self> {
-        let renderer = vello::Renderer::new(
-            &textures.gpu.device,
-            vello::RendererOptions {
-                use_cpu: false,
-                antialiasing_support: vello::AaSupport::area_only(),
-                ..Default::default()
-            },
-        )?;
-        Ok(Self {
+    pub(super) fn new(textures: Textures) -> Self {
+        Self {
             textures,
-            renderer,
+            renderer: None,
             frames: [None, None],
-        })
+        }
     }
 
     fn target(&self, w: u32, h: u32) -> wgpu::TextureView {
@@ -339,7 +339,17 @@ impl Vectors {
 
     fn draw(&mut self, target: &wgpu::TextureView, scene: &Scene) -> Result<()> {
         let gpu = &self.textures.gpu;
-        self.renderer.render_to_texture(
+        if self.renderer.is_none() {
+            self.renderer = Some(vello::Renderer::new(
+                &gpu.device,
+                vello::RendererOptions {
+                    use_cpu: false,
+                    antialiasing_support: vello::AaSupport::area_only(),
+                    ..Default::default()
+                },
+            )?);
+        }
+        self.renderer.as_mut().unwrap().render_to_texture(
             &gpu.device,
             &gpu.queue,
             scene,
@@ -353,12 +363,6 @@ impl Vectors {
         )?;
         self.textures.premultiply(target);
         Ok(())
-    }
-
-    pub fn atlas(&mut self, w: u32, h: u32, scene: &Scene) -> Result<Texture> {
-        let target = self.target(w, h);
-        self.draw(&target, scene)?;
-        Ok(Texture::register(&self.textures.gpu, &target))
     }
 
     // Render only the visible crop, in physical pixels. Cache the result

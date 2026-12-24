@@ -391,28 +391,54 @@ fn reserve(
 }
 
 fn run(start: app::Start) -> Result<()> {
+    let mut start = Some(start);
+    let mut result = open(wgpu::Backends::PRIMARY, &mut start);
+    // Many Linux machines without a GPU can draw with OpenGL but have no
+    // Vulkan driver. Some Vulkan drivers can't draw on a forwarded display.
+    if cfg!(target_os = "linux") && start.is_some() && matches!(result, Err(eframe::Error::Wgpu(_)))
+    {
+        result = open(wgpu::Backends::GL, &mut start);
+    }
+    result.map_err(|error| {
+        if !matches!(error, eframe::Error::Wgpu(_)) {
+            return anyhow::anyhow!("{error}");
+        }
+        let help = if cfg!(target_os = "macos") {
+            "Tercet needs Metal."
+        } else if cfg!(windows) {
+            "Tercet needs DirectX 12 or Vulkan. Check that the graphics driver is installed."
+        } else {
+            "Tercet needs Vulkan or OpenGL. Without a GPU, install Mesa’s software driver. It is in mesa-vulkan-drivers on Debian, Ubuntu and Fedora and vulkan-swrast on Arch."
+        };
+        anyhow::anyhow!("{help}\n\n{error}")
+    })
+}
+
+fn open(backends: wgpu::Backends, start: &mut Option<app::Start>) -> eframe::Result {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = wgpu::Backends::PRIMARY;
+    setup.instance_descriptor.backends = backends;
     setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
         adapters
             .iter()
             .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-            .filter(|a| {
-                matches!(
-                    a.get_info().device_type,
-                    wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-                )
+            .min_by_key(|a| match a.get_info().device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::VirtualGpu => 2,
+                wgpu::DeviceType::Other => 3,
+                wgpu::DeviceType::Cpu => 4,
             })
-            .min_by_key(|a| a.get_info().device_type != wgpu::DeviceType::DiscreteGpu)
             .cloned()
-            .ok_or_else(|| "No hardware graphics adapter can display this window".into())
+            .ok_or_else(|| "No graphics driver can display this window".into())
     }));
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))?;
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/128.png"))
+        .expect("the icon is a PNG");
+    let title = start.as_ref().map(|s| s.location.name());
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("tercet")
             .with_icon(icon)
-            .with_title(start.location.name())
+            .with_title(title.unwrap_or_default())
             .with_inner_size([1370., 860.])
             .with_min_inner_size([850., 480.]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
@@ -425,24 +451,11 @@ fn run(start: app::Start) -> Result<()> {
     eframe::run_native(
         "Tercet",
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)?))),
+        Box::new(move |cc| {
+            let start = start.take().expect("a window opens once");
+            Ok(Box::new(app::App::new(cc, start)?))
+        }),
     )
-    .map_err(|error| {
-        if !matches!(error, eframe::Error::Wgpu(_)) {
-            return anyhow::anyhow!("{error}");
-        }
-        let api = if cfg!(target_os = "macos") {
-            "Metal"
-        } else if cfg!(windows) {
-            "DirectX 12 or Vulkan"
-        } else {
-            "Vulkan"
-        };
-        let help = format!(
-            "Tercet needs a GPU with {api} support. Check that the graphics driver is installed and this session can use it."
-        );
-        anyhow::anyhow!("{help}\n\n{error}")
-    })
 }
 
 #[cfg(test)]

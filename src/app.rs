@@ -350,9 +350,9 @@ impl App {
         let info = gpu.adapter.get_info();
         eprintln!("{:?} · {}", info.backend, info.name);
         let foil = Foil::new(&gpu);
+        let icons = Icons::new(&gpu, &cc.egui_ctx)?;
         let loader = crate::document::media::Decoder::new(gpu);
-        let mut vectors = loader.vectors()?;
-        let icons = Icons::new(&mut vectors, &cc.egui_ctx)?;
+        let vectors = loader.vectors();
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);
         let places = places::Places::load();
         let mut a = Self {

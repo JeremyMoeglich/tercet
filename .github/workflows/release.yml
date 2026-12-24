@@ -109,5 +109,5 @@ jobs:
           **Linux** — Extract the matching archive and run ./tercet or ./install.sh.
           **macOS** — Move tercet.app to Applications. This universal build is ad hoc signed and unnotarized. Gatekeeper may block it.
 
-          Requires a hardware GPU. Install Git on PATH for comparisons. See the [installation guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install)." \
+          Install Git on PATH for comparisons. See the [installation guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install)." \
             SHA256SUMS tercet-*

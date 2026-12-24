@@ -1,12 +1,16 @@
 use crate::{
-    document::media::{Texture, svg::Vectors},
+    document::media::{Texture, svg},
     theme::{ACCENT, FG, label},
 };
-use eframe::egui::*;
+use anyhow::Context as _;
+use eframe::{egui::*, egui_wgpu::RenderState};
+use resvg::{
+    tiny_skia::{Pixmap, Transform},
+    usvg,
+};
 use std::collections::HashMap;
-use vello_svg::{kurbo::Affine, usvg};
 
-// One GPU atlas for the controls and virtualized tree. A tile is
+// One texture for the controls and virtualized tree. A tile is
 // rendered at 32 px, so controls stay sharp on high-density displays.
 // The enum discriminant is the tile index. A missing tile is a compile error.
 macro_rules! controls {
@@ -114,10 +118,11 @@ pub struct Icons {
     rows: usize,
 }
 impl Icons {
-    pub fn new(vectors: &mut Vectors, ctx: &Context) -> anyhow::Result<Self> {
+    pub fn new(gpu: &RenderState, ctx: &Context) -> anyhow::Result<Self> {
         let mut types: FileTypes = serde_json::from_str(include_str!("../assets/material.json"))?;
         let rows = (types.svgs.len() + ICONS.len()).div_ceil(COLS);
-        let mut scene = vello::Scene::new();
+        let mut atlas =
+            Pixmap::new(COLS as u32 * TILE, rows as u32 * TILE).context("Invalid icon atlas")?;
         let opts = usvg::Options::default();
         let controls = ICONS
             .iter()
@@ -125,18 +130,16 @@ impl Icons {
         for (i, svg) in controls.chain(std::mem::take(&mut types.svgs)).enumerate() {
             let tree = usvg::Tree::from_str(&svg, &opts)?;
             let sz = tree.size();
-            let tile = TILE as f64;
-            let scale = tile / (sz.width().max(sz.height()) as f64);
-            let x = (i % COLS) as f64 * tile + (tile - sz.width() as f64 * scale) / 2.;
-            let y = (i / COLS) as f64 * tile + (tile - sz.height() as f64 * scale) / 2.;
-            vello_svg::append_tree_with_transform(
-                &mut scene,
+            let tile = TILE as f32;
+            let scale = tile / sz.width().max(sz.height());
+            let x = (i % COLS) as f32 * tile + (tile - sz.width() * scale) / 2.;
+            let y = (i / COLS) as f32 * tile + (tile - sz.height() * scale) / 2.;
+            resvg::render(
                 &tree,
-                Affine::translate((x, y)) * Affine::scale(scale),
+                Transform::from_translate(x, y).pre_scale(scale, scale),
+                &mut atlas.as_mut(),
             );
         }
-        let (w, h) = (COLS as u32 * TILE, rows as u32 * TILE);
-        let atlas = vectors.atlas(w, h, &scene)?;
         let [a, b] = [152, 202].map(Color32::from_gray);
         let checker = ctx.load_texture(
             "transparency",
@@ -144,7 +147,7 @@ impl Icons {
             TextureOptions::NEAREST_REPEAT,
         );
         Ok(Self {
-            atlas,
+            atlas: Texture::register(gpu, &svg::upload(gpu, &atlas)),
             types,
             rows,
             checker,

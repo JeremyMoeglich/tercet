@@ -80,6 +80,7 @@ windows-sys = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shel
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["gles"] }
 x11rb = "0.13"
 # Match the libwayland connection that winit opens.
 wayland-client = "0.31"

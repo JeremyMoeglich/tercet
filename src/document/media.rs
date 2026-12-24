@@ -80,7 +80,7 @@ impl Drop for Texture {
 }
 
 impl Texture {
-    fn register(gpu: &RenderState, view: &wgpu::TextureView) -> Self {
+    pub fn register(gpu: &RenderState, view: &wgpu::TextureView) -> Self {
         let id = gpu.renderer.write().register_native_texture(
             &gpu.device,
             view,
@@ -182,7 +182,7 @@ impl Decoder {
         }
     }
 
-    pub fn vectors(&self) -> Result<svg::Vectors> {
+    pub fn vectors(&self) -> svg::Vectors {
         svg::Vectors::new(self.textures.clone())
     }
 
