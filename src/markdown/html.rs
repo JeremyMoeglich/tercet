@@ -1,8 +1,31 @@
-//! The tags that turn up in READMEs. Any other tag is left out and its
-//! contents stay. Nothing in here can run or load anything.
+//! The tags that turn up in READMEs. Nothing in here can run or load anything.
 use super::parse::Builder;
 use super::*;
 use crate::theme::ACCENT;
+
+/// The name of an HTML element, and whether this closes it. Anything else, such
+/// as `<file>` or the end of `Vec<T>`, is text that nobody escaped. So is a tag
+/// in capitals, since types look like that and HTML hardly ever does.
+fn element(tag: &str) -> Option<(&str, bool)> {
+    let close = tag.starts_with("</");
+    let name = &tag[1 + usize::from(close)..];
+    let end = name.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))?;
+    let known = match &name[..end] {
+        "abbr" | "article" | "b" | "big" | "blockquote" | "br" | "caption" | "center" | "code"
+        | "col" | "colgroup" | "dd" | "del" | "details" | "div" | "dl" | "dt" | "em"
+        | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        | "header" | "hr" | "i" | "ins" | "kbd" | "li" | "mark" | "nav" | "ol" | "p"
+        | "picture" | "pre" | "s" | "samp" | "script" | "section" | "small" | "span" | "strike"
+        | "strong" | "style" | "sub" | "summary" | "sup" | "svg" | "table" | "tbody" | "td"
+        | "tfoot" | "th" | "thead" | "tr" | "tt" | "u" | "ul" | "wbr" => true,
+        // Without attributes these do nothing, but `cp <source> <target>` does.
+        "a" | "font" | "iframe" | "img" | "input" | "source" | "video" => {
+            close || name[end..].starts_with(|c: char| c.is_ascii_whitespace())
+        }
+        _ => false,
+    };
+    known.then_some((&name[..end], close))
+}
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
     static ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -69,17 +92,26 @@ impl Builder<'_> {
         while let Some(i) = rest.find('<') {
             self.words(&rest[..i]);
             rest = &rest[i..];
-            let close = if rest.starts_with("<!--") { "-->" } else { ">" };
-            let Some(end) = rest.find(close).map(|i| i + close.len()) else {
+            let element = element(rest);
+            if element.is_none() && !rest.starts_with("<!") && !rest.starts_with("<?") {
+                self.push("<");
+                rest = &rest[1..];
+                continue;
+            }
+            let end = if rest.starts_with("<!--") { "-->" } else { ">" };
+            let Some(end) = rest.find(end).map(|i| i + end.len()) else {
                 return;
             };
             let tag = &rest[..end];
             rest = &rest[end..];
-            let name = self.tag(tag);
+            let Some((name, close)) = element else {
+                continue;
+            };
+            self.tag(tag, name, close);
             // Their contents aren't text.
-            if matches!(name.as_str(), "script" | "style") {
-                let close = rest.find("</").unwrap_or(rest.len());
-                rest = &rest[close..];
+            if !close && matches!(name, "script" | "style" | "svg") {
+                let end = rest.find(&format!("</{name}")).unwrap_or(rest.len());
+                rest = &rest[end..];
             }
         }
         self.words(rest);
@@ -107,29 +139,25 @@ impl Builder<'_> {
         self.push(&words);
     }
 
-    fn tag(&mut self, tag: &str) -> String {
-        let inner = tag.trim_start_matches(['<', '/']);
-        let end = inner.find(|c: char| !c.is_ascii_alphanumeric());
-        let name = inner[..end.unwrap_or(inner.len())].to_ascii_lowercase();
-        let close = tag.starts_with("</");
+    fn tag(&mut self, tag: &str, name: &str, close: bool) {
         if !close && let Some(id) = attribute(tag, "id").or_else(|| attribute(tag, "name")) {
             self.anchors.push(id.to_lowercase());
         }
         if close {
-            self.close(&name);
+            self.close(name);
         }
-        match name.as_str() {
+        match name {
             "td" | "th" if close => self.push("  "),
             "br" => self.push("\n"),
             _ if close => (),
-            "b" | "strong" | "summary" => self.open(&name, |s| s.bold = true),
-            "i" | "em" => self.open(&name, |s| s.italic = true),
-            "s" | "del" | "strike" => self.open(&name, |s| s.strike = true),
-            "code" | "kbd" | "samp" | "tt" => self.open(&name, |s| s.code = true),
+            "b" | "strong" | "summary" => self.open(name, |s| s.bold = true),
+            "i" | "em" => self.open(name, |s| s.italic = true),
+            "s" | "del" | "strike" => self.open(name, |s| s.strike = true),
+            "code" | "kbd" | "samp" | "tt" => self.open(name, |s| s.code = true),
             "a" => {
                 if let Some(url) = attribute(tag, "href") {
                     let link = self.link(url);
-                    self.open(&name, |s| (s.link, s.ink) = (Some(link), ACCENT));
+                    self.open(name, |s| (s.link, s.ink) = (Some(link), ACCENT));
                 }
             }
             "img" => {
@@ -144,7 +172,7 @@ impl Builder<'_> {
             _ => (),
         }
         let block = matches!(
-            name.as_str(),
+            name,
             "p" | "div" | "center" | "details" | "summary" | "table" | "tr" | "ul" | "ol" | "li"
         );
         let heading = match name.as_bytes() {
@@ -152,26 +180,29 @@ impl Builder<'_> {
             _ => None,
         };
         if block || heading.is_some() {
-            self.flush();
+            self.block();
             let centered = name == "center"
                 || attribute(tag, "align").is_some_and(|a| a.eq_ignore_ascii_case("center"));
             if close {
                 self.centered.pop_if(|open| *open == name);
             } else if centered {
-                self.centered.push(name.clone());
+                self.centered.push(name.into());
             }
             if !close && name == "li" {
                 self.push("• ");
             }
         }
         if let Some(level) = heading {
-            if close {
-                self.kind = Kind::Text;
-            } else {
-                self.kind = Kind::Heading(level);
-                self.open(&name, |s| s.bold = true);
+            if !matches!(self.kind, Kind::Row { .. }) {
+                self.kind = if close {
+                    Kind::Text
+                } else {
+                    Kind::Heading(level)
+                };
+            }
+            if !close {
+                self.open(name, |s| s.bold = true);
             }
         }
-        name
     }
 }

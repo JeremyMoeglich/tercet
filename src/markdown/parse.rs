@@ -366,7 +366,33 @@ impl Builder<'_> {
         while self.styles.pop_if(|(tag, _)| !tag.is_empty()).is_some() {}
     }
 
+    /// Where an HTML block begins or ends. In a table that is only a new line.
+    pub fn block(&mut self) {
+        let Kind::Row { cells, .. } = &self.kind else {
+            return self.flush();
+        };
+        let start = cells.last().map_or(0, |(cell, _)| cell.start);
+        self.trim(start);
+        if self.text.len() > start {
+            self.push("\n");
+        }
+    }
+
+    fn trim(&mut self, start: usize) {
+        let end = start + self.text[start..].trim_end_matches([' ', '\n']).len();
+        self.text.truncate(end);
+        for (to, _) in &mut self.spans {
+            *to = (*to).min(end);
+        }
+        self.spans.dedup_by_key(|(to, _)| *to);
+    }
+
     fn end_cell(&mut self) {
+        if let Kind::Row { cells, .. } = &self.kind
+            && let Some((cell, _)) = cells.last()
+        {
+            self.trim(cell.start);
+        }
         if let Kind::Row { cells, .. } = &mut self.kind
             && let Some((cell, _)) = cells.last_mut()
         {
@@ -497,15 +523,11 @@ impl Builder<'_> {
     }
 
     fn piece(&mut self, content: u64) {
-        let mut text = std::mem::take(&mut self.text);
-        let mut spans = std::mem::take(&mut self.spans);
         if matches!(self.kind, Kind::Text | Kind::Heading(_)) {
-            text.truncate(text.trim_end().len());
-            spans
-                .iter_mut()
-                .for_each(|(end, _)| *end = (*end).min(text.len()));
-            spans.dedup_by_key(|(end, _)| *end);
+            self.trim(0);
         }
+        let text = std::mem::take(&mut self.text);
+        let spans = std::mem::take(&mut self.spans);
         let kind = std::mem::replace(&mut self.kind, Kind::Text);
         let marker = self.marker.take();
         let from = self.from.take().unwrap_or(self.range.start);

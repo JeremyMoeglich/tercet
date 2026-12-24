@@ -562,6 +562,45 @@ mod tests {
     }
 
     #[test]
+    fn only_html_is_taken_for_tags() {
+        let texts = |text| -> Vec<_> {
+            let p = preview(None, text);
+            p.pages.pieces.iter().map(|p| p.text.clone()).collect()
+        };
+        for text in [
+            "## <LIBRARY>/<NAME>.xml",
+            "cp <source> <a-file>, then Vec<S> and Map<P, Vec<B>>",
+            "<file>",
+        ] {
+            assert_eq!(texts(text).join(" "), text.trim_start_matches("## "));
+        }
+        assert_eq!(
+            texts("A<br/>*b*<sup>1</sup> <!-- c --> <img>"),
+            ["A\nb1  <img>"]
+        );
+        assert_eq!(
+            texts("<style>p > a {}</style>\n<p>if a < b\n<file></p>\n<h2>c</h2>"),
+            ["if a < b <file>", "c"]
+        );
+        assert!(preview(Some("a Vec<Foo>"), "a Vec<Bar>").has_changes());
+    }
+
+    #[test]
+    fn blocks_in_a_table_cell_stay_there() {
+        let p = preview(
+            None,
+            "|a|b|c|\n|-|-|-|\n|x|<ul> <li>one</li> <li><b>two</b></li></ul>|<h3>y</h3><p>z</p>|\n|1|2|3|\n",
+        );
+        let text = |p: &Piece| p.text.clone();
+        let rows: Vec<_> = p.pages.pieces.iter().map(text).collect();
+        assert_eq!(rows, ["a\tb\tc", "x\t• one\n• two\ty\nz", "1\t2\t3"]);
+        let Kind::Row { cells, .. } = &p.pages.pieces[1].kind else {
+            panic!()
+        };
+        assert_eq!(rows[1][cells[2].0.clone()], *"y\nz");
+    }
+
+    #[test]
     fn reading_position_and_links_survive_an_edit_above() {
         let text = "# Top\n\nintro\n\n## The `end` part\n\nlast\n";
         let mut p = preview(None, text);

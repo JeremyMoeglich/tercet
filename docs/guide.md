@@ -264,7 +264,7 @@ Markdown opens as source, where you can edit it. Press **Alt+P** or choose **Pre
 
 A comparison shows both versions of each changed paragraph, list item, table row or line of code, with the words that differ marked. Alt+Down steps through them. Rewrapped lines and renumbered lists don't count, so check the source for those.
 
-Click a link or a web address to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML such as `<img>` and centered blocks is laid out, other tags are left out and nothing runs. Previews are read-only and limited to 2 MiB per version.
+Click a link or a web address to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML is laid out and never runs. A `<placeholder>` stays as written. Previews are read-only and limited to 2 MiB per version.
 
 ### Terminal output and patches
 
