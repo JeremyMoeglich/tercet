@@ -37,7 +37,7 @@ pub(super) struct Search {
     pub(super) active: Option<usize>,
     pub(super) more: bool,
     // The hits are waiting for newer ones.
-    stale: bool,
+    pub(super) stale: bool,
     pub base: bool,
     pub disk: bool,
     pub options: search::Options,
@@ -63,28 +63,16 @@ impl Search {
         (self.uses.as_ref().and_then(|u| u.member())).unwrap_or(&self.symbol)
     }
 
-    pub fn invalidate(&mut self) {
-        self.origin = Origin::Search;
-        self.list.hits.clear();
-        self.uses = None;
-        self.active = None;
-        self.stale = false;
-    }
-
     // Leave closed searches alone until F4 or Ctrl+Shift+F needs them.
     // The old matches are anchors, never destinations after a change.
     pub fn changed(&mut self) {
-        if self.origin == Origin::Search {
-            self.stale = true;
-        } else {
-            self.invalidate();
-        }
+        self.stale = true;
     }
 
     // The sidebar filter also narrows the search. Following results after
     // changing it searches again instead of leaving the filtered files.
     fn outdated(&self, filter: &tree::Filter) -> bool {
-        self.origin == Origin::Search && (self.stale || self.options.paths != filter.query)
+        self.stale || self.origin == Origin::Search && self.options.paths != filter.query
     }
 
     fn refreshed_step(&mut self, hits: Vec<Hit>, mut step: isize) -> isize {
@@ -114,6 +102,10 @@ impl Search {
     }
 
     pub fn affected(&self, old: &Snapshot, next: &Snapshot, tree_changed: bool) -> bool {
+        // Uses also show which of them the comparison changed.
+        if self.uses.is_some() {
+            return true;
+        }
         if self.disk {
             return false;
         }
@@ -390,11 +382,11 @@ impl App {
             _ => None,
         };
         let saved = &mut r.search;
-        if saved.disk != disk {
+        if saved.uses.is_none() && saved.disk != disk {
             saved.disk = disk;
             // The disk search ignores Git filters. Keep the chosen area
             // for the next search in the comparison.
-            saved.invalidate();
+            saved.list.hits.clear();
         }
         let stale = saved.outdated(&r.filter);
         let list = &mut saved.list;
@@ -402,12 +394,14 @@ impl App {
             if text != list.query || base != saved.base {
                 list.query = text;
                 list.hits.clear();
+                saved.uses = None;
                 saved.options.kind = Kind::Literal;
                 saved.base = base;
             }
         } else if let Some(find) = r.view.find.open_pattern() {
             list.query.clone_from(&find.query);
             list.hits.clear();
+            saved.uses = None;
             saved.options.kind = if find.regex {
                 Kind::Regex
             } else {
@@ -416,7 +410,7 @@ impl App {
             saved.options.case = find.case;
             saved.options.word = find.word;
             saved.base = base;
-        } else if list.hits.is_empty() {
+        } else if list.hits.is_empty() && saved.uses.is_none() {
             saved.base = !r.filter.all && base;
         }
         if list.hits.is_empty() && saved.uses.is_none() {
@@ -428,7 +422,11 @@ impl App {
 
     fn content_query(&mut self, query: String, delay: Duration) -> Query {
         let r = &mut self.session;
-        r.search.options.paths.clone_from(&r.filter.query);
+        // The words of a name are looked up everywhere.
+        r.search.options.paths = match r.search.origin {
+            Origin::Search => r.filter.query.clone(),
+            _ => String::new(),
+        };
         let (options, base, disk) = (r.search.options.clone(), r.search.base, r.search.disk);
         let ready = Instant::now() + delay;
         Query::Content(query, options, base, self.disk_paths(disk), ready)
@@ -464,12 +462,16 @@ impl App {
 
     pub(super) fn refresh_picker(&mut self, delay: Duration) {
         let disk = if self.dialog == Some(Dialog::Content) {
-            // A file change must never convert semantic references to a
-            // text search for every identifier with the same spelling.
-            if self.session.search.origin != Origin::Search {
+            let search = &self.session.search;
+            if search.uses.is_some() {
+                self.follow_uses();
                 return;
             }
-            self.session.search.disk
+            // The server is still looking.
+            if search.origin == Origin::References {
+                return;
+            }
+            search.disk
         } else {
             self.session.disk_list()
         };
@@ -653,8 +655,8 @@ impl App {
                     let words = uses::words(&search.list.query);
                     hits.retain(|h| uses::contains(h, &words));
                 }
+                search.origin = origin;
             }
-            search.origin = origin;
             search.stale = false;
         }
         if self.dialog.is_some() {
@@ -739,6 +741,10 @@ impl App {
     }
 
     fn update_step(&mut self) {
+        if self.session.search.uses.is_some() {
+            self.follow_uses();
+            return;
+        }
         // The results on hand stay outdated until new ones replace them.
         self.session.search.stale = true;
         let saved = &self.session.search;
@@ -765,7 +771,7 @@ impl App {
         }
     }
 
-    fn advance_result(&mut self, step: isize) {
+    pub(super) fn advance_result(&mut self, step: isize) {
         // Shift+F4 retraces results. Back returns to the departure point,
         // unless the reader has since moved somewhere else.
         let previous = if self.session.current_result().is_some() {

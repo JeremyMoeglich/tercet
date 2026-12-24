@@ -171,20 +171,27 @@ impl App {
         reset
     }
 
-    fn result_tag(&self, hit: &Hit, d: Dialog) -> String {
+    fn result_tag(&self, hit: &Hit, row: usize, d: Dialog) -> String {
+        let search = &self.session.search;
+        let change = || {
+            hit.result_change(self.session.s.as_deref())
+                .map(|c| sidebar::change_name(c.status()).to_owned())
+                .unwrap_or_default()
+        };
+        // The change can reach a file and still have missed this use of it.
+        if d == Dialog::Content && search.uses.as_ref().is_some_and(|u| u.touched(row)) {
+            return change();
+        }
         if hit.lines == 0 {
             // A place in a file that differs from the version being read.
             let disk = match d {
-                Dialog::Content => self.session.search.disk,
+                Dialog::Content => search.disk,
                 _ => self.session.current.as_ref().is_some_and(|h| h.disk),
             };
             let apart = hit.disk && !disk;
             return if apart { "On disk" } else { "" }.to_owned();
         }
-        let mut tag = hit
-            .result_change(self.session.s.as_deref())
-            .map(|c| sidebar::change_name(c.status()).to_owned())
-            .unwrap_or_default();
+        let mut tag = change();
         if hit.lines > 1 {
             if !tag.is_empty() {
                 tag.push_str("  ·  ");
@@ -452,7 +459,12 @@ impl App {
             } else if symbols && count == 0 && !self.picker.searching && blank {
                 Some(label("No symbols found in this version", DIM))
             } else if uses && count == 0 && !self.picker.searching && blank {
-                Some(label("No uses found", DIM))
+                let left = self.session.search.uses.as_ref();
+                let none = match left.is_some_and(|u| u.shrunk()) {
+                    true => "No uses left",
+                    false => "No uses found",
+                };
+                Some(label(none, DIM))
             } else if count == 0 && !blank && (self.picker.unmatched || !self.picker.searching) {
                 Some(label(
                     if filtered {
@@ -641,7 +653,7 @@ impl App {
                         let bounds = painter.text(
                             rect.right_top() + vec2(-10., 34.),
                             Align2::RIGHT_CENTER,
-                            self.result_tag(&hits[i], d),
+                            self.result_tag(&hits[i], i, d),
                             FontId::proportional(12.),
                             ink.dim,
                         );

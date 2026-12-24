@@ -225,6 +225,7 @@ impl App {
             }
             Event::Definitions(hits) => self.definitions_found(ctx, hits),
             Event::Uses(uses) => self.show_uses(uses),
+            Event::Followed(found) => self.uses_followed(ctx, found),
             Event::Prepared(result) => self.checkout_ready(result),
             Event::CheckedOut(result) => self.checkout_finished(ctx, result),
             Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),

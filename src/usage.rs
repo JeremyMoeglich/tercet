@@ -17,6 +17,7 @@ pub enum Kind {
 pub enum Role {
     Call,
     Construct,
+    Implement,
     Write,
     Read,
     Mention,
@@ -48,6 +49,8 @@ pub struct Usage {
     pub test: bool,
     // Every field of one literal shares the position of that literal.
     pub site: (usize, usize),
+    // The last line of the call, literal or implementation it is part of.
+    pub end: usize,
     // A Rust method called on the value. Its receiver type decides whether
     // the call can change the value, which only the server knows.
     pub method: Option<(usize, usize)>,
@@ -296,6 +299,7 @@ impl<'a> Source<'a> {
             test: above(around)
                 .any(|n| n.kind() == "mod_item" && matches!(self.name(n), "tests" | "test")),
             site: self.position(site),
+            end: site.end_position().row,
             method: method.map(|n| self.position(n)),
         })
     }
@@ -372,7 +376,7 @@ impl<'a> Source<'a> {
                 }
                 "field_expression" => is(p, "field", e),
                 "generic_function" => is(p, "function", e),
-                "generic_type_with_turbofish" => is(p, "type", e),
+                "generic_type" | "generic_type_with_turbofish" => is(p, "type", e),
                 _ => false,
             };
             if !whole {
@@ -383,6 +387,19 @@ impl<'a> Source<'a> {
         let p = e.parent()?;
         let owned = matches!(kind, Kind::Type | Kind::Variant);
         match p.kind() {
+            "impl_item" if is(p, "trait", e) => return Some((Role::Implement, p, None)),
+            // Such as a method of a trait, declared there and written in each impl.
+            "function_signature_item" if is(p, "name", e) => {
+                return Some((Role::Mention, node, None));
+            }
+            "function_item" | "const_item" | "type_item" if is(p, "name", e) => {
+                let owner = above(p).find(|n| matches!(n.kind(), "impl_item" | "trait_item"));
+                let role = match owner.map(|n| n.kind()) {
+                    Some("impl_item") => Role::Implement,
+                    _ => Role::Mention,
+                };
+                return Some((role, p, None));
+            }
             "struct_expression" if is(p, "name", e) => return Some((Role::Construct, p, None)),
             "struct_pattern" | "tuple_struct_pattern" if is(p, "type", e) => {
                 return Some((Role::Read, node, None));
@@ -456,16 +473,33 @@ impl<'a> Source<'a> {
         let mention = Some((Role::Mention, node, None));
         let read = Some((Role::Read, node, None));
         match (node.kind(), parent.kind()) {
-            ("comment" | "type_identifier", _) => return mention,
-            (
-                _,
-                "type_query" | "extends_clause" | "nested_identifier" | "nested_type_identifier",
-            ) => {
+            ("comment", _) | (_, "type_query" | "nested_identifier" | "nested_type_identifier") => {
                 return mention;
+            }
+            ("type_identifier", _) | (_, "extends_clause") => {
+                let generic = parent.kind() == "generic_type" && is(parent, "name", node);
+                let clause = if generic { parent.parent()? } else { parent };
+                let heritage = match clause.kind() {
+                    "extends_type_clause" | "implements_clause" => true,
+                    "extends_clause" => is(clause, "value", node),
+                    _ => false,
+                };
+                if !heritage {
+                    return mention;
+                }
+                let owner = above(clause).find(|n| n.kind() != "class_heritage")?;
+                return Some((Role::Implement, owner, None));
             }
             ("shorthand_property_identifier", _) if kind != Kind::Field => return read,
             ("shorthand_property_identifier", _) => {
                 return Some((Role::Construct, parent, None));
+            }
+            (_, "pair" | "method_definition")
+                if kind == Kind::Function
+                    && parent.parent()?.kind() == "object"
+                    && (is(parent, "key", node) || is(parent, "name", node)) =>
+            {
+                return Some((Role::Implement, parent, None));
             }
             (_, "pair") if is(parent, "key", node) => {
                 return Some((Role::Construct, parent.parent()?, None));
@@ -476,10 +510,22 @@ impl<'a> Source<'a> {
             (_, "jsx_attribute") => {
                 return Some((Role::Construct, parent.parent()?, None));
             }
-            // A class restating a field of its interface.
-            (_, "method_definition" | "public_field_definition" | "property_signature")
-                if is(parent, "name", node) =>
+            (_, "method_definition") if is(parent, "name", node) => {
+                return Some((Role::Implement, parent, None));
+            }
+            (_, "public_field_definition")
+                if kind == Kind::Function && is(parent, "name", node) =>
             {
+                return Some((Role::Implement, parent, None));
+            }
+            // A type restating a member of another.
+            (
+                _,
+                "public_field_definition"
+                | "property_signature"
+                | "method_signature"
+                | "abstract_method_signature",
+            ) if is(parent, "name", node) => {
                 return mention;
             }
             ("shorthand_property_identifier_pattern", _) => return read,
@@ -745,6 +791,50 @@ match e { E::‹Say›(n) | E::‹Say› => 1 } matches!(e, E::‹Say›(_)); if
                 Construct, Construct, Construct, Read, Read, Read, Read, Read
             ]
         );
+    }
+
+    #[test]
+    fn implementations_are_told_from_mentions() {
+        use Role::*;
+        let text = "impl a::‹Go›<u8> for ‹S› { fn x(g: &dyn ‹Go›) {} } trait B: ‹Go› {}";
+        assert_eq!(
+            only("Rust", text, Kind::Type),
+            [Implement, Mention, Mention, Mention]
+        );
+        let text = "impl Go for S { fn ‹go›(&self) { self.‹go›(); f(S::‹go›) } }
+trait Go { fn ‹go›(&self); }";
+        let found = roles("Rust", text, Kind::Function);
+        assert_eq!(found[0], (Implement, "S::go".into()));
+        assert_eq!(
+            found[1..].iter().map(|r| r.0).collect::<Vec<_>>(),
+            [Call, Read, Mention]
+        );
+        let text = "class A extends ‹B›<‹B›> implements ‹B›, C<‹B›> {}
+interface D extends ‹B›<1>, ‹B› { b: ‹B› }";
+        assert_eq!(
+            only("TypeScript", text, Kind::Type),
+            [
+                Implement, Mention, Implement, Mention, Implement, Implement, Mention
+            ]
+        );
+        let text = "class A { ‹go›() {} } class B { ‹go› = () => {} }
+const c: Go = { ‹go›() {} }; const d: Go = { ‹go›: () => {} };
+interface E extends Go { ‹go›(): void }";
+        assert_eq!(
+            only("TypeScript", text, Kind::Function),
+            [Implement, Implement, Implement, Implement, Mention]
+        );
+    }
+
+    // What spans lines is changed as a whole.
+    #[test]
+    fn a_use_ends_with_its_call_or_body() {
+        let text = "impl Go for S {\n fn go(&self) {\n  other(\n1,\n  );\n }\n}";
+        let source = Source::parse(Language("Rust"), text).unwrap();
+        let end = |at, kind| source.usage(at, kind, &[]).unwrap().end;
+        assert_eq!(end((0, 5), Kind::Type), 6);
+        assert_eq!(end((1, 4), Kind::Function), 5);
+        assert_eq!(end((2, 2), Kind::Function), 4);
     }
 
     #[test]

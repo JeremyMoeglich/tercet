@@ -478,7 +478,7 @@ impl App {
         r.rows.clear();
         // F4 follows the previous search, even if Reveal switches lists.
         // Disk results may need rechecking once we stop watching the tree.
-        if r.search.disk && !r.disk_list() && r.search.origin == Origin::Search {
+        if r.search.disk && !r.disk_list() {
             r.search.changed();
         }
         self.refilter();

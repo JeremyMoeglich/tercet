@@ -1,9 +1,12 @@
 //! The uses of one name, narrowed by what they do and by field.
+//! It answers the question as it was asked. Edits move its entries or strike
+//! them off, so whoever goes through them always knows what is left.
 use super::*;
 use crate::{
-    lsp::{Use, Uses},
+    lsp::Uses,
     usage::{Kind, Role},
 };
+use std::collections::HashSet;
 
 pub(super) struct UsesList {
     uses: Uses,
@@ -11,11 +14,16 @@ pub(super) struct UsesList {
     member: Option<usize>,
     // The use behind each visible result.
     shown: Vec<usize>,
+    // The name no longer stands there. Undoing the edit brings it back.
+    gone: HashSet<usize>,
+    // On lines that the comparison changed.
+    touched: HashSet<usize>,
 }
 
-const ROLES: [Role; 6] = [
+const ROLES: [Role; 7] = [
     Role::Call,
     Role::Construct,
+    Role::Implement,
     Role::Write,
     Role::Read,
     Role::Mention,
@@ -31,6 +39,8 @@ impl UsesList {
             role: None,
             member,
             shown: vec![],
+            gone: HashSet::new(),
+            touched: HashSet::new(),
         };
         // Start with what the name is for, if it has any.
         let first = match kind {
@@ -38,14 +48,18 @@ impl UsesList {
             Kind::Type | Kind::Variant => Role::Construct,
             Kind::Field | Kind::Value => return list,
         };
-        if list.count(Some(first), &[]) > 0 {
-            list.role = Some(first);
-        }
+        list.role = [first, Role::Implement]
+            .map(Some)
+            .into_iter()
+            .find(|&role| list.count(role, &[]) > 0)
+            .flatten();
         list
     }
 
-    fn matches(&self, u: &Use, role: Option<Role>, words: &[String]) -> bool {
-        (role.is_none() || u.role == role)
+    fn matches(&self, index: usize, role: Option<Role>, words: &[String]) -> bool {
+        let u = &self.uses.items[index];
+        !self.gone.contains(&index)
+            && (role.is_none() || u.role == role)
             && match self.member {
                 Some(m) => u.member == Some(m),
                 None => !u.part,
@@ -54,11 +68,26 @@ impl UsesList {
     }
 
     fn count(&self, role: Option<Role>, words: &[String]) -> usize {
-        self.uses
-            .items
-            .iter()
-            .filter(|u| self.matches(u, role, words))
+        (0..self.uses.items.len())
+            .filter(|&i| self.matches(i, role, words))
             .count()
+    }
+
+    fn narrow(&mut self, query: &str) -> Vec<Hit> {
+        let words = words(query);
+        self.shown = (0..self.uses.items.len())
+            .filter(|&i| self.matches(i, self.role, &words))
+            .collect();
+        let hit = |&i: &usize| self.uses.items[i].hit.clone();
+        self.shown.iter().map(hit).collect()
+    }
+
+    pub fn shrunk(&self) -> bool {
+        !self.gone.is_empty()
+    }
+
+    pub fn touched(&self, row: usize) -> bool {
+        self.touched.contains(&self.shown[row])
     }
 
     // The chosen field or variant, without the variant that has it.
@@ -71,6 +100,7 @@ impl UsesList {
         match role {
             Role::Call => "Calls",
             Role::Construct => "Constructed",
+            Role::Implement => "Implemented",
             Role::Write => "Changed",
             Role::Read if self.uses.kind == Kind::Function => "As a value",
             Role::Read => "Read",
@@ -100,6 +130,79 @@ impl App {
         }
         search.uses = Some(UsesList::new(uses));
         self.filter_uses();
+        self.follow_uses();
+    }
+
+    pub(super) fn follow_uses(&mut self) {
+        let Some(root) = self.session.location.root().map(Path::to_owned) else {
+            return;
+        };
+        let search = &mut self.session.search;
+        let Some(list) = &search.uses else {
+            return;
+        };
+        // Until they are found, the places on hand are only anchors.
+        search.stale = true;
+        let places = (list.uses.items.iter())
+            .map(|u| (u.hit.clone(), u.below))
+            .collect();
+        self.jobs.follow(root, self.session.s.clone(), places);
+    }
+
+    pub(super) fn uses_followed(&mut self, ctx: &Context, found: Vec<Option<(Hit, bool)>>) {
+        let step = match self.lookup {
+            Some((_, Lookup::Step(step))) => step,
+            _ => 0,
+        };
+        let search = &mut self.session.search;
+        let Some(list) = &mut search.uses else {
+            return;
+        };
+        search.stale = false;
+        list.gone.clear();
+        list.touched.clear();
+        for (i, place) in found.into_iter().enumerate() {
+            let Some((hit, touched)) = place else {
+                list.gone.insert(i);
+                continue;
+            };
+            list.uses.items[i].hit = hit;
+            if touched {
+                list.touched.insert(i);
+            }
+        }
+        let was = std::mem::take(&mut list.shown);
+        let rows = &mut search.list;
+        rows.hits = list.narrow(&rows.query);
+        // The next use takes the row of one that is gone.
+        let row = |i: usize| list.shown.partition_point(|&shown| shown < i);
+        if let Some(&i) = was.get(rows.chosen) {
+            let next = row(i).min(rows.hits.len().saturating_sub(1));
+            self.picker.keys.reveal |= next != rows.chosen;
+            rows.chosen = next;
+            if list.shown.get(next) != Some(&i) {
+                self.picker.keys.cancel_open(ctx);
+            }
+        }
+        if let Some(&i) = search.active.and_then(|n| was.get(n)) {
+            let next = row(i);
+            // Stand before it, so that one step in either direction leads
+            // to the first use that is left.
+            let gone = list.shown.get(next) != Some(&i);
+            search.active = if gone && step >= 0 {
+                next.checked_sub(1)
+            } else {
+                Some(next)
+            };
+        }
+        if step != 0 {
+            self.lookup = None;
+            if self.session.search.list.hits.is_empty() {
+                self.message("No uses left".into());
+            } else {
+                self.advance_result(step);
+            }
+        }
     }
 
     pub(super) fn filter_uses(&mut self) {
@@ -109,15 +212,7 @@ impl App {
         let Some(list) = &mut search.uses else {
             return;
         };
-        let words = words(&search.list.query);
-        list.shown = (0..list.uses.items.len())
-            .filter(|&i| list.matches(&list.uses.items[i], list.role, &words))
-            .collect();
-        search.list.hits = list
-            .shown
-            .iter()
-            .map(|&i| list.uses.items[i].hit.clone())
-            .collect();
+        search.list.hits = list.narrow(&search.list.query);
     }
 
     pub(super) fn uses_filter(&mut self, ui: &mut Ui) {

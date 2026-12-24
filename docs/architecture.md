@@ -108,6 +108,12 @@ returns several places. [Uses](../src/lsp/uses.rs) joins the two and asks for
 the fields of a type one by one. Supporting another language means adding its
 grammar and the node names it uses. Nothing is indexed ahead of time or saved.
 
+A list of uses is asked for once and then only [followed](../src/search/follow.rs).
+Asking again would lose what is left to do as soon as the definition has a new
+name. After a change, each use is found by the text of its line, and the
+comparison says whether it touched the use. A text search has no such problem
+and runs again.
+
 [Links](../src/links.rs) is the only place that reads a path with a position
 from text, for links on screen, Go to file and the command line. Teach a new
 spelling there. [Paths](../src/search/paths.rs) ranks files for a name that

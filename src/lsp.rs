@@ -30,7 +30,7 @@ use std::{
 };
 pub use symbols::{Outline, Symbol};
 use url::Url;
-pub use uses::{Use, Uses};
+pub use uses::Uses;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {

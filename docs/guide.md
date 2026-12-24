@@ -102,10 +102,14 @@ An author who wrote nearly every commit in a list is left out of its rows. The s
 
 **Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Each result names the function around it. Uses in tests come last. Type to narrow the list by function, path or code. **F4** steps through what is left.
 
-- On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code.
-- On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one.
+- On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code. On a method of a trait, interface or base class, **Implemented** leads to each version of it.
+- On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one. A trait has no values of its own and starts with where it is **Implemented**. Types that extend another are listed there too.
 - On a field or enum variant, the list covers its type with that one chosen in the menu.
 - On a variable, the list shows where it is set, changed and read.
+
+In a comparison, a use that the change reached is marked **Modified** or **Added** on the right. Any line of the call, literal or implementation counts. The uses without a mark are the ones it left alone.
+
+The list stays while you or an agent edit the files, so you can fix a use, press F4 and go on. Uses move with their code and drop out once the name is gone from there, even if you renamed the definition first. **Ctrl+Shift+F** brings the list back. Press Shift+F12 on the name again to include uses added since.
 
 A field belongs to the type its value has where the field is used. Two fields that share a name stay apart. In TypeScript a value can be passed as another type that it satisfies, and what happens to it there is listed under that other type. For a field read through a union, the list covers that field in each type of the union. An object that never gets the type’s name, directly or from what it is passed to, isn't listed as constructed.
 

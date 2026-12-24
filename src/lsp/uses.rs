@@ -18,6 +18,8 @@ pub struct Use {
     pub member: Option<usize>,
     // A literal counts once however many fields it sets.
     pub part: bool,
+    // Lines of the same call, literal or implementation below this one.
+    pub below: usize,
     test: bool,
 }
 
@@ -121,6 +123,7 @@ impl Session {
                     role: None,
                     member: *member,
                     part: false,
+                    below: 0,
                     test: Purpose::of(&hit.path) == Purpose::Test,
                 };
                 if let Some(source) = &source {
@@ -130,6 +133,7 @@ impl Session {
                         continue;
                     };
                     item.role = Some(usage.role);
+                    item.below = usage.end.saturating_sub(at.0);
                     item.hit.within = usage.within;
                     item.test |= usage.test;
                     if let Some(method) = usage.method {
@@ -152,6 +156,7 @@ impl Session {
                                 role: item.role,
                                 member: None,
                                 part: false,
+                                below: usage.end.saturating_sub(usage.site.0),
                                 test: item.test,
                             });
                         }

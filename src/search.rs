@@ -1,3 +1,4 @@
+pub mod follow;
 pub mod paths;
 
 use crate::{
@@ -601,6 +602,34 @@ pub fn definitions(
     Ok(hits)
 }
 
+// Many files of one comparison share a Git process.
+struct Versions<'a> {
+    snapshot: &'a Snapshot,
+    objects: Option<git::Objects>,
+}
+
+impl<'a> Versions<'a> {
+    fn new(snapshot: &'a Snapshot) -> Self {
+        let objects = None;
+        Self { snapshot, objects }
+    }
+
+    fn read(&mut self, base: bool, path: &str, cancel: &impl Fn() -> bool) -> Result<Source> {
+        let s = self.snapshot;
+        let file = s.path_on_side(path, base);
+        if let Some(rev) = s.revision(base) {
+            let objects = match &mut self.objects {
+                Some(objects) => objects,
+                None => self.objects.insert(git::Objects::new(&s.root)?),
+            };
+            if let Some(data) = objects.read(rev, file, SMALL_FILE)? {
+                return Ok(Source::bytes(data));
+            }
+        }
+        Source::version(s, base, file, cancel)
+    }
+}
+
 pub fn grep(
     s: &Snapshot,
     query: &str,
@@ -675,7 +704,7 @@ pub fn grep(
             return Ok(vec![]);
         }
     }
-    let mut blobs = None;
+    let mut versions = Versions::new(s);
     let mut current: Option<(&str, ChangedLines)> = None;
     let mut listed = (String::new(), true);
     let mut accept = |name: &str, line: usize| {
@@ -700,21 +729,8 @@ pub fn grep(
         if options.area == Area::ChangedFiles || matches!(change.kind, 'A' | 'D') {
             return Ok(true);
         }
-        let reader = match &mut blobs {
-            Some(reader) => reader,
-            None => blobs.insert(git::Objects::new(&s.root)?),
-        };
-        let mut source = |base: bool| {
-            let file = s.path_on_side(path, base);
-            if let Some(rev) = s.revision(base)
-                && let Some(data) = reader.read(rev, file, SMALL_FILE)?
-            {
-                return Ok(Source::bytes(data));
-            }
-            Source::version(s, base, file, &cancel)
-        };
-        let old = source(true)?;
-        let new = source(false)?;
+        let old = versions.read(true, path, &cancel)?;
+        let new = versions.read(false, path, &cancel)?;
         let edits = ChangedLines::new(old, new, usize::from(!base))?;
         current.insert((path, edits)).1.contains(line, &cancel)
     };

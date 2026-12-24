@@ -94,6 +94,7 @@ pub enum Event {
     // Always follows the files found for a query, even if it isn't a name.
     Definitions(Result<Vec<Hit>, String>),
     Uses(lsp::Uses),
+    Followed(Vec<Option<(search::Hit, bool)>>),
     Hover(Arc<egui::text::LayoutJob>),
     // Under the pointer, or to open.
     Link(Option<Link>),
@@ -494,6 +495,17 @@ impl Jobs {
     pub fn navigate(&self, s: Files, pos: Position, target: Target) {
         let id = self.query.start();
         let _ = self.language.send(Language::Navigate(id, s, pos, target));
+    }
+    pub fn follow(
+        &self,
+        root: PathBuf,
+        comparison: Option<Arc<Snapshot>>,
+        places: Vec<(search::Hit, usize)>,
+    ) {
+        self.lookup(move |cancel| {
+            let found = search::follow::follow(&root, comparison.as_deref(), &places, cancel);
+            Event::Followed(found)
+        });
     }
     fn lookup(&self, task: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Event + Send + 'static) {
         self.background(self.query.start(), task);
