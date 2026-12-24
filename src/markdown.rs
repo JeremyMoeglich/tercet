@@ -197,9 +197,21 @@ impl Preview {
             name = encoding.name();
             let bytes = source.all().context(Side(i))?;
             let text = encoding.decode_with_bom_removal(&bytes).0;
-            sides[i] = Some(parse::parse(&text, i, pictures, cancel));
+            sides[i] = Some(parse::parse(&text, i, false, pictures, cancel));
             ensure!(!cancel(), "Cancelled");
         }
+        Ok(Self::new(sides, info, name))
+    }
+
+    /// Text that isn't in a file, such as the description of a review.
+    pub fn text(text: &str, breaks: bool) -> Self {
+        let pages = parse::parse(text, 1, breaks, &mut |_, _| None, &|| false);
+        let mut page = Self::new([None, Some(pages)], FileInfo::default(), "");
+        page.layout.embedded = true;
+        page
+    }
+
+    fn new(sides: [Option<Pages>; 2], info: FileInfo, encoding: &'static str) -> Self {
         let compare = sides.iter().all(Option::is_some);
         let mut pages = match sides {
             [Some(old), Some(new)] => merge(old, new),
@@ -212,7 +224,7 @@ impl Preview {
             .collect::<Vec<_>>();
         let mut preview = Self {
             info,
-            encoding: name,
+            encoding,
             pages: pages.into(),
             compare,
             edits,
@@ -225,7 +237,7 @@ impl Preview {
         if let Some(&first) = preview.edits.first() {
             preview.go(first);
         }
-        Ok(preview)
+        preview
     }
 
     fn go(&mut self, piece: usize) {
@@ -580,6 +592,16 @@ mod tests {
         assert_eq!(p.take_location().unwrap().line, 8);
         p.restore(None, Some(&Location::anchor("top")));
         assert_eq!(p.take_location().unwrap().line, 4);
+    }
+
+    #[test]
+    fn a_description_keeps_its_lines_and_links_bare_addresses() {
+        let text = "See https://a.test/x_y_z, or\nhttps://b.test.\n`https://code.test`";
+        for breaks in [true, false] {
+            let p = Preview::text(text, breaks);
+            assert_eq!(p.pages.links, ["https://a.test/x_y_z", "https://b.test"]);
+            assert_eq!(p.pages.pieces[0].text.contains('\n'), breaks);
+        }
     }
 
     #[test]

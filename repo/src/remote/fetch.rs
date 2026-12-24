@@ -2,10 +2,10 @@
 //! while standalone previews use a shallow, temporary object store.
 use super::*;
 use crate::git::{self, Compare, Index, Snapshot};
+use crate::scratch::Scratch;
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -16,7 +16,6 @@ pub struct Fetched {
     // The last open snapshot releases its copy of the object store.
     repo: Option<Arc<Repository>>,
     pub project: Project,
-    pub review: Option<api::Review>,
 }
 
 #[derive(Debug)]
@@ -31,13 +30,8 @@ struct Repository {
 #[derive(Default)]
 pub struct Session(Mutex<Option<Pool>>);
 struct Pool {
-    root: tempfile::TempDir,
+    root: Scratch,
     repos: Vec<Weak<Repository>>,
-}
-
-pub enum Preview {
-    Confirmed { resolved: Resolved, source: PathBuf },
-    Resume(Arc<Snapshot>),
 }
 
 const DEPTH: &str = "--depth=16";
@@ -74,9 +68,7 @@ impl Session {
         ensure!(!cancel(), "Cancelled");
         if guard.is_none() {
             *guard = Some(Pool {
-                root: tempfile::Builder::new()
-                    .prefix("tercet-remote-")
-                    .tempdir()?,
+                root: Scratch::new()?,
                 repos: Vec::new(),
             });
         }
@@ -119,14 +111,9 @@ impl Project {
         let mut cmd = git::git(dir);
         cmd.env("GCM_INTERACTIVE", "never")
             .env("GIT_ALLOW_PROTOCOL", "https")
-            .args([
-                "-c",
-                "http.followRedirects=false",
-                "-c",
-                "http.lowSpeedLimit=512",
-                "-c",
-                "http.lowSpeedTime=20",
-            ]);
+            // Errors are read below.
+            .env("LC_ALL", "C")
+            .args(["-c", "http.followRedirects=false"]);
         self.isolate(&mut cmd);
         // Keep configured helpers first. Reuse a CLI login for Git access
         // without changing the user's Git configuration.
@@ -156,12 +143,7 @@ impl Project {
             cancel() || start.elapsed() > Duration::from_secs(30)
         })
         .and_then(|bytes| Ok(String::from_utf8(bytes)?))
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Could not read branches · Check HTTPS Git access to {}",
-                self.url()
-            )
-        })?;
+        .map_err(|e| self.failure("Could not read branches", &e))?;
         let mut default = "";
         let mut refs = vec![];
         for line in data.lines() {
@@ -184,6 +166,28 @@ impl Project {
             refs[..=i].rotate_right(1);
         }
         Ok(refs)
+    }
+
+    // The first complaint names the cause and later ones follow from it.
+    fn failure(&self, what: &str, error: &anyhow::Error) -> anyhow::Error {
+        let text = error.to_string();
+        let reason = text
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("fatal: ")
+                    .or(line.strip_prefix("error: "))
+            })
+            .unwrap_or(match text.trim() {
+                "Cancelled" => "No answer from the server",
+                text => text,
+            });
+        let reason = reason.strip_prefix("remote error: ").unwrap_or(reason);
+        let login = ["could not read", "Authentication failed", "error: 403"];
+        if login.iter().any(|part| reason.contains(part)) {
+            anyhow::anyhow!("{what} · Check HTTPS Git access to {}", self.url())
+        } else {
+            anyhow::anyhow!("{what} · {reason}")
+        }
     }
 
     pub(super) fn branches(&self, cancel: impl Fn() -> bool) -> Result<Listing> {
@@ -287,7 +291,13 @@ impl Project {
 
     fn fetch_command(&self, root: &Path) -> Command {
         let mut cmd = self.git(root);
+        // A server can take a minute to prepare a large repository. Only
+        // give up once nothing arrives for longer than that.
         cmd.args([
+            "-c",
+            "http.lowSpeedLimit=1",
+            "-c",
+            "http.lowSpeedTime=120",
             "fetch",
             "--quiet",
             "--no-tags",
@@ -306,16 +316,8 @@ impl Project {
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
         cmd.arg(format!("{}.git", self.url())).args(specs);
-        let start = Instant::now();
-        git::read(&mut cmd, 1024, || {
-            cancel() || start.elapsed() > Duration::from_secs(150)
-        })
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Could not fetch the selected commits · Check HTTPS Git access to {}",
-                self.url()
-            )
-        })?;
+        git::read(&mut cmd, 1024, cancel)
+            .map_err(|e| self.failure("Could not fetch the selected commits", &e))?;
         Ok(())
     }
 }
@@ -424,7 +426,7 @@ impl Remote {
         cmp: &Compare,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Index> {
-        self.hosted_index(root, cmp, None, None, cancel)
+        self.hosted_index(root, cmp, None, cancel)
     }
 
     fn hosted_index(
@@ -432,7 +434,6 @@ impl Remote {
         root: &Path,
         cmp: &Compare,
         repo: Option<Arc<Repository>>,
-        review: Option<api::Review>,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Index> {
         let mut index = git::scan(root, cmp, cancel)?;
@@ -441,54 +442,68 @@ impl Remote {
         snapshot.remote = Some(Box::new(Fetched {
             project: self.project.clone(),
             repo,
-            review,
         }));
         Ok(index)
     }
 }
 
 impl Session {
+    /// Nothing is read again while the server still has the same commits.
+    /// Those the source already has are copied from there.
     pub fn load(
         &self,
         remote: &Remote,
         previous: Option<&Snapshot>,
-        preview: Option<Preview>,
+        tip: &Resolved,
+        source: Option<&Path>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Option<Index>> {
-        let old = previous.and_then(|s| s.remote.as_deref());
-        let (resolved, source) = match preview {
-            Some(Preview::Resume(s)) => return Ok(Some(Index::committed(s))),
-            Some(Preview::Confirmed { resolved, source }) => (resolved, Some(source)),
-            None => (
-                remote.resolve(old.and_then(|s| s.review.as_ref()), &cancel)?,
-                None,
-            ),
-        };
-        let Resolved {
-            comparison: cmp,
-            review,
-        } = resolved;
-        if previous.is_some_and(|s| s.right.as_ref() == Some(&cmp.target))
-            && old.is_some_and(|s| s.review == review)
-        {
+        let cmp = &tip.comparison;
+        if previous.is_some_and(|s| {
+            s.right.as_ref() == Some(&cmp.target)
+                && (tip.review.is_none() || s.revision(true) == Some(&cmp.base))
+        }) {
             return Ok(None);
         }
         let repo = self.repository(&remote.project, &cmp.target, &cancel)?;
         let mut fetches = repo.fetches.lock().unwrap();
-        let source = source
-            .as_deref()
-            .filter(|_| *fetches == 0 && !matches!(remote.target, Target::Commit(_)));
+        // The server hasn't confirmed a commit that was named by its ID.
+        let source =
+            source.filter(|_| *fetches == 0 && !matches!(remote.target, Target::Commit(_)));
         if remote
             .project
-            .fetch(repo.dir.path(), &cmp, Store::Preview(source), &cancel)?
+            .fetch(repo.dir.path(), cmp, Store::Preview(source), &cancel)?
         {
             *fetches += 1;
             repo.join_history()?;
         }
         drop(fetches);
         ensure!(!cancel(), "Cancelled");
-        let index =
-            remote.hosted_index(repo.dir.path(), &cmp, Some(repo.clone()), review, &cancel)?;
+        let index = remote.hosted_index(repo.dir.path(), cmp, Some(repo.clone()), &cancel)?;
         Ok(Some(index))
     }
+}
+
+#[test]
+fn a_failed_fetch_gives_the_reason_of_the_server() -> Result<()> {
+    let link = Link::parse("https://gitlab.com/group/project")?;
+    let project = link.project(GitLab, "")?;
+    for (stderr, reason) in [
+        (
+            "remote: \nfatal: remote error: GitLab is currently unable to handle this request due to load.",
+            "GitLab is currently unable to handle this request due to load.",
+        ),
+        (
+            "error: RPC failed; curl 28 Operation too slow\nfatal: expected flush after ref listing",
+            "RPC failed; curl 28 Operation too slow",
+        ),
+        (
+            "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled",
+            "Check HTTPS Git access to https://gitlab.com/group/project",
+        ),
+    ] {
+        let error = project.failure("Could not fetch", &anyhow::anyhow!(stderr));
+        assert_eq!(error.to_string(), format!("Could not fetch · {reason}"));
+    }
+    Ok(())
 }

@@ -424,7 +424,7 @@ impl Recent {
         // A temporary commit belongs to its original comparison. Only
         // park it when leaving that comparison for a different place.
         let keep = old.inspection.is_none()
-            || matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_))
+            || matches!(how, Switch::Open | Switch::Recent)
                 && !old.origin().same_view(&current.location);
         if keep
             && !old.location.empty()

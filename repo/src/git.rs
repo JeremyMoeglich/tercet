@@ -6,6 +6,7 @@ pub use worktree::*;
 
 use crate::files::{git_paths, native};
 use crate::process::{capture, collect, pipe};
+use crate::scratch::Scratch;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -742,7 +743,7 @@ const COUNT_LIMIT: usize = 5000;
 
 pub struct Index {
     pub snapshot: Arc<Snapshot>,
-    temp: Option<tempfile::TempDir>,
+    temp: Option<Scratch>,
 }
 impl Index {
     pub fn committed(snapshot: Arc<Snapshot>) -> Self {
@@ -962,7 +963,7 @@ pub(crate) fn git_dir(root: &Path, cancel: &dyn Fn() -> bool) -> Result<PathBuf>
     Ok(root.join(native(git_paths(&path)?.trim_end_matches('\n'))))
 }
 
-fn use_index(command: &mut Command, dir: &tempfile::TempDir) {
+fn use_index(command: &mut Command, dir: &Scratch) {
     command.env("GIT_INDEX_FILE", dir.path().join("index"));
 }
 
@@ -974,15 +975,8 @@ fn worktree_index(
     root: &Path,
     new: &[&String],
     cancel: &dyn Fn() -> bool,
-) -> Result<(tempfile::TempDir, bool)> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("tercet-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder.tempdir()?;
+) -> Result<(Scratch, bool)> {
+    let dir = Scratch::new()?;
     let src = git_dir(root, cancel)?.join("index");
     let dst = dir.path().join("index");
     if src.try_exists()? {
@@ -1024,7 +1018,7 @@ struct Diff {
     changes: BTreeMap<String, Change>,
     exact: bool,
     bulk: bool,
-    temp: Option<tempfile::TempDir>,
+    temp: Option<Scratch>,
 }
 
 // The comparison and the worktree picker both count what this returns.

@@ -357,16 +357,10 @@ impl App {
         ui.spacing_mut().button_padding = vec2(9., 4.);
         let mut picked = None;
         let location = &self.session.location;
-        if let Some(id) = self.session.toolbar_commit() {
+        if let Some(id) = self.session.single_commit() {
+            let id = label(crate::git::ref_label(id), DIM);
             if ui
-                .add(
-                    Button::new(if self.session.single_commit().is_some() {
-                        "Commit details…"
-                    } else {
-                        "Head commit…"
-                    })
-                    .right_text(label(crate::git::ref_label(id), DIM)),
-                )
+                .add(Button::new("Commit details…").right_text(id))
                 .clicked()
             {
                 picked = Some(CommitDetails);
@@ -374,15 +368,17 @@ impl App {
             ui.separator();
         }
         if let Some(remote) = location.remote() {
+            for action in [OnServer, Open(Dialog::Checkout)] {
+                if self.command_item(ui, action, None) {
+                    picked = Some(action);
+                }
+            }
             let title = format!("{} & branches…", remote.project.provider.review_name());
             if ui
                 .add(Button::new(title).shortcut_text(ui.ctx().format_shortcut(&keys::SERVER)))
                 .clicked()
             {
                 picked = Some(Open(Dialog::Server));
-            }
-            if ui.button("Copy server link").clicked() {
-                ui.ctx().copy_text(remote.url());
             }
             if location.comparison().is_some() {
                 ui.separator();

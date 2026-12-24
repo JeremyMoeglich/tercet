@@ -10,6 +10,7 @@ pub(super) enum Action {
     Refresh,
     Commits,
     CommitDetails,
+    OnServer,
     FileHistory,
     LineOrigin,
     Symbol(Target),
@@ -147,6 +148,8 @@ const COMMANDS: &[Command] = &[
         Some(keys::SERVER),
         Open(Server),
     ),
+    ("Open on its server", None, OnServer),
+    ("Check out for review…", None, Open(Checkout)),
     ("Commits in comparison", Some(keys::COMMITS), Commits),
     ("Show commit details", None, CommitDetails),
     ("Show one commit", None, Open(Revisions(Pick::Commit))),
@@ -490,8 +493,10 @@ impl App {
             SaveComparison => r.location.custom() && r.s.is_some(),
             Saved(_) => true,
             Commits => r.in_git(),
-            CommitDetails => r.toolbar_commit().is_some(),
-            Open(Log | Definition(_) | Checkout) => false,
+            CommitDetails => r.single_commit().is_some(),
+            OnServer => r.location.remote().is_some(),
+            Open(Checkout) => r.location.preview() && r.tracking.clone.is_some(),
+            Open(Log | Definition(_)) => false,
         }
     }
 
@@ -509,6 +514,9 @@ impl App {
         let p = &self.preferences;
         let name = match action {
             Commits => self.commit_list().0,
+            OnServer if let Some(remote) = r.location.remote() => {
+                return format!("Open on {}", remote.project.provider.name()).into();
+            }
             EndInspection => self
                 .session
                 .inspection
@@ -637,6 +645,8 @@ impl App {
                     EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
                     Commits => "git history commits",
+                    OnServer => "browser web page discussion comments checks",
+                    Open(Checkout) => "worktree clone edit build",
                     LineOrigin => "git blame",
                     FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
                     FileOnDisk(Desktop::MakeDefault) => "file type association",
@@ -690,10 +700,11 @@ impl App {
             Refresh => self.refresh(),
             Commits => self.open_log(self.commit_list().1),
             CommitDetails => {
-                if let Some(id) = self.session.toolbar_commit() {
+                if let Some(id) = self.session.single_commit() {
                     self.open_log(crate::history::Request::Commit(id.into()));
                 }
             }
+            OnServer => self.open_on_server(),
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
                 if let Some(hit) = &self.session.current {

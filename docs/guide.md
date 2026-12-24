@@ -195,21 +195,25 @@ If Git won't read a repository, for example because it belongs to another user, 
 
 ## Hosted reviews
 
-Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste an HTTPS link into **Ctrl+O** or pass it to the CLI.
+Press **Ctrl+Shift+R** in a checkout and choose a remote. Look up a pull or merge request by number, including closed ones, choose a server branch or paste a full commit ID. You can also paste a link into **Ctrl+O** or pass it to the CLI.
 
 ```sh
 tercet https://github.com/BurntSushi/ripgrep/pull/3672
 ```
 
-**Preview only** opens committed files in a temporary Git repository. This is the default for command-line links and when there's no matching local clone. Tercet can copy available commits from the active clone, then fetch missing objects over HTTPS. **Load older history** deepens the preview only.
+A link to one commit in a review opens that commit. On github.com, gitlab.com and codeberg.org you can leave out `https://`, and a link to the project or its issues, comparisons and other pages lists its reviews and branches.
 
-**Check out for review** fetches missing objects into the matching clone and checks out the selected commit with detached HEAD. Confirm an existing worktree or choose a separate directory. A worktree already at the requested detached commit can open the review without switching. The comparison still shows committed files. To make an edit, choose **Uncommitted changes** and use **Back to** in the comparison menu to return.
+**Everything opens as a preview**, which never touches a worktree. Tercet reads committed files from a temporary Git repository. It copies the commits that a recent worktree of the same project already has and fetches the rest over HTTPS. The toolbar says when a review is a draft, merged or closed.
 
-Active previews follow changes to the review or server branch. Tercet checks once a minute, or on **Ctrl+R**. A checkout stays put until you confirm **Update**. If the checkout moves independently, the saved review stays at its saved commit. Choose **Check out again…** to restore it. Use a full commit ID or **Copy permanent link** to share a fixed revision.
+**Ctrl+Shift+G** starts with the review's description, followed by all of its commits. In the history of a branch or commit, **Load older history** fetches more into the preview. For the discussion and checks, choose **Open on GitHub**, GitLab or Forgejo in the comparison menu.
+
+**Check out for review…** is in the same menu if a recent worktree belongs to the project. Use it to edit, build or ask a language server. It fetches missing objects into that clone and checks out the previewed commit with detached HEAD. Confirm an existing worktree or choose a separate directory. A worktree already at that commit opens without switching. The comparison still shows committed files. To make an edit, choose **Uncommitted changes** and use **Back to** in the comparison menu to return.
+
+Open reviews and server branches are checked for changes every five minutes while you use the window, or on **Ctrl+R**. Merged and closed reviews are checked on Ctrl+R. A checkout stays put until you confirm **Update**. If the checkout moves independently, the saved review stays at its saved commit. Choose **Check out again…** to restore it. Use a full commit ID or **Copy permanent link** to share a fixed revision.
 
 ### Authentication and private instances
 
-Public projects on github.com, gitlab.com and codeberg.org work with Git and curl. For an unfamiliar host, select the provider. Tercet doesn't probe several services to guess it.
+Public projects on github.com, gitlab.com and codeberg.org work with Git and curl. Without a login, GitHub allows 60 requests an hour. Opening a review takes two. For an unfamiliar host, select the provider. Tercet doesn't probe several services to guess it.
 
 - **GitHub** and **GitLab** can use existing `gh` and `glab` logins. For your own server, use `gh auth login --hostname HOST` or `glab auth login --hostname HOST`.
 - **Forgejo** uses your HTTPS Git credential helper. For private projects, give the helper a token that can read the repository and reviews. SSH access alone can't list reviews. No application registration is required.
@@ -246,7 +250,7 @@ Markdown opens as source, where you can edit it. Press **Alt+P** or choose **Pre
 
 A comparison shows both versions of each changed paragraph, list item, table row or line of code, with the words that differ marked. Alt+Down steps through them. Rewrapped lines and renumbered lists don't count, so check the source for those.
 
-Click a link to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML such as `<img>` and centered blocks is laid out, other tags are left out and nothing runs. Previews are read-only and limited to 2 MiB per version.
+Click a link or a web address to follow it. Headings, web pages and files in the project work, and another Markdown file opens as a preview as well. Images come from the project, in the same revision as the text. Tercet never downloads one. An image on the web shows its description as a link instead. Common HTML such as `<img>` and centered blocks is laid out, other tags are left out and nothing runs. Previews are read-only and limited to 2 MiB per version.
 
 ### Terminal output and patches
 
@@ -312,7 +316,7 @@ The slider beside the speaker sets the volume, as do Up and Down. When both vers
 
 ## Storage and network access
 
-- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy.
+- **On disk** · The user configuration file `tercet/places.json` holds recent and pinned paths, comparisons and hosted targets. `tercet/preferences.json` beside it holds [how you like to read](#read-a-change) and nothing about what you read. An empty `places.lock` coordinates saves of both between windows. The recent list holds up to 30 unpinned entries. Files opened on their own and [two compared paths](#two-files-or-two-folders) aren't listed. Review marks are in `tercet/marks` in the user state folder, or the local data folder on Windows and macOS. Each comparison has a file with its number of changes. Each mark holds the path and two hashes, one of the file and one of the change it was part of. Viewing a file records nothing. The 500 comparisons marked most recently are kept. `tercet-windows` in the runtime folder records which places are open. Tercet uses temporary files for previews, streams and some Git operations. Working-tree diffs use a temporary index copy. They are removed when no longer needed, or by the next window if Tercet was killed.
 - **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 

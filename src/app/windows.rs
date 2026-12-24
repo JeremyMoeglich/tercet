@@ -18,6 +18,7 @@ pub struct Start {
     pub held: Held,
     pub file: Option<Position>,
     pub source: Option<crate::remote::Source>,
+    pub project: Option<crate::remote::Link>,
 }
 
 #[derive(Default)]

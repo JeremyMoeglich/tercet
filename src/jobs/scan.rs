@@ -6,7 +6,17 @@ struct Scan {
     id: Ticket,
     location: Location,
     previous: Option<Arc<Snapshot>>,
-    preview: Option<remote::Preview>,
+    preview: Preview,
+}
+
+/// What this window already knows about a hosted review or branch.
+#[derive(Default)]
+pub struct Preview {
+    /// Only finish the analysis of these commits.
+    pub resume: Option<Arc<Snapshot>>,
+    pub review: Option<remote::PullRequest>,
+    /// Recent worktrees, one of which may belong to the same project.
+    pub worktrees: Vec<PathBuf>,
 }
 
 pub(super) struct Scanner {
@@ -109,7 +119,7 @@ impl Scanner {
         &mut self,
         location: Location,
         previous: Option<Arc<Snapshot>>,
-        preview: Option<remote::Preview>,
+        preview: Preview,
     ) {
         // Parallel Git readers share the same generation as the UI. Closing
         // the channel also wakes a sleeping watcher immediately.
@@ -133,6 +143,27 @@ fn cancelled(cancel: &Receiver<()>) -> bool {
 }
 
 impl Worker {
+    fn preview(
+        &self,
+        remote: &remote::Remote,
+        previous: Option<&Snapshot>,
+        preview: &mut Preview,
+        id: &Ticket,
+    ) -> anyhow::Result<Option<git::Index>> {
+        if let Some(s) = preview.resume.take() {
+            return Ok(Some(git::Index::committed(s)));
+        }
+        let stale = || id.stale();
+        let tip = remote.resolve(preview.review.as_ref(), stale)?;
+        (self.emit)(Some(id), Event::ServerTip(Ok(tip.clone())));
+        let clone = preview.worktrees.iter().find(|root| {
+            !stale() && checkout::matches_project(root, remote).is_ok_and(|found| found)
+        });
+        (self.emit)(Some(id), Event::Clone(clone.cloned()));
+        let source = clone.map(PathBuf::as_path);
+        self.session.load(remote, previous, &tip, source, stale)
+    }
+
     fn run(&self, scan: Scan, cancel: Receiver<()>) {
         let Scan {
             id,
@@ -162,10 +193,7 @@ impl Worker {
                     comparison,
                 } => remote.index(root, comparison, &stale).map(Some),
                 Location::Remote { remote } => {
-                    // The first preview uses the commit shown in the picker.
-                    // Later refreshes follow the review or branch normally.
-                    self.session
-                        .load(remote, previous.as_deref(), preview.take(), stale)
+                    self.preview(remote, previous.as_deref(), &mut preview, &id)
                 }
                 Location::Local {
                     root,
@@ -350,17 +378,17 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     }));
     let location = Location::local(root.into(), Some(cmp));
     let timeout = Duration::from_secs(10);
-    scanner.submit(location.clone(), Some(previous.clone()), None);
+    scanner.submit(location.clone(), Some(previous.clone()), Preview::default());
     assert_eq!(rx.recv_timeout(timeout).unwrap().0, 1);
     std::fs::write(root.join("file"), "other").unwrap();
-    scanner.submit(location.clone(), Some(previous.clone()), None);
+    scanner.submit(location.clone(), Some(previous.clone()), Preview::default());
     let (id, fresh, changes, tree_changed) = rx.recv_timeout(timeout).unwrap();
     release.send(()).unwrap();
     assert_eq!(id, 2);
     assert!(!tree_changed);
     assert!(changes.affects(&previous, &fresh, "file"));
     std::fs::write(root.join("new"), "new").unwrap();
-    scanner.submit(location.clone(), Some(previous.clone()), None);
+    scanner.submit(location.clone(), Some(previous.clone()), Preview::default());
     let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);

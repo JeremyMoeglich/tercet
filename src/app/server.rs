@@ -1,7 +1,7 @@
 //! Only an explicit open or page change talks to a host. Typing filters
 //! the rows already in memory, even on a metered or private connection.
 use super::*;
-use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Source, Target};
+use crate::remote::{Link, Listing, Page, Project, Provider, Remote, Row, Source, State, Target};
 
 // The most recent first page. It outlives the picker for a quick return.
 pub(super) struct CachedPage {
@@ -96,10 +96,7 @@ impl Server {
 
 impl Session {
     pub fn pull_request(&self) -> Option<&crate::remote::PullRequest> {
-        self.s
-            .as_ref()
-            .and_then(|s| s.remote.as_ref()?.review.as_ref())
-            .or_else(|| self.tracking.tip.as_ref()?.review.as_ref())
+        self.tracking.tip.as_ref()?.review.as_ref()
     }
 }
 
@@ -134,6 +131,20 @@ impl App {
             self.picker.searching = true;
             self.jobs.remotes(root.into());
         }
+    }
+
+    // Discussions and checks stay on the page the server already has.
+    pub(super) fn open_on_server(&self) {
+        if let Some(remote) = self.session.location.remote() {
+            self.open_web(&remote.url());
+        }
+    }
+
+    pub(super) fn open_web(&self, address: &str) {
+        let address = address.to_owned();
+        self.jobs.hand_off(address.clone(), move || {
+            crate::desktop::browse(&url::Url::parse(&address)?)
+        });
     }
 
     // A previous choice applies to exactly this project URL. One domain
@@ -187,8 +198,6 @@ impl App {
             self.picker.error = e.to_string();
         } else if let Some(source) = source {
             self.open_source(ctx, remote, source);
-        } else if self.session.location.comparison().is_some() {
-            self.start_checkout(crate::checkout::Goal::Hosted(remote), None);
         } else {
             self.switch(ctx, Location::Remote { remote }, Switch::Open);
         }
@@ -275,13 +284,10 @@ impl App {
         self.picker.focus = true;
         self.picker.server.provider = link.provider;
         self.picker.server.project = None;
-        match self.link_project(link) {
-            Ok(Some(project)) => {
-                self.picker.server.project = Some(project);
-                self.fetch_listing(true);
-            }
-            Err(e) => self.picker.error = e.to_string(),
-            _ => {}
+        // Otherwise ask for what is missing, along with any problem.
+        if let Ok(Some(project)) = self.link_project(link) {
+            self.picker.server.project = Some(project);
+            self.fetch_listing(true);
         }
     }
 
@@ -328,19 +334,22 @@ impl App {
         let Some(remote) = self.session.location.remote() else {
             return;
         };
-        let checked = self.session.tracking.tip.as_ref();
         let pr = self.session.pull_request();
-        let current =
-            checked.is_none_or(|tip| self.session.location.comparison() == Some(&tip.comparison));
+        let current = !self.session.tracking.outdated(&self.session.location);
         let target = remote.label();
         let room = ui.available_width() - 70.;
         let name = if let Some(pr) = pr {
             let title = format!("{target}  {}", pr.title);
-            let with_branch = format!("{title}   →   {}", pr.branch);
+            // Whether it landed matters more than all of a long title.
+            let state = match pr.state {
+                State::Open => String::new(),
+                state => format!("   ·   {}", state.name()),
+            };
+            let with_branch = format!("{title}{state}   →   {}", pr.branch);
             if current && measure(ui, &with_branch) <= room {
                 with_branch
             } else {
-                title
+                fit(ui, &title, room - measure(ui, &state)) + &state
             }
         } else {
             fit(ui, &target, room)
@@ -637,14 +646,7 @@ impl App {
                 }
                 if count > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(label(
-                            if self.session.location.comparison().is_some() {
-                                "Enter   Choose worktree or preview"
-                            } else {
-                                "Enter   Preview"
-                            },
-                            DIM,
-                        ));
+                        ui.label(label("Enter   Preview", DIM));
                     });
                 }
             });

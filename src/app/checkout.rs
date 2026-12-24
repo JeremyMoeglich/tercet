@@ -18,11 +18,19 @@ pub(super) struct Tracking {
     pub matches: Option<bool>,
     pub next: Option<Instant>,
     pub tip: Option<Resolved>,
+    // A recent worktree of the project, for a preview.
+    pub clone: Option<PathBuf>,
     pub error: Option<String>,
 }
 impl Tracking {
+    // The server has moved on from what was checked out.
+    pub fn outdated(&self, location: &Location) -> bool {
+        let checked_out = location.comparison().zip(self.tip.as_ref());
+        checked_out.is_some_and(|(cmp, tip)| *cmp != tip.comparison)
+    }
+
     // Returning from local edits rechecks HEAD immediately. Reuse the
-    // current review's server result until its minute is up. A check that
+    // current review's server result until the next check is due. A check that
     // was cancelled on leaving the review has no deadline and must restart.
     pub fn resume(&mut self) {
         self.next.get_or_insert_with(Instant::now);
@@ -45,14 +53,23 @@ impl Tracking {
         self.defer();
     }
 
+    // Without a login GitHub allows 60 requests an hour for everything. A
+    // review that is over rarely changes, and can still be refreshed.
     pub fn defer(&mut self) {
-        self.next = Some(Instant::now() + Duration::from_secs(60));
+        let review = self.tip.as_ref().and_then(|tip| tip.review.as_ref());
+        let minutes = match review.is_some_and(|r| r.settled()) {
+            true => 24 * 60,
+            false => 5,
+        };
+        self.next = Some(Instant::now() + Duration::from_mins(minutes));
     }
 }
 
 impl App {
     pub(super) fn start_checkout(&mut self, goal: Goal, update: Option<Resolved>) {
-        let Some(repo) = self.session.location.root().map(Path::to_owned) else {
+        let r = &self.session;
+        let repo = r.location.root().or(r.tracking.clone.as_deref());
+        let Some(repo) = repo.map(Path::to_owned) else {
             return;
         };
         self.dialog(Dialog::Checkout);
@@ -62,27 +79,18 @@ impl App {
             .prepare_checkout(repo, goal, self.places.checkouts(), update);
     }
 
-    pub(super) fn checkout_ready(
-        &mut self,
-        ctx: &Context,
-        result: Result<Option<Arc<Plan>>, String>,
-    ) {
+    pub(super) fn checkout_ready(&mut self, result: Result<Arc<Plan>, String>) {
         self.picker.searching = false;
         let picker = &mut self.picker.destination;
         match result {
-            // A pasted URL for an unrelated project has no local destination.
-            Ok(None) => {
-                if let Some(Goal::Hosted(remote)) = picker.goal.take() {
-                    self.switch(ctx, Location::Remote { remote }, Switch::Open);
-                }
-            }
             Err(e) => self.picker.error = e,
-            Ok(Some(plan)) => {
+            Ok(plan) => {
                 // Keep a proposed new directory after a failed attempt.
                 if picker.path.is_empty() {
                     picker.path = plan.suggested_path().to_string_lossy().into_owned();
-                    // Only suggest a previously used, still detached review tree.
-                    // A directory name is never evidence that a checkout is ours.
+                    // Suggest a review tree that is still detached, or one that
+                    // is already there. A directory name is never evidence that
+                    // a checkout is ours.
                     picker.selected = plan
                         .choices
                         .iter()
@@ -90,7 +98,7 @@ impl App {
                         .filter(|(_, c)| {
                             c.blocked.is_none()
                                 && match plan.goal {
-                                    Goal::Hosted(_) => c.previous_review,
+                                    Goal::Hosted(_) => c.previous_review || plan.in_place(&c.tree),
                                     Goal::Branch(_) => c.tree.root == plan.repo,
                                 }
                         })
@@ -121,12 +129,14 @@ impl App {
             Ok(location) => {
                 let current = plan.map(|plan| plan.resolved.clone());
                 let same = location == self.session.location;
-                let file = self
-                    .session
-                    .current
-                    .as_ref()
-                    .filter(|_| self.session.location.root() == location.root())
-                    .map(|hit| Hit::file(&hit.path));
+                let here = &self.session.location;
+                let related = here.root() == location.root()
+                    || here.remote().is_some() && here.remote() == location.remote();
+                let file = self.session.visit().filter(|_| related).map(|visit| Hit {
+                    line: visit.hit.line,
+                    base: visit.hit.base,
+                    ..Hit::file(visit.hit.path)
+                });
                 if !self.switch(ctx, location, Switch::Open) {
                     return;
                 }
@@ -154,7 +164,6 @@ impl App {
         };
         let hosted = matches!(goal, Goal::Hosted(_));
         let mut close = false;
-        let mut preview = None;
         let mut open = None;
         let mut retry = false;
         let modal = picker_modal(Id::unique("checkout")).show(ctx, |ui| {
@@ -245,11 +254,8 @@ impl App {
                     let tree = &c.tree;
                     let path = tree.root.display().to_string();
                     let name = tree.root.file_name().unwrap_or_default().to_string_lossy();
-                    let current = if tree.root == plan.repo {
-                        "   ·   Current"
-                    } else {
-                        ""
-                    };
+                    let here = self.session.location.root() == Some(&tree.root);
+                    let current = if here { "   ·   Current" } else { "" };
                     let title = format!("{name}   ·   {}{current}", tree.branch);
                     let status = c.blocked.as_deref().unwrap_or(if plan.in_place(tree) {
                         "Already checked out"
@@ -293,16 +299,6 @@ impl App {
             }
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                if hosted
-                    && button(ui, "Preview only", false)
-                        .on_hover_text("Open read-only without changing any worktree")
-                        .clicked()
-                {
-                    preview = Some(crate::remote::Preview::Confirmed {
-                        resolved: plan.resolved.clone(),
-                        source: plan.repo.clone(),
-                    });
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let title = match picker.selected {
                         None => "Create worktree",
@@ -330,10 +326,6 @@ impl App {
             self.close();
         } else if let Some(path) = open {
             self.open_worktree(ctx, path);
-        } else if let Some(preview) = preview
-            && let Goal::Hosted(remote) = goal
-        {
-            self.switch(ctx, Location::Remote { remote }, Switch::Preview(preview));
         } else if retry {
             let path = std::mem::take(&mut picker.path);
             self.start_checkout(goal, None);
@@ -351,7 +343,9 @@ impl App {
             return;
         }
         let wait = next.saturating_duration_since(Instant::now());
-        if !wait.is_zero() {
+        if !ctx.input(|i| i.focused) {
+            // An overdue check follows as soon as the reader is back.
+        } else if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else if self.session.location.preview() {
             if !self.busy {
@@ -364,11 +358,11 @@ impl App {
     }
 
     pub(super) fn update_checkout(&mut self) {
-        let Location::Checkout { remote, .. } = &self.session.location else {
+        let Some(remote) = self.session.location.remote() else {
             return;
         };
-        // Confirm the exact revision the update button advertised. If the
-        // worktree moved instead, check the review again before offering it.
+        // Confirm the exact revision being previewed or offered as an update.
+        // If the worktree moved instead, check the review again first.
         let tracking = &self.session.tracking;
         let update = tracking
             .tip

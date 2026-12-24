@@ -37,9 +37,33 @@ pub struct Listing {
     pub more: bool,
 }
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum State {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Draft => "Draft",
+            Self::Merged => "Merged",
+            Self::Closed => "Closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Review {
     pub title: String,
+    pub author: String,
+    pub state: State,
+    /// The day it was merged, closed or else opened.
+    pub date: String,
+    pub description: String,
     pub branch: String,
     pub head: String,
     pub base: String,
@@ -57,6 +81,22 @@ fn object(v: &Value, path: &str) -> Result<String> {
     let s = field(v, path)?;
     ensure!(oid(s), "Invalid commit ID from server");
     Ok(s.into())
+}
+
+impl Review {
+    pub fn settled(&self) -> bool {
+        matches!(self.state, State::Merged | State::Closed)
+    }
+
+    pub fn status(&self) -> String {
+        let date = &self.date;
+        match self.state {
+            State::Open => format!("Opened {date}"),
+            State::Draft => format!("Draft, opened {date}"),
+            State::Merged => format!("Merged {date}"),
+            State::Closed => format!("Closed {date}"),
+        }
+    }
 }
 
 impl Project {
@@ -130,7 +170,26 @@ impl Project {
     ) -> Result<Review> {
         let reply = self.get(&format!("{}/{number}", self.reviews()), cancel)?;
         let title = field(&reply, "/title")?.to_owned();
-        if self.provider == GitLab {
+        let gitlab = self.provider == GitLab;
+        let [user, text] = if gitlab {
+            ["/author/username", "/description"]
+        } else {
+            ["/user/login", "/body"]
+        };
+        let author = field(&reply, user).unwrap_or("unknown").to_owned();
+        let description = field(&reply, text).unwrap_or_default().to_owned();
+        let (state, date) = if reply["merged_at"].is_string() {
+            (State::Merged, "/merged_at")
+        } else if reply["closed_at"].is_string() {
+            (State::Closed, "/closed_at")
+        } else if reply["draft"] == true {
+            (State::Draft, "/created_at")
+        } else {
+            (State::Open, "/created_at")
+        };
+        let date = field(&reply, date).unwrap_or_default();
+        let date = date.split('T').next().unwrap_or_default().to_owned();
+        if gitlab {
             let head = object(&reply, "/diff_refs/head_sha")
                 .context("GitLab is still preparing the comparison")?;
             ensure!(
@@ -139,6 +198,10 @@ impl Project {
             );
             return Ok(Review {
                 title,
+                author,
+                state,
+                date,
+                description,
                 branch: field(&reply, "/target_branch")?.into(),
                 base: object(&reply, "/diff_refs/base_sha")?,
                 tip: object(&reply, "/diff_refs/start_sha")?,
@@ -166,6 +229,10 @@ impl Project {
         };
         Ok(Review {
             title,
+            author,
+            state,
+            date,
+            description,
             branch,
             head,
             base,
@@ -200,7 +267,7 @@ impl Project {
                     if let Some((_, status)) = diagnostic.split_once("HTTP ")
                         && let Some(code) = status.get(..3).and_then(|c| c.parse().ok())
                     {
-                        return Err(api_error(host, code, Some(cli)));
+                        return Err(api_error(host, code, &diagnostic, None));
                     }
                     if !main {
                         bail!(
@@ -257,7 +324,7 @@ impl Project {
             match code {
                 200..=299 => return decode(body),
                 401 | 403 | 404 if self.provider == Forgejo && !login => login = true,
-                _ => return Err(api_error(host, code, cli)),
+                _ => return Err(api_error(host, code, &String::from_utf8_lossy(body), cli)),
             }
         }
     }
@@ -291,22 +358,34 @@ impl Project {
     }
 }
 
-fn api_error(host: &str, code: u16, cli: Option<&str>) -> anyhow::Error {
+// GitHub answers 403 once the hourly allowance is used up, which is small
+// without a login.
+fn api_error(host: &str, code: u16, reply: &str, sign_in: Option<&str>) -> anyhow::Error {
+    let login = sign_in.map(|cli| format!("Sign in with {cli} auth login --hostname {host}"));
+    let limited = code == 403 && reply.to_ascii_lowercase().contains("rate limit");
     match code {
+        _ if limited || code == 429 => {
+            let login = login.map_or_else(String::new, |login| format!("{login} or "));
+            anyhow::anyhow!("Request limit reached on {host} · {login}try again later")
+        }
         401 | 403 | 404 => {
-            let login = cli.map_or_else(
-                || "Check HTTPS Git credentials and API access".into(),
-                |name| format!("Sign in with {name} auth login --hostname {host}"),
-            );
+            let login = login.map_or_else(String::new, |login| format!(" · {login}"));
             anyhow::anyhow!(
-                "Project or review unavailable on {host} (HTTP {code}) · Check the URL · {login}"
+                "Project or review unavailable on {host} (HTTP {code}) · Check the URL and your access{login}"
             )
         }
-        429 => anyhow::anyhow!("Request limit reached on {host} · Try again later"),
         _ => anyhow::anyhow!("{host} returned HTTP {code}"),
     }
 }
 
 fn decode(data: &[u8]) -> Result<Value> {
     serde_json::from_slice(data).context("The review server did not return valid JSON")
+}
+
+#[test]
+fn a_used_up_allowance_is_not_a_missing_project() {
+    let reply = r#"{"message":"API rate limit exceeded for 192.0.2.1."}"#;
+    let error = |code, reply| api_error("github.com", code, reply, Some("gh")).to_string();
+    assert!(error(403, reply).starts_with("Request limit reached"));
+    assert!(error(403, "Resource not accessible").starts_with("Project or review unavailable"));
 }

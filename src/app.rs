@@ -384,6 +384,7 @@ impl App {
             held,
             file,
             source,
+            project,
         } = start;
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
@@ -438,6 +439,9 @@ impl App {
         };
         if a.session.location.empty() {
             a.clear_session(&cc.egui_ctx);
+            if let Some(link) = project {
+                a.open_link(&cc.egui_ctx, link);
+            }
         } else {
             a.scan(None);
             match file {
@@ -481,7 +485,8 @@ impl App {
         }
         self.scan(None);
     }
-    fn scan(&mut self, preview: Option<crate::remote::Preview>) {
+    // Resuming only finishes the analysis of commits that were fetched.
+    fn scan(&mut self, resume: Option<Arc<Snapshot>>) {
         // Refresh the disk immediately. Even with All files open, an
         // explicit refresh should retry a failed comparison as well.
         if self.session.disk_list() {
@@ -500,7 +505,11 @@ impl App {
         }
         let r = &mut self.session;
         let mut previous = r.s.clone();
+        let mut preview = crate::jobs::Preview::default();
         if r.location.preview() {
+            preview.resume = resume;
+            preview.review = r.pull_request().cloned();
+            preview.worktrees = self.places.worktrees();
             if !r.preview_complete() {
                 previous = None;
             }

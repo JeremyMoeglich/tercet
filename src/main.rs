@@ -53,7 +53,7 @@ use std::{io::IsTerminal, process::ExitCode, sync::Arc};
 use tercet_repo::windows_file;
 use tercet_repo::{
     checkout, claim, files, git, history, location, pair, process, process::command, remote,
-    revisions, watch,
+    revisions, scratch, watch,
 };
 
 // A terminal on Windows doesn't connect a graphical program by itself. Do it
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
         connect_terminal();
     }
     let result = cli::parse(args).and_then(|opening| match opening {
-        Some((location, request)) => start(location, request),
+        Some(opening) => start(opening),
         None => Ok(()),
     });
     let Err(error) = result else {
@@ -93,13 +93,19 @@ fn main() -> ExitCode {
 }
 
 // Bring forward the window that already has this place, or open one.
-fn start(location: location::Location, mut request: claim::Request) -> Result<()> {
+fn start(opening: cli::Opening) -> Result<()> {
+    let cli::Opening {
+        location,
+        mut request,
+        project,
+    } = opening;
     match reserve(&location, &mut request)? {
         Some(held) => run(app::Start {
             location,
             held,
             file: request.file,
             source: request.source,
+            project,
         }),
         None => Ok(()),
     }
@@ -146,6 +152,7 @@ fn reserve(
 }
 
 fn run(start: app::Start) -> Result<()> {
+    std::thread::spawn(scratch::sweep);
     let mut start = Some(start);
     let mut result = open(wgpu::Backends::PRIMARY, &mut start);
     // Many Linux machines without a GPU can draw with OpenGL but have no

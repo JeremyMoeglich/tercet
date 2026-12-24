@@ -225,10 +225,11 @@ impl App {
             }
             Event::Definitions(hits) => self.definitions_found(ctx, hits),
             Event::Uses(uses) => self.show_uses(uses),
-            Event::Prepared(result) => self.checkout_ready(ctx, result),
+            Event::Prepared(result) => self.checkout_ready(result),
             Event::CheckedOut(result) => self.checkout_finished(ctx, result),
             Event::CheckoutMatches(matches) => self.session.tracking.matches = Some(matches),
             Event::ServerTip(tip) => self.session.tracking.checked(tip),
+            Event::Clone(root) => self.session.tracking.clone = root,
             Event::Remotes(result) => {
                 self.picker.searching = false;
                 match result {

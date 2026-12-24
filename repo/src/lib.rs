@@ -12,6 +12,7 @@ pub mod pair;
 pub mod process;
 pub mod remote;
 pub mod revisions;
+pub mod scratch;
 pub mod watch;
 #[cfg(windows)]
 pub mod windows_file;

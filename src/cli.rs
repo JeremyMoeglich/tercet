@@ -65,8 +65,15 @@ fn value(args: &mut impl Iterator<Item = OsString>, what: &str) -> Result<String
     value.with_context(|| format!("Expected {what}"))
 }
 
+pub struct Opening {
+    pub location: Location,
+    pub request: Request,
+    /// A project whose reviews and branches to choose from.
+    pub project: Option<remote::Link>,
+}
+
 /// Nothing is left to open after printing help or a summary.
-pub fn parse(args: Vec<OsString>) -> Result<Option<(Location, Request)>> {
+pub fn parse(args: Vec<OsString>) -> Result<Option<Opening>> {
     let mut o = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -101,13 +108,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Option<(Location, Request)>> {
             _ => bail!("Expected at most two files or folders"),
         }
     }
-    let url = o.name.as_ref().and_then(|name| name.to_str());
-    if let Some(url) = url.filter(|s| s.starts_with("https://")) {
+    let name = o.name.as_ref().filter(|name| !Path::new(name).exists());
+    if let Some(link) = name.and_then(|name| remote::Link::read(name.to_str()?)) {
         ensure!(
             !o.folder && !o.revisions() && o.other.is_none(),
             "Use a review, branch or commit URL on its own"
         );
-        return o.hosted(remote::Link::parse(url)?);
+        return o.hosted(link?);
     }
     ensure!(
         o.instance.is_empty(),
@@ -116,14 +123,25 @@ pub fn parse(args: Vec<OsString>) -> Result<Option<(Location, Request)>> {
     o.on_disk()
 }
 
-fn opening(location: &Location) -> Request {
-    Request {
-        place: location.place(),
-        view: None,
-        file: None,
-        source: None,
-        token: None,
-        displays: vec![],
+impl Opening {
+    fn new(location: Location) -> Self {
+        let request = Request {
+            place: location.place(),
+            view: None,
+            file: None,
+            source: None,
+            token: None,
+            displays: vec![],
+        };
+        Self {
+            location,
+            request,
+            project: None,
+        }
+    }
+
+    fn welcome() -> Self {
+        Self::new(Location::local(PathBuf::new(), None))
     }
 }
 
@@ -136,18 +154,23 @@ impl Options {
         self.range() || self.commit.is_some() || self.snapshot.is_some()
     }
 
-    fn hosted(&self, link: remote::Link) -> Result<Option<(Location, Request)>> {
+    fn hosted(&self, link: remote::Link) -> Result<Option<Opening>> {
+        let complete = link.provider.is_some() && link.target.is_some();
+        if !complete && !self.inspect && self.instance.is_empty() {
+            return Ok(Some(Opening {
+                project: Some(link),
+                ..Opening::welcome()
+            }));
+        }
         let remote = link.remote(&self.instance)?;
         if !self.inspect {
-            let location = Location::Remote { remote };
-            let request = Request {
-                source: link.source,
-                ..opening(&location)
-            };
-            return Ok(Some((location, request)));
+            let mut opening = Opening::new(Location::Remote { remote });
+            opening.request.source = link.source;
+            return Ok(Some(opening));
         }
         let session = remote::Session::default();
-        let s = session.load(&remote, None, None, || false)?.unwrap();
+        let tip = remote.resolve(None, || false)?;
+        let s = session.load(&remote, None, &tip, None, || false)?.unwrap();
         if let Some(source) = &link.source
             && !source.path.is_empty()
         {
@@ -177,7 +200,7 @@ impl Options {
         Ok(None)
     }
 
-    fn on_disk(self) -> Result<Option<(Location, Request)>> {
+    fn on_disk(self) -> Result<Option<Opening>> {
         let here = std::env::current_dir();
         let (name, here) = match &self.name {
             Some(name) => (name.clone(), here.unwrap_or_default()),
@@ -217,16 +240,14 @@ impl Options {
             return Ok(None);
         }
         if self.name.is_none() && !self.folder && location.folder() {
-            let welcome = Location::local(PathBuf::new(), None);
-            return Ok(Some((welcome.clone(), opening(&welcome))));
+            return Ok(Some(Opening::welcome()));
         }
-        let request = Request {
-            // Naming a comparison replaces what an open window is showing.
-            view: self.revisions().then(|| location.clone()),
-            file,
-            ..opening(&location)
-        };
-        Ok(Some((location, request)))
+        // Naming a comparison replaces what an open window is showing.
+        let view = self.revisions().then(|| location.clone());
+        let mut opening = Opening::new(location);
+        opening.request.view = view;
+        opening.request.file = file;
+        Ok(Some(opening))
     }
 
     fn comparison(&self, root: &Path) -> Result<git::Compare> {

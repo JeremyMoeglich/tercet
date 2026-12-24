@@ -18,7 +18,6 @@ pub(super) enum Switch {
     Recent,
     Inspect,
     Compare,
-    Preview(crate::remote::Preview),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -189,6 +188,15 @@ impl Places {
                 } => Some((root.clone(), comparison.target.clone())),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The latest first.
+    pub fn worktrees(&self) -> Vec<PathBuf> {
+        let locations = self.0.iter().map(|e| &e.location);
+        locations
+            .filter(|location| location.comparison().is_some())
+            .filter_map(|location| location.root().map(Path::to_owned))
             .collect()
     }
 
@@ -363,7 +371,7 @@ impl App {
         self.close();
         self.interrupt();
         self.save_marks();
-        let leaving = matches!(how, Switch::Open | Switch::Recent | Switch::Preview(_));
+        let leaving = matches!(how, Switch::Open | Switch::Recent);
         let place = location.place();
         if leaving && place != self.session.place() {
             match self.owner.claim(&place) {
@@ -426,7 +434,6 @@ impl App {
             self.load(None);
         }
         match how {
-            Switch::Preview(preview) => self.scan(Some(preview)),
             Switch::Open | Switch::Recent | Switch::Compare
                 if self.session.location.preview()
                     && let Some(s) = self.session.s.clone() =>
@@ -437,7 +444,7 @@ impl App {
                     self.preview_ready();
                 } else {
                     // Resume interrupted analysis from the same Git objects.
-                    self.scan(Some(crate::remote::Preview::Resume(s)));
+                    self.scan(Some(s));
                 }
             }
             _ => self.scan(None),

@@ -31,6 +31,8 @@ pub struct Layout {
     reveal: Option<Point>,
     middle: usize,
     width: f32,
+    /// Starts at the edge of what it is part of, not in the middle of a page.
+    pub embedded: bool,
     // Estimated until a piece has been on screen.
     heights: Vec<(f32, bool)>,
     columns: HashMap<usize, Vec<[f32; 2]>>,
@@ -46,6 +48,7 @@ impl Default for Layout {
             reveal: None,
             middle: 0,
             width: 0.,
+            embedded: false,
             heights: vec![],
             columns: Default::default(),
             paging: Default::default(),
@@ -511,6 +514,10 @@ impl Preview {
                 self.here = None;
             }
         });
+        (down, source)
+    }
+
+    fn clipboard(&mut self, ui: &Ui) {
         if ui.input(text_menu::select_all) {
             self.select_all();
         }
@@ -519,7 +526,6 @@ impl Preview {
         {
             ui.copy_text(text);
         }
-        (down, source)
     }
 
     fn select_all(&mut self) {
@@ -631,12 +637,22 @@ impl Preview {
         }
         self.search(ui, icons, active);
         if self.pages.pieces.is_empty() {
-            ui.centered_and_justified(|ui| ui.weak("Nothing to preview"));
+            let text = if self.layout.embedded {
+                "No description"
+            } else {
+                "Nothing to preview"
+            };
+            ui.centered_and_justified(|ui| ui.weak(text));
             return None;
         }
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let visible = area.height();
-        let width = (area.width() - 2. * MARGIN).clamp(120., WIDTH).floor();
+        let margin = if self.layout.embedded {
+            MARGIN / 2.
+        } else {
+            2. * MARGIN
+        };
+        let width = (area.width() - margin).clamp(120., WIDTH).floor();
         if width != self.layout.width {
             self.layout.width = width;
             let pieces = self.pages.pieces.iter();
@@ -649,10 +665,15 @@ impl Preview {
 
         let mut action = None;
         let mut down = 0.;
-        if active && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
-            let (keys, source) = self.keys(ui, visible);
-            down += keys;
-            action = source.then_some(Action::Source);
+        if !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx()) {
+            if active {
+                let (keys, source) = self.keys(ui, visible);
+                down += keys;
+                action = source.then_some(Action::Source);
+            }
+            if active || self.layout.embedded {
+                self.clipboard(ui);
+            }
         }
         if ui.rect_contains_pointer(area) {
             down -= ui.input(|i| i.smooth_scroll_delta.y);
@@ -676,7 +697,11 @@ impl Preview {
         self.scroll_bar(ui, area, visible);
         self.updated |= before != self.layout.at;
 
-        let left = (area.center().x - width / 2.).round();
+        let left = if self.layout.embedded {
+            area.left()
+        } else {
+            (area.center().x - width / 2.).round()
+        };
         let painter = ui.painter_at(area);
         let (mut i, y) = self.layout.at;
         let mut y = area.top() + y;
@@ -699,7 +724,9 @@ impl Preview {
             y += self.height(ui, i);
             i += 1;
         }
-        frames.keep(|slot| images.iter().any(|(_, i)| *i == slot));
+        if active {
+            frames.keep(|slot| images.iter().any(|(_, i)| *i == slot));
+        }
 
         // The menu stays with the text it was opened on.
         let at = if response.secondary_clicked() {
@@ -722,6 +749,8 @@ impl Preview {
                 action = Some(chosen);
             }
         } else if drag {
+            // Copy means this selection now, not the one in a text field.
+            ui.memory_mut(|m| m.stop_text_input());
             let origin = ui.input(|i| i.pointer.press_origin());
             let start = match self.selection.filter(|_| !response.drag_started()) {
                 Some([start, _]) => Some(start),

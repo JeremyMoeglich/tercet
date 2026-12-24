@@ -2,11 +2,13 @@
 use super::*;
 use crate::{
     language::{Highlighter, Language},
+    links,
     theme::*,
 };
 use eframe::egui::Align;
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
+    TextMergeWithOffset,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -48,7 +50,14 @@ pub struct Builder<'a> {
     first: bool,
 }
 
-pub fn parse(text: &str, side: usize, pictures: Pictures, cancel: &dyn Fn() -> bool) -> Pages {
+/// `breaks` keeps the line breaks inside a paragraph.
+pub fn parse(
+    text: &str,
+    side: usize,
+    breaks: bool,
+    pictures: Pictures,
+    cancel: &dyn Fn() -> bool,
+) -> Pages {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -84,7 +93,9 @@ pub fn parse(text: &str, side: usize, pictures: Pictures, cancel: &dyn Fn() -> b
     let mut html: Option<String> = None;
     let mut code: Option<(String, Language, usize)> = None;
     let mut image: Option<(String, String)> = None;
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    // Text comes in parts where a character could have had a meaning.
+    let events = TextMergeWithOffset::new(Parser::new_ext(text, options).into_offset_iter());
+    for (event, range) in events {
         if cancel() {
             break;
         }
@@ -96,7 +107,7 @@ pub fn parse(text: &str, side: usize, pictures: Pictures, cancel: &dyn Fn() -> b
                 } else if let Some((code, ..)) = &mut code {
                     code.push_str(&t);
                 } else {
-                    b.push(&t);
+                    b.prose(&t);
                 }
             }
             Event::Code(t) => match &mut image {
@@ -111,7 +122,7 @@ pub fn parse(text: &str, side: usize, pictures: Pictures, cancel: &dyn Fn() -> b
             Event::InlineMath(t) | Event::DisplayMath(t) => b.push(&t),
             Event::SoftBreak => match &mut image {
                 Some((_, alt)) => alt.push(' '),
-                None => b.push(" "),
+                None => b.push(if breaks { "\n" } else { " " }),
             },
             Event::HardBreak => b.push("\n"),
             Event::Rule => {
@@ -372,6 +383,23 @@ impl Builder<'_> {
     pub fn link(&mut self, url: String) -> u32 {
         self.pages.links.push(url);
         self.pages.links.len() as u32 - 1
+    }
+
+    // An address on its own is a link as well.
+    fn prose(&mut self, text: &str) {
+        let mut end = 0;
+        if self.style().link.is_none() {
+            for span in links::addresses(text) {
+                self.push(&text[end..span.start]);
+                let link = self.link(text[span.clone()].into());
+                self.styled(
+                    |s| (s.link, s.ink) = (Some(link), ACCENT),
+                    &text[span.clone()],
+                );
+                end = span.end;
+            }
+        }
+        self.push(&text[end..]);
     }
 
     pub fn push(&mut self, mut text: &str) {

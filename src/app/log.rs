@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
+    document::media::Frames,
     git::Counts,
     history::{Commit, Page, Request},
     language::Purpose,
-    marks,
+    links, markdown, marks,
+    remote::{Provider, PullRequest, State, Target},
     work::Work,
 };
 use std::{
@@ -15,6 +17,7 @@ const ROW_HEIGHT: f32 = 52.;
 const FILE_HEIGHT: f32 = 24.;
 const LIST_HEIGHT: f32 = 268.;
 const FOOTER: f32 = 51.;
+const REVIEW: &str = "Description and commits";
 
 #[derive(Default)]
 pub(super) struct Log {
@@ -35,6 +38,55 @@ pub(super) struct Log {
     files: HashMap<String, Work<Option<Files>>>,
     reading: Option<String>,
     height: f32,
+    review: Option<Review>,
+}
+
+// A hosted review leads the list of its commits, as a row without an ID.
+struct Review {
+    about: PullRequest,
+    url: String,
+    server: &'static str,
+    label: String,
+    description: markdown::Preview,
+}
+
+impl Review {
+    fn row(&self) -> Commit {
+        let about = &self.about;
+        let mut row = Commit {
+            author: about.author.clone(),
+            subject: format!("{}  {}", self.label, about.title),
+            body: about.description.clone(),
+            ..Default::default()
+        };
+        row.date.full = about.status();
+        row
+    }
+
+    // Returns the address of a link that was clicked.
+    fn details(&mut self, ui: &mut Ui, icons: &Icons, frames: &mut Frames) -> Option<String> {
+        let about = &self.about;
+        let title = Label::new(RichText::new(&about.title).strong().size(16.)).selectable(true);
+        // Leave room for the description in a small window.
+        ui.add(match ui.available_height() < LIST_HEIGHT {
+            true => title.truncate(),
+            false => title.wrap(),
+        });
+        let branch = match about.state {
+            State::Merged => format!("{} into {}", about.status(), about.branch),
+            _ => format!("{}    ·    Into {}", about.status(), about.branch),
+        };
+        let about = label(format!("{}    ·    {branch}", about.author), DIM);
+        ui.add(Label::new(about).wrap());
+        let action = self.description.show(ui, icons, frames, &mut None, false);
+        let link = match action? {
+            markdown::Action::Look(link) => link.name().to_owned(),
+            markdown::Action::Open(links::Target::Url(url)) => url.into(),
+            _ => return None,
+        };
+        let page = url::Url::parse(&self.url).ok()?;
+        page.join(&link).ok().map(Into::into)
+    }
 }
 
 #[derive(Clone)]
@@ -142,7 +194,10 @@ impl Log {
         }
         // Read on in the order the commits were made, then go back to
         // whatever was skipped.
-        let left = |i: &usize| !self.reviewed.contains(&self.row(*i).id);
+        let left = |i: &usize| {
+            let id = &self.row(*i).id;
+            !id.is_empty() && !self.reviewed.contains(id)
+        };
         (0..at).rev().chain(at + 1..count).find(left).unwrap_or(at)
     }
 
@@ -184,7 +239,7 @@ impl Log {
         };
         let commit = rows
             .map(|i| self.row(i))
-            .find(|c| !self.files.contains_key(&c.id));
+            .find(|c| !c.id.is_empty() && !self.files.contains_key(&c.id));
         let Some((id, base)) = commit.map(|c| (c.id.clone(), c.base.clone())) else {
             return;
         };
@@ -226,21 +281,12 @@ impl Inspection {
 
 impl Session {
     pub(super) fn single_commit(&self) -> Option<&str> {
-        use crate::remote::Target;
         let id = self.s.as_ref()?.right.as_deref()?;
         let single = match self.location.remote() {
             Some(remote) => matches!(remote.target, Target::Commit(_)),
             None => self.location.comparison()?.base == crate::git::PARENT,
         };
         single.then_some(id)
-    }
-
-    pub(super) fn toolbar_commit(&self) -> Option<&str> {
-        if self.location.remote().is_some() {
-            self.s.as_ref()?.right.as_deref()
-        } else {
-            self.single_commit()
-        }
     }
 
     // A snapshot, one commit or a local layer has no commit range to
@@ -250,9 +296,13 @@ impl Session {
         if self.snapshot_only() {
             return ("Snapshot history", Request::History);
         }
-        let range = if let Some(remote) = self.location.remote() {
-            matches!(remote.target, crate::remote::Target::Review(_))
-        } else if let Some(cmp) = self.comparison() {
+        if let Some(remote) = self.location.remote() {
+            return match remote.target {
+                Target::Review(_) => (REVIEW, Request::Range),
+                _ => ("Commit history", Request::History),
+            };
+        }
+        let range = if let Some(cmp) = self.comparison() {
             if cmp.live() || cmp.target == INDEX {
                 cmp.base != INDEX
                     && self.s.as_ref().is_some_and(|s| {
@@ -318,6 +368,7 @@ impl App {
         let mut limit = crate::history::INITIAL;
         let mut query = String::new();
         let mut select = None;
+        let mut session = &self.session;
         if let Some((original, series)) = self.series()
             && match (&request, &series.file) {
                 (Request::Range | Request::History, None) => true,
@@ -325,6 +376,7 @@ impl App {
                 _ => false,
             }
         {
+            session = original;
             source = original.s.clone();
             limit = series.limit;
             query.clone_from(&series.query);
@@ -340,10 +392,26 @@ impl App {
             self.close();
             return;
         };
+        let review = session
+            .pull_request()
+            .zip(session.location.remote())
+            .filter(|_| matches!(request, Request::Range))
+            .map(|(about, remote)| Review {
+                description: markdown::Preview::text(
+                    &about.description,
+                    remote.project.provider != Provider::GitLab,
+                ),
+                about: about.clone(),
+                url: remote.url(),
+                server: remote.project.provider.name(),
+                label: remote.label(),
+            });
+        self.picker.log.review = review;
         self.picker.log.continues = self.session.inspection.is_none() || select.is_some();
         self.picker.log.select = select;
         self.picker.list.query = query;
         self.picker.log.title = match &request {
+            Request::Range if self.picker.log.review.is_some() => REVIEW.into(),
             Request::Range => "Commits in comparison".into(),
             Request::History => match s.history_tip(false) {
                 Some(id) if s.head.as_deref() != Some(id) => {
@@ -377,12 +445,18 @@ impl App {
         }
     }
 
-    pub(super) fn log_loaded(&mut self, ctx: &Context, page: Page, reviewed: HashSet<String>) {
+    pub(super) fn log_loaded(&mut self, ctx: &Context, mut page: Page, reviewed: HashSet<String>) {
         let log = &mut self.picker.log;
+        // A review ends at its base, however many commits that takes. The
+        // branch before it only grows on request.
+        let missing = log.review.is_some() && page.shallow && !page.more;
         let selected = log.selected(self.picker.list.chosen);
         let authors = page.rows.iter().map(|c| c.author.as_str());
         log.usual_author = crate::history::usual_author(authors).map(str::to_owned);
         let deepened = log.page.shallow;
+        if let Some(review) = &log.review {
+            page.rows.insert(0, review.row());
+        }
         log.page = page;
         if deepened || matches!(log.text, Work::Empty) {
             log.search(ctx, &self.session.location, &self.picker.list.query);
@@ -390,6 +464,9 @@ impl App {
         log.reviewed.extend(reviewed);
         self.picker.list.chosen = log.list(&self.picker.list.query, selected);
         self.picker.focus |= self.picker.list.chosen != 0;
+        if missing && self.session.location.preview() {
+            self.load_log(self.picker.log.page.rows.len(), true);
+        }
     }
 
     // Every file in this commit is reviewed. Offer the next one in its list.
@@ -524,6 +601,11 @@ impl App {
         let mut open = None;
         let mut dismiss = false;
         let mut more = false;
+        let mut whole = false;
+        let mut page = false;
+        let mut link = None;
+        // Its description scrolls and holds a selection while it is drawn.
+        let mut review = self.picker.log.review.take();
         let before = self.picker.list.chosen;
         if self.picker.log.text.get().is_some() && !self.picker.log.text_listed {
             let log = &mut self.picker.log;
@@ -634,6 +716,7 @@ impl App {
             reset |= keys.reveal;
             // Results come and go while typing. Don't shrink until they are in.
             let least = if searching { log.height } else { 0. };
+            let least = if review.is_some() { available } else { least };
             let height = available.min((ROW_HEIGHT * count as f32).max(LIST_HEIGHT).max(least));
             log.height = height;
             if count == 0 {
@@ -680,6 +763,12 @@ impl App {
                 icons: &self.icons,
                 pointer: self.hover_rows,
             };
+            let mut details = |ui: &mut Ui, i: usize| match &mut review {
+                Some(review) if list.log.row(i).id.is_empty() => {
+                    link = review.details(ui, &self.icons, &mut self.frames);
+                }
+                _ => file = list.details(ui, i, height),
+            };
             if count > 1 {
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
@@ -707,33 +796,48 @@ impl App {
                         },
                     );
                     ui.separator();
-                    ui.vertical(|ui| file = list.details(ui, self.picker.list.chosen, height));
+                    ui.vertical(|ui| {
+                        ui.set_height(height);
+                        details(ui, self.picker.list.chosen);
+                    });
                 });
             } else {
                 self.picker.list.chosen = 0;
-                file = list.details(ui, 0, height);
+                ui.vertical(|ui| {
+                    ui.set_height(height);
+                    details(ui, 0);
+                });
             }
             let entry = log.row(self.picker.list.chosen);
+            let about = review.as_ref().filter(|_| entry.id.is_empty());
             ui.add_space(8.);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.session.single_commit() != Some(entry.id.as_str()) {
+                    if about.is_some() {
+                        whole = button(ui, "Show all changes   Enter", true).clicked() || inspect;
+                    } else if self.session.single_commit() != Some(entry.id.as_str()) {
                         inspect |= button(ui, "Inspect commit   Enter", true).clicked();
                     } else if !entry.paths.is_empty() {
                         inspect |= button(ui, "Open file   Enter", true).clicked();
                     }
-                    if self
-                        .icons
-                        .button(ui, Icon::Copy, crate::git::ref_label(&entry.id), false)
-                        .on_hover_text(format!("Copy full commit ID\n{}", entry.id))
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(entry.id.clone());
-                    }
-                    if button(ui, "Copy message", false).clicked() {
-                        let text = format!("{}\n\n{}", entry.subject, entry.body);
-                        ui.ctx().copy_text(text.trim_end().into());
+                    if let Some(review) = about {
+                        page = button(ui, format!("Open on {}", review.server), false)
+                            .on_hover_text(&review.url)
+                            .clicked();
+                    } else {
+                        if self
+                            .icons
+                            .button(ui, Icon::Copy, crate::git::ref_label(&entry.id), false)
+                            .on_hover_text(format!("Copy full commit ID\n{}", entry.id))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(entry.id.clone());
+                        }
+                        if button(ui, "Copy message", false).clicked() {
+                            let text = format!("{}\n\n{}", entry.subject, entry.body);
+                            ui.ctx().copy_text(text.trim_end().into());
+                        }
                     }
                     if !filter || ui.available_width() < 40. {
                         return;
@@ -757,7 +861,7 @@ impl App {
                     });
                 });
             });
-            if inspect || file.is_some() {
+            if about.is_none() && (inspect || file.is_some()) {
                 let path = file.as_ref().or(entry.paths.first());
                 let focus = path.map(|path| {
                     let listed = entry.paths.contains(path);
@@ -777,15 +881,24 @@ impl App {
             }
             log.read_files(ctx, std::iter::once(self.picker.list.chosen).chain(visible));
         });
+        if page {
+            link = review.as_ref().map(|review| review.url.clone());
+        }
+        self.picker.log.review = review;
         if self.picker.list.chosen != before {
             self.picker.log.select = None;
+        }
+        if let Some(link) = link {
+            self.open_web(&link);
         }
         if more {
             let page = &self.picker.log.page;
             let deepen = page.shallow && !page.more;
             self.load_log(2 * page.rows.len(), deepen);
         }
-        if modal.should_close() || dismiss {
+        if whole && self.session.inspection.is_some() {
+            self.end_inspection(ctx);
+        } else if modal.should_close() || dismiss || whole {
             self.close();
         } else if let Some((id, subject, focus)) = open {
             self.inspect(ctx, id, subject, focus);

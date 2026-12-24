@@ -3,6 +3,7 @@ mod delivery;
 mod language;
 mod reader;
 mod scan;
+pub use scan::Preview;
 
 use crate::{
     checkout::{self, Destination, Goal, Plan},
@@ -50,10 +51,12 @@ pub enum Issue {
 }
 
 pub enum Event {
-    Prepared(Result<Option<Arc<Plan>>, String>),
+    Prepared(Result<Arc<Plan>, String>),
     CheckedOut(Result<crate::location::Location, String>),
     CheckoutMatches(bool),
     ServerTip(Result<remote::Resolved, String>),
+    // A worktree of the project that is being previewed.
+    Clone(Option<PathBuf>),
     Qualified(crate::location::Location),
     DefaultBranch(Option<(String, String)>),
     Remotes(Result<Vec<(String, remote::Link)>, String>),
@@ -303,7 +306,7 @@ impl Jobs {
         &mut self,
         location: crate::location::Location,
         previous: Option<Arc<Snapshot>>,
-        preview: Option<remote::Preview>,
+        preview: scan::Preview,
     ) {
         self.scan.submit(location, previous, preview);
     }
@@ -517,15 +520,8 @@ impl Jobs {
         update: Option<remote::Resolved>,
     ) {
         self.lookup(move |cancel| {
-            let prepare = || {
-                if let Goal::Hosted(remote) = &goal
-                    && !checkout::matches_project(&repo, remote)?
-                {
-                    return Ok(None);
-                }
-                Plan::prepare(repo, goal, known, update, cancel).map(|p| Some(Arc::new(p)))
-            };
-            Event::Prepared(prepare().map_err(|e| format!("{e:#}")))
+            let plan = Plan::prepare(repo, goal, known, update, cancel);
+            Event::Prepared(plan.map(Arc::new).map_err(|e| format!("{e:#}")))
         });
     }
 

@@ -364,9 +364,7 @@ impl App {
 
     pub(super) fn open_target(&mut self, target: links::Target) {
         match target {
-            links::Target::Url(url) => self
-                .jobs
-                .hand_off(url.to_string(), move || crate::desktop::browse(&url)),
+            links::Target::Url(url) => self.open_web(url.as_str()),
             links::Target::Folder(path) => {
                 self.jobs.hand_off(path.display().to_string(), move || {
                     crate::desktop::show_folder(&path)

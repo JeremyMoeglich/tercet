@@ -133,6 +133,19 @@ fn address(line: &str, at: usize, whole: bool) -> Option<Range<usize>> {
     (span.contains(&at) && web(&line[span.clone()]).is_some()).then_some(span)
 }
 
+/// Every web address in a piece of prose.
+pub fn addresses(text: &str) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = vec![];
+    for (i, _) in text.match_indices("http") {
+        if found.last().is_none_or(|last| last.end <= i)
+            && let Some(span) = address(text, i, true)
+        {
+            found.push(span);
+        }
+    }
+    found
+}
+
 pub fn at(line: &str, at: usize, prose: bool) -> Option<Candidates> {
     let from = line.floor_char_boundary(at.saturating_sub(REACH));
     let to = line.floor_char_boundary(at + REACH);

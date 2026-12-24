@@ -264,8 +264,8 @@ impl App {
         if !self.picker.error.is_empty() {
             ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
         }
-        if self.picker.list.query.trim_start().starts_with("https://") {
-            match crate::remote::Link::parse(&self.picker.list.query) {
+        if let Some(link) = crate::remote::Link::read(&self.picker.list.query) {
+            match link {
                 Ok(link) => {
                     use crate::remote::{Provider, Target};
                     let name = match &link.target {

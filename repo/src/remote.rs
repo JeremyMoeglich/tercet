@@ -2,8 +2,8 @@
 //! Only a checkout binds it to a particular directory.
 mod api;
 mod fetch;
-pub use api::{Listing, Page, Review as PullRequest, Row};
-pub use fetch::{Fetched, Preview, Resolved, Session, Store};
+pub use api::{Listing, Page, Review as PullRequest, Row, State};
+pub use fetch::{Fetched, Resolved, Session, Store};
 
 use crate::git::oid;
 use anyhow::{Context, Result, bail, ensure};
@@ -322,6 +322,18 @@ pub struct Link {
 }
 
 impl Link {
+    /// Reads a web address. Browsers show one without its scheme, which only
+    /// a familiar host tells from other text.
+    pub fn read(text: &str) -> Option<Result<Self>> {
+        let text = text.trim();
+        if text.starts_with("https://") {
+            return Some(Self::parse(text));
+        }
+        let (host, _) = text.split_once('/')?;
+        Provider::for_host(&format!("https://{host}"))?;
+        Self::parse(&format!("https://{text}")).ok().map(Ok)
+    }
+
     // No requests, host guessing or instance detection. A review URL is
     // unambiguous. A custom project's bare clone URL needs a provider.
     pub fn parse(value: &str) -> Result<Self> {
@@ -343,6 +355,14 @@ impl Link {
             Branch(Provider),
             Commit(Option<Provider>),
         }
+        // On a familiar host, another provider's address is an ordinary page.
+        let known = provider;
+        let possible = |route: &Route| match route {
+            Route::Review(kind) | Route::File(kind) | Route::Branch(kind) => {
+                known.is_none_or(|known| known == *kind)
+            }
+            Route::Commit(_) => true,
+        };
         let routes = [
             (GitHub.marker(), Route::Review(GitHub)),
             (GitLab.marker(), Route::Review(GitLab)),
@@ -359,6 +379,7 @@ impl Link {
         if let Some((start, _)) = path.match_indices('/').nth(2)
             && let Some((at, marker, route)) = routes
                 .into_iter()
+                .filter(|(_, route)| possible(route))
                 .filter_map(|(marker, route)| {
                     Some((start + path[start..].find(marker)?, marker, route))
                 })
@@ -372,7 +393,18 @@ impl Link {
                     provider = Some(kind);
                     let n = first.parse().context("Expected a review number")?;
                     ensure!(n != 0, "Expected a positive review number");
-                    Target::Review(n)
+                    // One commit, picked from the list in the review.
+                    let commit = match rest.split_once('/') {
+                        Some(("commits" | "changes", id)) => Some(id.into()),
+                        _ => url
+                            .query_pairs()
+                            .find(|(name, _)| name == "commit_id")
+                            .map(|(_, id)| id),
+                    };
+                    match commit.filter(|id| oid(id)) {
+                        Some(id) => Target::Commit(id.to_ascii_lowercase()),
+                        None => Target::Review(n),
+                    }
                 }
                 Route::Branch(kind) if kind == Forgejo || !oid(first) => {
                     provider = Some(kind);
@@ -397,6 +429,14 @@ impl Link {
                     Target::Commit(tail.to_ascii_lowercase())
                 }
             });
+        } else if let Some(at) = path.find("/-/") {
+            // Issues, pipelines and other pages still name the project.
+            provider = Some(GitLab);
+            path = &path[..at];
+        } else if matches!(provider, Some(GitHub | Forgejo))
+            && let Some((at, _)) = path.match_indices('/').nth(2)
+        {
+            path = &path[..at];
         }
         let mut link = Self::repository(&format!("{origin}{path}"))?;
         link.provider = provider;
@@ -595,5 +635,59 @@ fn review_links_keep_their_server_and_project() -> Result<()> {
             .remote("")?;
     assert_eq!(branch.target, Target::Branch("fix/ü+a&b=c#%".into()));
     assert_eq!(Link::parse(&branch.url())?.remote("")?, branch);
+    Ok(())
+}
+
+#[test]
+fn links_beside_a_review_lead_to_its_commit_or_project() -> Result<()> {
+    let id = "ab".repeat(20);
+    let commit = Some(Target::Commit(id.clone()));
+    for (url, project, target) in [
+        (
+            "github.com/o/r/pull/7/commits/ID",
+            "github.com/o/r",
+            &commit,
+        ),
+        (
+            "github.com/o/r/pull/7/changes/ID",
+            "github.com/o/r",
+            &commit,
+        ),
+        (
+            "codeberg.org/o/r/pulls/7/commits/ID",
+            "codeberg.org/o/r",
+            &commit,
+        ),
+        (
+            "gitlab.com/g/s/r/-/merge_requests/7/diffs?commit_id=ID",
+            "gitlab.com/g/s/r",
+            &commit,
+        ),
+        (
+            "github.com/o/r/pull/7/changes",
+            "github.com/o/r",
+            &Some(Target::Review(7)),
+        ),
+        ("github.com/o/r/pulls", "github.com/o/r", &None),
+        ("github.com/o/r/pulls/user", "github.com/o/r", &None),
+        ("github.com/o/r/compare/a...b/c", "github.com/o/r", &None),
+        ("codeberg.org/o/r/issues/7", "codeberg.org/o/r", &None),
+        ("gitlab.com/g/s/r/-/issues/7", "gitlab.com/g/s/r", &None),
+    ] {
+        let url = url.replace("ID", &id);
+        let link = Link::read(&url).context("Not a link")??;
+        assert_eq!(link.url, format!("https://{project}"), "{url}");
+        assert_eq!(&link.target, target, "{url}");
+        assert!(link.provider.is_some(), "{url}");
+        assert_eq!(Link::read(&format!(" https://{url} ")).unwrap()?, link);
+    }
+    for text in [
+        "github.com",
+        "github.com/owner",
+        "src/main.rs",
+        "example.com/o/r",
+    ] {
+        assert!(Link::read(text).is_none(), "{text}");
+    }
     Ok(())
 }

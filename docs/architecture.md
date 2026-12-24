@@ -138,5 +138,6 @@ picker closes. The session owns it, and the dialog and F4 work on that one copy.
 Keep blocking I/O off the UI thread and the small CPU pool. Use
 [Work](../src/work.rs) for bounded calculations that can finish in the
 current frame or continue in the pool. Keep caches in memory, scoped to
-the source that makes them valid. New viewer state needs no entry in
-the recent places file.
+the source that makes them valid. Files that outlive one step belong in a
+[scratch folder](../repo/src/scratch.rs), which is removed even after a
+crash. New viewer state needs no entry in the recent places file.
