@@ -70,7 +70,7 @@ jobs:
           export HOME="$RUNNER_TEMP/test home" XDG_DATA_HOME="$RUNNER_TEMP/test data"
           "$RUNNER_TEMP/unpack/install.sh"
           "$HOME/.local/bin/tercet" --version
-          test -s "$XDG_DATA_HOME/applications/tercet.desktop"
+          grep -Fx "Exec=\"$HOME/.local/bin/tercet\" %f" "$XDG_DATA_HOME/applications/tercet.desktop"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
