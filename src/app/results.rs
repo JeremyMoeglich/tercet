@@ -372,8 +372,13 @@ impl App {
         match target {
             links::Target::Url(url) => self.open_web(url.as_str()),
             links::Target::Folder(path) => {
-                let place = &self.session.location;
-                let root = place.root().filter(|_| place.single_file().is_none());
+                let r = &self.session;
+                // A hosted review has no folder on disk, only its files.
+                let root = match r.location.root() {
+                    Some(_) if r.location.single_file().is_some() => None,
+                    None => r.s.as_ref().map(|s| s.root.as_path()),
+                    root => root,
+                };
                 let inside = root.and_then(|root| path.strip_prefix(root).ok());
                 if let Some(folder) = inside.and_then(crate::files::display) {
                     self.show_folder(&folder);

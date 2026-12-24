@@ -140,6 +140,15 @@ pub fn open(
     if entry.is_some() {
         describe_entry(&mut file_info, name, &sources, options.encoding);
     }
+    // A link such as `latest` can leave the kind of file to its target.
+    if member.is_none()
+        && file_info.language == Language::PLAIN
+        && super::extension(name).is_empty()
+        && let Some(path) = sources[1].as_ref().and_then(|src| src.path.as_ref())
+        && !path.ends_with(name)
+    {
+        file_info = FileInfo::detect(&path.to_string_lossy(), &sources, options.encoding);
+    }
     file_info.member = member.is_some();
     file_info.repository =
         modes[1] == crate::git::GITLINK && crate::git::nested(root, &request.path);

@@ -128,7 +128,7 @@ impl App {
                 let name = inner.as_deref().unwrap_or(path);
                 let link = self.session.link.as_ref().filter(|_| member.is_none());
                 let link = link.and_then(|link| link_target(ui, name, &link.target));
-                let taken = link.as_ref().map_or(0., |(_, width)| width + 6.);
+                let taken = link.as_ref().map_or(0., |(_, width)| *width);
                 let width = ui.available_width() - taken;
                 let response = path_label(ui, name, old.filter(|_| member.is_none()), width)
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -633,8 +633,8 @@ const PATH: f32 = 13.5;
 fn link_target(ui: &Ui, path: &str, target: &str) -> Option<(text::LayoutJob, f32)> {
     let name = path.rsplit('/').next().unwrap();
     let arrow = "→  ";
-    let around = measure_at(ui, arrow, PATH) + 9.;
-    let room = ui.available_width() - measure_at(ui, name, PATH) - around;
+    let around = measure_at(ui, arrow, PATH) + 15.;
+    let room = ui.available_width() - measure_at(ui, name, PATH) - around - 4.;
     if room < 24. {
         return None;
     }

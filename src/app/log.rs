@@ -354,13 +354,15 @@ impl App {
     }
 
     pub(super) fn line_origin(&mut self, side: usize, line: usize) {
-        if let Some(hit) = &self.session.current {
-            self.open_log(Request::Line {
-                path: hit.path.clone(),
-                base: side == 0,
-                line,
-            });
-        }
+        let Some(path) = self.session.origin_path() else {
+            self.message("The target of this link is outside the repository".into());
+            return;
+        };
+        self.open_log(Request::Line {
+            path,
+            base: side == 0,
+            line,
+        });
     }
 
     pub(super) fn open_log(&mut self, request: Request) {

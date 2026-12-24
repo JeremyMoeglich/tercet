@@ -296,6 +296,19 @@ impl Session {
             .is_some_and(|h| h.in_comparison(self.s.as_deref()))
     }
 
+    /// The file that Git has the lines on screen under, if they are in this
+    /// project. An unchanged link shows those of its target.
+    pub(super) fn origin_path(&self) -> Option<String> {
+        let link = self.link.as_ref().filter(|_| self.change().is_none());
+        match link.and_then(|link| link.file.as_ref()) {
+            Some(file) => {
+                let inside = file.strip_prefix(&self.s.as_ref()?.root).ok()?;
+                crate::files::display(inside).map(Into::into)
+            }
+            None => Some(self.current.as_ref()?.path.clone()),
+        }
+    }
+
     pub fn change(&self) -> Option<&crate::git::Change> {
         self.current.as_ref()?.change(self.s.as_deref())
     }
