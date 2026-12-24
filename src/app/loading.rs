@@ -400,8 +400,8 @@ impl App {
         if undo_changed {
             self.message("File changed at your last edit · Undo no longer available".into());
         } else if cleared {
-            self.edits.leave_file();
-            self.message("File changed on disk · Click in the file to resume editing".into());
+            self.edits.refuse();
+            self.message("File changed on disk · Click in the file to type".into());
         }
         if self.dialog == Some(Dialog::Symbols) {
             self.load_outline();

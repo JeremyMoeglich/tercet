@@ -5,6 +5,7 @@ use crate::document::Text;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Event as Input;
 use std::{collections::VecDeque, ops::Range};
+mod indent;
 mod save;
 use save::replace;
 
@@ -98,6 +99,7 @@ enum Action {
     Paste(String),
     Delete { back: bool, word: bool },
     Newline,
+    Indent { back: bool },
     Cut,
     Undo(bool),
 }
@@ -126,6 +128,7 @@ fn input(e: &Input) -> Option<Action> {
             // A held Enter can outlive the picker it confirmed. Only the
             // original press may write a newline to the working file.
             Key::Enter if !m.command && !repeat => Some(Action::Newline),
+            Key::Tab if !m.command && !m.ctrl => Some(Action::Indent { back: m.shift }),
             _ => None,
         },
         _ => None,
@@ -136,21 +139,41 @@ struct Edit {
     concurrent: Option<String>,
     data: Option<(String, u64)>,
     bom: bool,
-    line: usize,
-    col: usize,
+    // Line and UTF-16 column of both ends of the selection afterwards.
+    selected: [(usize, usize); 2],
+    // A line that stays where it is on screen, as numbered before and
+    // after. None when whole lines come or go.
+    steady: Option<(usize, usize)>,
+}
+
+fn line_at(text: &str, at: usize) -> usize {
+    text[..at].bytes().filter(|&b| b == b'\n').count()
 }
 
 impl Edit {
-    fn at(value: &str, caret: usize, bom: bool) -> Self {
-        let prefix = &value[..caret];
+    fn at(value: &str, selected: Range<usize>, bom: bool) -> Self {
         Self {
             data: None,
             concurrent: None,
             bom,
-            line: prefix.bytes().filter(|&b| b == b'\n').count(),
-            col: prefix.rsplit('\n').next().unwrap().encode_utf16().count(),
+            selected: [selected.start, selected.end].map(|at| {
+                let line = value[..at].rsplit('\n').next().unwrap();
+                (line_at(value, at), line.encode_utf16().count())
+            }),
+            steady: None,
         }
     }
+}
+
+// The line being changed stays where it is, even when a diff has to show
+// its old version above it. Removing whole lines puts them there instead,
+// and then everything above stays.
+fn steady(old: &str, new: &str, target: &Range<usize>) -> Option<(usize, usize)> {
+    let whole = |s: &str| s.is_empty() || s.ends_with('\n');
+    let added = &new[target.start..new.len() - (old.len() - target.end)];
+    let lines = whole(&old[..target.start]) && whole(&old[target.clone()]) && whole(added);
+    let line = line_at(old, target.start);
+    (!lines).then_some((line, line))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +301,7 @@ pub(super) struct History {
     group: Option<Group>,
     pub saved: Option<Instant>,
     pub undone: bool,
+    refused: Option<Instant>,
 }
 
 impl FileEdits {
@@ -333,6 +357,18 @@ impl History {
         self.group = None;
     }
 
+    // Text is being typed that goes nowhere. An Enter within it must not
+    // place a caret and let the rest of it into the file.
+    pub(super) fn refuse(&mut self) {
+        self.leave_file();
+        self.refused = Some(Instant::now());
+    }
+
+    fn settled(&self) -> bool {
+        self.refused
+            .is_none_or(|at| at.elapsed() > Duration::from_millis(750))
+    }
+
     // The budget belongs to the whole window. Evict old edits first, or
     // the most distant redo when the file is already fully undone.
     fn trim(&mut self) {
@@ -385,8 +421,6 @@ impl History {
 
     pub fn available(&self, r: &Session, redo: bool) -> bool {
         matches!(&r.doc, Some(Document::Text(t)) if t.editable)
-            && !r.snapshot()
-            && r.view.mode != Mode::Previous
             && self
                 .current(r)
                 .is_some_and(|i| self.files[i].available(redo))
@@ -430,6 +464,7 @@ impl History {
         let mut cut = None;
         let mut group = match actions[0] {
             Action::Insert(_) => Some(Group::Typing),
+            Action::Indent { back: false } if range.is_empty() => Some(Group::Typing),
             Action::Delete { back, word: false } if range.is_empty() => Some(if back {
                 Group::Backspace
             } else {
@@ -438,7 +473,7 @@ impl History {
             _ => None,
         };
         let undone = matches!(actions[0], Action::Undo(false));
-        let (mut caret, mut record, target) = if let Action::Undo(redo) = actions[0] {
+        let (mut selected, mut record, target) = if let Action::Undo(redo) = actions[0] {
             let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
             };
@@ -450,7 +485,8 @@ impl History {
                 "File changed on disk"
             );
             value.replace_range(target.clone(), after);
-            (change.at + after.len(), None, target)
+            let caret = change.at + after.len();
+            (caret..caret, None, target)
         } else {
             let mut at = range.start;
             let mut tail = value.len() - range.end;
@@ -464,6 +500,7 @@ impl History {
                 "\n"
             };
             for action in actions {
+                let mut selected = None;
                 let added = match action {
                     Action::Undo(_) => break,
                     Action::Insert(s) | Action::Paste(s) => {
@@ -478,16 +515,45 @@ impl History {
                         }
                     }
                     Action::Cut => {
+                        let line = range.is_empty();
+                        if line {
+                            range = value[..range.start].rfind('\n').map_or(0, |i| i + 1)
+                                ..value[range.end..]
+                                    .find('\n')
+                                    .map_or(value.len(), |i| range.end + i + 1);
+                        }
                         if !range.is_empty() {
-                            cut = Some(value[range.clone()].to_owned());
+                            let mut text = value[range.clone()].to_owned();
+                            // The last line may have no ending to take along.
+                            if line && !text.ends_with('\n') {
+                                text.push_str(newline);
+                            }
+                            cut = Some(text);
                         }
                         String::new()
                     }
                     Action::Newline => {
                         let line = value[..range.start].rsplit('\n').next().unwrap();
-                        let indent =
-                            &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
-                        format!("{newline}{indent}")
+                        let text = line.trim_start_matches([' ', '\t']);
+                        let added = format!("{newline}{}", &line[..line.len() - text.len()]);
+                        // Move the indentation down rather than leave it
+                        // behind on a blank line.
+                        if text.is_empty() {
+                            range.start -= line.len();
+                        }
+                        added
+                    }
+                    Action::Indent { back } => {
+                        let language = t.file_info.language;
+                        if back || !range.is_empty() {
+                            let (lines, added, after) =
+                                indent::shift(&value, range, back, language);
+                            range = lines;
+                            selected = Some(after);
+                            added
+                        } else {
+                            indent::tab(&value, range.start, language)
+                        }
                     }
                     Action::Delete { back, word } => {
                         if range.is_empty() {
@@ -501,13 +567,13 @@ impl History {
                 tail = tail.min(value.len() - range.end);
                 value.replace_range(range.clone(), &added);
                 let pos = range.start + added.len();
-                range = pos..pos;
+                range = selected.unwrap_or(pos..pos);
             }
             if value == old {
                 // Pasting the same text still replaces the selection. Move
                 // the caret without rewriting the file or changing undo.
                 self.group = None;
-                return Ok(Some(Edit::at(&value, range.start, bom)));
+                return Ok(Some(Edit::at(&value, range, bom)));
             }
             let change = Change {
                 at,
@@ -520,14 +586,19 @@ impl History {
             {
                 group = None;
             }
-            (range.start, Some(change), at..old.len() - tail)
+            (range, Some(change), at..old.len() - tail)
         };
+        let mut steady = steady(&old, &value, &target);
         let concurrent = replace(root, &relative, &old, &value, bom)?;
         let mut outside = None;
         if let Some(latest) = &concurrent {
             let update = Outside::between(&old, latest);
-            let offset = update.retry(&old, latest, &mut value, target)?;
-            caret = caret.saturating_add_signed(offset);
+            let offset = update.retry(&old, latest, &mut value, target.clone())?;
+            let start = target.start.saturating_add_signed(offset);
+            steady = steady.map(|(line, _)| (line, line_at(&value, start)));
+            for end in [&mut selected.start, &mut selected.end] {
+                *end = end.saturating_add_signed(offset);
+            }
             if let Some(ref mut c) = record {
                 c.at = c.at.saturating_add_signed(offset);
             }
@@ -574,7 +645,8 @@ impl History {
         self.undone = undone;
         self.saved = Some(Instant::now());
 
-        let mut edit = Edit::at(&value, caret, bom);
+        let mut edit = Edit::at(&value, selected, bom);
+        edit.steady = steady;
         edit.data = Some((value, version));
         edit.concurrent = concurrent;
         Ok(Some(edit))
@@ -632,6 +704,29 @@ impl App {
         self.apply_edits(ctx, vec![Action::Undo(redo)]);
     }
 
+    fn read_only(r: &Session, t: &Text) -> String {
+        if r.snapshot() {
+            "This revision is read-only · Edit files in a working tree"
+        } else if t.book.is_some() {
+            "Paged files are read-only"
+        } else if r.view.options.format == Format::JsonFormatted {
+            "Formatted preview is read-only · Switch to JSON source to edit"
+        } else if r.view.mode == Mode::Previous {
+            "Select only text in the working tree to edit"
+        } else if t.encoding != "UTF-8" {
+            "Only UTF-8 files can be edited"
+        } else {
+            // The same check as for saving knows what is special about it.
+            return r
+                .current
+                .as_ref()
+                .filter(|h| !h.external && !t.file_info.member)
+                .and_then(|h| save::open(r.location.root()?, &h.relative()).err())
+                .map_or("This file is read-only".into(), |e| e.to_string());
+        }
+        .into()
+    }
+
     fn apply_edits(&mut self, ctx: &Context, actions: Vec<Action>) {
         let r = &mut self.session;
         let Some(Document::Text(t)) = &r.doc else {
@@ -644,46 +739,74 @@ impl App {
         {
             return;
         }
-        let undo = matches!(actions[0], Action::Undo(_));
-        let redo = matches!(actions[0], Action::Undo(true));
-        let active = r.view.selection.filter(|s| s.kind == SelectionKind::Active);
-        let range = match active {
-            // Esc clears the caret, but undo still belongs to this file.
-            None if undo => Some(0..0),
-            None if t.editable && !r.active_base() && self.lookup.is_none() => {
-                self.message(format!(
-                    "Click in the file to type, or press {} then Enter",
-                    ctx.format_shortcut(&keys::LINE)
-                ));
+        let caret = r.view.selection.filter(|s| s.kind == SelectionKind::Active);
+        let shift = matches!(actions[0], Action::Indent { .. });
+        if shift {
+            // Without a caret, Tab moves on to the next control.
+            if !t.editable || caret.is_none() {
                 return;
             }
-            None => return,
-            Some(sel) => sel.editable_range(t),
+            ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+        }
+        if !t.editable {
+            let reason = Self::read_only(r, t);
+            self.message(reason);
+            return;
+        }
+        let (undo, redo) = match actions[0] {
+            Action::Undo(redo) => (true, redo),
+            _ => (false, false),
         };
-        let Some(range) =
-            range.filter(|_| t.editable && !r.snapshot() && r.view.mode != Mode::Previous)
-        else {
-            let reason = if r.snapshot() {
-                "This revision is read-only · Edit files in a working tree"
-            } else if t.book.is_some() {
-                "Paged files are read-only"
-            } else if r.view.options.format == Format::JsonFormatted {
-                "Formatted preview is read-only · Switch to JSON source to edit"
-            } else if r.view.mode == Mode::Previous || t.editable {
-                "Select only text in the working tree to edit"
-            } else if t.encoding != "UTF-8" {
-                "Only UTF-8 files can be edited"
-            } else {
-                "This file is read-only"
-            };
-            self.message(reason.into());
+        let range = match caret {
+            // Esc clears the caret, but undo still belongs to this file.
+            _ if undo => Some(0..0),
+            Some(selection) => selection.editable_range(t, shift),
+            None if self.lookup.is_some() => return,
+            None => {
+                let mark = r.view.reading_caret(t);
+                let typing = mark.is_some_and(|s| s.edit_points(t).is_some());
+                let enter = matches!(actions[0], Action::Newline);
+                if let Some(mark) = mark
+                    && typing
+                    && enter
+                    && self.edits.settled()
+                {
+                    r.view.stand(mark, t.page);
+                    r.view.reveal_caret = true;
+                    return;
+                }
+                if !enter {
+                    self.edits.refuse();
+                }
+                let hint = if typing {
+                    "Click or press Enter to type"
+                } else {
+                    "Click in the file to type"
+                };
+                self.message(hint.into());
+                return;
+            }
+        };
+        let Some(range) = range else {
+            self.message("Select only text in the working tree to edit".into());
             return;
         };
         match self.edits.apply(ctx, r, t, range, actions) {
             Ok(Some(edit)) => {
+                let backwards = caret.is_some_and(|s| s.head < s.anchor);
+                let [mut anchor, mut head] = edit.selected;
+                if backwards {
+                    std::mem::swap(&mut anchor, &mut head);
+                }
+                let select = |view: &mut View, t: &Text| {
+                    view.place(t, head.0, false, head.1);
+                    if anchor != head {
+                        view.extend(t, anchor.0, anchor.1);
+                    }
+                    view.reveal_caret = true;
+                };
                 let Some((data, version)) = edit.data else {
-                    r.view.place(t, edit.line, false, edit.col);
-                    r.view.reveal_caret = true;
+                    select(&mut r.view, t);
                     return;
                 };
                 self.jobs.invalidate_file();
@@ -700,6 +823,9 @@ impl App {
                     text.lines[1].len()
                 };
                 let view = &mut r.view;
+                let pin = edit
+                    .steady
+                    .and_then(|(line, after)| Some((after, view.pin(&text, line)?)));
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
                 if !view.updates.is_empty() && before != after.lines[1].len() {
                     let delta = after.lines[1].len() as isize - before as isize;
@@ -709,10 +835,10 @@ impl App {
                         .map(|(&line, &column)| {
                             let shifted = line.saturating_add_signed(delta);
                             (
-                                if shifted >= edit.line {
+                                if shifted >= head.0 {
                                     shifted
                                 } else {
-                                    line.min(edit.line)
+                                    line.min(head.0)
                                 },
                                 column,
                             )
@@ -722,21 +848,11 @@ impl App {
                 view.hover = None;
                 view.find.refresh();
                 view.occurrences = Default::default();
-                view.place(&after, edit.line, false, edit.col);
-                // A watcher refresh can arrive before the first paint. Its
-                // starting point must exist even when the edit removed rows.
-                if let Some(s) = view.selection {
-                    (view.reading.row, view.reading.column) = s.head;
-                    view.reading.side = 1;
-                }
-                if active.is_none() {
+                select(view, &after);
+                view.hold(&after, pin);
+                if caret.is_none() {
                     view.release_cursor();
                 }
-                view.anchor.row = view
-                    .anchor
-                    .row
-                    .min(view.rows(&after).len().saturating_sub(1));
-                view.reveal_caret = true;
                 r.search.changed();
                 self.jobs.highlight(
                     &after,
@@ -759,11 +875,9 @@ impl App {
             Err(e) => {
                 // Never save the tail of a failed typing gesture. Reload even
                 // without a watcher and let the next deliberate edit retry.
-                self.edits.leave_file();
+                self.edits.refuse();
                 r.leave_text();
-                self.warn(format!(
-                    "Edit not saved · {e:#} · Click in the file to resume editing"
-                ));
+                self.warn(format!("Edit not saved · {e:#}"));
                 self.load(None);
             }
         }
@@ -795,6 +909,21 @@ mod tests {
         let mut expected = latest;
         expected.insert(at + "🍊\n".len(), 'x');
         assert_eq!(typed, expected);
+    }
+
+    #[test]
+    fn the_page_holds_the_edited_line_except_for_whole_lines() {
+        let old = "one\ntwo\nthree\n";
+        let edit = |target: Range<usize>, added: &str| {
+            let mut new = old.to_owned();
+            new.replace_range(target.clone(), added);
+            steady(old, &new, &target)
+        };
+        assert_eq!(edit(5..5, "x"), Some((1, 1)));
+        assert_eq!(edit(7..7, "\n"), Some((1, 1)));
+        assert_eq!(edit(3..4, ""), Some((0, 0)));
+        assert_eq!(edit(4..8, ""), None);
+        assert_eq!(edit(8..8, "new\n"), None);
     }
 
     #[test]

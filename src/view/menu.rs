@@ -23,6 +23,8 @@ impl View {
         if s.empty() {
             s = s.line();
             s.include_segments(self.source_cell(t, false)?.0);
+            // Up to the next line, to take the line ending along.
+            s.head = (s.head.0 + 1, 0);
         }
         Some(TextAction::Copy(s))
     }
@@ -108,8 +110,7 @@ impl View {
         let git = source && hit.in_comparison(snapshot);
         let hosted =
             snapshot.and_then(|s| Some((&s.remote.as_ref()?.project, s.revision(side == 0)?)));
-        let writable =
-            side == 1 && t.editable && self.selection.is_some_and(|s| s.edit_points(t).is_some());
+        let writable = side == 1 && self.selection.is_some_and(|s| s.edit_points(t).is_some());
         let patch = git
             && change.is_some_and(|c| c.has_patch(true))
             && t.comparison != crate::document::Comparison::Same

@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     document::Row,
     scroll::{Extent, Position as PagePosition, Target as PageTarget},
-    selection::PageMove,
+    selection::{PageMove, indentation},
     wrap::Flow,
 };
 use std::sync::Arc;
@@ -207,6 +207,62 @@ impl View {
         self.preferred_column = None;
     }
 
+    // Select from here to the caret.
+    pub fn extend(&mut self, t: &Text, line: usize, column: usize) {
+        if let Some(point) = self.point(t, 1, line, column)
+            && let Some(s) = &mut self.selection
+        {
+            s.anchor = point;
+        }
+    }
+
+    // Where typing starts from the marked reading position.
+    pub fn reading_caret(&self, t: &Text) -> Option<Selection> {
+        let split = self.split && self.mode == Mode::Compare;
+        if let Some(s) = self.selection {
+            return Some(Selection::caret(s.head_page, s.pane, s.head));
+        }
+        let rows = self.rows(t);
+        let row = self.focus?;
+        let (row, side, column) = match self.find.active(t, rows) {
+            Some(found) if found.0 == row => found,
+            _ => {
+                // A change starts with what it removes. Type into what
+                // replaced it, at the first difference.
+                let row = (row..rows.len()).find(|&i| rows[i].b.is_some())?;
+                let line = &t.lines[1][rows[row].b?];
+                let start = line.highlights.first().map(|r| r.start);
+                (row, 1, start.unwrap_or(indentation(&line.raw)))
+            }
+        };
+        let pane = split.then_some(side);
+        Some(Selection::caret(t.page, pane, (row, column)))
+    }
+
+    // Where a line of the working copy is on the screen.
+    pub fn pin(&self, t: &Arc<Text>, line: usize) -> Option<crate::wrap::Anchor> {
+        let (row, _) = self.point(t, 1, line, 0)?;
+        Some(self.layouts.shown(t)?.pin(self.scroll, row, 1, 0))
+    }
+
+    // Keep a line there after an edit, or else the first visible row. A
+    // watcher refresh can arrive before the first paint, so the reading
+    // position must exist even when the edit removed rows.
+    pub fn hold(&mut self, t: &Text, pin: Option<(usize, crate::wrap::Anchor)>) {
+        if let Some((line, pin)) = pin
+            && let Some((row, _)) = self.point(t, 1, line, 0)
+        {
+            self.anchor = pin;
+            self.anchor.row = row;
+        }
+        let rows = self.rows(t);
+        let row = self.anchor.row.min(rows.len().saturating_sub(1));
+        let side = rows.get(row).map_or(1, |r| r.side());
+        self.anchor.row = row;
+        self.reading = self.anchor;
+        self.reading.side = side;
+    }
+
     // Keep the head at the beginning so Back, line origin and Ctrl+F use
     // the same location. A live file may have changed since the search.
     pub fn mark_result(&mut self, t: &Text, side: usize, line: usize, column: usize, word: &str) {
@@ -233,6 +289,14 @@ impl View {
     pub fn jump(&mut self, t: &Text, line: Option<usize>, base: bool, column: usize) {
         if let Some(line) = line {
             self.place(t, line, base, column);
+            if column == 0
+                && let Some((text, side, n, _)) = self.source_cell(t, false)
+            {
+                let start = indentation(&text.lines[side][n].raw);
+                if let Some(s) = &mut self.selection {
+                    (s.head.1, s.anchor.1) = (start, start);
+                }
+            }
             self.offset = None;
             self.anchor = crate::wrap::Anchor::near(self.focus.unwrap_or(0), 0.);
             self.anchor.side = usize::from(self.mode != Mode::Previous && !base);
@@ -426,6 +490,7 @@ impl View {
             Jump::Line { side, line, column } => {
                 self.jump(t, Some(line), side == 0, column);
                 if let Some(word) = matched {
+                    self.place(t, line, side == 0, column);
                     self.mark_result(t, side, line, column, word);
                 }
             }

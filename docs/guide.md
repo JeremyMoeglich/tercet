@@ -108,15 +108,17 @@ Click the filename to copy its path. On Unix, copy a name containing invalid byt
 
 ## Edit a working file
 
-**Typing saves immediately.** A vertical caret means you can type. Click in writable text, use Ctrl+G and Enter, or open a specific line with Ctrl+P (`src/cart.rs:42`). Back and Forward can restore that caret when the text still matches.
+**Typing saves immediately.** A vertical caret means you can type. Click in writable text, or press **Enter** to type at the marked reading position, for example a search result, a Find match or a change. Going to a line with Ctrl+G or Ctrl+P (`src/cart.rs:42`) places the caret at the start of its text. Back and Forward can restore the caret when the text still matches.
+
+**Tab** indents by the width the file already uses, with a tab if the lines around it do. With a selection it indents those lines, and **Shift+Tab** moves them back. Without a caret, Tab moves between controls. **Home** goes to the start of the text on a line, then to the start of the line. Without a selection, **Ctrl+C** copies the whole line and **Ctrl+X** cuts it. Paste it at the start of another line to put it above.
 
 In Split, edit the right pane. In Unified, edit context and added lines. A selection crossing a deletion is read-only.
 
-An underline marks a reading position. You can navigate, select and copy from there. Clicking the sidebar stops typing and keeps the selection available to copy. Double-click selects a word. Triple-click or click a line number for a line. Drag to extend the selection. Other exact matches highlight as you scroll.
+An underline marks a reading position or text you can't edit. You can navigate, select and copy from there. Clicking the sidebar stops typing and keeps the selection available to copy. Double-click selects a word. Triple-click or click a line number for a line. Drag to extend the selection. Other exact matches highlight as you scroll.
 
 **Ctrl+Z** undoes an edit in the current file. **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can visit other files and come back. Undo history is bounded, lives in memory and clears on checkout.
 
-Tercet checks the file before saving. When a separate edit leaves the surrounding text unambiguous, it can retry once against the newer copy. If a save fails, check the message and the updated text before clicking and retyping. There is no draft to recover. Avoid editing the same lines in two programs at once.
+Tercet checks the file before saving. When a separate edit leaves the surrounding text unambiguous, it can retry once against the newer copy. If a save fails, check the message and the updated text before you resume. There is no draft to recover. Avoid editing the same lines in two programs at once.
 
 Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
 

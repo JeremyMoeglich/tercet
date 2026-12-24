@@ -65,7 +65,6 @@ impl View {
         }
         let point = Selection::caret(s.head_page, s.pane, s.head);
         if s.kind == SelectionKind::Active
-            && t.editable
             && let Some(lines) = point.edit_target(t)
         {
             for line in lines {
@@ -306,16 +305,11 @@ impl View {
             Some(s)
         });
         let selection = selection.filter(|s| {
-            if after.editable
-                && let Some(target) = s.edit_target(after)
-            {
-                return before.editable
-                    && self
-                        .selection
-                        .and_then(|old| old.edit_target(before))
-                        .is_some_and(|original| original.eq(target));
-            }
-            true
+            s.edit_target(after).is_none_or(|target| {
+                self.selection
+                    .and_then(|old| old.edit_target(before))
+                    .is_some_and(|original| original.eq(target))
+            })
         });
         self.focus = self.focus.and_then(|row| {
             if self.selection.is_some_and(|s| s.head_page != before.page) {

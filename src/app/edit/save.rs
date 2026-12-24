@@ -1,9 +1,9 @@
 //! A save either replaces exactly the text the reader saw, returns
 //! a newer working copy to check, or fails without writing the file.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::Path,
 };
 
@@ -62,6 +62,31 @@ fn preserve_attributes(current: &fs::File, temp: &fs::File) -> Result<()> {
     Ok(())
 }
 
+// The errors also explain why a file that was opened for reading can't be
+// edited.
+pub(super) fn open(root: &Path, relative: &Path) -> Result<(fs::File, fs::Metadata)> {
+    match crate::files::inspect(root, relative, |_| {}) {
+        Ok(ty) if ty.is_symlink() => bail!("Symbolic links are read-only"),
+        Err(e) if e.kind() == ErrorKind::NotFound => bail!("File was deleted"),
+        ty => ensure!(
+            ty.is_ok_and(|ty| ty.is_file()),
+            "This path is no longer a regular file"
+        ),
+    }
+    // Opening without truncating also respects write permissions in a
+    // writable directory. Replacing a hard link would silently split it.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(relative))
+        .map_err(|e| match e.kind() {
+            ErrorKind::PermissionDenied => anyhow::anyhow!("File is write-protected"),
+            _ => e.into(),
+        })?;
+    let meta = crate::files::edit_metadata(&file)?;
+    Ok((file, meta))
+}
+
 pub(super) fn replace(
     root: &Path,
     relative: &Path,
@@ -74,18 +99,11 @@ pub(super) fn replace(
             && crate::pages::fits_in_memory(new),
         "This edit would require the paged viewer"
     );
-    ensure!(
-        crate::files::entry_type(root, relative).is_some_and(|ty| ty.is_file()),
-        "This path is no longer a regular file"
-    );
+    let (current, meta) = open(root, relative)?;
     let path = root.join(relative);
-    // Opening without truncating also respects write permissions in a
-    // writable directory. Replacing a hard link would silently split it.
-    let current = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-    let meta = crate::files::edit_metadata(&current)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => {
+            ErrorKind::PermissionDenied => {
                 anyhow::anyhow!("Cannot write to the containing folder")
             }
             _ => e.into(),

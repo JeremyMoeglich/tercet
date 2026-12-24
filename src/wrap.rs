@@ -116,6 +116,14 @@ impl Cache {
         slot.flow.clone()
     }
 
+    // The layout this text was last drawn with.
+    pub fn shown(&self, text: &Arc<Text>) -> Option<&Flow> {
+        let slot = &self.0[text.page % 3];
+        Arc::downgrade(text)
+            .ptr_eq(&slot.text)
+            .then_some(&*slot.flow)
+    }
+
     pub fn reveal(&mut self, text: &Text, row: usize) -> Arc<Flow> {
         let slot = &mut self.0[text.page % 3];
         if slot.flow.hidden(row).is_some() {
@@ -433,14 +441,20 @@ impl Flow {
         side: usize,
         column: usize,
     ) -> Option<Anchor> {
+        let anchor = self.pin(scroll, row, side, column);
+        (anchor.offset.y <= 0. && HEIGHT - anchor.offset.y <= height).then_some(anchor)
+    }
+
+    // The same without requiring the point to be visible.
+    pub fn pin(&self, scroll: Vec2, row: usize, side: usize, column: usize) -> Anchor {
         let y = self.visual(row, side, column) as f32 * HEIGHT;
-        (y >= scroll.y && y + HEIGHT <= scroll.y + height).then_some(Anchor {
+        Anchor {
             row,
             side,
             column,
             offset: scroll - vec2(0., y),
             placement: Placement::Scroll,
-        })
+        }
     }
 
     pub fn center_anchor(

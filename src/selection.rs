@@ -12,6 +12,11 @@ pub fn columns(s: &str) -> usize {
     s.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
+// Where the text of a line starts, for Home and for a jump to the line.
+pub fn indentation(raw: &str) -> usize {
+    columns(&raw[..raw.len() - raw.trim_start_matches([' ', '\t']).len()])
+}
+
 pub fn motion(key: Key) -> bool {
     matches!(
         key,
@@ -305,10 +310,13 @@ impl Selection {
                     }
                     .unwrap_or(row);
                 }
-                next.1 = if back {
+                let start = indentation(raw);
+                next.1 = if !back {
+                    columns(line(next.0).unwrap_or_default())
+                } else if mods.command || col == start {
                     0
                 } else {
-                    columns(line(next.0).unwrap_or_default())
+                    start
                 };
             }
             Key::ArrowLeft | Key::ArrowRight
@@ -557,29 +565,39 @@ impl Selection {
     }
 
     // Source line and byte column of the two ends of an edit.
-    pub(super) fn edit_points(self, t: &Text) -> Option<[(usize, usize); 2]> {
+    fn ends(self, t: &Text) -> Option<[(usize, usize); 2]> {
+        if !t.editable || self.pane == Some(0) {
+            return None;
+        }
         if let Some(side) = self.whole {
             return (side == 1).then_some([(0, 0), (t.lines[1].len(), 0)]);
         }
-        let rows = self.rows(t);
-        let (a, b) = (self.anchor.min(self.head), self.anchor.max(self.head));
-        if self.pane == Some(0)
-            || (self.pane.is_none() && rows.get(a.0..=b.0)?.iter().any(|r| r.b.is_none()))
-        {
-            return None;
-        }
-        let point = |(row, col): (usize, usize)| {
-            let n = rows.get(row)?.b?;
+        let point = |(row, col): Point| {
+            let n = self.rows(t).get(row)?.b?;
             Some((n, byte_at(&t.lines[1][n].raw, col)))
         };
-        Some([point(a)?, point(b)?])
+        Some([
+            point(self.anchor.min(self.head))?,
+            point(self.anchor.max(self.head))?,
+        ])
     }
 
-    pub fn editable_range(self, t: &Text) -> Option<Range<usize>> {
-        if self.kind != SelectionKind::Active {
-            return None;
-        }
-        let [(first, start), (last, end)] = self.edit_points(t)?;
+    // Typing never replaces deleted lines along with the text around them.
+    pub(super) fn edit_points(self, t: &Text) -> Option<[(usize, usize); 2]> {
+        let rows = self.anchor.0.min(self.head.0)..=self.anchor.0.max(self.head.0);
+        let clear = self.whole.is_some()
+            || self.pane.is_some()
+            || self.rows(t).get(rows)?.iter().all(|r| r.b.is_some());
+        clear.then(|| self.ends(t))?
+    }
+
+    // Moving whole lines sideways leaves deleted lines between them alone.
+    pub fn editable_range(self, t: &Text, lines: bool) -> Option<Range<usize>> {
+        let [(first, start), (last, end)] = if lines {
+            self.ends(t)?
+        } else {
+            self.edit_points(t)?
+        };
         let size = |lines: &[crate::document::Line]| {
             lines
                 .iter()
@@ -883,6 +901,20 @@ impl Occurrences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_lines_shift_across_a_deletion() {
+        let mut t = Text::new("a\nold\n  b\n", "a\n  b\n", "rs");
+        let s = Selection {
+            anchor: (0, 0),
+            head: (2, 3),
+            ..Default::default()
+        };
+        assert!(s.editable_range(&t, true).is_none());
+        t.editable = true;
+        assert!(s.editable_range(&t, false).is_none());
+        assert_eq!(s.editable_range(&t, true), Some(0..5));
+    }
+
     #[test]
     fn backwards_drag_skips_alignment_gaps_and_preserves_tabs() {
         let t = Text::new("one\n\tβeta\nend", "one\n\tβeta\nadded\nend", "rs");

@@ -986,7 +986,9 @@ impl View {
                         } else {
                             sel.head.1 - piece.start
                         });
-                        if keys && sel.kind == SelectionKind::Reading {
+                        // Only promise typing where it works.
+                        let reading = sel.kind == SelectionKind::Reading;
+                        if keys && (reading || sel.edit_points(t).is_none()) {
                             let y = r.bottom() - 3.;
                             code.hline(cx..=cx + advance, y, Stroke::new(1.5, DIM));
                         } else if keys {

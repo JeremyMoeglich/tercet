@@ -187,7 +187,7 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
     view.land(&t, jump, hit.take_match().as_deref());
     let found = view.selection.unwrap();
     assert_eq!(found.text(&t), "cat");
-    assert!(found.editable_range(&t).is_none());
+    assert_eq!(found.kind, crate::selection::SelectionKind::Search);
     let mut reading = found;
     reading.move_key(
         &t,
@@ -197,7 +197,7 @@ fn changed_search_respects_rename_side_and_unicode_columns() -> Result<()> {
         &mut None,
     );
     assert!(reading.empty());
-    assert!(reading.editable_range(&t).is_none());
+    assert_eq!(reading.kind, crate::selection::SelectionKind::Reading);
     view.land(&t, jump, Some("stale"));
     assert!(view.selection.is_none());
     options.kind = Kind::Regex;
@@ -401,6 +401,24 @@ fn a_jump_lands_on_its_line_after_the_layout_changed_elsewhere() {
         let caret = view.selection.unwrap();
         assert_eq!((row(caret.head.0), caret.head.1), (Some(line), 2));
         assert_eq!(caret.pane, split.then_some(side));
+    }
+}
+
+#[test]
+fn enter_types_into_the_replacement_of_a_deleted_line() {
+    use crate::document::Mode;
+    let mut t = Text::new("a\n  let x = 1;\nb\n", "a\n  let x = 2;\nb\n", "rs");
+    t.allow_input(Mode::Compare);
+    for (split, row) in [(false, 2), (true, 1)] {
+        let mut view = crate::view::View {
+            split,
+            mode: Mode::Compare,
+            ..Default::default()
+        };
+        view.step(&t, false, true);
+        let caret = view.reading_caret(&t).unwrap();
+        assert_eq!(caret.head, (row, 10));
+        assert!(caret.editable_range(&t, false).is_some());
     }
 }
 
