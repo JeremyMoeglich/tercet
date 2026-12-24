@@ -499,12 +499,12 @@ fn live_notifications_coalesce_writes() -> Result<()> {
     let mut watch = None;
     Watch::sync(&mut watch, &s, &cmp, &|| false)?;
     let mut watch = watch.unwrap();
+    let start = std::time::Instant::now();
     for _ in 0..15 {
         fs::write(root.join("empty/nested/Cargo.lock"), "x")?;
     }
     assert!(watch.due(&s).is_none());
     // Native notification delivery is asynchronous, especially on macOS.
-    let start = std::time::Instant::now();
     while watch.due(&s).is_none() {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         std::thread::sleep(std::time::Duration::from_millis(50));
