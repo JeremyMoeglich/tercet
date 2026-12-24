@@ -1,6 +1,6 @@
 use crate::{
     document::media::Texture,
-    theme::{ACCENT, FG, label},
+    theme::{ACCENT, FG, label, measure},
 };
 use anyhow::Context as _;
 use eframe::{egui::*, egui_wgpu::RenderState};
@@ -220,6 +220,17 @@ impl Icons {
             Button::new((image, label(title, color)))
         };
         Self::control(ui, btn, active)
+    }
+
+    /// A button that turns into its opposite in place, with room for both names.
+    pub fn switch(&self, ui: &mut Ui, icon: Icon, [name, opposite]: [&str; 2]) -> Response {
+        if name.is_empty() {
+            return self.button(ui, icon, "", false);
+        }
+        let image = self.image(icon, FG);
+        let spare = (measure(ui, opposite) - measure(ui, name)).max(0.);
+        let room = Atom::paint(vec2(spare, 1.), |_, _| {});
+        Self::control(ui, Button::new((image, label(name, FG), room)), false)
     }
 
     pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {

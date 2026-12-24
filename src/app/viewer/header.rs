@@ -58,38 +58,31 @@ impl App {
             ui.add_space(6.);
             ui.spacing_mut().item_spacing.x = 2.;
             action = self.review_controls(ui, hit);
-            if !missing {
-                (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
-            }
+            // Switching back and forth leaves the button under the pointer. The
+            // menu can grow toward the path without moving its own text.
             if !missing
-                && ui.available_width() > 125.
+                && ui.available_width() > 220.
                 && let Some((icon, title, new_format, language)) =
                     super::alternative(&self.session, file, format, options)
-                && self
+            {
+                let names = [new_format, format].map(switch_name);
+                let names = if ui.available_width() < 330. {
+                    [""; 2]
+                } else {
+                    names
+                };
+                if self
                     .icons
-                    .button(
-                        ui,
-                        icon,
-                        if ui.available_width() < 204. {
-                            ""
-                        } else {
-                            match new_format {
-                                Format::JsonExplorer => "Explore",
-                                Format::JsonFormatted => "Formatted",
-                                Format::Image | Format::Markdown => "Preview",
-                                Format::Text => "Source",
-                                Format::Archive => "Archive",
-                                Format::Table => "Table",
-                                _ => "PDF",
-                            }
-                        },
-                        false,
-                    )
+                    .switch(ui, icon, names)
                     .on_hover_text(hint(ui, title, keys::SWITCH_VIEW))
                     .clicked()
-            {
-                options.format = new_format;
-                options.language = language;
+                {
+                    options.format = new_format;
+                    options.language = language;
+                }
+            }
+            if !missing {
+                (anchor, layout) = self.display_controls(ui, info, &mut options, &mut action);
             }
             if !matches!(encoding, "" | "UTF-8") && ui.available_width() > 220. {
                 ui.label(label(encoding, ACCENT));
@@ -395,19 +388,28 @@ impl App {
             Format::Markdown => Some("Preview"),
             _ => None,
         };
-        let title = match format {
-            None => version.to_owned(),
+        let (prefix, version) = match format {
             Some(name)
                 if mode == Mode::Compare && (second.is_empty() || ui.available_width() < 275.) =>
             {
-                name.to_owned()
+                (String::new(), name)
             }
-            Some(name) => format!("{name} · {version}"),
+            Some(name) => (format!("{name} ·"), version),
+            None => (String::new(), version),
         };
-        let max_width = (ui.available_width() - 94.).max(60.);
+        let title = format!("{prefix} {version}");
+        let title = title.trim_start();
+        let max_width = ui.available_width() - 94. - measure(ui, &prefix);
+        let version = label(fit(ui, version, max_width.max(60.)), FG);
+        // On its own, the version keeps its exact place without the prefix.
+        let button = if prefix.is_empty() {
+            Button::new(version)
+        } else {
+            Button::new((label(prefix, FG), version))
+        };
         let menu = ui
             .add(
-                Button::new(label(fit(ui, &title, max_width), FG))
+                button
                     .right_text(self.icons.image(Icon::ChevronDown, DIM))
                     .frame_when_inactive(false),
             )
@@ -549,6 +551,19 @@ impl App {
                 }
             }
         }
+    }
+}
+
+fn switch_name(format: Format) -> &'static str {
+    match format {
+        Format::JsonExplorer => "Explore",
+        Format::JsonFormatted => "Formatted",
+        Format::Image | Format::Markdown => "Preview",
+        Format::Text => "Source",
+        Format::Archive => "Archive",
+        Format::Table => "Table",
+        Format::Hex => "Hex",
+        _ => "PDF",
     }
 }
 
