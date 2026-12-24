@@ -416,6 +416,12 @@ pub(super) fn media_bar(
     active: bool,
 ) -> anyhow::Result<()> {
     let both = player.tracks().iter().all(Option::is_some);
+    let mut bar = bar;
+    if (0..2).any(|i| player.sound(i).is_some()) && bar.width() > 520. {
+        let slider;
+        (bar, slider) = bar.split_left_right_at_x(bar.right() - 84.);
+        volume_slider(ui, slider);
+    }
     let spare = (bar.width() - 274.).max(0.);
     let width = if both {
         (spare / 2.).min(193.)
@@ -480,6 +486,39 @@ pub(super) fn media_bar(
         caption(ui, area, end, DIM, &variants, &track.detail);
     }
     Ok(())
+}
+
+fn volume_slider(ui: &mut Ui, area: Rect) {
+    use crate::document::media::audio;
+    let track = Rect::from_center_size(area.center(), vec2(area.width() - 24., 3.));
+    let response = ui.interact(
+        track.expand2(vec2(7., 12.)),
+        ui.scope_id().with("volume"),
+        Sense::click_and_drag(),
+    );
+    if (response.is_pointer_button_down_on() || response.clicked())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let volume = remap_clamp(at.x, track.x_range(), 0.0..=100.);
+        audio::set_volume(volume.round() as u8);
+    }
+    if response.drag_stopped() || response.clicked() {
+        audio::settle_volume();
+    }
+    let volume = audio::volume();
+    let color = if response.hovered() || response.dragged() {
+        FG
+    } else {
+        DIM
+    };
+    let x = track.left() + track.width() * f32::from(volume) / 100.;
+    let painter = ui.painter();
+    painter.rect_filled(track, 1, BORDER);
+    painter.rect_filled(track.with_max_x(x), 1, color);
+    painter.circle_filled(pos2(x, track.center().y), 4., color);
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!("Volume {volume}%   ↑ / ↓"));
 }
 
 fn caption(ui: &Ui, area: Rect, right: bool, color: Color32, variants: &[&str], detail: &str) {

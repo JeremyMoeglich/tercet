@@ -793,6 +793,17 @@ impl Player {
                     if m.command || m.ctrl || m.alt {
                         continue;
                     }
+                    let louder = match key {
+                        Key::ArrowUp => 5,
+                        Key::ArrowDown => -5,
+                        _ => 0,
+                    };
+                    if louder != 0 {
+                        let volume = audio::volume().saturating_add_signed(louder).min(100);
+                        audio::set_volume(volume);
+                        audio::settle_volume();
+                        continue;
+                    }
                     let by = if m.shift { skip } else { step }.round() as usize;
                     target = match key {
                         Key::Space if !repeat => {

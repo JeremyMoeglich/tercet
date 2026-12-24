@@ -11,8 +11,8 @@ use std::{
     io::Read,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -131,11 +131,56 @@ impl Sound {
 /// Muting lasts until the window closes.
 static MUTED: AtomicBool = AtomicBool::new(false);
 
+/// In percent. The next file starts with the one that was last settled on.
+static VOLUME: LazyLock<[AtomicU8; 2]> = LazyLock::new(|| {
+    let saved = std::fs::read_to_string(volume_file()).ok();
+    let saved = saved.and_then(|s| s.trim().parse().ok());
+    let saved: u8 = saved.filter(|v| (1..=100).contains(v)).unwrap_or(100);
+    [saved.into(), saved.into()]
+});
+
+fn volume_file() -> PathBuf {
+    crate::marks::dir().with_file_name("volume")
+}
+
 pub fn muted() -> bool {
     MUTED.load(Ordering::Relaxed)
 }
 pub fn mute(muted: bool) {
     MUTED.store(muted, Ordering::Relaxed);
+}
+
+pub fn volume() -> u8 {
+    if muted() {
+        0
+    } else {
+        VOLUME[0].load(Ordering::Relaxed)
+    }
+}
+pub fn set_volume(volume: u8) {
+    mute(volume == 0);
+    if volume > 0 {
+        VOLUME[0].store(volume, Ordering::Relaxed);
+    }
+}
+/// Keep this volume, now that the slider has been let go.
+pub fn settle_volume() {
+    let [current, settled] = &*VOLUME;
+    if muted() {
+        // Unmuting goes back to before the slider was dragged to the end.
+        current.store(settled.load(Ordering::Relaxed), Ordering::Relaxed);
+        return;
+    }
+    settled.store(volume(), Ordering::Relaxed);
+    let file = volume_file();
+    // Forgetting it is no reason to interrupt.
+    let _ = file.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(file, volume().to_string());
+}
+
+// Loudness is heard in ratios, so an even slider needs a curve.
+fn gain() -> f32 {
+    (f32::from(volume()) / 100.).powi(3)
 }
 
 #[derive(Default)]
@@ -224,10 +269,12 @@ struct Mixer {
     shared: Arc<Shared>,
     rate: u32,
     position: u64,
+    gain: [f32; 2],
 }
 
 impl Mixer {
     fn new(sounds: [Option<Sound>; 2], shared: Arc<Shared>, at: f64, rate: u32) -> Self {
+        let side = shared.side.load(Ordering::Relaxed);
         let inputs = sounds.map(|sound| {
             let sound = sound?;
             // Less than a second ahead, so that seeking wastes little.
@@ -249,6 +296,7 @@ impl Mixer {
             shared,
             rate,
             position: 0,
+            gain: [0, 1].map(|i| if i == side { gain() } else { 0. }),
         }
     }
 
@@ -279,8 +327,14 @@ impl Mixer {
         for (i, input) in self.inputs.iter_mut().enumerate() {
             let Some(input) = input else { continue };
             let taken = input.ready.drain(..count.min(input.ready.len()));
-            if i == side && !muted() {
-                out.iter_mut().zip(taken).for_each(|(o, frame)| *o = frame);
+            // Every change fades within these frames. A jump would click.
+            let to = if i == side { gain() } else { 0. };
+            let from = std::mem::replace(&mut self.gain[i], to);
+            for (n, (out, frame)) in out.iter_mut().zip(taken).enumerate() {
+                let gain = from + (to - from) * n as f32 / count as f32;
+                for (out, sample) in out.iter_mut().zip(frame) {
+                    *out = out.saturating_add((f32::from(sample) * gain) as i16);
+                }
             }
         }
         let time = |frames: u64| Duration::from_secs_f64(frames as f64 / f64::from(self.rate));
@@ -441,6 +495,7 @@ fn mp3_and_aac_need_two_frames_in_a_row() {
 
 #[test]
 fn clock_waits_for_the_decoder_and_outlasts_a_short_track() {
+    set_volume(100);
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         begun: OnceLock::new(),
@@ -461,7 +516,7 @@ fn clock_waits_for_the_decoder_and_outlasts_a_short_track() {
     let mut out = [[9; 2]; 100];
     let now = Instant::now();
     let end = || shared.clock.lock().unwrap().end.as_millis();
-    old.send(vec![[1; 2]; 100]).unwrap();
+    old.send(vec![[1000; 2]; 100]).unwrap();
     new.send(vec![[2; 2]; 60]).unwrap();
     mixer.fill(&mut out, now);
     assert_eq!((out[0], end()), ([0; 2], 0));
@@ -473,7 +528,8 @@ fn clock_waits_for_the_decoder_and_outlasts_a_short_track() {
     drop(new);
     shared.side.store(0, Ordering::Relaxed);
     mixer.fill(&mut out, now);
-    assert_eq!((out[39], end()), ([1; 2], 100));
+    // The other version fades in.
+    assert_eq!((out[0], out[20], end()), ([0; 2], [500; 2], 100));
     drop(old);
     mixer.fill(&mut out, now);
     assert_eq!((out[0], end()), ([0; 2], 200));
