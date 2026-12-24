@@ -341,7 +341,7 @@ fn split_and_unified_keep_line_numbers() {
     );
     assert_eq!(t.unified.len(), 5);
     assert_eq!(t.split.len(), 4);
-    assert_eq!(&*t.lines[1][1].highlights, &[0..7, 8..10]);
+    assert_eq!(emphasized(&t, 1)[..1], ["foo_baz !="]);
     let pair = Text::new("\tlet a = foo(x) + 99;", "\tlet b = foo(y) + 10;", "rs");
     assert_eq!(&*pair.lines[1][0].highlights, &[8..9, 16..17, 21..23]);
     assert_eq!(t.split[2].a, None);
@@ -449,6 +449,115 @@ fn split_aligns_wrapped_statements_and_only_emphasizes_the_edit() {
             .collect();
         assert_eq!(marks, [(line, start..start + 1)]);
     }
+}
+
+fn emphasized(t: &Text, side: usize) -> Vec<String> {
+    let line = |l: &crate::document::Line| {
+        let text: Vec<_> = l.raw.replace('\t', "    ").chars().collect();
+        let marks = l.highlights.iter();
+        marks
+            .map(|r| text[r.clone()].iter().collect())
+            .collect::<Vec<_>>()
+    };
+    t.lines[side].iter().flat_map(line).collect()
+}
+
+#[test]
+fn emphasis_follows_a_statement_across_line_breaks() {
+    let call = "\tcollect(statement.body, mutable);\n";
+    let wrapped = "\tcollect(\n\t\tstatement.body,\n\t\tmutable,\n\t\tfirst,\n\t);\n";
+    let t = Text::new(call, wrapped, "ts");
+    assert_eq!(
+        [emphasized(&t, 0), emphasized(&t, 1)],
+        [vec![], vec![",", "first"]]
+    );
+    let t = Text::new(wrapped, call, "ts");
+    assert_eq!(
+        [emphasized(&t, 0), emphasized(&t, 1)],
+        [vec![",", "first"], vec![]]
+    );
+
+    let t = Text::new(
+        "// One comment about\n// the old order.\nuse a::{\n    b,\n    c,\n};\n",
+        "// One comment\n// about the new\n// order.\nuse a::{b, c};\n",
+        "rs",
+    );
+    assert_eq!([emphasized(&t, 0), emphasized(&t, 1)], [["old"], ["new"]]);
+    // A similar line beside an edited one is no reflow.
+    let t = Text::new("at(757, 1);\n", "at(1047, 2);\nat(310, 1);\n", "rs");
+    assert_eq!([emphasized(&t, 0), emphasized(&t, 1)], [["757"], ["310"]]);
+}
+
+#[test]
+fn a_rewrite_is_one_change_despite_lines_that_match_by_accident() {
+    let changes = |t: &Text| {
+        let runs = t.split.chunk_by(|a, b| a.changed == b.changed);
+        let changes = runs.filter(|run| run[0].changed).count();
+        let runs = t.unified.chunk_by(|a, b| a.changed == b.changed);
+        assert_eq!(runs.filter(|run| run[0].changed).count(), changes);
+        changes
+    };
+    // Inside a new loop, `items,` of the first call is indented like that of
+    // the second one was.
+    let body = "const a = first(\n\titems,\n\tblocks,\n);\nif (a.size === 0) return false;\nfor (const entry of a) {\n\tconst b = second(\n\t\tentry.nodes,\n\t\titems,\n\t);\n\tif (b === null) continue;\n\tconst c = third(b.header);\n\tvisit(c, b.header);\n}\n";
+    let inside: String = body.lines().map(|line| format!("\t{line}\n")).collect();
+    let t = Text::new(body, &format!("while (true) {{\n{inside}}}\n"), "ts");
+    assert_eq!(changes(&t), 1);
+    assert!((t.split.iter().filter_map(|r| r.a)).eq(0..14));
+    assert!((0..13).all(|a| t.split[a + 1].b == Some(a + 1)));
+
+    // An empty line between two rewritten functions keeps them apart.
+    let two = |call: &str| {
+        let body = |name| {
+            (0..4)
+                .map(move |i| format!("    {call}_{name}({i});\n"))
+                .collect::<String>()
+        };
+        format!(
+            "fn a() {{\n{}}}\n\nfn b() {{\n{}}}\n",
+            body("left"),
+            body("right")
+        )
+    };
+    assert_eq!(changes(&Text::new(&two("read"), &two("write"), "rs")), 2);
+}
+
+#[test]
+fn a_long_change_keeps_its_lines_aligned() {
+    let fields = |module: &str, extra: &str| {
+        let field = |i| {
+            format!(
+                "{}    field_{i}: {module}::Type,\n",
+                if i == 5 { extra } else { "" }
+            )
+        };
+        (0..500).map(field).collect::<String>()
+    };
+    let t = Text::new(
+        &fields("old", ""),
+        &fields("new", "    a: u8,\n    b: u8,\n"),
+        "rs",
+    );
+    for row in t.split.iter().filter(|r| r.a.is_some_and(|a| a >= 5)) {
+        assert_eq!(row.b, row.a.map(|a| a + 2));
+    }
+    assert_eq!(emphasized(&t, 1), vec!["new"; 500]);
+}
+
+#[test]
+fn converted_line_endings_leave_only_the_edits() {
+    let changed = |a: &str, b: &str| {
+        let t = Text::new(a, b, "txt");
+        (t.split.iter().filter(|r| r.changed).count(), t.endings)
+    };
+    let crlf = "a\r\nb\r\nc\r\nd\r\n";
+    assert_eq!(changed("a\nb\nx\nd\n", crlf), (1, ["LF", "CRLF"]));
+    assert_eq!(changed(crlf, "a\nb\nc\nd"), (1, ["CRLF", "LF"]));
+    // One line with another ending is an edit of that line.
+    assert_eq!(
+        changed(crlf, "a\r\nb\r\nc\nd\r\n"),
+        (1, ["CRLF", "Mostly CRLF"])
+    );
 }
 
 #[test]

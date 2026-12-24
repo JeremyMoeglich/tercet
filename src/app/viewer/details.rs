@@ -98,6 +98,16 @@ pub(super) fn file_details(ui: &mut Ui, r: &Session, format: Format) {
     }
 }
 
+// A checkout can convert line endings that a commit converts back. Git then
+// leaves them out of its line counts.
+fn restored(r: &Session, t: &crate::document::Text) -> bool {
+    let [old, new] = t.endings.map(|ending| ending.ends_with("CRLF"));
+    let count = r.current.as_ref().and_then(|hit| r.stats.get(&hit.path));
+    old != new
+        && r.s.as_ref().is_some_and(|s| s.right.is_none())
+        && count.map_or(r.stats.is_empty(), |n| n.plus * 2 <= t.lines[1].len())
+}
+
 pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<commands::Action> {
     use crate::git::{GITLINK, SYMLINK};
     let change = r.change();
@@ -123,6 +133,7 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         && let Some(Document::Text(t)) = &r.doc
         && t.endings[0] != t.endings[1]
         && !t.endings.contains(&"")
+        && !restored(r, t)
     {
         let [a, b] = t.endings;
         let block = if t.book.is_some() {

@@ -99,13 +99,13 @@ impl Text {
 
     pub fn update_endings(&mut self) {
         self.endings = self.lines.each_ref().map(|lines| {
-            let lf = lines.iter().any(|l| l.ending == "\n");
-            let crlf = lines.iter().any(|l| l.ending == "\r\n");
-            match (lf, crlf) {
-                (true, true) => "Mixed LF and CRLF",
-                (true, false) => "LF",
-                (false, true) => "CRLF",
-                (false, false) => "",
+            let count = |ending| lines.iter().filter(|l| l.ending == ending).count();
+            match (count("\n"), count("\r\n")) {
+                (0, 0) => "",
+                (_, 0) => "LF",
+                (0, _) => "CRLF",
+                (lf, crlf) if crlf > lf => "Mostly CRLF",
+                _ => "Mostly LF",
             }
         });
     }

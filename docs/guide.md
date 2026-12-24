@@ -59,6 +59,8 @@ For a large change, choose **Largest changes first** in the menu beside the path
 - **Alt+S** switches Unified and Split. The menu named for the current view also offers either version on its own, whitespace markers, a minimap and other viewers. **Alt+Z** toggles wrapping. **Alt+C** collapses unchanged sections. Click a line count to expand it.
 - The menu beside **Filter paths** lists changes as a folder tree, by path or with the largest first.
 - **Ctrl+Plus / Ctrl+Minus** make text and controls larger or smaller. **Ctrl+0** resets them.
+- Within a change, the words that differ are marked, even if a formatter wrapped or joined the statement. When nothing is marked, the lines were either only laid out again or rewritten.
+- If a file was converted between LF and CRLF, only its other edits show as changes. A note above the text names the line endings, unless Git would convert them back in a commit.
 - Follow a **Moved from** or **Moved to** link to read the other end of a move. Tercet matches blocks across changed text files. Matches are approximate. Right-click a changed line or file to copy a patch when available.
 
 Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, wrapping, whitespace, the minimap, collapsed sections, the order of changes, text size, sidebar width, image background and sound volume. A choice applies to every comparison and file. New windows start with the latest choices from any window. Double-click the edge of the sidebar to reset its width. Filters stay with their comparison.

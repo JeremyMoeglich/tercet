@@ -1,8 +1,11 @@
 //! Compute the line edits shared by the reader, change marks and search.
 //! Only the reader needs paired lines and inline emphasis.
-use crate::document::{Comparison, Line, Row, Text};
-use imara_diff::{Algorithm, Diff, InternedInput};
-use std::ops::Range;
+use crate::{
+    document::{Comparison, Line, Row, Text},
+    selection::columns,
+};
+use imara_diff::{Algorithm, Diff, Hunk, InternedInput, Token};
+use std::{borrow::Cow, ops::Range};
 
 // Histogram gives good anchors in source code but repeatedly scans the
 // remaining text when small edits alternate with short common runs. Count
@@ -36,30 +39,44 @@ pub fn compute<T>(input: &InternedInput<T>) -> Diff {
     Diff::compute(algorithm(input), input)
 }
 
+// Whether most lines end in CRLF, unless there are no line endings.
+fn crlf(data: &[u8]) -> Option<bool> {
+    let lines = data.iter().filter(|&&b| b == b'\n').count();
+    let crlf = data.windows(2).filter(|w| w == b"\r\n").count();
+    (lines != 0).then_some(crlf * 2 > lines)
+}
+
 impl Comparison {
     // Normalize only diff tokens. Keep one token per source line, even
     // when an unterminated last line consists entirely of whitespace.
     pub fn diff(self, old: &[u8], new: &[u8]) -> Diff {
-        fn tokens(data: &[u8]) -> impl Iterator<Item = std::borrow::Cow<'_, [u8]>> {
-            data.split_inclusive(|&b| b == b'\n').map(|line| {
+        type Token<'a> = Cow<'a, [u8]>;
+        fn lines<T: AsRef<[u8]> + Eq + std::hash::Hash>(input: &InternedInput<T>) -> Diff {
+            let mut diff = compute(input);
+            diff.postprocess_lines(input);
+            diff
+        }
+        let normalized = |token: fn(&[u8]) -> Token| {
+            let mut input = InternedInput::default();
+            input.update_before(old.split_inclusive(|&b| b == b'\n').map(token));
+            input.update_after(new.split_inclusive(|&b| b == b'\n').map(token));
+            lines(&input)
+        };
+        if self == Self::IgnoreSpace {
+            normalized(|line| {
                 let space = |&b: &u8| b != b'\n' && b.is_ascii_whitespace();
-                let mut token = std::borrow::Cow::Borrowed(line);
+                let mut token = Cow::Borrowed(line);
                 if line.iter().any(space) {
                     token.to_mut().retain(|b| !space(b));
                 }
                 token
             })
-        }
-        fn lines<T: AsRef<[u8]>>(input: &InternedInput<T>) -> Diff {
-            let mut diff = compute(input);
-            diff.postprocess_lines(input);
-            diff
-        }
-        if self == Self::IgnoreSpace {
-            let mut input = InternedInput::default();
-            input.update_before(tokens(old));
-            input.update_after(tokens(new));
-            lines(&input)
+        } else if crlf(old).is_some_and(|a| crlf(new).is_some_and(|b| a != b)) {
+            // The file was converted. Report that once, not on every line.
+            normalized(|line| match line.strip_suffix(b"\r\n") {
+                Some(text) => [text, b"\n"].concat().into(),
+                None => line.into(),
+            })
         } else {
             lines(&InternedInput::new(old, new))
         }
@@ -70,7 +87,7 @@ impl Comparison {
 // consuming the two sequences without a third list of aligned records.
 pub fn align<T>(
     arrays: [Vec<T>; 2],
-    gaps: Vec<imara_diff::Hunk>,
+    gaps: Vec<Hunk>,
 ) -> impl ExactSizeIterator<Item = ([u32; 2], [Option<T>; 2])> {
     let len = if arrays[1].is_empty() {
         arrays[0].len()
@@ -127,6 +144,20 @@ fn token_class(byte: u8) -> u8 {
     }
 }
 
+fn tokens(s: &str) -> impl Iterator<Item = &str> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let (ascii, other) = if s.is_ascii() { (s, "") } else { ("", s) };
+    ascii
+        .as_bytes()
+        .chunk_by(|&a, &b| token_class(a) != 0 && token_class(a) == token_class(b))
+        .map(|w| std::str::from_utf8(w).unwrap())
+        .chain(other.split_word_bounds())
+}
+
+fn blank(s: &str) -> bool {
+    s.chars().all(char::is_whitespace)
+}
+
 // Compare ASCII bytes in the common case. For other scripts use a
 // grapheme as the smallest unit, including any combining characters.
 fn matching_edge<T: Eq>(
@@ -152,17 +183,7 @@ fn matching_edge<T: Eq>(
 }
 
 pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2] {
-    use crate::selection::columns;
     use unicode_segmentation::UnicodeSegmentation;
-
-    fn tokens(s: &str) -> impl Iterator<Item = &str> {
-        let (ascii, other) = if s.is_ascii() { (s, "") } else { ("", s) };
-        ascii
-            .as_bytes()
-            .chunk_by(|&a, &b| token_class(a) != 0 && token_class(a) == token_class(b))
-            .map(|w| std::str::from_utf8(w).unwrap())
-            .chain(other.split_word_bounds())
-    }
 
     let raw = [a, b];
     let [a, b] = raw.map(str::trim_ascii_start);
@@ -226,10 +247,10 @@ pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2]
     // Count each one-for-one substitution as a single token on each
     // side. This keeps long names from drowning out nearby changes.
     let diff = Diff::compute(Algorithm::Myers, &input);
-    let mut marks = [vec![], vec![]];
+    let mut marks: [Vec<Range<usize>>; 2] = Default::default();
     let mut cost = 0;
     let mut prev = 0;
-    let width = |tokens: &[imara_diff::Token]| {
+    let width = |tokens: &[Token]| {
         tokens
             .iter()
             .map(|&t| columns(input.interner[t]))
@@ -241,7 +262,8 @@ pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2]
         }
         let same = &input.before[prev..h.before.start as usize];
         let gap = width(same);
-        if same.iter().any(|&t| !input.interner[t].trim().is_empty()) {
+        let spaces = same.iter().all(|&t| blank(input.interner[t]));
+        if !spaces {
             shared += gap;
         }
         prev = h.before.end as usize;
@@ -253,7 +275,11 @@ pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2]
             at[i] += gap;
             if !r.is_empty() {
                 let len = width(&parts[r.start as usize..r.end as usize]);
-                marks[i].push(at[i]..at[i] + len);
+                // Read several changed words as one edit.
+                match marks[i].last_mut() {
+                    Some(last) if spaces && last.end + gap == at[i] => last.end += gap + len,
+                    _ => marks[i].push(at[i]..at[i] + len),
+                }
                 at[i] += len;
                 cost += if rename { 1 } else { len };
             }
@@ -263,18 +289,6 @@ pub(crate) fn intraline(a: &str, b: &str, budget: &mut usize) -> [Highlights; 2]
         marks.map(Vec::into_boxed_slice)
     } else {
         Default::default()
-    }
-}
-
-// Positionally pair runs with no better match. Every source line appears
-// exactly once, including additions or removals with no opposite line.
-fn append(rows: &mut Vec<Row>, mut a: Range<usize>, mut b: Range<usize>) {
-    while !a.is_empty() || !b.is_empty() {
-        rows.push(Row {
-            a: a.next(),
-            b: b.next(),
-            changed: true,
-        });
     }
 }
 
@@ -294,80 +308,302 @@ fn affinity(masks: &[u128; 256], a: &[u8], b: &[u8]) -> u32 {
     (row.count_ones() * 2).saturating_sub(width.div_ceil(2))
 }
 
-fn pair(
-    rows: &mut Vec<Row>,
+// Letters and digits. Brackets and separators match by accident.
+fn substance(s: &str) -> usize {
+    s.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+struct Alignment<'a> {
+    lines: &'a [Vec<Line>; 2],
+    rows: &'a mut Vec<Row>,
+    // Unchanged lines inside the current block.
+    kept: Vec<(usize, usize)>,
+    // Pairs of lines that can still be weighed in this file.
+    budget: usize,
+}
+
+impl Alignment<'_> {
+    fn push(&mut self, a: Option<usize>, b: Option<usize>) {
+        let same = a.zip(b).is_some_and(|(a, b)| {
+            let [old, new] = [&self.lines[0][a], &self.lines[1][b]];
+            self.kept.binary_search(&(a, b)).is_ok()
+                || old.raw == new.raw && old.ending == new.ending && substance(&old.raw) > 6
+        });
+        self.rows.push(Row {
+            a,
+            b,
+            changed: !same,
+        });
+    }
+
+    // Every source line appears exactly once, including additions or
+    // removals with no opposite line.
+    fn pair(&mut self, mut l: Range<usize>, mut r: Range<usize>, passages: &[Passage]) {
+        let (m, n) = (l.len(), r.len());
+        let cells = m.saturating_mul(n);
+        if cells > self.budget && !passages.is_empty() {
+            // Line up the shared text and weigh only what is between.
+            let (mut i, mut j) = (l.start, r.start);
+            for p in passages {
+                let [old, new] = p.lines.clone();
+                self.pair(i..old.start, j..new.start, &[]);
+                (i, j) = (old.end, new.end);
+                self.pair(old, new, &[]);
+            }
+            return self.pair(i..l.end, j..r.end, &[]);
+        }
+        if cells <= 1 || cells > self.budget {
+            while !l.is_empty() || !r.is_empty() {
+                self.push(l.next(), r.next());
+            }
+            return;
+        }
+        self.budget -= cells;
+        // Weighted sequence alignment. Prefer a compact replacement until
+        // there is enough common text to justify leaving a gap on one side.
+        fn sample(line: &Line) -> &[u8] {
+            let bytes = line.raw.trim_ascii().as_bytes();
+            &bytes[..bytes.len().min(u128::BITS as usize)]
+        }
+        let right: Vec<_> = self.lines[1][r.clone()].iter().map(sample).collect();
+        let stride = n + 1;
+        let mut score = vec![0u32; (m + 1) * stride];
+        for i in 0..m {
+            let x = sample(&self.lines[0][l.start + i]);
+            let mut masks = [0u128; 256];
+            for (i, &byte) in x.iter().enumerate() {
+                masks[byte as usize] |= 1 << i;
+            }
+            let kept = self.kept.iter().find(|row| row.0 == l.start + i);
+            for (j, y) in right.iter().enumerate() {
+                let k = (i + 1) * stride + j + 1;
+                let affinity = affinity(&masks, x, y);
+                let mut paired = score[k - stride - 1] + 6 + affinity;
+                // Pairing an unchanged line differently must gain a lot.
+                if kept.is_some_and(|row| row.1 == r.start + j) {
+                    paired += 8 + affinity;
+                }
+                score[k] = paired.max(score[k - 1]).max(score[k - stride]);
+            }
+        }
+        let start = self.rows.len();
+        let (mut i, mut j) = (m, n);
+        while i != 0 || j != 0 {
+            let k = i * stride + j;
+            let (old, new) = if j > 0 && score[k] == score[k - 1] {
+                (false, true)
+            } else if i > 0 && score[k] == score[k - stride] {
+                (true, false)
+            } else {
+                (true, true)
+            };
+            i -= usize::from(old);
+            j -= usize::from(new);
+            self.push(old.then_some(l.start + i), new.then_some(r.start + j));
+        }
+        self.rows[start..].reverse();
+    }
+}
+
+// Text that both sides share, however each breaks it into lines.
+struct Passage {
+    lines: [Range<usize>; 2],
+    marks: [Vec<(usize, Range<usize>)>; 2],
+    // How much text matches here, how much of it the paired lines match on
+    // their own, and how much differs.
+    shared: usize,
+    paired: usize,
+    cost: usize,
+}
+
+// Join neighboring changes where the text between them says too little.
+fn fold(hunks: impl Iterator<Item = Hunk>, join: impl Fn(&Hunk, &Hunk) -> bool) -> Vec<Hunk> {
+    let mut folded: Vec<Hunk> = vec![];
+    for h in hunks {
+        match folded.last_mut() {
+            Some(last) if join(last, &h) => {
+                last.before.end = h.before.end;
+                last.after.end = h.after.end;
+            }
+            _ => folded.push(h),
+        }
+    }
+    folded
+}
+
+// The words of some lines and where each stands.
+fn words(lines: &[Line], first: usize, whole: bool) -> (Vec<&str>, Vec<(usize, Range<usize>)>) {
+    let mut words = vec![];
+    let mut places = vec![];
+    for (n, line) in lines.iter().enumerate().map(|(i, line)| (first + i, line)) {
+        if whole {
+            words.push(line.raw.trim_ascii());
+            places.push((n, 0..1));
+            continue;
+        }
+        let start = places.len();
+        let mut at = 0;
+        let mut parts = tokens(&line.raw).peekable();
+        while let Some(word) = parts.next() {
+            let from = at;
+            at += columns(word);
+            // Wrapping a comment also adds or removes its leaders.
+            let leader = places.len() == start
+                && matches!(word, "//" | "///" | "//!" | "*" | "#")
+                && parts.peek().is_none_or(|next| blank(next));
+            if !blank(word) && !leader {
+                words.push(word);
+                places.push((n, from..at));
+            }
+        }
+    }
+    (words, places)
+}
+
+fn passages(
     lines: &[Vec<Line>; 2],
     l: Range<usize>,
     r: Range<usize>,
     budget: &mut usize,
-) {
-    let (m, n) = (l.len(), r.len());
-    let cells = m.saturating_mul(n);
-    if cells <= 1 {
-        return append(rows, l, r);
+) -> Vec<Passage> {
+    if l.len() * r.len() <= 1 {
+        return vec![];
     }
-    let a = &lines[0][l.clone()];
-    let b = &lines[1][r.clone()];
-    if cells > (*budget).min(4096) {
-        // An entire reindented file can be one large replacement.
-        let mut input = InternedInput::default();
-        input.update_before(a.iter().map(|l| l.raw.trim_ascii()));
-        input.update_after(b.iter().map(|l| l.raw.trim_ascii()));
-        let (mut i, mut j) = (l.start, r.start);
-        for h in compute(&input).hunks() {
-            let (x, y) = (
-                l.start + h.before.start as usize,
-                r.start + h.after.start as usize,
-            );
-            append(rows, i..x, j..y);
-            i = x + h.before.len();
-            j = y + h.after.len();
-            append(rows, x..i, y..j);
-        }
-        return append(rows, i..l.end, j..r.end);
+    let block = [&lines[0][l.clone()], &lines[1][r.clone()]];
+    let size: usize = block.into_iter().flatten().map(|l| l.raw.len()).sum();
+    // An entire reindented file can be one large replacement. Comparing words
+    // takes quadratic time at worst, so there look only for identical lines.
+    let whole = size > (*budget).min(32 * 1024);
+    if !whole {
+        *budget -= size;
     }
-    *budget -= cells;
-    // Weighted sequence alignment. Prefer a compact replacement until
-    // there is enough common text to justify leaving a gap on one side.
-    fn sample(line: &Line) -> &[u8] {
-        let bytes = line.raw.trim_ascii().as_bytes();
-        &bytes[..bytes.len().min(u128::BITS as usize)]
-    }
-    let right: Vec<_> = b.iter().map(sample).collect();
-    let stride = n + 1;
-    let mut score = vec![0u32; (m + 1) * stride];
-    for (i, x) in a.iter().enumerate() {
-        let x = sample(x);
-        let mut masks = [0u128; 256];
-        for (i, &byte) in x.iter().enumerate() {
-            masks[byte as usize] |= 1 << i;
-        }
-        for (j, y) in right.iter().enumerate() {
-            let k = (i + 1) * stride + j + 1;
-            let paired = score[k - stride - 1] + 6 + affinity(&masks, x, y);
-            score[k] = paired.max(score[k - 1]).max(score[k - stride]);
-        }
-    }
-    let start = rows.len();
-    let (mut i, mut j) = (m, n);
-    while i != 0 || j != 0 {
-        let k = i * stride + j;
-        let (old, new) = if j > 0 && score[k] == score[k - 1] {
-            (false, true)
-        } else if i > 0 && score[k] == score[k - stride] {
-            (true, false)
-        } else {
-            (true, true)
+    let (old, before) = words(block[0], l.start, whole);
+    let (new, after) = words(block[1], r.start, whole);
+    let (words, places) = ([old, new], [before, after]);
+    let mut input = InternedInput::default();
+    input.update_before(words[0].iter().copied());
+    input.update_after(words[1].iter().copied());
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    // Where an addition fits in several places, prefer whole lines.
+    diff.postprocess_with_heuristic(&input, |side: &[Token], hunk: Range<u32>, earliest| {
+        // This runs for the new side, then for the old one.
+        let places = &places[usize::from(std::ptr::eq(side, &*input.after))];
+        let whole = |end: &u32| {
+            let start = (end - (hunk.end - hunk.start)) as usize;
+            start == 0 || places[start - 1].0 != places[start].0
         };
-        i -= usize::from(old);
-        j -= usize::from(new);
-        rows.push(Row {
-            a: old.then_some(l.start + i),
-            b: new.then_some(r.start + j),
-            changed: true,
-        });
+        (earliest..=hunk.end).rev().find(whole).unwrap_or(hunk.end)
+    });
+    let hunks = fold(diff.hunks(), |last, next| {
+        let same = &words[0][last.before.end as usize..next.before.start as usize];
+        let size = |h: &Hunk| h.before.len() + h.after.len();
+        same.len() <= 3
+            && size(last).min(size(next)) >= 6
+            && same.iter().all(|word| substance(word) == 0)
+    });
+
+    // Matching words tie the lines they stand on together.
+    let mut found: Vec<Passage> = vec![];
+    let (mut i, mut j) = (0, 0);
+    let end = words[0].len() as u32;
+    for h in hunks.iter().cloned().chain([Hunk {
+        before: end..end,
+        after: 0..0,
+    }]) {
+        while i < h.before.start as usize {
+            let at = [places[0][i].0, places[1][j].0];
+            if found
+                .last()
+                .is_none_or(|p| (0..2).all(|side| p.lines[side].end <= at[side]))
+            {
+                found.push(Passage {
+                    lines: at.map(|n| n..n),
+                    marks: Default::default(),
+                    shared: 0,
+                    paired: 0,
+                    cost: 0,
+                });
+            }
+            let last = found.last_mut().unwrap();
+            for (lines, n) in last.lines.iter_mut().zip(at) {
+                lines.end = n + 1;
+            }
+            last.shared += substance(words[0][i]);
+            (i, j) = (i + 1, j + 1);
+        }
+        (i, j) = (h.before.end as usize, h.after.end as usize);
     }
-    rows[start..].reverse();
+    for h in &hunks {
+        let rename = h.before.len() == 1 && h.after.len() == 1;
+        for (side, range) in [&h.before, &h.after].into_iter().enumerate() {
+            let mut previous = None;
+            for i in range.start as usize..range.end as usize {
+                let (n, place) = &places[side][i];
+                let next = words[side].get(i + 1);
+                // A formatter adds a comma where it breaks a list.
+                if words[side][i] == "," && matches!(next, Some(&(")" | "]" | "}" | ">"))) {
+                    continue;
+                }
+                let Some(p) = holding(&mut found, side, *n) else {
+                    continue;
+                };
+                p.cost += if rename { 1 } else { place.len() };
+                match p.marks[side].last_mut() {
+                    Some((_, last)) if previous == Some(n) => last.end = place.end,
+                    _ => p.marks[side].push((*n, place.clone())),
+                }
+                previous = Some(n);
+            }
+        }
+    }
+    found
+}
+
+fn holding(passages: &mut [Passage], side: usize, n: usize) -> Option<&mut Passage> {
+    let i = passages.partition_point(|p| p.lines[side].end <= n);
+    passages.get_mut(i).filter(|p| p.lines[side].contains(&n))
+}
+
+// Mark what differs between paired lines. If more text matches when a
+// passage is read as a whole, it was wrapped or joined, so mark that instead.
+fn emphasize(
+    lines: &mut [Vec<Line>; 2],
+    rows: &[Row],
+    mut passages: Vec<Passage>,
+    budget: &mut usize,
+) {
+    for row in rows {
+        let (true, Some(i), Some(j)) = (row.changed, row.a, row.b) else {
+            continue;
+        };
+        let [old, new] = [&lines[0][i].raw, &lines[1][j].raw];
+        let marks = intraline(old, new, budget);
+        if (marks.iter().any(|m| !m.is_empty()) || old.trim_ascii() == new.trim_ascii())
+            && let Some(p) = holding(&mut passages, 0, i).filter(|p| p.lines[1].contains(&j))
+        {
+            let mut at = 0;
+            for c in old.chars() {
+                p.paired +=
+                    usize::from(c.is_alphanumeric() && !marks[0].iter().any(|m| m.contains(&at)));
+                at += if c == '\t' { 4 } else { 1 };
+            }
+        }
+        [lines[0][i].highlights, lines[1][j].highlights] = marks;
+    }
+    for p in passages {
+        if p.shared <= p.paired || p.lines.iter().all(|l| l.len() == 1) {
+            continue;
+        }
+        let alike = p.shared >= 2 && 2 * p.shared >= p.cost;
+        for (side, marks) in p.marks.into_iter().enumerate() {
+            for line in &mut lines[side][p.lines[side].clone()] {
+                line.highlights = Box::default();
+            }
+            for run in marks.chunk_by(|a, b| a.0 == b.0).filter(|_| alike) {
+                lines[side][run[0].0].highlights = run.iter().map(|m| m.1.clone()).collect();
+            }
+        }
+    }
 }
 
 impl Text {
@@ -378,40 +614,68 @@ impl Text {
             split,
             ..
         } = self;
-        let (mut i, mut j) = (0, 0);
-        // Bound both the alignment matrix per edit and the total work
-        // per file. Large replacements still align exact trimmed lines.
-        let mut cells = 128 * 1024;
-        let equal = |i: usize, j: usize, n: usize, u: &mut Vec<Row>, s: &mut Vec<Row>| {
-            for k in 0..n {
-                let row = Row {
-                    a: Some(i + k),
-                    b: Some(j + k),
-                    changed: false,
-                };
-                u.push(row);
-                s.push(row);
-            }
+        // Bound the work per file. Editing repeats it for every keystroke.
+        const BUDGET: usize = 128 * 1024;
+        // A few lines that match inside a rewrite can belong to different
+        // statements. Weigh them again together with what surrounds them.
+        let blocks = fold(diff.hunks(), |last, next| {
+            let same = last.before.end as usize..next.before.start as usize;
+            let size = |h: &Hunk| h.before.len() + h.after.len();
+            let cells = |old: Range<u32>, new: Range<u32>| old.len() * new.len();
+            same.len() <= 3
+                && size(last).max(size(next)) >= 8
+                && lines[0][same]
+                    .iter()
+                    .map(|l| substance(&l.raw))
+                    .sum::<usize>()
+                    <= 24
+                && cells(
+                    last.before.start..next.before.end,
+                    last.after.start..next.after.end,
+                ) <= BUDGET / 2
+        });
+        let mut alignment = Alignment {
+            lines,
+            rows: split,
+            kept: vec![],
+            budget: BUDGET,
         };
-        for h in diff.hunks() {
-            let l = h.before.start as usize..h.before.end as usize;
-            let r = h.after.start as usize..h.after.end as usize;
-            equal(i, j, l.start - i, unified, split);
-            append(unified, l.clone(), 0..0);
-            append(unified, 0..0, r.clone());
-            i = l.end;
-            j = r.end;
-            pair(split, lines, l, r, &mut cells);
+        let same = |rows: &mut Vec<Row>, a: Range<usize>, b: usize| {
+            rows.extend(a.zip(b..).map(|(a, b)| Row {
+                a: Some(a),
+                b: Some(b),
+                changed: false,
+            }));
+        };
+        let mut text = BUDGET;
+        let mut compared = vec![];
+        let (mut i, mut j) = (0, 0);
+        for block in blocks {
+            let l = block.before.start as usize..block.before.end as usize;
+            let r = block.after.start as usize..block.after.end as usize;
+            same(alignment.rows, i..l.start, j);
+            (i, j) = (l.end, r.end);
+            let start = alignment.rows.len();
+            alignment.kept = (l.clone().filter(|&a| !diff.is_removed(a as u32)))
+                .zip(r.clone().filter(|&b| !diff.is_added(b as u32)))
+                .collect();
+            let found = passages(lines, l.clone(), r.clone(), &mut text);
+            alignment.pair(l, r, &found);
+            compared.push((start..alignment.rows.len(), found));
         }
-        equal(i, j, lines[0].len() - i, unified, split);
-        let mut budget = 128 * 1024;
-        for row in split.iter() {
-            if row.changed
-                && let (Some(i), Some(j)) = (row.a, row.b)
-            {
-                let [left, right] = intraline(&lines[0][i].raw, &lines[1][j].raw, &mut budget);
-                lines[0][i].highlights = left;
-                lines[1][j].highlights = right;
+        same(alignment.rows, i..lines[0].len(), j);
+        let mut budget = BUDGET;
+        for (rows, found) in compared {
+            emphasize(lines, &split[rows], found, &mut budget);
+        }
+        // Removed lines come before the added ones of the same change.
+        for run in split.chunk_by(|a, b| a.changed == b.changed) {
+            if run[0].changed {
+                let (a, b) = (run.iter().copied(), run.iter().copied());
+                unified.extend(a.filter(|r| r.a.is_some()).map(|r| Row { b: None, ..r }));
+                unified.extend(b.filter(|r| r.b.is_some()).map(|r| Row { a: None, ..r }));
+            } else {
+                unified.extend(run);
             }
         }
     }

@@ -498,7 +498,7 @@ impl History {
             let newline = if value[range.start..]
                 .split_once('\n')
                 .is_some_and(|(line, _)| line.ends_with('\r'))
-                || t.endings[1] == "CRLF"
+                || t.endings[1].ends_with("CRLF")
             {
                 "\r\n"
             } else {
