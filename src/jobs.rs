@@ -13,6 +13,7 @@ use crate::{
     history,
     json::schema,
     language::Language as Syntax,
+    links::{self, Candidates, Link},
     lsp::{self, Position, Target},
     remote,
     revisions::{Choice, History, Pick},
@@ -79,6 +80,9 @@ pub enum Event {
     Results(Result<Vec<Hit>, String>, Origin),
     Uses(lsp::Uses),
     Hover(Arc<egui::text::LayoutJob>),
+    // Under the pointer, or to open.
+    Link(Option<Link>),
+    Open(Option<Link>),
     Outline(Result<lsp::Outline, String>),
     Progress(String, Option<String>),
     ProjectBranches(git::ProjectBranches),
@@ -380,6 +384,30 @@ impl Jobs {
     pub fn hover(&self, s: PathBuf, pos: Position) {
         let id = self.hovers.start();
         let _ = self.language.send(Language::Hover(id, s, pos));
+    }
+    pub fn find_link(&self, origin: links::Origin, candidates: Candidates) {
+        self.background(self.hovers.start(), move |stale| {
+            Event::Link(candidates.resolve(&origin, stale))
+        });
+    }
+    pub fn open_link(&self, origin: links::Origin, candidates: Candidates) {
+        self.lookup(move |stale| Event::Open(candidates.resolve(&origin, stale)));
+    }
+    pub fn hand_off(
+        &self,
+        name: String,
+        open: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let id = self.scan.generation.current();
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            if let Err(e) = open() {
+                emit(
+                    Some(&id),
+                    Event::Error(format!("Could not open {name} · {e}")),
+                );
+            }
+        });
     }
     pub fn cancel(&self) {
         self.cancel_hover();

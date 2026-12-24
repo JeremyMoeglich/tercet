@@ -18,6 +18,10 @@ pub enum Action {
     SelectAll,
     Find,
     Navigate(Target),
+    OpenLink,
+    CopyLink,
+    OpenFile,
+    ShowFolder,
 }
 
 impl Action {
@@ -36,6 +40,10 @@ impl Action {
             Self::SelectAll => ("Select all", Some(keys::SELECT_ALL)),
             Self::Find => ("Find selection", Some(keys::FIND)),
             Self::Navigate(Target::References) => ("Find uses", Some(keys::REFERENCES)),
+            Self::OpenLink => ("Open link", None),
+            Self::CopyLink => ("Copy link", None),
+            Self::OpenFile => ("Open file", None),
+            Self::ShowFolder => ("Show folder", None),
             Self::Navigate(Target::Definition) => ("Go to definition", Some(keys::DEFINITION)),
         };
         let mut button = Button::new(label(title, FG)).min_size(vec2(0., 26.));

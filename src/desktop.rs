@@ -37,6 +37,29 @@ impl Desktop {
     }
 }
 
+// Callers accept only web addresses from text.
+pub fn browse(url: &url::Url) -> Result<()> {
+    ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "Only web links can be opened"
+    );
+    #[cfg(windows)]
+    shell(url.as_str().as_ref(), windows_sys::w!("open"))?;
+    #[cfg(unix)]
+    ensure!(
+        crate::command(opener()?)
+            .arg(url.as_str())
+            .status()?
+            .success(),
+        "Check the default browser"
+    );
+    Ok(())
+}
+
+pub fn show_folder(path: &Path) -> Result<()> {
+    reveal(path, false)
+}
+
 // The OS can run a program for an association, including a script or a
 // shortcut. Offer direct handoff for document types we recognize.
 pub fn document(path: &Path) -> bool {
@@ -131,17 +154,21 @@ fn shell(target: &std::ffi::OsStr, verb: windows_sys::core::PCWSTR) -> Result<()
 }
 
 #[cfg(unix)]
-fn open(path: &Path) -> Result<()> {
+fn opener() -> Result<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
-    let program = std::path::PathBuf::from("/usr/bin/open");
+    return Ok("/usr/bin/open".into());
+    #[cfg(not(target_os = "macos"))]
+    crate::process::on_path("xdg-open").context("Could not find xdg-open on PATH")
+}
+
+#[cfg(unix)]
+fn open(path: &Path) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     if path.is_file() && association::ours(path) {
         return association::open_elsewhere(path);
     }
-    #[cfg(not(target_os = "macos"))]
-    let program = crate::process::on_path("xdg-open").context("Could not find xdg-open on PATH")?;
     ensure!(
-        crate::command(program).arg(path).status()?.success(),
+        crate::command(opener()?).arg(path).status()?.success(),
         "Check the default application for this file type"
     );
     Ok(())

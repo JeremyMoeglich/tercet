@@ -416,7 +416,7 @@ impl App {
                     ui.weak("Choose JSON source for original line numbers");
                 }
                 if r.current.as_ref().is_some_and(|hit| hit.external) {
-                    ui.weak("Definition outside this project");
+                    ui.weak("Outside this project");
                 } else if r.in_comparison() {
                     r.endpoints(ui, mode);
                 }

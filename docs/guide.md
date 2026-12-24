@@ -61,6 +61,8 @@ Switching lists keeps the document and reading position. The folder beside **Sna
 
 Press **F12** or Ctrl+click a name to follow its definition. **Shift+F12** lists [its uses](#find-what-uses-a-name). **Ctrl+Shift+O** lists symbols in this file. A definition in a dependency outside the folder opens read-only.
 
+Hold Ctrl over a web link or a path to underline it, then click to open it. This works in any text file, including logs, comments and strings. The right-click menu has the same links. A path is a link only if it exists, so Ctrl+click on anything else still follows the definition. Relative paths start at the file's folder, then each folder above it up to the project. Positions such as `src/main.rs:12:5`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder opens in the file manager and a file outside the project opens read-only. An older revision links only to files it contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`, because it could be a field.
+
 **Alt+Left** or mouse Back returns to the call site. **Alt+Right** goes forward. Back also retraces comparison changes within the worktree. Right-click either arrow to skip through history. If another tool moved your code, Tercet looks for the surrounding lines and falls back to the original line number when the match is ambiguous.
 
 After a lookup, press **Ctrl+Enter** or click the return arrow to go back without marking anything. The arrow shows the file you left, or the line number for a jump within that file. **Alt+Down** continues from the change you left. To start reviewing the result itself, select its row in **Changes**.

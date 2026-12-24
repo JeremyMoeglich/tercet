@@ -11,7 +11,7 @@ use std::path::Path;
 
 // A numeric suffix may be part of a filename. Try the literal name
 // before interpreting one or two suffixes as line and column.
-fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usize)> {
+pub fn locations(input: &str) -> impl Iterator<Item = (&str, Option<usize>, usize)> {
     std::iter::successors(Some((input, None, 0)), |(name, line, _)| {
         let (prefix, n) = name.rsplit_once(':')?;
         // A range opens at its first line.
@@ -245,7 +245,7 @@ pub fn disk_files(
     Ok(hits)
 }
 
-fn literal(source: &Files, name: &str, changes: bool) -> Option<Hit> {
+pub fn literal(source: &Files, name: &str, changes: bool) -> Option<Hit> {
     match source {
         Files::Folder(root) => files::listed_file(root, name).then(|| Hit {
             disk: true,

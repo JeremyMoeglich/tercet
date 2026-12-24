@@ -1,4 +1,5 @@
 use super::*;
+use crate::links;
 use crate::search::{self, Area, Kind};
 
 #[derive(Default)]
@@ -254,6 +255,68 @@ impl App {
             self.lookup = Some((Instant::now(), Lookup::Definition(pos.word.clone())));
         }
         self.jobs.navigate(s, pos, target);
+    }
+
+    // Where a path in the current text can start and what it can reach.
+    pub(super) fn link_origin(&self) -> Option<links::Origin> {
+        let r = &self.session;
+        let hit = r.current.as_ref()?;
+        let files = r.files(hit.disk)?;
+        let root = files.root();
+        let mut folders = vec![];
+        if let Some((parent, _)) = hit.external_file() {
+            folders.push(parent);
+            folders.push(root.to_owned());
+        } else {
+            let path = root.join(hit.relative());
+            let inside = path.ancestors().skip(1).take_while(|p| p.starts_with(root));
+            folders.extend(inside.map(Path::to_owned));
+        }
+        Some(links::Origin {
+            files,
+            folders,
+            live: !r.snapshot(),
+        })
+    }
+
+    pub(super) fn look_for_link(
+        &mut self,
+        candidates: links::Candidates,
+        otherwise: Option<Box<TextAction>>,
+    ) {
+        let Some(origin) = self.link_origin() else {
+            return;
+        };
+        self.close();
+        let name = candidates.name().to_owned();
+        self.lookup = Some((Instant::now(), Lookup::Link(name, otherwise)));
+        self.jobs.open_link(origin, candidates);
+    }
+
+    pub(super) fn link_found(&mut self, link: Option<links::Link>) {
+        let Some((_, Lookup::Link(name, otherwise))) = self.lookup.take() else {
+            return;
+        };
+        match (link, otherwise.map(|action| *action)) {
+            (Some(link), _) => self.open_target(link.target),
+            (None, Some(TextAction::Navigate(pos, target))) => self.navigate_symbol(pos, target),
+            (None, Some(TextAction::Explore)) => self.explore_json(),
+            (None, _) => self.message(format!("{name} isn’t here")),
+        }
+    }
+
+    pub(super) fn open_target(&mut self, target: links::Target) {
+        match target {
+            links::Target::Url(url) => self
+                .jobs
+                .hand_off(url.to_string(), move || crate::desktop::browse(&url)),
+            links::Target::Folder(path) => {
+                self.jobs.hand_off(path.display().to_string(), move || {
+                    crate::desktop::show_folder(&path)
+                })
+            }
+            links::Target::File(hit) => self.open_lookup(hit, Mode::Compare),
+        }
     }
 
     pub(super) fn search_folder(&mut self, path: String) {
@@ -551,7 +614,7 @@ impl App {
                 }
                 result => self.message(result.err().unwrap_or_else(|| "No matches left".into())),
             },
-            None => (),
+            Some((_, Lookup::Link(..))) | None => (),
         }
     }
 

@@ -234,7 +234,9 @@ impl App {
                     } else if let Some(note) = lookup {
                         ui.add(Spinner::new().size(12.));
                         let task = match note {
-                            Lookup::Definition(word) => format!("Finding {}", short(word, 24)),
+                            Lookup::Definition(word) | Lookup::Link(word, _) => {
+                                format!("Finding {}", short(word, 24))
+                            }
                             Lookup::Step(_) => "Updating search".into(),
                         };
                         ui.label(label(format!("{task}   ·   Esc to cancel"), ACCENT));

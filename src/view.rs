@@ -7,6 +7,7 @@ pub use images::{Background, ImageView, ImageZoom};
 
 use crate::{
     document::{Mode, Text},
+    links::Candidates,
     lsp::{Position, Target},
     moves::{self, Link},
     search::Hit,
@@ -28,6 +29,8 @@ pub enum TextInput {
 pub enum HoverTarget {
     Symbol(Position),
     Field(usize, usize, usize),
+    // Page, side and line of the text around the pointer.
+    Links((usize, usize, usize), Candidates),
 }
 
 pub struct Hover {
@@ -36,6 +39,7 @@ pub struct Hover {
     pub since: std::time::Instant,
     pub requested: bool,
     pub text: Option<std::sync::Arc<LayoutJob>>,
+    pub link: Option<crate::links::Link>,
 }
 
 #[derive(Default)]
@@ -718,6 +722,7 @@ impl View {
                         None
                     };
                     let mut symbol = None;
+                    let mut candidates = None;
                     if let Some(ptr) = pointer {
                         let col = column(ptr);
                         let idx = glyph(ptr);
@@ -733,6 +738,9 @@ impl View {
                                 Some(Selection::reading(t.page, split.then_some(side), (i, col)));
                         }
                         if !hex && ptr.x >= clip.left() && strip.contains(ptr.x) {
+                            if cmd || menu {
+                                candidates = self.candidates(t, side, n, idx);
+                            }
                             if language == crate::language::Language::JSON && !menu {
                                 if cmd {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -777,8 +785,17 @@ impl View {
                             }
                         }
                     }
+                    let candidates = candidates.map(|c| HoverTarget::Links((t.page, side, n), c));
+                    let link = self
+                        .hover
+                        .as_ref()
+                        .filter(|h| candidates.as_ref() == Some(&h.target))
+                        .and_then(|h| h.link.as_ref());
+                    let link_ready = link.is_some();
                     if menu {
-                        action = self.line_menu(&response, t, hit, snapshot, (i, side), symbol);
+                        let link = link.map(|l| l.target.clone());
+                        action =
+                            self.line_menu(&response, t, hit, snapshot, (i, side), (symbol, link));
                     } else if let Some(p) = symbol {
                         if cmd {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -801,6 +818,46 @@ impl View {
                                     });
                             }
                             pointed = Some(target);
+                        }
+                    }
+                    if let Some(target) = candidates {
+                        if link_ready && !menu {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if !menu && response.clicked() {
+                            // Back returns to the link here as well.
+                            if action.is_none()
+                                && let Some(ptr) = pointer
+                            {
+                                self.focus = (current == t.page).then_some(i);
+                                self.preferred_column = None;
+                                self.selection = Some(Selection::reading(
+                                    t.page,
+                                    split.then_some(side),
+                                    (i, column(ptr)),
+                                ));
+                            }
+                            if let HoverTarget::Links(_, candidates) = target {
+                                action =
+                                    Some(TextAction::Open(candidates, action.take().map(Box::new)));
+                            }
+                        } else {
+                            pointed = Some(target);
+                        }
+                    }
+                    if let Some(Hover {
+                        target: HoverTarget::Links(at, _),
+                        link: Some(link),
+                        ..
+                    }) = &self.hover
+                        && *at == (t.page, side, n)
+                    {
+                        let column = |byte| crate::selection::columns(&line.raw[..byte]);
+                        if let Some(span) =
+                            piece.local(column(link.span.start)..column(link.span.end))
+                        {
+                            let (a, b) = strip.span(&span);
+                            code.hline(a..=b, r.bottom() - 3., Stroke::new(1., ACCENT));
                         }
                     }
                     for range in &line.highlights {
@@ -1080,6 +1137,7 @@ impl View {
                 since: std::time::Instant::now(),
                 requested: false,
                 text: None,
+                link: None,
             });
         }
         action

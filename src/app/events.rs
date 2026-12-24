@@ -174,6 +174,14 @@ impl App {
                         hover.text = Some(text);
                     }
                 }
+                Event::Link(link) => {
+                    if let Some(hover) = &mut self.session.view.hover
+                        && hover.requested
+                    {
+                        hover.link = link;
+                    }
+                }
+                Event::Open(link) => self.link_found(link),
                 Event::File(file) => self.loaded(ctx, file),
                 Event::Outline(result) => {
                     self.searching = false;

@@ -1,7 +1,7 @@
 //! A source row owns its menu while the pointer moves over the popup.
 //! Return actions only for the current frame, never as state on the file.
 use super::*;
-use crate::{git::Snapshot, selection::SMALL_TEXT_LIMIT, text_menu::Action};
+use crate::{git::Snapshot, links, selection::SMALL_TEXT_LIMIT, text_menu::Action};
 
 pub enum TextAction {
     Copy(Selection),
@@ -12,6 +12,9 @@ pub enum TextAction {
     Explore,
     Navigate(Position, Target),
     Follow(Link, usize),
+    // Otherwise do what a click here would without a link.
+    Open(Candidates, Option<Box<TextAction>>),
+    OpenTarget(links::Target),
 }
 
 impl View {
@@ -85,7 +88,7 @@ impl View {
         hit: &Hit,
         snapshot: Option<&Snapshot>,
         (i, side): (usize, usize),
-        symbol: Option<Position>,
+        (symbol, link): (Option<Position>, Option<links::Target>),
     ) -> Option<TextAction> {
         let ctx = &response.ctx;
         let change = hit.change(snapshot);
@@ -120,6 +123,14 @@ impl View {
                     (writable && selection.is_some()).then_some(Action::Cut),
                     writable.then_some(Action::Paste),
                     Some(Action::SelectAll),
+                ],
+                &[
+                    link.as_ref().map(|link| match link {
+                        links::Target::Url(_) => Action::OpenLink,
+                        links::Target::File(_) => Action::OpenFile,
+                        links::Target::Folder(_) => Action::ShowFolder,
+                    }),
+                    matches!(link, Some(links::Target::Url(_))).then_some(Action::CopyLink),
                 ],
                 &[
                     selection
@@ -185,6 +196,14 @@ impl View {
             Action::SelectAll => self.select_all(ctx),
             Action::Find => self.open_find(t),
             Action::Navigate(target) => return symbol.map(|p| TextAction::Navigate(p, target)),
+            Action::OpenLink | Action::OpenFile | Action::ShowFolder => {
+                return link.map(TextAction::OpenTarget);
+            }
+            Action::CopyLink => {
+                if let Some(links::Target::Url(url)) = link {
+                    ctx.copy_text(url.into());
+                }
+            }
             Action::CopyFragment => unreachable!(),
         }
         None

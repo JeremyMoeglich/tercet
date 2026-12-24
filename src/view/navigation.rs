@@ -83,6 +83,38 @@ impl View {
         at(col).or_else(|| at(col.checked_sub(1)?))
     }
 
+    // Paths and web links at the caret.
+    pub fn links(&self, t: &Text) -> Option<Candidates> {
+        let (text, side, n, col) = self.source_cell(t, false)?;
+        let at = |col| self.candidates(text, side, n, col);
+        at(col).or_else(|| at(col.checked_sub(1)?))
+    }
+
+    pub(super) fn candidates(
+        &self,
+        t: &Text,
+        side: usize,
+        n: usize,
+        col: usize,
+    ) -> Option<Candidates> {
+        if t.book.as_ref().is_some_and(|b| b.hex) {
+            return None;
+        }
+        let raw = &t.lines[side][n].raw;
+        let at = crate::selection::byte_at(raw, col);
+        let language = self.options.language.unwrap_or(t.file_info.language);
+        let prose = !crate::lsp::supported(language)
+            || t.styles(language).is_some_and(|styles| {
+                styles.get(side, n).is_some_and(|spans| {
+                    let i = spans.partition_point(|(end, _)| *end <= at);
+                    spans
+                        .get(i)
+                        .is_some_and(|(_, ink)| matches!(*ink, STRING | COMMENT))
+                })
+            });
+        crate::links::at(raw, at, prose)
+    }
+
     pub(super) fn symbol_at(
         &self,
         t: &Text,

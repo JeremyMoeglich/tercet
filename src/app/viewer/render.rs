@@ -208,6 +208,8 @@ impl App {
             TextAction::Explore => self.explore_json(),
             TextAction::Navigate(pos, target) => self.navigate_symbol(pos, target),
             TextAction::Follow(link, line) => self.follow(link, line),
+            TextAction::Open(candidates, otherwise) => self.look_for_link(candidates, otherwise),
+            TextAction::OpenTarget(target) => self.open_target(target),
         }
     }
 
@@ -222,6 +224,7 @@ impl App {
         {
             self.jobs.cancel_hover();
         }
+        let origin = self.link_origin();
         let Some(hover) = &mut self.session.view.hover else {
             return;
         };
@@ -233,8 +236,10 @@ impl App {
         {
             return;
         }
+        // A link is only looked up once asked for with a key or the menu.
+        let link = matches!(hover.target, HoverTarget::Links(..));
         let wait = Duration::from_millis(250).saturating_sub(hover.since.elapsed());
-        if !wait.is_zero() {
+        if !link && !wait.is_zero() {
             ctx.request_repaint_after(wait);
             return;
         }
@@ -243,6 +248,11 @@ impl App {
             HoverTarget::Symbol(pos) => {
                 if let Some(root) = self.session.location.root() {
                     self.jobs.hover(root.into(), pos.clone());
+                }
+            }
+            HoverTarget::Links(_, candidates) => {
+                if let Some(origin) = origin {
+                    self.jobs.find_link(origin, candidates.clone());
                 }
             }
             HoverTarget::Field(side, line, column) => {

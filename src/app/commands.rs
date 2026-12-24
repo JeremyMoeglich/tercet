@@ -71,7 +71,7 @@ const COMMANDS: &[Command] = &[
         ExploreJson,
     ),
     (
-        "Go to definition",
+        "Go to definition or open link",
         Some(keys::DEFINITION),
         Symbol(Target::Definition),
     ),
@@ -266,6 +266,12 @@ impl Session {
             })
             && crate::desktop::document(&crate::files::relative(key))
     }
+    fn links(&self) -> Option<crate::links::Candidates> {
+        let Document::Text(t) = self.doc.as_ref()? else {
+            return None;
+        };
+        self.view.links(t)
+    }
     pub(super) fn symbol(&self) -> Option<crate::lsp::Position> {
         let Document::Text(t) = self.doc.as_ref()? else {
             return None;
@@ -372,6 +378,9 @@ impl App {
                     && r.view.mode != mode
                     && r.only().is_none()
                     && (mode != Mode::Compare || r.change().is_some())
+            }
+            Symbol(Target::Definition) if self.loading.is_none() && r.links().is_some() => {
+                !self.available(ExploreJson)
             }
             Symbol(target) => {
                 self.loading.is_none()
@@ -704,7 +713,16 @@ impl App {
             StepChange(back) => self.step_changes(if back { -1 } else { 1 }),
             StepResult(back) => self.step_result(back),
             Symbol(target) => {
-                if let Some(position) = self.session.symbol() {
+                let symbol = self
+                    .session
+                    .symbol()
+                    .filter(|_| self.session.location.single_file().is_none());
+                if target == Target::Definition
+                    && let Some(links) = self.session.links()
+                {
+                    let otherwise = symbol.map(|p| Box::new(TextAction::Navigate(p, target)));
+                    self.look_for_link(links, otherwise);
+                } else if let Some(position) = symbol {
                     self.navigate_symbol(position, target);
                 }
             }
