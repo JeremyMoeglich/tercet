@@ -285,7 +285,7 @@ impl App {
         };
         let snapshot = self.session.s.as_deref();
         let same_file = |v: &Visit| {
-            v.archive.path.is_empty()
+            !v.archive.inside()
                 && v.hit.path == hit.path
                 && (v.hit.disk == hit.disk
                     || v.hit.in_comparison(snapshot) && hit.in_comparison(snapshot))
@@ -425,16 +425,23 @@ impl App {
         let same = r.file_mode == visit.mode
             && (r.current.as_ref())
                 .is_some_and(|h| h.disk == visit.hit.disk && h.path == visit.hit.path);
-        // A table still has its rows sorted.
+        // A table stays as it is while one of its values is open.
+        let around = |place: &archive::Place, options| {
+            let entry = place.entry.as_ref();
+            entry.map_or(options, |entry| entry.options)
+        };
+        let start = matches!(r.pending.as_ref().map(|a| a.jump), None | Some(Jump::Start));
         let open = same
             && self.loading.is_none()
-            && r.pending.is_none()
+            && (start || visit.archive.entry.is_some())
             && (r.current.as_ref()).is_some_and(|h| h.external == visit.hit.external)
-            && r.view.options == visit.options
+            && around(&r.archive, r.view.options) == around(&visit.archive, visit.options)
             && r.archive.path == visit.archive.path;
-        let table = r
-            .doc
-            .take_if(|doc| open && matches!(doc, Document::Table(_)));
+        let table = match r.doc.take() {
+            _ if !open => None,
+            Some(Document::Table(table)) if r.archive.entry.is_none() => Some(table),
+            _ => r.table.take(),
+        };
         if same {
             let shared = r
                 .archive
@@ -465,7 +472,6 @@ impl App {
         let r = &mut self.session;
         r.view.zoom = Default::default();
         r.view.updates.clear();
-        r.doc = None;
         r.file_mode = visit.mode;
         r.view.split = visit.split;
         r.view.options = visit.options;
@@ -478,11 +484,22 @@ impl App {
         r.view.reading_page = visit.block;
         r.view.focus = visit.viewport.and_then(|(_, focus)| focus);
         r.view.find.close();
-        if let Some(mut table) = table {
-            table.restore(None, r.bookmark.as_deref(), None);
-            r.doc = Some(table);
-        } else {
-            self.read_current(None);
+        let entry = r.archive.entry.is_some();
+        match (table, &r.current) {
+            (Some(mut table), Some(hit)) if !entry => {
+                let place = match r.bookmark.as_deref() {
+                    Some(Bookmark::Table(place)) => Some(&**place),
+                    _ => None,
+                };
+                table.restore(None, place, None);
+                r.view.mode = r.shown_mode(hit);
+                r.pending = None;
+                r.doc = Some(Document::Table(table));
+            }
+            (table, _) => {
+                r.table = table;
+                self.read_current(None);
+            }
         }
     }
     pub(super) fn resume_review(&mut self, step: isize) -> bool {

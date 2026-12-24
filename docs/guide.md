@@ -286,7 +286,7 @@ Comparison uses paths, sizes, CRC32, link targets and executable flags. Repackin
 
 **Excel** workbooks (`.xlsx`, `.xlsm`, `.xltx` and `.xltm`) show saved values and formulas. Tercet neither calculates formulas nor runs macros. Use **Archive** to inspect styles, charts and other changed parts. A workbook can change with every cell value unchanged.
 
-**SQLite** databases open by their contents, whatever the extension. **Schema** lists every table, view, index and trigger with its definition. Press Enter or double-click a row to open that table, or choose it from the menu. Hover over a column heading for its key and references. Large tables are read as you scroll. Views show at most 100,000 rows and stop after two seconds of computing.
+**SQLite** databases open by their contents, whatever the extension. **Schema** lists every table, view, index and trigger with its definition. Press Enter or double-click a row to open that table, or its definition to read all of it. The menu lists the tables as well. Hover over a column heading for its key and references. Large tables are read as you scroll. Views show at most 100,000 rows and stop after two seconds of computing.
 
 Click a column heading to sort by it, again to put the largest values first and a third time for the original order. This works in every kind of table. In a CSV or Excel file the first row is the heading and stays at the top. Numbers come before text and empty cells last. The selected record stays selected when you sort, filter or go back, and when the file changes. If it's the first row, the first row stays selected instead. A database column with more than 512 MB shows only the first 256 rows of its order. Tables with changes in a comparison can't be sorted.
 
@@ -296,7 +296,9 @@ Type an SQL condition into the field beside the table's name to show only the ro
 
 A comparison pairs rows by primary key and columns by name. Tables without a primary key are paired by their contents. Views aren't compared. Past 200,000 cells, a table lists only its changed rows. Tercet never writes to a database, runs its triggers or creates files beside it. While another program has the database open, its latest saved changes appear too. A database in Git or an archive can be up to 256 MiB.
 
-Columns that are cut short share the spare width of the window, and columns of numbers align to the right. Hover over a value that is still cut short to read it.
+Columns that are cut short share the spare width of the window, and columns of numbers align to the right. When you scroll sideways, the primary key or else the first column stays at the edge, unless it's too wide for that.
+
+Hover over a value that is still cut short to read the start of it. In a database or Excel file, press Enter or double-click to open the whole value on its own. JSON is formatted and works in the explorer, images show as pictures and other binary data as Hex. Archives, video and audio also show as Hex. A changed value opens as a comparison of both versions. **Alt+Left** or **Ctrl+Enter** returns to its cell, and Alt+Down goes on to the next change in the table. The value stays read-only and in memory. If the file changes meanwhile, Tercet reads the same record again or says that it's gone.
 
 Drag or hold Shift to select. Dragging past the edge scrolls. Click or drag row numbers to select whole rows. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only. Excel files are limited to 500,000 cells and 32 MiB per side.
 

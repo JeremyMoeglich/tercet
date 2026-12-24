@@ -51,7 +51,7 @@ impl App {
             Some(Document::Table(table)) => {
                 let action = table.show(ui, &self.icons, &mut self.transfer, active);
                 if let Some(location) = table.take_location() {
-                    self.session.bookmark = Some(Arc::new(Bookmark::Table(location)));
+                    self.session.bookmark = Some(Arc::new(Bookmark::Table(location.into())));
                 }
                 use crate::table::Action;
                 match action {
@@ -60,6 +60,7 @@ impl App {
                         language: None,
                         ..self.session.view.options
                     }),
+                    Some(Action::Entry) => self.visit_entry(),
                     Some(Action::Missing(text)) => self.message(text),
                     Some(action) => {
                         // Back returns to the cell that led here.

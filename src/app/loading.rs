@@ -10,6 +10,24 @@ use crate::{
 };
 
 impl Session {
+    // Once open, preserve the layout and caret even if an edit
+    // removes the last hunk.
+    pub(super) fn shown_mode(&self, hit: &Hit) -> Mode {
+        if let Some(entry) = &self.archive.entry
+            && let Some(mode) = entry.only
+        {
+            mode
+        } else if self.file_mode != Mode::Compare || self.change().is_some() {
+            self.only().unwrap_or(self.file_mode)
+        } else if self.doc.is_some() {
+            self.view.mode
+        } else if hit.base {
+            Mode::Previous
+        } else {
+            Mode::Current
+        }
+    }
+
     fn gutter(&self, ctx: &Context, text: &Arc<Text>) -> Option<crate::gutter::Gutter> {
         if text.file_info.member || self.view.mode != Mode::Current || self.change().is_none() {
             return None;
@@ -142,6 +160,7 @@ impl App {
     pub(super) fn load(&mut self, page: Option<Page>) {
         if page.is_none() {
             self.session.archives.clear();
+            self.session.table = None;
         }
         self.read_current(page)
     }
@@ -158,19 +177,7 @@ impl App {
             return;
         };
 
-        // Once open, preserve the layout and caret even if an edit
-        // removes the last hunk.
-        let mode = if r.file_mode == Mode::Compare && r.change().is_none() {
-            if r.doc.is_some() {
-                r.view.mode
-            } else if hit.base {
-                Mode::Previous
-            } else {
-                Mode::Current
-            }
-        } else {
-            r.only().unwrap_or(r.file_mode)
-        };
+        let mode = r.shown_mode(hit);
         if r.view.mode != mode {
             r.archives.clear();
             r.doc = None;
@@ -193,6 +200,10 @@ impl App {
         };
         self.loading = Some((Instant::now(), loading));
         let jump = r.pending.as_ref().map(|a| a.jump);
+        let entry = r.archive.entry.as_ref();
+        let values = entry
+            .zip(r.table.as_ref())
+            .and_then(|(entry, table)| table.selected_values(&entry.location));
         // Limit the reader and file watch to the external file’s parent.
         // Project searches and the language server stay rooted at the caller.
         let (files, path) = match hit.external_file() {
@@ -204,6 +215,8 @@ impl App {
             read_only: hit.external,
             bookmark: r.bookmark.clone(),
             members: r.archive.path.clone(),
+            entry: r.archive.entry.clone(),
+            values,
             archives: r.archives.clone(),
             jump,
             block: if matches!(jump, Some(Jump::Start)) {

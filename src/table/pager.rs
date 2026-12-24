@@ -2,12 +2,15 @@
 //! by key, so the last of a million rows is as close as the first.
 use super::{
     Field, Row,
-    database::{Cut, Database, Limit, Stop, Stopped, quote, value},
+    database::{Cut, Database, Limit, MEMORY, Stop, Stopped, quote, value},
     order::{self, Order},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Context;
-use rusqlite::{params_from_iter, types::Value as Sql};
+use rusqlite::{
+    params_from_iter,
+    types::{Value as Sql, ValueRef},
+};
 use std::{
     collections::VecDeque,
     ops::RangeInclusive,
@@ -367,6 +370,13 @@ impl Pager {
         self.filter.as_ref().map(|f| format!("({f}\n)"))
     }
 
+    /// All columns, then those that single out a record.
+    fn identified(&self) -> String {
+        [std::slice::from_ref(&self.columns), &self.identity]
+            .concat()
+            .join(", ")
+    }
+
     fn read(&self, page: usize, cut: Cut, limit: &Limit) -> Result<Vec<Arc<Row>>> {
         let start = page * PAGE;
         let mut out = Vec::with_capacity(PAGE);
@@ -378,8 +388,7 @@ impl Pager {
             out.push(Arc::new(r.map_or_else(gone, read)?));
             Ok(())
         };
-        let columns = [std::slice::from_ref(&self.columns), &self.identity].concat();
-        let columns = columns.join(", ");
+        let columns = self.identified();
         let (sorted, bound) = {
             let state = self.state.lock().unwrap();
             let bound = match page.checked_sub(1) {
@@ -793,13 +802,44 @@ impl Pager {
         Ok(())
     }
 
-    /// Read the whole table once, for comparing it.
+    /// One whole value as it is stored, or none for NULL. The record says more
+    /// than its place, which can be taken over by another.
+    pub fn value(&self, column: &str, id: &[Sql], row: usize) -> Result<Option<Vec<u8>>> {
+        let tests = self.record(id);
+        let (sql, values) = if tests.is_empty() || id.contains(&Sql::Null) {
+            let tail = format!("LIMIT 1 OFFSET {row}");
+            (self.select(column, &[], true, &tail), vec![])
+        } else {
+            let (names, values): (Vec<_>, _) = tests.into_iter().unzip();
+            let tests: Vec<_> = names.iter().map(|name| format!("{name} = ?")).collect();
+            let tests = tests.join(" AND ");
+            let sql = format!("SELECT {column} FROM {} WHERE {tests} LIMIT 1", self.table);
+            (sql, values)
+        };
+        let mut found = None;
+        self.query(&sql, &values, &self.patience(None), &mut |_, r| {
+            let data = r.get_ref(0)?;
+            found = Some(match data {
+                ValueRef::Null => None,
+                ValueRef::Text(data) | ValueRef::Blob(data) => {
+                    ensure!(data.len() as u64 <= MEMORY, "This value exceeds 256 MiB");
+                    Some(data.to_vec())
+                }
+                _ => Some(value(data, Cut::Whole).text.into_string().into()),
+            });
+            Ok(())
+        })?;
+        found.context("This row no longer exists")
+    }
+
+    /// Read the whole table once, for comparing it. The identity of each row
+    /// follows its values.
     pub fn scan(
         &self,
         cancel: &dyn Fn() -> bool,
         visit: &mut dyn FnMut(usize, &rusqlite::Row) -> Result<()>,
     ) -> Result<()> {
-        let sql = self.select(&self.columns, &[], false, "");
+        let sql = self.select(&self.identified(), &[], false, "");
         self.query(&sql, &[], &Limit::default(), &mut |i, r| {
             ensure!(i % PAGE != 0 || !cancel(), "Cancelled");
             visit(i, r)
@@ -814,18 +854,22 @@ fn row(i: usize, r: &rusqlite::Row, cut: Cut, identity: usize) -> Result<Row> {
     for col in 0..columns {
         row.push(col, value(r.get_ref(col)?, cut));
     }
-    let id = (columns..columns + identity).map(|i| r.get(i));
+    row.id = self::identity(r, columns)?;
+    Ok(row)
+}
+
+/// The values from this column on, unless they are too long to be retained in
+/// the navigation history.
+pub fn identity(r: &rusqlite::Row, start: usize) -> Result<Box<[Sql]>> {
+    let id = (start..r.as_ref().column_count()).map(|i| r.get(i));
     let id: Vec<Sql> = id.collect::<rusqlite::Result<_>>()?;
-    // Long cell contents never need to be retained in navigation history.
     let short = |value: &Sql| match value {
         Sql::Text(text) => text.len() <= 128,
         Sql::Blob(data) => data.len() <= 128,
         _ => true,
     };
-    if id.iter().all(short) {
-        row.id = id.into();
-    }
-    Ok(row)
+    let id = if id.iter().all(short) { id } else { vec![] };
+    Ok(id.into())
 }
 
 /// Reads for the table on screen. Counting continues between its pages.

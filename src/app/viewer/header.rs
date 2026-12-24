@@ -144,7 +144,7 @@ impl App {
                     }
                     super::file_details(ui, &self.session, format);
                     ui.weak(if member.is_some() {
-                        "Click to copy entry path · Right-click for archive actions"
+                        "Click to copy entry path · Right-click for file actions"
                     } else {
                         "Click to copy path · Right-click for file actions"
                     });
@@ -223,13 +223,18 @@ impl App {
         use Action::*;
         let r = &self.session;
         let interrupted = r.interrupted();
-        let entry = !r.archive.path.is_empty();
+        let entry = r.archive.inside();
         let step = self.can_step_change();
         if !step && interrupted.is_none() && r.change().is_none() && !r.skip_mark() {
             return None;
         }
         let (advance, icon, color, name) = if entry {
-            (ResumeReview, Icon::Undo2, FG, "Return to archive")
+            let name = if r.archive.entry.is_some() {
+                "Return to table"
+            } else {
+                "Return to archive"
+            };
+            (ResumeReview, Icon::Undo2, FG, name)
         } else if interrupted.is_some() {
             (ResumeReview, Icon::ArrowLeft, FG, "Resume review")
         } else if self.available(ShowUpdate) {
@@ -393,6 +398,7 @@ impl App {
                 || matches!(&r.doc,Some(Document::Text(t)) if t.comparison == crate::document::Comparison::Same));
         let entry = r.entry_only();
         let selectable = r.only().is_none() && entry.is_none();
+        let entry = entry.filter(|_| r.archive.entry.is_none());
         let version = match r.change().map(|c| c.kind) {
             _ if entry == Some(Mode::Current) => "New entry",
             _ if entry == Some(Mode::Previous) => "Deleted entry",

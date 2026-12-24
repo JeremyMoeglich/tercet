@@ -216,6 +216,9 @@ impl App {
         if r.change().is_some() && r.only().is_none() && matches!(&r.doc, Some(Document::Text(_))) {
             return true;
         }
+        if r.archive.entry.is_some() && r.change().is_some() {
+            return true;
+        }
         if !r.archives.is_empty()
             && [false, true]
                 .into_iter()
@@ -235,6 +238,16 @@ impl App {
     }
 
     pub(super) fn cross_file(&mut self, back: bool) -> bool {
+        if self.session.archive.entry.is_some() {
+            // Go on from this cell.
+            self.visit_member(None, self.session.archive.outer(), Jump::Start);
+            if self.loading.is_none() {
+                self.step_change(back);
+            } else {
+                self.queued_changes += if back { -1 } else { 1 };
+            }
+            return true;
+        }
         if let Some((depth, name)) = self.session.adjacent_member(back, true) {
             self.visit_member(Some(name), depth, Jump::Change { back });
             return true;
@@ -269,7 +282,7 @@ impl App {
         let Some(Document::Text(t)) = r
             .doc
             .as_ref()
-            .filter(|_| r.change().is_some() && r.only().is_none())
+            .filter(|_| r.change().is_some() && r.only().is_none() && r.entry_only().is_none())
         else {
             self.cross_file(back);
             return;

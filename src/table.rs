@@ -2,6 +2,7 @@
 //! even across embedded newlines or large gaps in a sparse worksheet.
 mod compare;
 mod database;
+mod entry;
 mod links;
 mod next;
 mod order;
@@ -23,12 +24,13 @@ use indexmap::IndexMap;
 use links::{Link, Uses};
 use next::Next;
 use order::Order;
-use pager::{Reader, Rows};
+use pager::{Pager, Reader, Rows};
 use rusqlite::types::Value as Sql;
 use std::{collections::BTreeMap, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
 pub use database::{MAGIC, Stop};
+pub use entry::{Entry, Values};
 pub use read::NotWorkbook;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -198,6 +200,8 @@ pub struct Location {
 pub enum Action {
     Source,
     Sheet(usize),
+    /// Open the value of the selected cell.
+    Entry,
     /// Show the rows that are ready now.
     Arrive,
     Missing(String),
@@ -266,6 +270,8 @@ struct Sheet {
     change: Option<usize>,
     fields: Vec<Field>,
     note: Option<String>,
+    /// Where to read the binary data of a comparison, which only shows its start.
+    stored: Option<[Arc<Pager>; 2]>,
     /// The whole sheet counts as one change.
     stop: bool,
     /// Text is never meant as a number.
@@ -295,6 +301,7 @@ impl Sheet {
             change: None,
             fields,
             note: None,
+            stored: None,
             stop: false,
             typed: true,
             order: None,
@@ -313,6 +320,7 @@ impl Sheet {
             change: self.change,
             fields: self.fields.clone(),
             note: self.note.clone(),
+            stored: None,
             stop: self.stop,
             typed: self.typed,
             order,
@@ -341,17 +349,13 @@ impl Sheet {
             .iter()
             .position(|r| r.number == location.row && (!r.changed || r.side == location.side))
             .unwrap_or_default();
-        let key = self.key();
-        if let Some(record) = location.record.as_deref()
-            && rows.get(row).and_then(|r| r.label(key)) != Some(record)
-            && let Some(i) = unique(rows.iter().enumerate().filter_map(|(i, r)| {
-                ((!r.paired || r.side == location.side) && r.label(key) == Some(record))
-                    .then_some(i)
-            }))
-        {
-            return i;
+        let known = location.record.is_some() || !location.id.is_empty();
+        if !known || rows.get(row).is_some_and(|r| self.holds(r, location)) {
+            return row;
         }
-        row
+        let same = |r: &Row| (!r.paired || r.side == location.side) && self.holds(r, location);
+        let rows = rows.iter().enumerate();
+        unique(rows.filter_map(|(i, r)| same(r).then_some(i))).unwrap_or(row)
     }
 
     fn column(&self, spot: &Spot, side: usize) -> Option<usize> {
@@ -681,7 +685,7 @@ impl Table {
         match *action {
             Action::Sheet(sheet) => self.open_sheet(sheet),
             Action::Arrive => self.arrive(),
-            Action::Source | Action::Missing(_) => (),
+            Action::Source | Action::Entry | Action::Missing(_) => (),
         }
     }
 
@@ -713,9 +717,10 @@ impl Table {
 
     pub fn take_location(&mut self) -> Option<Location> {
         let returning = self.next.as_ref().is_some_and(|next| next.returns());
-        if returning || !std::mem::take(&mut self.updated) {
-            return None;
-        }
+        (!returning && std::mem::take(&mut self.updated)).then(|| self.location())
+    }
+
+    fn location(&self) -> Location {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let spot = |side: usize, col: u16| Spot {
@@ -728,7 +733,7 @@ impl Table {
         let near = sought.as_ref().map_or(p.row, |seek| seek.near);
         let sought = sought.iter().flat_map(|seek| &seek.tests);
         let sought = || sought.map(|(_, value)| value.clone()).collect();
-        Some(Location {
+        Location {
             sheet: s.name.clone(),
             row: r.as_ref().map_or(near as u32 + 1, |r| r.number),
             record: r.as_ref().and_then(|r| r.label(s.key())).map(Into::into),
@@ -740,7 +745,7 @@ impl Table {
             seen: self.seen,
             filter: s.rows.filter().map(Into::into),
             order: s.order.map(|order| (spot(1, order.col), order.descending)),
-        })
+        }
     }
 
     pub fn source(&self) -> Option<(usize, usize, usize)> {

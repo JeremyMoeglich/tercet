@@ -226,6 +226,7 @@ impl Sheet {
             frozen,
             fields: vec![],
             note: None,
+            stored: None,
             stop: change.is_some(),
             typed: workbook,
             order: None,

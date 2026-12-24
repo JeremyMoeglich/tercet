@@ -347,7 +347,7 @@ impl App {
             ReopenPlace => self.forgotten.is_some(),
             FileOnDisk(Desktop::DefaultApp) => r.current.as_ref().is_some_and(|hit| {
                 !hit.external
-                    && r.archive.path.is_empty()
+                    && !r.archive.inside()
                     && r.view.mode != Mode::Previous
                     && !matches!(r.doc, Some(Document::Missing))
                     && r.can_open_external(&hit.path, r.change())
@@ -355,7 +355,7 @@ impl App {
             FileOnDisk(Desktop::MakeDefault) => {
                 !cfg!(target_os = "macos")
                     && r.local()
-                    && r.archive.path.is_empty()
+                    && !r.archive.inside()
                     && r.current.as_ref().is_some_and(|hit| {
                         !hit.external && Path::new(&hit.path).extension().is_some()
                     })
@@ -404,7 +404,7 @@ impl App {
                 }
             }
             ResumeReview => {
-                self.loading.is_none() && (r.interrupted().is_some() || !r.archive.path.is_empty())
+                self.loading.is_none() && (r.interrupted().is_some() || r.archive.inside())
             }
             ShowUpdate => {
                 self.loading.is_none()
@@ -420,9 +420,9 @@ impl App {
             {
                 false
             }
-            Mark(true) if r.skip_mark() => self.loading.is_none() && r.archive.path.is_empty(),
+            Mark(true) if r.skip_mark() => self.loading.is_none() && !r.archive.inside(),
             Mark(_) => {
-                r.archive.path.is_empty()
+                !r.archive.inside()
                     && r.change().is_some_and(|c| c.conflict.is_none())
                     && self.loading.is_none()
             }
@@ -542,7 +542,7 @@ impl App {
             }
             OpenAround if r.repository() => "Open this repository",
             OpenAround if r.worktree.is_none() => "Open folder around this file",
-            CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
+            CopyPath(false) if r.archive.inside() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",
@@ -553,6 +553,7 @@ impl App {
             Minimap if p.minimap => "Hide minimap",
             Split if p.split => "Use unified diff",
             Collapse if p.collapse => "Show unchanged lines",
+            ResumeReview if r.archive.entry.is_some() => "Return to table",
             ResumeReview if !r.archive.path.is_empty() => "Return to archive",
             Mark(true) if r.skip_mark() => "Next unreviewed file",
             Mark(true) if matches!(r.doc, Some(Document::Archive(_))) => {
@@ -793,8 +794,9 @@ impl App {
                 }
             }
             ResumeReview => {
-                if !self.session.archive.path.is_empty() {
-                    self.visit_member(None, 0, Jump::Start);
+                let archive = &self.session.archive;
+                if archive.inside() {
+                    self.visit_member(None, archive.outer(), Jump::Start);
                 } else {
                     self.resume_review(0);
                 }

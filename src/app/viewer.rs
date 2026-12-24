@@ -43,7 +43,7 @@ impl Session {
         matches!(self.doc, Some(Document::Json(_)))
             && self.history.files.back().is_some_and(|visit| {
                 visit.options.format == Format::JsonFormatted
-                    && visit.archive.path == self.archive.path
+                    && visit.archive.same(&self.archive)
                     && self
                         .current
                         .as_ref()

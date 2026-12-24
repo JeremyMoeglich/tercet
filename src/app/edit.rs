@@ -753,6 +753,8 @@ impl App {
     fn read_only(r: &Session, t: &Text) -> String {
         if !r.local() {
             "This revision is read-only · Edit files in a working tree"
+        } else if t.file_info.member {
+            "Archive entries and table cells are read-only"
         } else if t.book.is_some() {
             "Paged files are read-only"
         } else if r.view.options.format == Format::JsonFormatted {
@@ -766,7 +768,7 @@ impl App {
             return r
                 .current
                 .as_ref()
-                .filter(|h| !h.external && !t.file_info.member)
+                .filter(|h| !h.external)
                 .and_then(|h| save::open(r.location.root()?, &h.relative()).err())
                 .map_or("This file is read-only".into(), |e| e.to_string());
         }

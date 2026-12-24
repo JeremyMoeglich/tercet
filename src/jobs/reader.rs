@@ -101,14 +101,13 @@ impl Cache {
             self.texts.clear();
             self.snapshot = next;
         }
-        (self.snapshot.is_some() && request.members.is_empty() && request.page.is_none()).then(
-            || Key {
-                path: request.path.clone(),
-                mode: request.mode,
-                options: request.options,
-                ignore_space: request.ignore_space,
-            },
-        )
+        let whole = request.members.is_empty() && request.entry.is_none();
+        (self.snapshot.is_some() && whole && request.page.is_none()).then(|| Key {
+            path: request.path.clone(),
+            mode: request.mode,
+            options: request.options,
+            ignore_space: request.ignore_space,
+        })
     }
 
     fn load(&mut self, loader: &mut Decoder, mut request: Request, ticket: &Ticket) -> Loaded {

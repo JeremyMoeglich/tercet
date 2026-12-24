@@ -8,6 +8,7 @@ use crate::{
     files::Files,
     format::{FileInfo, Options},
     pages::Book,
+    table::{Entry, Values},
 };
 pub use load::open;
 use media::{PdfPair, Pictures};
@@ -65,7 +66,7 @@ pub enum Document {
 #[derive(PartialEq)]
 pub enum Bookmark {
     Json(crate::json::Location),
-    Table(crate::table::Location),
+    Table(Arc<crate::table::Location>),
     Markdown(crate::markdown::Location),
 }
 
@@ -161,6 +162,9 @@ pub struct Request {
     pub path: String,
     pub bookmark: Option<Arc<Bookmark>>,
     pub members: Vec<Arc<str>>,
+    /// One value of a table, and what it says if that table is still open.
+    pub entry: Option<Arc<Entry>>,
+    pub values: Option<Values>,
     pub archives: crate::pages::archive::Stack,
     pub jump: Option<Jump>,
     pub ignore_space: bool,
@@ -184,6 +188,8 @@ impl Request {
             read_only: false,
             bookmark: None,
             members: vec![],
+            entry: None,
+            values: None,
             archives: Default::default(),
             jump: None,
             ignore_space: false,

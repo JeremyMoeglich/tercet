@@ -6,7 +6,7 @@ use super::{
     Field, Kind, Row, Sheet, Value,
     compare::{keyed, unkeyed},
     links::Link,
-    pager::{Pager, Rows},
+    pager::{Pager, Rows, identity},
     read::Budget,
 };
 use crate::{
@@ -30,7 +30,7 @@ use std::{
 pub const MAGIC: &[u8] = b"SQLite format 3\0";
 pub const SCHEMA: &str = "Schema";
 // SQLite can only open a path or a buffer.
-const MEMORY: u64 = 256 << 20;
+pub const MEMORY: u64 = 256 << 20;
 // Enough of a cell to read it in place. Copying reads the whole value.
 const PREVIEW: usize = 4096;
 // Views can wait until someone looks at them.
@@ -525,10 +525,16 @@ fn compare_table(
     }
     let fields = merge(&old.0.fields, &new.0.fields);
     let mut budget_left = true;
-    match differences([&old, &new], &fields, budget, &mut budget_left, cancel) {
+    let pagers = [&old, &new]
+        .map(|(item, db)| Arc::new(Pager::new(db.clone(), &item.name, &item.fields, &item.key)));
+    let items = [&old.0, &new.0];
+    match differences(items, &pagers, &fields, budget, &mut budget_left, cancel) {
         Ok(None) => Ok(paged(new, views)),
         Ok(Some((rows, whole))) => {
+            let blob = |r: &Row| r.cells.iter().any(|c| c.value.kind == Kind::Blob);
+            let stored = rows.iter().any(blob).then_some(pagers);
             let mut sheet = Sheet::plain(name, rows.into(), fields);
+            sheet.stored = stored;
             sheet.note = (!whole).then(|| "Unchanged rows are hidden".into());
             Ok(sheet)
         }
@@ -546,16 +552,20 @@ fn compare_table(
     }
 }
 
+pub fn checksum(data: &[u8]) -> String {
+    format!("{:08x}", crc32fast::hash(data))
+}
+
 /// The rows to show, and whether those are all rows. None if both match.
 fn differences(
-    pair: [&(Item, Arc<Database>); 2],
+    pair: [&Item; 2],
+    pagers: &[Arc<Pager>; 2],
     fields: &[Field],
     budget: &mut Budget,
     fits: &mut bool,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<(Vec<Row>, bool)>> {
-    let pagers = pair.map(|(item, db)| Pager::new(db.clone(), &item.name, &item.fields, &item.key));
-    let slots = pair.map(|(item, _)| {
+    let slots = pair.map(|item| {
         let slots = item.fields.iter().map(|f| place(fields, &f.name).unwrap());
         slots.collect::<Vec<_>>()
     });
@@ -607,18 +617,19 @@ fn differences(
                 let mut cell = value(data, Cut::Text);
                 if let ValueRef::Blob(data) = data {
                     // Tell apart binary data with the same start and size.
-                    cell.text = format!("{} · {:08x}", cell.text, crc32fast::hash(data)).into();
+                    cell.text = format!("{} · {}", cell.text, checksum(data)).into();
                 }
                 *fits = budget.add(cell.text.len()).is_ok();
                 ensure!(*fits, "Too many changes");
                 row.push(slot, cell);
             }
             row.cells.sort_by_key(|c| c.col);
+            row.id = identity(r, slots[side].len())?;
             rows[side].push(row);
             Ok(())
         })?;
     }
-    let keys = pair.map(|(item, _)| {
+    let keys = pair.map(|item| {
         let key = Field::primary(&item.fields).into_iter();
         let key = key.map(|i| place(fields, &item.fields[i].name).unwrap());
         key.collect::<Vec<_>>()

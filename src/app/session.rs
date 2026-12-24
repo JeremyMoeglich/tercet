@@ -70,6 +70,8 @@ pub(super) struct Session {
     pub bookmark: Option<Arc<Bookmark>>,
     pub archive: archive::Place,
     pub archives: crate::pages::archive::Stack,
+    /// The table around the value that is open.
+    pub table: Option<Box<crate::table::Table>>,
     pub forward: visit::History,
 }
 
@@ -176,6 +178,7 @@ impl Session {
             bookmark: None,
             archive: Default::default(),
             archives: Vec::new(),
+            table: None,
             forward: Default::default(),
             pending: None,
         }
@@ -329,6 +332,7 @@ impl Session {
         self.marks.release();
         self.change_order = Default::default();
         self.archives.clear();
+        self.table = None;
         self.view.find.close();
         self.view.hover = None;
         self.view.paging = Default::default();

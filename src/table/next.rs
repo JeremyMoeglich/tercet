@@ -78,6 +78,19 @@ impl Next {
     }
 }
 
+impl Sheet {
+    /// The order at an earlier place, unless its column is gone.
+    pub(super) fn ordered(&self, location: &Location) -> Option<Order> {
+        let (spot, descending) = location.order.as_ref()?;
+        let col = self.columns[self.column(spot, 1)?].index;
+        let same = self.heading(1, col) == spot.field.as_deref();
+        same.then_some(Order {
+            col,
+            descending: *descending,
+        })
+    }
+}
+
 impl Table {
     /// Get these rows of a table ready. Unless it is the same table, `seek`
     /// says which one to look for.
@@ -371,15 +384,8 @@ impl Table {
         let Some(sheet) = sheet else { return };
         let s = &self.sheets[sheet];
         let pager = s.rows.pager();
-        let order = location.order.as_ref().and_then(|(spot, descending)| {
-            let col = s.column(spot, 1)?;
-            let col = s.columns[col].index;
-            let same = s.heading(1, col) == spot.field.as_deref();
-            (same && (pager.is_some() || !self.compare)).then_some(Order {
-                col,
-                descending: *descending,
-            })
-        });
+        let sorts = pager.is_some() || !self.compare;
+        let order = s.ordered(location).filter(|_| sorts);
         let seek = pager.map(|pager| Seek {
             tests: pager.record(&location.id),
             near: (location.row as usize).saturating_sub(1),

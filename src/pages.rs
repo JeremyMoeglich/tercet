@@ -16,7 +16,7 @@ use std::{
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
 #[cfg(windows)]
@@ -201,7 +201,7 @@ impl Source {
             && book.at_end(1, last.page)
         {
             let now = Side {
-                file: file.try_clone()?,
+                store: Store::File(file.try_clone()?.into()),
                 direct: None,
                 index: side.index.clone(),
                 inks: None,
@@ -316,9 +316,9 @@ impl Block {
         self.offset + self.len as u64
     }
 
-    fn read(self, file: &File, buf: &mut Vec<u8>) -> io::Result<()> {
+    fn read(self, store: &Store, buf: &mut Vec<u8>) -> io::Result<()> {
         buf.resize(self.len, 0);
-        file.read_exact_at(buf, self.offset)
+        store.read(buf, self.offset)
     }
 }
 
@@ -348,8 +348,38 @@ struct Index {
     done: bool,
     error: Option<String>,
 }
+/// Where blocks are read from. What came from memory stays there.
+#[derive(Clone)]
+enum Store {
+    File(Arc<File>),
+    Memory(Arc<RwLock<Vec<u8>>>),
+}
+impl Store {
+    fn read(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        match self {
+            Self::File(file) => file.read_exact_at(buf, offset),
+            Self::Memory(data) => {
+                let data = data.read().unwrap();
+                let bytes = data.get(offset as usize..).unwrap_or_default();
+                let bytes = bytes.get(..buf.len());
+                buf.copy_from_slice(bytes.ok_or(io::ErrorKind::UnexpectedEof)?);
+                Ok(())
+            }
+        }
+    }
+    fn append(&self, bytes: &[u8], end: u64) -> io::Result<()> {
+        match self {
+            Self::File(file) => file.write_all_at(bytes, end),
+            Self::Memory(data) => {
+                data.write().unwrap().extend_from_slice(bytes);
+                Ok(())
+            }
+        }
+    }
+}
+
 struct Side {
-    file: File,
+    store: Store,
     direct: Option<u64>,
     index: Arc<Mutex<Index>>,
     inks: Option<terminal::SharedInks>,
@@ -378,24 +408,24 @@ impl Side {
     fn new(mut source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
         if hex && let Input::File(f, _) = &source.input {
             return Ok(Self {
-                file: f.try_clone()?,
+                store: Store::File(f.try_clone()?.into()),
                 direct: Some(source.size),
                 index: Default::default(),
                 inks: None,
             });
         }
-        let (file, mut writer) = match &source.input {
-            Input::File(f, _) if encoding == UTF_8 => (f.try_clone()?, None),
-            _ => {
-                let output = scratch()?;
-                (output.try_clone()?, Some(output))
+        let (store, live) = match &source.input {
+            Input::File(f, _) if encoding == UTF_8 => {
+                (Store::File(f.try_clone()?.into()), Some(f.try_clone()?))
             }
+            Input::Empty => (Store::Memory(Default::default()), None),
+            _ => (Store::File(scratch()?.into()), None),
         };
+        let output = store.clone();
         let inks = source.inks.clone();
-        let live = file.try_clone()?;
         let mut start = Block::default();
         let mut blocks = vec![];
-        if writer.is_none()
+        if live.is_some()
             && let Some(last) = source.known.pop()
         {
             start = Block { len: 0, ..last };
@@ -409,11 +439,11 @@ impl Side {
         }));
         let weak = Arc::downgrade(&index);
         std::thread::spawn(move || {
-            let result = if let Some(writer) = &mut writer {
-                let reader = Cursor::new(source.prefix).chain(source.input);
-                stream(reader, writer, &weak, hex, encoding)
-            } else {
+            let result = if let Some(live) = live {
                 index_utf8(live, &weak, start)
+            } else {
+                let reader = Cursor::new(source.prefix).chain(source.input);
+                stream(reader, &output, &weak, hex, encoding)
             };
             if let Some(index) = weak.upgrade() {
                 let mut idx = index.lock().unwrap();
@@ -422,7 +452,7 @@ impl Side {
             }
         });
         Ok(Self {
-            file,
+            store,
             direct: None,
             index,
             inks,
@@ -460,7 +490,7 @@ impl Side {
             return Ok(Default::default());
         };
         let mut buf = vec![];
-        block.read(&self.file, &mut buf)?;
+        block.read(&self.store, &mut buf)?;
         if hex {
             return Ok((hex_dump(&buf, block.offset), vec![]));
         }
@@ -538,7 +568,7 @@ fn index_utf8(file: File, weak: &Weak<Mutex<Index>>, mut block: Block) -> Result
 
 fn stream(
     mut input: impl Read,
-    file: &mut File,
+    output: &Store,
     weak: &Weak<Mutex<Index>>,
     hex: bool,
     encoding: &'static Encoding,
@@ -554,7 +584,7 @@ fn stream(
         if !block.is_empty()
             && let Some(index) = weak.upgrade()
         {
-            file.write_all_at(block, offset)?;
+            output.append(block, offset)?;
             let mut index = index.lock().unwrap();
             index.blocks.push(Block {
                 offset,
@@ -676,7 +706,7 @@ impl Window {
             self.next += 1;
             let at = self.data.len();
             self.data.resize(at + len, 0);
-            side.file.read_exact_at(&mut self.data[at..], offset)?;
+            side.store.read(&mut self.data[at..], offset)?;
             lines += self.data[at..].iter().filter(|&&b| b == b'\n').count();
         }
         Ok(())
@@ -865,20 +895,20 @@ pub fn current_changes(
     Ok(())
 }
 
-fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) -> Result<()> {
+fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
     let [Some(a), Some(b)] = sides else {
-        return Ok(());
+        return;
     };
-    let swap = |side: &mut Side| -> Result<Side> {
+    let swap = |side: &mut Side| {
         let output = Side {
-            file: side.file.try_clone()?,
+            store: side.store.clone(),
             direct: None,
             index: Default::default(),
             inks: side.inks.clone(),
         };
-        Ok(std::mem::replace(side, output))
+        std::mem::replace(side, output)
     };
-    let input = [swap(a)?, swap(b)?];
+    let input = [swap(a), swap(b)];
     let outputs = [Arc::downgrade(&a.index), Arc::downgrade(&b.index)];
     std::thread::spawn(move || {
         let cancel = || outputs[0].strong_count() == 0;
@@ -937,7 +967,6 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) -> Result<()> {
             }
         }
     });
-    Ok(())
 }
 
 pub struct Book {
@@ -967,7 +996,7 @@ impl Book {
             }
         }
         if !hex && mode == Mode::Compare && comparison != Comparison::Same {
-            align(&mut sides, comparison)?;
+            align(&mut sides, comparison);
         }
         Ok(Arc::new(Self {
             sides,
@@ -1039,7 +1068,7 @@ impl Book {
         let Some(block) = side.block(page).filter(|b| b.at.1 == 0) else {
             return Ok(None);
         };
-        block.read(&side.file, buf)?;
+        block.read(&side.store, buf)?;
         Ok(buf.ends_with(b"\n").then(|| String::from_utf8_lossy(buf)))
     }
 
@@ -1074,7 +1103,7 @@ impl Book {
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         let mut bytes = vec![0; len];
-        side.file.read_exact_at(&mut bytes, block.end())?;
+        side.store.read(&mut bytes, block.end())?;
         let first = bytes
             .split_inclusive(|&b| b == b'\n')
             .next()
@@ -1128,13 +1157,13 @@ impl Book {
                 let start = ((within * ROWS as f64) as usize * 16).min((len - 1) / 16 * 16);
                 let mut bytes = [0; 16];
                 let row = &mut bytes[..(len - start).min(16)];
-                s.file.read_exact_at(row, offset + start as u64).ok()?;
+                s.store.read(row, offset + start as u64).ok()?;
                 return Some(hex_dump(row, offset + start as u64));
             }
             let start = (within * len as f64) as usize;
             let mut buf = [0; 256];
             let buf = &mut buf[..(len - start).min(256)];
-            s.file.read_exact_at(buf, offset + start as u64).ok()?;
+            s.store.read(buf, offset + start as u64).ok()?;
             let mut lines = buf.split(|&b| b == b'\n');
             let partial = lines.next()?;
             Some(String::from_utf8_lossy(lines.next().unwrap_or(partial)).into_owned())
@@ -1218,7 +1247,7 @@ impl Book {
                 if let Some(side) = input
                     && let Some(Block { offset, len: n, .. }) = side.block(page)
                 {
-                    side.file.read_exact_at(&mut buffers[i][..n], offset)?;
+                    side.store.read(&mut buffers[i][..n], offset)?;
                     len[i] = n;
                 }
             }
@@ -1286,7 +1315,7 @@ impl Book {
                 out.write_all(input.read(i, true, &mut vec![])?.0.as_bytes())?;
             } else {
                 let block = input.index.lock().unwrap().blocks[i];
-                block.read(&input.file, &mut buf)?;
+                block.read(&input.store, &mut buf)?;
                 out.write_all(String::from_utf8_lossy(&buf).as_bytes())?;
             }
             i += 1;
@@ -1437,6 +1466,22 @@ mod tests {
                 .unwrap()
                 .starts_with("100000000  00 48 69 21")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_in_memory_is_paged_without_a_file() -> Result<()> {
+        let data = "line\n".repeat(4 * ROWS).into_bytes();
+        for (hex, expected) in [(true, "00004000  "), (false, "line")] {
+            let side = Side::new(Source::bytes(data.clone()), hex, UTF_8)?;
+            assert!(matches!(side.store, Store::Memory(_)) && side.direct.is_none());
+            while !side.count()?.1 {
+                std::thread::yield_now();
+            }
+            let (text, _) = side.read(usize::from(hex), hex, &mut vec![])?;
+            assert!(text.starts_with(expected));
+        }
+        assert!(Store::Memory(Default::default()).read(&mut [0], 0).is_err());
         Ok(())
     }
 

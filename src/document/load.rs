@@ -6,6 +6,7 @@ use crate::{
     format::{FileInfo, Format},
     language::Language,
     pages::{Book, Source, archive::Stack},
+    table::{Entry, Table},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -27,11 +28,15 @@ pub fn open(
     let s = request.files.comparison();
     let path = request.path.as_str();
     let mode = request.mode;
+    let entry = request.entry.clone();
+    let entry = entry.as_deref();
     let block = request.block;
     let ch = s.and_then(|s| s.changes.get(path));
     let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
     let kind = ch.map(|c| c.kind).unwrap_or('=');
-    let [read_old, read_new] = mode.sides(kind);
+    // One version of a cell can still come from the comparison of a table.
+    let compared = entry.is_some_and(|entry| entry.only.is_some());
+    let [read_old, read_new] = if compared { Mode::Compare } else { mode }.sides(kind);
     if ch.is_some_and(|c| c.conflict.is_some())
         && let Some(s) = s
     {
@@ -56,31 +61,41 @@ pub fn open(
     };
     let depth = request.members.len();
     let archives = &mut request.archives;
-    let browse = options.format == Format::Archive
-        || (options.format == Format::Auto
-            && archives
-                .get(depth)
-                .is_none_or(|dir| dir.info.automatic() == Format::Archive));
+    let browse = entry.is_none()
+        && match options.format {
+            Format::Archive => true,
+            Format::Auto => {
+                (archives.get(depth)).is_none_or(|dir| dir.info.automatic() == Format::Archive)
+            }
+            _ => false,
+        };
     archives.truncate(depth + usize::from(browse));
     if let Some(dir) = archives.get(depth) {
         return Ok(Document::Archive(dir.listing()));
     }
     // On refresh, replay the path by name on each side. Ordinary
     // navigation can start inside the deepest still-open archive.
-    let mut sources = read_sources(
-        archives,
-        &request.members,
-        path,
-        options.format,
-        &cancelled,
-        || {
+    let format = entry.map_or(options.format, |entry| entry.options.format);
+    let mut outer = || {
+        read_sources(archives, &request.members, path, format, &cancelled, || {
             Ok([
                 read_old.then(|| read(0, old)).transpose()?,
                 read_new.then(|| read(1, path)).transpose()?,
             ])
-        },
-    )?;
+        })
+    };
     let member = request.members.last().map(AsRef::as_ref);
+    let mut sources = match entry {
+        Some(entry) => {
+            let values = match &request.values {
+                Some(values) => values.read()?,
+                None => read_again(entry, member.unwrap_or(path), outer()?, &cancelled)?,
+            };
+            read_entry(entry, values, mode, options.format, &cancelled)?
+        }
+        None => outer()?,
+    };
+    let member = entry.map(|entry| entry.name.as_str()).or(member);
     let old = member.unwrap_or(old);
     let path = member.unwrap_or(path);
     let name = if mode == Mode::Previous { old } else { path };
@@ -91,6 +106,9 @@ pub fn open(
         .next()
         .map_or(name, |src| src.inner(name));
     let mut file_info = FileInfo::detect(name, &sources, options.encoding);
+    if entry.is_some() {
+        describe_entry(&mut file_info, name, &sources, options.encoding);
+    }
     file_info.member = member.is_some();
     file_info.repository =
         modes[1] == crate::git::GITLINK && crate::git::nested(root, &request.path);
@@ -120,7 +138,7 @@ pub fn open(
     }
     if format == Format::Table {
         let kind = crate::table::Input::of(file_info);
-        match crate::table::Table::load(&mut sources, file_info, options.encoding, &cancelled) {
+        match Table::load(&mut sources, file_info, options.encoding, &cancelled) {
             Ok(table) => return Ok(Document::Table(Box::new(table))),
             Err(e) if options.format == Format::Auto && e.is::<crate::table::NotWorkbook>() => {
                 file_info.table = None;
@@ -139,6 +157,11 @@ pub fn open(
             Err(e) => return Err(e.context("Cannot show table")),
         }
     }
+    let nested = matches!(format, Format::Video | Format::Audio | Format::Archive);
+    ensure!(
+        entry.is_none() || !nested,
+        "A value in a table can't be opened this way"
+    );
     if matches!(format, Format::Video | Format::Audio) {
         return media.video(sources, file_info, block, &cancelled);
     }
@@ -185,14 +208,25 @@ pub fn open(
             "Entry exceeds the 64 MiB preview limit. Choose source or Hex."
         );
     }
-    map_json(
+    let guess = entry.is_some() && request.options.format == Format::Auto;
+    let json = guess && format == Format::JsonFormatted;
+    // Formatting replaces each side in turn, but both or neither should be.
+    let plain = json.then(|| sources.each_ref().map(|s| Some(s.as_ref()?.prefix.clone())));
+    let mapped = map_json(
         &mut sources,
         [old, path],
         &mut request.jump,
         options.encoding,
         format == Format::JsonFormatted,
         &cancelled,
-    )?;
+    );
+    if let (Err(_), Some(plain), false) = (&mapped, plain, cancelled()) {
+        sources = plain.map(|data| data.map(Source::bytes));
+        file_info.format = Format::Text;
+        format = Format::Text;
+    } else {
+        mapped?;
+    }
     if matches!(format, Format::Image | Format::Pdf) {
         let limit = request.largest_image;
         let large = |s: &Option<Source>| s.as_ref().is_some_and(|s| s.size > limit);
@@ -219,6 +253,69 @@ pub fn open(
         );
     }
     text(request, sources, file_info, format, kind, &cancelled)
+}
+
+// The table is no longer open, or its file has changed since.
+fn read_again(
+    entry: &Entry,
+    name: &str,
+    mut sources: Sources,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Sources> {
+    let info = FileInfo::detect(name, &sources, 0);
+    Table::load(&mut sources, info, entry.options.encoding, cancelled)
+        .context("Cannot show table")?
+        .values(&entry.location)?
+        .read()
+}
+
+// Whatever a value unpacks to stays in memory as well.
+fn read_entry(
+    entry: &Entry,
+    mut values: Sources,
+    mode: Mode,
+    format: Format,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Sources> {
+    // A table on its own doesn't know which version it is.
+    if entry.only.is_none() && mode == Mode::Previous && values[0].is_none() {
+        values.swap(0, 1);
+    }
+    let shown = match mode {
+        Mode::Previous => values[0].is_some(),
+        Mode::Compare => values.iter().any(Option::is_some),
+        Mode::Current => values[1].is_some(),
+    };
+    ensure!(shown, "This value no longer exists");
+    if format == Format::Compressed {
+        return Ok(values);
+    }
+    for (side, value) in values.iter_mut().enumerate() {
+        if let Some(stored) = value.take() {
+            let mut unpacked = stored.decompress(cancelled).context(Side(side))?;
+            unpacked.buffer().context(Side(side))?;
+            *value = Some(unpacked);
+        }
+    }
+    Ok(values)
+}
+
+// The name of a column says little. JSON in a table is hardly ever formatted,
+// and what would need another file to open is shown as it is stored.
+fn describe_entry(info: &mut FileInfo, name: &str, sources: &Sources, encoding: usize) {
+    let contents = FileInfo::detect("", sources, encoding);
+    // A single letter is also the name of several languages.
+    let letter = name.rsplit('/').next().is_some_and(|name| name.len() == 1);
+    if contents.language != Language::PLAIN || letter {
+        *info = contents;
+    }
+    let small = sources.iter().flatten().all(|s| s.size <= 64 << 20);
+    info.format = match info.format {
+        Format::Text if info.language == Language::JSON && small => Format::JsonFormatted,
+        Format::Archive | Format::Video | Format::Audio => Format::Hex,
+        format => format,
+    };
+    info.table = info.table.filter(|_| info.lines);
 }
 
 // Limit what one document can load. Equal images share a texture.
@@ -425,6 +522,11 @@ fn text(
                 source.terminal(encoding)
             })
         });
+        if request.entry.is_some() {
+            for source in sources.iter_mut().flatten() {
+                source.buffer()?;
+            }
+        }
     }
     let mut data = [String::new(), String::new()];
     let mut encoding = "";

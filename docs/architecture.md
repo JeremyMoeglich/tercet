@@ -25,8 +25,9 @@ survive new features, with no promise of compatibility for outside callers.
    text cache. Then it decodes the images that a step could open next. The
    decoder keeps pictures by the exact bytes of the file.
    [Document loading](../src/document/load.rs) chooses sources, unwraps
-   archive members and dispatches to a decoder. The result carries the
-   document, any position mapping and the bookmark used for the read.
+   archive members, reads single [values](../src/table/entry.rs) of a table
+   and dispatches to a decoder. The result carries the document, any position
+   mapping and the bookmark used for the read.
    A refresh can finish after the reader moves again. [Apply the result](../src/app/loading.rs)
    against the current position. The frame that opens a file
    [waits briefly](../src/app/events.rs) for the result, so files that load
@@ -70,6 +71,12 @@ presentation in [viewer](../src/app/viewer/render.rs), along with the
 alternative that Alt+P leads to. Keep the detected file type distinct from
 the chosen display, since an XLSX workbook can also be read as a ZIP. A file
 that fails to open keeps what was detected, so its text stays reachable.
+
+A part of a file, such as an archive member or one value of a table, is a
+[place](../src/app/archive.rs) inside that file. It holds an address and never
+the contents, so that a refresh or a return through history can read it again.
+A table stays open while one of its values is on screen. What the reader
+already has in memory is also [paged](../src/pages.rs) from memory.
 
 What only stands between the bytes and their text belongs to the
 [source](../src/pages.rs). Compression and [terminal output](../src/pages/terminal.rs)

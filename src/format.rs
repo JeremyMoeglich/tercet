@@ -298,15 +298,15 @@ pub struct Options {
 }
 
 impl Options {
-    // Only the contents can tell whether a file has lines to show.
+    // Only the contents can tell whether there are lines to show, or JSON to
+    // format.
     pub fn settle(mut self, detected: FileInfo) -> Self {
-        if self.format == Format::Lines {
-            self.format = if detected.lines {
-                Format::Text
-            } else {
-                Format::Auto
-            };
-        }
+        self.format = match self.format {
+            Format::Lines if detected.lines => Format::Text,
+            Format::Lines => Format::Auto,
+            Format::Auto if detected.format == Format::JsonFormatted => detected.format,
+            format => format,
+        };
         self
     }
     pub fn resolve(self, detected: FileInfo) -> Format {

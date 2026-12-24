@@ -12,7 +12,7 @@ const GUTTER_WIDTH: f32 = 74.;
 // Keep the last row and column clear of the scroll bars.
 const BAR: f32 = 14.;
 
-fn letter(index: u16) -> String {
+pub(super) fn letter(index: u16) -> String {
     let mut name = String::new();
     let mut i = index as usize + 1;
     while i != 0 {
@@ -28,6 +28,58 @@ pub(super) fn limited(s: &str, limit: usize) -> String {
         format!("{}…", &s[..s.floor_char_boundary(limit)])
     } else {
         s.to_owned()
+    }
+}
+
+/// As much of a value as fits beside the pointer, and how to see the rest.
+fn excerpt(ui: &mut Ui, text: String, rest: Option<&str>) {
+    let font = TextStyle::Body.resolve(ui.style());
+    let mut job = text::LayoutJob::simple(text, font, FG, ui.available_width());
+    job.wrap.max_rows = 15;
+    let galley = ui.painter().layout_job(job);
+    let rest = rest.filter(|_| galley.elided);
+    ui.label(galley);
+    if let Some(rest) = rest {
+        ui.weak(rest);
+    }
+}
+
+/// Where the columns go. The one that names each record stays at the edge
+/// while the others scroll below it.
+struct Places {
+    columns: Vec<Rangef>,
+    key: Option<usize>,
+}
+
+impl Places {
+    fn new(s: &Sheet, room: f32) -> Self {
+        let columns = s.place(room);
+        let key = s.columns.iter().position(|c| c.index == s.key());
+        let key = key.unwrap_or_default();
+        // The others need most of the room.
+        let key = Some(key).filter(|&i| columns[i].span() <= room / 3.);
+        Self { columns, key }
+    }
+
+    fn width(&self) -> f32 {
+        self.columns.last().map_or(0., |c| c.max)
+    }
+
+    /// The column at the edge, once its own place has scrolled away.
+    fn held(&self, offset: f32) -> Option<usize> {
+        self.key.filter(|&i| self.columns[i].min < offset)
+    }
+
+    /// How much of the edge it covers.
+    fn covered(&self, offset: f32) -> f32 {
+        self.held(offset).map_or(0., |i| self.columns[i].span())
+    }
+
+    fn at(&self, x: f32, offset: f32) -> usize {
+        match self.held(offset) {
+            Some(key) if x < self.columns[key].span() => key,
+            _ => self.columns.partition_point(|c| c.max <= x + offset),
+        }
     }
 }
 
@@ -433,11 +485,7 @@ impl Table {
                 } else if let Some(field) = s.fields.get(usize::from(col.index)) {
                     field.name.to_string()
                 } else {
-                    let address = match &s.headers {
-                        Some(h) if row.side == h.narrow => h.original(col.index),
-                        _ => Some(col.index),
-                    };
-                    address.map_or_else(|| "—".into(), |c| format!("{}{}", letter(c), row.number))
+                    s.address(&row, col.index)
                 };
                 // The value stays in place as the row number grows.
                 if let Some(last) = s.rows.loaded().last()
@@ -454,7 +502,7 @@ impl Table {
                         (c.detail(), FG)
                     };
                     ui.add(Label::new(label(text.replace(['\r', '\n', '\t'], " "), color)).truncate())
-                        .on_hover_text(text);
+                        .on_hover_ui(|ui| excerpt(ui, text, self.rest(p)));
                 }
             }
         });
@@ -522,7 +570,9 @@ impl Table {
             }
         });
         if pos != self.selection {
-            self.select(pos, extend)
+            self.select(pos, extend);
+            // The bar above has been drawn with the last one.
+            ui.ctx().request_repaint();
         }
     }
 
@@ -561,21 +611,40 @@ impl Table {
         }
         let (open, cell) = self.scroll_grid(ui);
         enter |= open && active;
-        if enter && self.kind.delimited() {
-            return Some(Action::Source);
-        }
-        let mut action = action;
-        if enter && self.kind == Input::Database {
-            if self.selection.sheet == 0 {
-                return self.listed().map(Action::Sheet);
-            }
-            if self.has_link() {
-                action = self.follow(ui.ctx());
-            } else if self.referred(self.selection) {
-                self.find_uses(ui.ctx());
-            }
-        }
+        let action = if enter {
+            self.enter(ui.ctx()).or(action)
+        } else {
+            action
+        };
         action.or_else(|| self.show_uses(ui, cell))
+    }
+
+    /// Go where the selected cell leads.
+    fn enter(&mut self, ctx: &Context) -> Option<Action> {
+        let p = self.selection;
+        if self.kind.delimited() {
+            Some(Action::Source)
+        } else if self.has_link() {
+            self.follow(ctx)
+        } else if self.referred(p) {
+            self.find_uses(ctx);
+            None
+        } else if self.opens(p) {
+            Some(Action::Entry)
+        } else if self.schema(p.sheet) {
+            self.listed().map(Action::Sheet)
+        } else {
+            None
+        }
+    }
+
+    /// How to see all of a value.
+    fn rest(&self, p: Point) -> Option<&'static str> {
+        if self.kind.delimited() {
+            Some("Enter shows it in the source")
+        } else {
+            self.opens(p).then_some("Enter or double-click opens it")
+        }
     }
 
     /// The tables with rows that refer to the selected one, below its cell.
@@ -652,7 +721,7 @@ impl Table {
     /// Select what the pointer is on. A row number stands for its whole row.
     /// Holding the pointer outside of the cells scrolls there. Returns
     /// whether to open the selected cell.
-    fn point(&mut self, ui: &Ui, cells: &Response, s: &Sheet, places: &[Rangef]) -> bool {
+    fn point(&mut self, ui: &Ui, cells: &Response, s: &Sheet, places: &Places) -> bool {
         let Some(mut pos) = cells
             .interact_pointer_pos()
             .filter(|_| cells.clicked() || cells.is_pointer_button_down_on())
@@ -667,8 +736,7 @@ impl Table {
         // The rows of a heading sort when clicked, like the headings of a
         // database. Dragging still selects.
         if s.frozen > 0 && start.y < top && !whole && !drag && self.can_sort() {
-            let x = pos.x - left + self.offset.0;
-            let col = places.partition_point(|place| place.max <= x);
+            let col = places.at(pos.x - left, self.offset.0);
             if cells.clicked()
                 && let Some(column) = s.columns.get(col)
             {
@@ -678,7 +746,14 @@ impl Table {
         }
         if drag {
             let mut room = cells.rect;
-            room.min.x = if whole { room.min.x } else { left };
+            // So are the cells below the column at the edge.
+            let covered = places.covered(self.offset.0);
+            let edge = if start.x < left + covered {
+                0.
+            } else {
+                covered
+            };
+            room.min.x = if whole { room.min.x } else { left + edge };
             // The pointer can't leave a window at the edge of the screen.
             room.max -= Vec2::splat(BAR);
             // The heading is out of reach until the rows before are in view.
@@ -696,15 +771,14 @@ impl Table {
             self.offset.1.max(0.)
         };
         let mut row = ((f64::from(y) + scroll) / f64::from(LINE)) as usize;
-        let x = pos.x - left + self.offset.0;
-        let mut col = places.partition_point(|place| place.max <= x);
+        let mut col = places.at(pos.x - left, self.offset.0);
         if whole {
             col = 0;
         }
         if drag {
             row = row.min(s.rows.len().saturating_sub(1));
-            col = col.min(places.len() - 1);
-        } else if row >= s.rows.len() || col >= places.len() {
+            col = col.min(s.columns.len() - 1);
+        } else if row >= s.rows.len() || col >= s.columns.len() {
             return false;
         }
         let (shift, jump) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -715,7 +789,7 @@ impl Table {
         };
         self.select(at, drag || shift);
         if whole {
-            self.anchor.col = places.len() - 1;
+            self.anchor.col = s.columns.len() - 1;
         }
         self.reveal = false;
         ui.ctx().request_repaint();
@@ -735,13 +809,13 @@ impl Table {
         let area = ui.available_rect_before_wrap();
         let viewport = area.size();
         let line = f64::from(LINE);
-        let places = s.place(viewport.x - GUTTER_WIDTH - BAR);
+        let places = Places::new(s, viewport.x - GUTTER_WIDTH - BAR);
         let body = area.with_min_y(area.top() + self.header());
         let id = ui.scope_id().with("cells");
         let cells = ui.interact(body, id, Sense::click_and_drag());
         let open = self.point(ui, &cells, s, &places);
         let p = self.selection;
-        let width = GUTTER_WIDTH + places.last().unwrap().max + BAR;
+        let width = GUTTER_WIDTH + places.width() + BAR;
         let mut heading = None;
         let bottom = if width > viewport.x { BAR } else { 0. };
         let height = s.rows.len() as f64 * line + f64::from(self.header() + bottom);
@@ -751,9 +825,14 @@ impl Table {
         }
         if std::mem::take(&mut self.reveal) {
             let room = viewport - vec2(GUTTER_WIDTH + BAR, self.header() + BAR);
-            let col = places[p.col];
-            if col.min < off.0 || col.max > off.0 + room.x {
-                off.0 = col.min - (room.x - col.span()).max(0.) * 0.4;
+            let col = places.columns[p.col];
+            let covered = |offset| match places.held(offset) {
+                Some(key) if key != p.col => places.covered(offset),
+                _ => 0.,
+            };
+            if col.min < off.0 + covered(off.0) || col.max > off.0 + room.x {
+                let before = (room.x - col.span()).max(0.) * 0.4;
+                off.0 = col.min - before.max(covered(col.min));
             }
             let y = p.row as f64 * line;
             let frozen = s.frozen as f64 * line;
@@ -798,10 +877,11 @@ impl Table {
         if let Some(col) = heading {
             self.sort(ui.ctx(), col);
         }
-        let left = body.left() + GUTTER_WIDTH - off.0;
+        let held = places.held(off.0) == Some(p.col);
+        let col = places.columns[p.col];
+        let left = body.left() + GUTTER_WIDTH + if held { 0. } else { col.min - off.0 };
         let top = body.top() + y as f32;
-        let place = Rangef::new(left + places[p.col].min, left + places[p.col].max);
-        let cell = Rect::from_x_y_ranges(place, top..=top + LINE);
+        let cell = Rect::from_min_size(pos2(left, top), vec2(col.span(), LINE));
         (open, cell.intersect(body))
     }
 
@@ -816,7 +896,7 @@ impl Table {
         view: Rect,
         scroll: f64,
         s: &Sheet,
-        places: &[Rangef],
+        places: &Places,
         input: &Response,
     ) -> Option<u16> {
         let mut clicked = None;
@@ -828,18 +908,34 @@ impl Table {
         let origin = ui.max_rect().min;
         let clip = view.translate(origin.to_vec2());
         let left = clip.left() + GUTTER_WIDTH;
-        let first = places.partition_point(|place| place.max < view.left());
-        let last = places.partition_point(|place| place.min < view.right() - GUTTER_WIDTH);
+        let held = places.held(view.left());
+        let edge = left + places.covered(view.left());
+        let first = view.left() + edge - left;
+        let first = places.columns.partition_point(|c| c.max < first);
+        let last = view.right() - GUTTER_WIDTH;
+        let last = places.columns.partition_point(|c| c.min < last);
+        // The column at the edge comes last, over the others.
+        let cols = (first..last).filter(|&col| Some(col) != held).chain(held);
         let across = |col: usize| {
-            let start = origin.x + GUTTER_WIDTH;
-            Rangef::new(start + places[col].min, start + places[col].max)
+            let place = places.columns[col];
+            if Some(col) == held {
+                Rangef::new(left, edge)
+            } else {
+                let start = origin.x + GUTTER_WIDTH;
+                Rangef::new(start + place.min, start + place.max)
+            }
         };
         let painter = ui.painter().with_clip_rect(clip);
         let header = Rect::from_min_size(clip.min, vec2(clip.width(), self.header()));
         painter.rect_filled(header, 0, PANEL);
-        let cells = painter.with_clip_rect(Rect::from_min_max(pos2(left, clip.top()), clip.max));
+        let within = |col: usize| {
+            let start = if Some(col) == held { left } else { edge };
+            painter.with_clip_rect(clip.with_min_x(start))
+        };
         if !self.kind.delimited() {
-            for (col, c) in s.columns.iter().enumerate().take(last).skip(first) {
+            for col in cols.clone() {
+                let c = &s.columns[col];
+                let cells = within(col);
                 let rect = Rect::from_x_y_ranges(across(col), header.y_range());
                 let selected = col == pos.col;
                 let field = s.fields.get(usize::from(c.index));
@@ -918,6 +1014,9 @@ impl Table {
                 BG
             };
             paint.rect_filled(bounds, 0, bg);
+            if row == pos.row && !seeking && !r.changed {
+                paint.rect_filled(bounds, 0, LINE_FOCUS);
+            }
             let rows = s.rows.loaded();
             if self.kind == Input::Workbook
                 && s.order.is_none()
@@ -975,8 +1074,9 @@ impl Table {
                     ));
                 }
             }
-            let body = cells.with_clip_rect(visible);
-            for (col, c) in s.columns.iter().enumerate().take(last).skip(first) {
+            for col in cols.clone() {
+                let c = &s.columns[col];
+                let body = within(col).with_clip_rect(visible);
                 let rect = Rect::from_x_y_ranges(across(col), bounds.y_range());
                 let at = Point {
                     sheet: pos.sheet,
@@ -1058,7 +1158,8 @@ impl Table {
                         color,
                     );
                     if clipped && hovered {
-                        input.clone().on_hover_text_at_pointer(cell.detail());
+                        let detail = |ui: &mut Ui| excerpt(ui, cell.detail(), self.rest(at));
+                        input.clone().on_hover_ui_at_pointer(detail);
                     }
                 }
                 if at == pos && !seeking {
@@ -1070,6 +1171,11 @@ impl Table {
                     );
                 }
             }
+        }
+        if held.is_some() {
+            let end = header.bottom() as f64 + s.rows.len() as f64 * line - scroll;
+            let end = clip.bottom().min(end as f32);
+            painter.vline(edge, clip.top()..=end, Stroke::new(1., BORDER));
         }
         clicked
     }
@@ -1115,6 +1221,40 @@ mod tests {
             assert!(first.is_some());
             assert_eq!(first, settled);
         }
+    }
+
+    #[test]
+    fn first_column_stays_at_the_edge_without_hiding_the_selection() {
+        let mut table = load("a,b,c,d,e,f,g,h\n".repeat(20));
+        let ctx = Context::default();
+        let mut look = |col: usize| {
+            table.select(
+                Point {
+                    sheet: 0,
+                    row: 3,
+                    col,
+                },
+                false,
+            );
+            let cell = frame(&ctx, &mut table, vec![]).unwrap();
+            let places = Places::new(&table.sheets[0], 320. - GUTTER_WIDTH - BAR);
+            let edge = GUTTER_WIDTH + places.covered(table.offset.0);
+            // Scrolling rounds to whole pixels.
+            (
+                cell.left() > edge - 1.,
+                places.at(10., table.offset.0),
+                places,
+            )
+        };
+        assert!(matches!(look(7), (true, 0, _)));
+        for col in (1..7).rev() {
+            assert!(look(col).0);
+        }
+        let (_, _, places) = look(0);
+        assert_eq!(table.offset.0, 0.);
+        // What is next to it begins where it ends.
+        let width = places.columns[0].span();
+        assert_eq!((places.at(width - 1., 90.), places.at(width, 90.)), (0, 2));
     }
 
     #[test]

@@ -1,8 +1,10 @@
-//! An archive is one file in the sidebar. Remember only the path and
-//! reading position at each level, never member contents, in Back/Forward.
+//! An archive or a database is one file in the sidebar. Remember only the
+//! path and reading position at each level, never what was read there, in
+//! Back/Forward.
 use super::*;
 use crate::{
     pages::archive::{Directory, Listing, MAX_DEPTH, Row},
+    table::Entry,
     work::Work,
 };
 
@@ -10,6 +12,8 @@ use crate::{
 pub(super) struct Place {
     pub path: Vec<Arc<str>>,
     lists: Vec<Position>,
+    /// The value that is open, if the innermost file is a table.
+    pub entry: Option<Arc<Entry>>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -130,18 +134,35 @@ impl Place {
     }
 
     pub fn name(&self) -> Option<&str> {
-        self.path.last().map(AsRef::as_ref)
+        let entry = self.entry.as_ref().map(|entry| entry.name.as_str());
+        entry.or_else(|| self.path.last().map(AsRef::as_ref))
+    }
+
+    /// Whether this is only a part of the file.
+    pub fn inside(&self) -> bool {
+        self.entry.is_some() || !self.path.is_empty()
+    }
+
+    /// How deep to return to. A value belongs to its table.
+    pub fn outer(&self) -> usize {
+        self.entry.as_ref().map_or(0, |_| self.path.len())
+    }
+
+    /// Whether both are at the same file or value.
+    pub fn same(&self, other: &Self) -> bool {
+        self.path == other.path && self.entry == other.entry
     }
 
     pub fn describe(&self, mut outer: String) -> String {
-        for name in &self.path {
+        let entry = self.entry.iter().map(|entry| entry.name.as_str());
+        for name in self.path.iter().map(AsRef::as_ref).chain(entry) {
             outer.push_str("  ›  ");
             outer.push_str(&display(name));
         }
         outer
     }
     pub fn location(&self, visit: &Visit, snapshot: Option<&Snapshot>) -> String {
-        if self.path.is_empty() {
+        if !self.inside() {
             return visit.hit.location(snapshot);
         }
         let hit = &visit.hit;
@@ -155,7 +176,8 @@ impl Place {
     pub fn trail(&self, ui: &mut Ui, outer: &str) -> Option<usize> {
         let mut up = None;
         let width = (ui.available_width() * 0.43 - 20.).max(20.);
-        let count = self.path.len();
+        let table = self.entry.as_ref().map(|_| self.path.len());
+        let count = self.path.len() + usize::from(table.is_some());
         if count == 0 {
             return None;
         }
@@ -185,7 +207,11 @@ impl Place {
             if ui
                 .add(Label::new(label(short, ACCENT)).sense(Sense::click()))
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("Show files in {path}"))
+                .on_hover_text(if table == Some(depth) {
+                    format!("Return to {path}")
+                } else {
+                    format!("Show files in {path}")
+                })
                 .clicked()
             {
                 up = Some(depth);
@@ -462,6 +488,9 @@ fn detail(row: &Row) -> String {
 
 impl Session {
     pub(super) fn entry_only(&self) -> Option<Mode> {
+        if let Some(entry) = &self.archive.entry {
+            return entry.only;
+        }
         if self.view.mode != Mode::Compare {
             return None;
         }
@@ -517,6 +546,20 @@ impl Session {
     }
 }
 
+impl Visit {
+    /// Start reading something else in the same file.
+    fn enter(&mut self) {
+        self.options = Options::default();
+        self.bookmark = None;
+        self.caret = Default::default();
+        self.context = None;
+        self.viewport = None;
+        self.hit.line = None;
+        self.hit.base = self.mode == Mode::Previous;
+        self.block = 0;
+    }
+}
+
 impl App {
     pub(super) fn visit_member(&mut self, name: Option<Arc<str>>, depth: usize, jump: Jump) {
         if depth >= MAX_DEPTH {
@@ -529,6 +572,8 @@ impl App {
             return;
         };
         self.session.remember(visit.clone());
+        let entry = visit.archive.entry.take();
+        let table = entry.filter(|_| name.is_none() && depth == visit.archive.path.len());
         visit.archive.path.truncate(depth);
         visit.archive.lists.truncate(depth + 1);
         if let Some(name) = name {
@@ -543,14 +588,29 @@ impl App {
             }
             visit.archive.path.push(name);
         }
-        visit.options = Options::default();
-        visit.bookmark = None;
-        visit.caret = Default::default();
-        visit.context = None;
-        visit.viewport = None;
-        visit.hit.line = None;
-        visit.hit.base = visit.mode == Mode::Previous;
-        visit.block = 0;
+        visit.enter();
+        if let Some(table) = table {
+            visit.options = table.options;
+            visit.bookmark = Some(Arc::new(Bookmark::Table(table.location.clone())));
+        }
         self.restore_at(visit, Some(jump), None);
+    }
+
+    /// Open the selected value of a table on its own.
+    pub(super) fn visit_entry(&mut self) {
+        let r = &mut self.session;
+        let Some(mut visit) = r.visit().filter(|visit| visit.archive.entry.is_none()) else {
+            return;
+        };
+        let Some(Document::Table(table)) = &r.doc else {
+            return;
+        };
+        let Some(entry) = table.entry(visit.options) else {
+            return;
+        };
+        r.remember(visit.clone());
+        visit.archive.entry = Some(Arc::new(entry));
+        visit.enter();
+        self.restore_at(visit, Some(Jump::Start), None);
     }
 }
