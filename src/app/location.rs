@@ -14,9 +14,8 @@ fn target(input: &str, current: usize, bytes: Option<u64>) -> Option<(usize, usi
         if offset as u64 >= size {
             return None;
         }
-        let digits = (offset.checked_ilog(16).unwrap_or(0) as usize + 1).max(8);
-        let byte = offset % 16;
-        return Some((offset / 16, digits + 2 + byte * 3 + usize::from(byte >= 8)));
+        let [column, _] = crate::pages::hex_columns(offset as u64);
+        return Some((offset / 16, column));
     }
     let input = input.trim_start_matches(':');
     let (line, column) = match input.split_once(':') {

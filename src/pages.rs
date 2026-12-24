@@ -26,7 +26,7 @@ use std::os::unix::fs::FileExt;
 
 pub const ROWS: usize = 1024;
 pub const SMALL_FILE: u64 = 2 << 20;
-const HEX_BYTES: usize = ROWS * 16;
+pub const HEX_BYTES: usize = ROWS * 16;
 const SEGMENT: usize = 4096;
 pub enum Input {
     File(File, u64),
@@ -673,6 +673,13 @@ pub fn hex_dump(data: &[u8], offset: u64) -> String {
     text
 }
 
+// Where hex_dump writes the digits and the character of a byte.
+pub fn hex_columns(offset: u64) -> [usize; 2] {
+    let start = (offset.checked_ilog(16).unwrap_or(0) as usize + 1).max(8) + 2;
+    let byte = (offset % 16) as usize;
+    [start + byte * 3 + usize::from(byte >= 8), start + 50 + byte]
+}
+
 // Look ahead on both sides, then cut the next page at the same *diff row*.
 // An insertion consumes only target lines. Carry the unused source lines
 // forward instead of restarting both inputs at a multiple of ROWS.
@@ -1220,10 +1227,22 @@ impl Book {
         }
     }
 
+    // What is behind a page of a hex view. All but the last are HEX_BYTES long.
+    pub fn append_bytes(&self, side: usize, page: usize, buf: &mut Vec<u8>) -> Result<()> {
+        if let Some(side) = self.input(side)
+            && let Some(block) = side.block(page)
+        {
+            let at = buf.len();
+            buf.resize(at + block.len, 0);
+            side.store.read(&mut buf[at..], block.offset)?;
+        }
+        Ok(())
+    }
+
     // Hex has no alignment index. Reuse two raw buffers across the scan.
     fn hex_change(&self, start: usize, back: bool, cancel: impl Fn() -> bool) -> Result<usize> {
         let mut page = start;
-        let mut buffers = [[0; HEX_BYTES]; 2];
+        let mut buffers = [vec![], vec![]];
         loop {
             ensure!(!cancel(), "Cancelled");
             let (count, done) = self.count()?;
@@ -1242,16 +1261,11 @@ impl Book {
             if page == start {
                 return Ok(start);
             }
-            let mut len = [0; 2];
-            for (i, input) in self.sides.iter().enumerate() {
-                if let Some(side) = input
-                    && let Some(Block { offset, len: n, .. }) = side.block(page)
-                {
-                    side.store.read(&mut buffers[i][..n], offset)?;
-                    len[i] = n;
-                }
+            for (side, buf) in buffers.iter_mut().enumerate() {
+                buf.clear();
+                self.append_bytes(side, page, buf)?;
             }
-            if buffers[0][..len[0]] != buffers[1][..len[1]] {
+            if buffers[0] != buffers[1] {
                 return Ok(page);
             }
         }

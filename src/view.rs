@@ -201,8 +201,17 @@ impl View {
         let origin = self.selection.take().filter(|s| s.whole.is_none());
         let seed = origin
             .filter(|s| s.single_line() && s.head_page == t.page)
-            .map(|s| s.text(t));
+            .and_then(|s| self.sought(t, &s));
         self.find.show(seed, origin);
+    }
+    fn sought(&self, t: &Text, s: &Selection) -> Option<String> {
+        if !t.is_hex() {
+            return Some(s.text(t));
+        }
+        let row = self.rows(t).get(s.head.0)?;
+        let side = s.pane.unwrap_or(row.side());
+        let columns = s.range(t, s.head.0, side)?;
+        crate::find::seed(t, side, row.line(side)?, columns)
     }
     pub fn json_text(&self, t: &Text) -> bool {
         !t.is_hex() && self.options.language_of(t.file_info) == crate::language::Language::JSON
@@ -962,8 +971,12 @@ impl View {
                                 Stroke::new(1., MATCH_EDGE),
                                 StrokeKind::Inside,
                             );
+                            // A match in hex can have several marks. Go to the first.
+                            let first = marks[side].iter().find(|mark| mark.2);
+                            let jump = found.is_some_and(|(row, ..)| row == i);
                             if !wrap
-                                && (reveal || self.anchor.jumping() && self.focus == Some(i))
+                                && first.is_some_and(|mark| mark.0 == start)
+                                && (jump || self.anchor.jumping() && self.focus == Some(i))
                                 && (a < clip.left() || b > clip.right())
                             {
                                 let at = target(span.start);

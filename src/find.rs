@@ -1,5 +1,7 @@
 mod finder;
+mod hex;
 pub use finder::{Finder, Found, scan};
+pub use hex::seed;
 
 use crate::{
     document::{Row, Text},
@@ -138,26 +140,33 @@ struct LineHits {
     first: usize,
     segment: Option<Box<Segment>>,
 }
+// The matches on the page on screen.
+enum Shown {
+    Lines(regex::Regex, Vec<LineHits>),
+    Bytes(hex::Hits),
+}
 pub struct Matches {
-    expression: regex::Regex,
-    lines: Vec<LineHits>,
+    shown: Shown,
     count: usize,
     index: Arc<Index>,
     page: usize,
 }
 impl Pattern {
-    pub fn compile(&self) -> Result<regex::Regex, String> {
+    fn expression(&self) -> String {
         let pattern = if self.regex {
             self.query.clone()
         } else {
             regex::escape(&self.query)
         };
-        let pattern = if self.word {
+        if self.word {
             crate::search::whole_word(&pattern)
         } else {
             pattern
-        };
-        RegexBuilder::new(&pattern)
+        }
+    }
+
+    pub fn compile(&self) -> Result<regex::Regex, String> {
+        RegexBuilder::new(&self.expression())
             .case_insensitive(!self.case)
             .build()
             .map_err(|e| e.to_string())
@@ -169,6 +178,9 @@ impl Pattern {
         split: bool,
         cancel: impl Fn() -> bool,
     ) -> Result<Matches, String> {
+        if let Some(book) = t.book.as_ref().filter(|b| b.hex) {
+            return hex::scan(self, t, book, split, cancel).map_err(|e| e.to_string());
+        }
         let expression = self.compile()?;
         let mut index = Index::default();
         let mut lines = vec![];
@@ -234,8 +246,7 @@ impl Pattern {
         }
         let index = self.index.clone().unwrap_or_else(|| Arc::new(index));
         Ok(Matches {
-            expression,
-            lines,
+            shown: Shown::Lines(expression, lines),
             count: index.starts.last().copied().unwrap_or(total),
             index,
             page: t.page,
@@ -323,51 +334,67 @@ impl Matches {
                 Some((p, s.pane.unwrap_or(rows.get(p.0)?.side())))
             })
             .unwrap_or(((top, 0), 0));
-        let next = self
-            .lines
-            .partition_point(|h| (h.row, h.side.unwrap_or(side)) < (row, side));
-        let Some(hit) = self.lines.get(next) else {
-            return self
-                .index
-                .starts
-                .get(self.page + 1)
-                .copied()
-                .filter(|&n| n < self.count)
-                .unwrap_or(0);
+        let here = match &self.shown {
+            Shown::Lines(expression, lines) => {
+                first_in_lines(t, rows, expression, lines, (row, side, col))
+            }
+            Shown::Bytes(hits) => hits.first_from(t, rows, (row, col)),
         };
-        let mut i = hit.first;
-        if col > 0
-            && hit.row == row
-            && hit.side.is_none_or(|s| s == side)
-            && let Some(n) = rows[row].line(side)
-        {
-            let raw = &t.lines[side][n].raw;
-            let at = byte_at(raw, col);
-            let before = |start, end| start < at && end <= at;
-            i += if let Some(part) = &hit.segment {
-                part.hits
-                    .partition_point(|r| before(r.start as usize, r.end as usize))
-            } else {
-                self.expression
-                    .find_iter(raw)
-                    .take_while(|r| before(r.start(), r.end()))
-                    .count()
-            };
-        }
-        if i < self.count { i } else { 0 }
+        here.or_else(|| self.index.starts.get(self.page + 1).copied())
+            .filter(|&n| n < self.count)
+            .unwrap_or(0)
     }
 
-    fn active(&self, index: usize) -> Option<&LineHits> {
-        let n = self.lines.partition_point(|l| l.first <= index);
-        self.lines.get(n.checked_sub(1)?)
+    fn active_row(&self, index: usize) -> Option<usize> {
+        match &self.shown {
+            Shown::Lines(_, lines) => active_line(lines, index).map(|l| l.row),
+            Shown::Bytes(hits) => hits.active(index).map(|h| h.0),
+        }
     }
-    fn on_line(&self, row: usize, side: usize) -> Option<&LineHits> {
-        let n = self.lines.partition_point(|l| l.row < row);
-        self.lines[n..]
-            .iter()
-            .take_while(|l| l.row == row)
-            .find(|l| l.side.is_none_or(|s| s == side))
+}
+
+fn first_in_lines(
+    t: &Text,
+    rows: &[Row],
+    expression: &regex::Regex,
+    lines: &[LineHits],
+    (row, side, col): (usize, usize, usize),
+) -> Option<usize> {
+    let next = lines.partition_point(|h| (h.row, h.side.unwrap_or(side)) < (row, side));
+    let hit = lines.get(next)?;
+    let mut i = hit.first;
+    if col > 0
+        && hit.row == row
+        && hit.side.is_none_or(|s| s == side)
+        && let Some(n) = rows[row].line(side)
+    {
+        let raw = &t.lines[side][n].raw;
+        let at = byte_at(raw, col);
+        let before = |start, end| start < at && end <= at;
+        i += if let Some(part) = &hit.segment {
+            part.hits
+                .partition_point(|r| before(r.start as usize, r.end as usize))
+        } else {
+            expression
+                .find_iter(raw)
+                .take_while(|r| before(r.start(), r.end()))
+                .count()
+        };
     }
+    Some(i)
+}
+
+fn active_line(lines: &[LineHits], index: usize) -> Option<&LineHits> {
+    let n = lines.partition_point(|l| l.first <= index);
+    lines.get(n.checked_sub(1)?)
+}
+
+fn on_line(lines: &[LineHits], row: usize, side: usize) -> Option<&LineHits> {
+    let n = lines.partition_point(|l| l.row < row);
+    lines[n..]
+        .iter()
+        .take_while(|l| l.row == row)
+        .find(|l| l.side.is_none_or(|s| s == side))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -441,7 +468,13 @@ impl Find {
             && let Some((row, _, column)) = self.active(t, rows)
             && Some(row) == focus
             && match self.start {
-                Start::At(s) => s.anchor.min(s.head) == (row, column),
+                Start::At(s) => {
+                    let (at, start) = s.anchor.min(s.head);
+                    // A byte is shown twice, as digits and as a character.
+                    at == row
+                        && (start == column
+                            || t.is_hex() && hex::byte_at(0, start) == hex::byte_at(0, column))
+                }
                 _ => column == 0,
             }
         {
@@ -465,8 +498,8 @@ impl Find {
             && self
                 .results
                 .as_ref()
-                .and_then(|m| m.active(self.current))
-                .is_some_and(|h| Some(h.row) == focus)
+                .and_then(|m| m.active_row(self.current))
+                .is_some_and(|row| Some(row) == focus)
     }
 
     pub fn close(&mut self) {
@@ -577,7 +610,10 @@ impl Find {
         if m.page != t.page || m.page_for(self.current) != t.page {
             return None;
         }
-        let hit = m.active(self.current)?;
+        let (expression, hit) = match &m.shown {
+            Shown::Lines(expression, lines) => (expression, active_line(lines, self.current)?),
+            Shown::Bytes(hits) => return hits.active(self.current),
+        };
         let row = rows[hit.row];
         let side = hit.side.unwrap_or(row.side());
         let raw = &t.lines[side][row.line(side)?].raw;
@@ -585,7 +621,7 @@ impl Find {
         let pos = if let Some(part) = &hit.segment {
             part.hits.get(i)?.start as usize
         } else {
-            m.expression.find_iter(raw).nth(i)?.start()
+            expression.find_iter(raw).nth(i)?.start()
         };
         Some((hit.row, side, columns(&raw[..pos])))
     }
@@ -603,9 +639,13 @@ impl Find {
             return;
         }
         let Some(m) = &self.results else { return };
+        let (expression, lines) = match &m.shown {
+            Shown::Lines(expression, lines) => (expression, lines),
+            Shown::Bytes(hits) => return hits.ranges(t, row, side, n, self.current, spans),
+        };
         let raw = &t.lines[side][n].raw;
         let matched = if t.page == m.page {
-            let Some(line) = m.on_line(row, side) else {
+            let Some(line) = on_line(lines, row, side) else {
                 return;
             };
             Some(line)
@@ -664,7 +704,7 @@ impl Find {
             }
             // Keep the full haystack for anchors, boundaries and matches
             // that cross the viewport. Only produce visible highlights.
-            for (i, hit) in m.expression.find_iter(raw).enumerate() {
+            for (i, hit) in expression.find_iter(raw).enumerate() {
                 if hit.start() > visible.end {
                     break;
                 }
@@ -794,7 +834,12 @@ impl Find {
         split: bool,
         top: usize,
     ) {
-        let Some(input) = self.field(ui, icons, "Find in file", self.position()) else {
+        let hint = if t.is_hex() {
+            "Find text or hex bytes"
+        } else {
+            "Find in file"
+        };
+        let Some(input) = self.field(ui, icons, hint, self.position()) else {
             jobs.cancel_find();
             return;
         };
@@ -860,12 +905,13 @@ fn occurrences_context_and_unicode_columns() {
     };
     let m = p.scan(&t, true, || false).unwrap();
     assert_eq!(m.count, 4);
-    assert_eq!(
-        m.on_line(0, 0).map(|l| l.first),
-        m.on_line(0, 1).map(|l| l.first)
-    );
-    assert_eq!(m.on_line(1, 0).map(|l| l.first), Some(2));
-    assert_eq!(m.on_line(1, 1).map(|l| l.first), Some(3));
+    let Shown::Lines(_, lines) = &m.shown else {
+        unreachable!()
+    };
+    let first = |row, side| on_line(lines, row, side).map(|l| l.first);
+    assert_eq!(first(0, 0), first(0, 1));
+    assert_eq!(first(1, 0), Some(2));
+    assert_eq!(first(1, 1), Some(3));
     let at = |row, side, col| {
         let origin = Selection::caret(0, Some(side), (row, col));
         m.first_from(&t, &t.split, Some(origin), 0)
@@ -987,7 +1033,7 @@ fn ignored_spaces_keep_side_specific_search_and_original_lines() {
     };
     let hits = pattern.scan(&t, true, || false).unwrap();
     assert_eq!(hits.count, 1);
-    assert_eq!(hits.lines[0].side, Some(0));
+    assert!(matches!(&hits.shown, Shown::Lines(_, lines) if lines[0].side == Some(0)));
     assert_eq!(pattern.scan(&t, false, || false).unwrap().count, 0);
 }
 
