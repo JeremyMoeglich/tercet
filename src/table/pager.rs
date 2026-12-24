@@ -2,7 +2,7 @@
 //! by key, so the last of a million rows is as close as the first.
 use super::{
     Field, Row,
-    database::{Cut, Database, quote, value},
+    database::{Cut, Database, Limit, Stopped, quote, value},
 };
 use anyhow::{Result, ensure};
 use eframe::egui::Context;
@@ -67,6 +67,10 @@ impl Rows {
         }
     }
 
+    pub fn filter(&self) -> Option<&str> {
+        self.pager()?.filter.as_deref()
+    }
+
     pub fn pager(&self) -> Option<&Arc<Pager>> {
         match self {
             Self::Loaded(_) => None,
@@ -113,6 +117,7 @@ pub struct Pager {
     columns: String,
     table: String,
     key: Vec<String>,
+    filter: Option<String>,
     state: Mutex<State>,
 }
 
@@ -124,6 +129,19 @@ impl Pager {
             columns: columns.join(", "),
             table: quote(table),
             key: key.to_vec(),
+            filter: None,
+            state: Default::default(),
+        }
+    }
+
+    /// The same table with only the rows that meet an SQL condition.
+    pub fn filtered(&self, condition: &str) -> Self {
+        Self {
+            db: self.db.clone(),
+            columns: self.columns.clone(),
+            table: self.table.clone(),
+            key: self.key.clone(),
+            filter: Some(condition.to_owned()),
             state: Default::default(),
         }
     }
@@ -132,8 +150,9 @@ impl Pager {
     /// for later, so that it doesn't hold up the other tables.
     pub fn start(&self, until: Instant) {
         let until = self.key.is_empty().then_some(until);
-        let result = self.step(until).and_then(|()| self.load(0, until));
-        if let Err(error) = result
+        let limit = || Limit { until, stop: None };
+        let first = self.step(limit(), &|_| true);
+        if let Err(error) = first.and_then(|()| self.load(0, limit()))
             && until.is_none_or(|end| Instant::now() < end)
         {
             self.fail(&error);
@@ -144,8 +163,11 @@ impl Pager {
         !self.key.is_empty()
     }
 
-    fn patience(&self) -> Option<Instant> {
-        self.key.is_empty().then(|| Instant::now() + PATIENCE)
+    fn patience(&self) -> Limit {
+        Limit {
+            until: self.key.is_empty().then(|| Instant::now() + PATIENCE),
+            stop: None,
+        }
     }
 
     fn fail(&self, error: &anyhow::Error) {
@@ -200,32 +222,40 @@ impl Pager {
     }
 
     // An empty bound is the start of the table.
-    fn order(&self, bound: &[Sql]) -> String {
+    fn select(&self, columns: &str, bound: &[Sql], limit: &str) -> String {
         let key = self.key.join(", ");
-        if bound.is_empty() {
-            return format!("ORDER BY {key}");
+        let mut tests = vec![];
+        if !bound.is_empty() {
+            let marks = vec!["?"; bound.len()].join(", ");
+            tests.push(format!("({key}) > ({marks})"));
         }
-        let marks = vec!["?"; bound.len()].join(", ");
-        format!("WHERE ({key}) > ({marks}) ORDER BY {key}")
+        // The line break ends a comment.
+        tests.extend(self.filter.iter().map(|f| format!("({f}\n)")));
+        let mut sql = format!("SELECT {columns} FROM {}", self.table);
+        if !tests.is_empty() {
+            sql = format!("{sql} WHERE {}", tests.join(" AND "));
+        }
+        if self.keyed() {
+            sql = format!("{sql} ORDER BY {key}");
+        }
+        format!("{sql} {limit}")
     }
 
-    fn read(&self, page: usize, cut: Cut, until: Option<Instant>) -> Result<Vec<Row>> {
+    fn read(&self, page: usize, cut: Cut, limit: Limit) -> Result<Vec<Row>> {
         let start = page * PAGE;
         let mut bound = vec![];
-        let tail = if self.keyed() {
-            if let Some(before) = page.checked_sub(1) {
-                let state = self.state.lock().unwrap();
-                let Some(key) = state.bounds.get(before) else {
-                    return Ok(vec![]);
-                };
-                bound = key.clone();
-            }
-            format!("{} LIMIT {PAGE}", self.order(&bound))
-        } else {
-            format!("LIMIT {PAGE} OFFSET {start}")
-        };
+        let mut tail = format!("LIMIT {PAGE}");
+        if !self.keyed() {
+            tail = format!("{tail} OFFSET {start}");
+        } else if let Some(before) = page.checked_sub(1) {
+            let state = self.state.lock().unwrap();
+            let Some(key) = state.bounds.get(before) else {
+                return Ok(vec![]);
+            };
+            bound = key.clone();
+        }
         let mut rows = Vec::with_capacity(PAGE);
-        self.query(&tail, &bound, until, &mut |i, r| {
+        self.query(&tail, &bound, limit, &mut |i, r| {
             rows.push(row(start + i, r, cut)?);
             Ok(())
         })?;
@@ -236,11 +266,11 @@ impl Pager {
         &self,
         tail: &str,
         bound: &[Sql],
-        until: Option<Instant>,
+        limit: Limit,
         visit: &mut dyn FnMut(usize, &rusqlite::Row) -> Result<()>,
     ) -> Result<()> {
-        let sql = format!("SELECT {} FROM {} {tail}", self.columns, self.table);
-        self.db.run(until, |conn| {
+        let sql = self.select(&self.columns, bound, tail);
+        self.db.run(limit, |conn| {
             let mut statement = conn.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(bound))?;
             let mut i = 0;
@@ -252,12 +282,12 @@ impl Pager {
         })
     }
 
-    fn load(&self, page: usize, until: Option<Instant>) -> Result<()> {
+    fn load(&self, page: usize, limit: Limit) -> Result<()> {
         let has = |state: &State| state.pages.iter().any(|(p, _)| *p == page);
         if has(&self.state.lock().unwrap()) {
             return Ok(());
         }
-        let rows = self.read(page, Cut::Preview, until)?;
+        let rows = self.read(page, Cut::Preview, limit)?;
         let mut state = self.state.lock().unwrap();
         state.pages.push_back((page, rows.into()));
         if state.pages.len() > PAGES {
@@ -266,24 +296,23 @@ impl Pager {
         Ok(())
     }
 
-    // Find where the next page ends. That is also how the rows are counted.
-    fn step(&self, until: Option<Instant>) -> Result<()> {
-        let table = &self.table;
+    // Find where the next pages end. That is also how the rows are counted.
+    fn step(&self, limit: Limit, enough: &dyn Fn(&State) -> bool) -> Result<()> {
         if !self.keyed() {
-            let limit = UNKEYED + 1;
-            let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT {limit})");
+            let rows = self.select("1", &[], &format!("LIMIT {}", UNKEYED + 1));
+            let sql = format!("SELECT count(*) FROM ({rows})");
             let count = |conn: &rusqlite::Connection| {
                 Ok(conn.query_row(&sql, [], |r| r.get::<_, u32>(0))? as usize)
             };
-            let len: usize = self.db.run(until, count)?;
+            let len: usize = self.db.run(limit, count)?;
             let mut state = self.state.lock().unwrap();
             state.len = len.min(UNKEYED);
             state.capped = len > UNKEYED;
             state.done = true;
             return Ok(());
         }
-        self.db.run(until, |conn| {
-            // Holding the connection keeps others from adding this page.
+        self.db.run(limit, |conn| {
+            // Holding the connection keeps others from adding these pages.
             let bound = {
                 let state = self.state.lock().unwrap();
                 if state.done {
@@ -291,23 +320,25 @@ impl Pager {
                 }
                 state.bounds.last().cloned().unwrap_or_default()
             };
-            let (key, order, last) = (self.key.join(", "), self.order(&bound), PAGE - 1);
-            let sql = format!("SELECT {key} FROM {table} {order} LIMIT 1 OFFSET {last}");
-            let mut statement = conn.prepare(&sql)?;
+            let mut statement = conn.prepare(&self.select(&self.key.join(", "), &bound, ""))?;
             let mut rows = statement.query(params_from_iter(&bound))?;
-            if let Some(r) = rows.next()? {
-                let key = (0..self.key.len()).map(|i| r.get(i));
-                let key = key.collect::<rusqlite::Result<_>>()?;
-                let mut state = self.state.lock().unwrap();
-                state.bounds.push(key);
-                state.len = state.bounds.len() * PAGE;
-                return Ok(());
+            let mut rest = 0;
+            while let Some(r) = rows.next()? {
+                rest += 1;
+                if rest == PAGE {
+                    rest = 0;
+                    let key = (0..self.key.len()).map(|i| r.get(i));
+                    let key = key.collect::<rusqlite::Result<_>>()?;
+                    let mut state = self.state.lock().unwrap();
+                    state.bounds.push(key);
+                    state.len = state.bounds.len() * PAGE;
+                    if enough(&state) {
+                        return Ok(());
+                    }
+                }
             }
-            let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} {order} LIMIT {PAGE})");
-            let mut statement = conn.prepare(&sql)?;
-            let rest: u32 = statement.query_row(params_from_iter(&bound), |r| r.get(0))?;
             let mut state = self.state.lock().unwrap();
-            state.len += rest as usize;
+            state.len += rest;
             state.done = true;
             Ok(())
         })
@@ -323,8 +354,77 @@ impl Pager {
                 }
             }
             ensure!(!cancel(), "Cancelled");
-            self.step(self.patience())?;
+            self.step(self.patience(), &|state| state.len > row || cancel())?;
         }
+    }
+
+    /// The place of the first row with these values.
+    pub fn find(
+        &self,
+        columns: &[&str],
+        values: &[Sql],
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>> {
+        ensure!(self.keyed(), "This table has no order to find a row in");
+        let read = |tests: &str, columns: &str, values: &[Sql]| -> Result<Option<Vec<Sql>>> {
+            let sql = format!("SELECT {columns} FROM {} WHERE {tests}", self.table);
+            self.db.run(Limit::default(), |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let width = statement.column_count();
+                let mut rows = statement.query(params_from_iter(values))?;
+                let row = rows.next()?;
+                let row = row.map(|r| (0..width).map(|i| r.get(i)).collect());
+                Ok(row.transpose()?)
+            })
+        };
+        let key = self.key.join(", ");
+        let marks = vec!["?"; self.key.len()].join(", ");
+        let tests: Vec<_> = columns
+            .iter()
+            .map(|c| format!("{} = ?", quote(c)))
+            .collect();
+        let Some(target) = read(&tests.join(" AND "), &key, values)? else {
+            return Ok(None);
+        };
+        // Only the database knows how its keys sort.
+        let tests = format!("({key}) = ({marks}) AND ({key}) <= ({marks})");
+        let within = |page: usize| -> Result<bool> {
+            let bound = self.state.lock().unwrap().bounds[page].clone();
+            Ok(read(&tests, "1", &[target.clone(), bound].concat())?.is_some())
+        };
+        let mut pages;
+        loop {
+            let done;
+            (pages, done) = {
+                let state = self.state.lock().unwrap();
+                (state.bounds.len(), state.done)
+            };
+            if done || pages > 0 && within(pages - 1)? {
+                break;
+            }
+            self.reach((pages + PAGE) * PAGE, cancel)?;
+        }
+        let mut page = 0;
+        while page < pages {
+            let middle = (page + pages) / 2;
+            if within(middle)? {
+                pages = middle;
+            } else {
+                page = middle + 1;
+            }
+        }
+        let mut tests = format!("({key}) <= ({marks})");
+        let mut values = target;
+        if let Some(before) = page.checked_sub(1) {
+            tests = format!("{tests} AND ({key}) > ({marks})");
+            values.extend(self.state.lock().unwrap().bounds[before].iter().cloned());
+        }
+        let count = read(&tests, "count(*)", &values)?;
+        let Some([Sql::Integer(count @ 1..)]) = count.as_deref() else {
+            return Ok(None);
+        };
+        self.load(page, Limit::default())?;
+        Ok(Some(page * PAGE + *count as usize - 1))
     }
 
     /// Have this row ready for the first frame.
@@ -355,7 +455,7 @@ impl Pager {
             let first = page * PAGE;
             self.reach(first, cancel)?;
             ensure!(!cancel(), "Cancelled");
-            let rows = self.read(page, cut, None)?;
+            let rows = self.read(page, cut, Limit::default())?;
             for (i, row) in rows.iter().enumerate() {
                 if (start..=end).contains(&(first + i)) {
                     visit(first + i, row)?;
@@ -374,12 +474,7 @@ impl Pager {
         cancel: &dyn Fn() -> bool,
         visit: &mut dyn FnMut(usize, &rusqlite::Row) -> Result<()>,
     ) -> Result<()> {
-        let tail = if self.keyed() {
-            self.order(&[])
-        } else {
-            String::new()
-        };
-        self.query(&tail, &[], None, &mut |i, r| {
+        self.query("", &[], Limit::default(), &mut |i, r| {
             ensure!(i % PAGE != 0 || !cancel(), "Cancelled");
             visit(i, r)
         })
@@ -398,38 +493,60 @@ fn row(i: usize, r: &rusqlite::Row, cut: Cut) -> Result<Row> {
 pub struct Reader {
     send: mpsc::Sender<(Arc<Pager>, Context)>,
     busy: Arc<AtomicBool>,
+    /// The query that is running belongs to a table no longer shown.
+    left: Arc<AtomicBool>,
     current: Option<Arc<Pager>>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.send = mpsc::channel().0;
+        self.left.store(true, Ordering::Release);
+    }
 }
 
 impl Reader {
     pub fn new() -> Self {
         let (send, receive) = mpsc::channel::<(Arc<Pager>, Context)>();
-        let busy = Arc::new(AtomicBool::new(false));
-        let working = busy.clone();
+        let [busy, left] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        let (working, abandon) = (busy.clone(), left.clone());
         std::thread::spawn(move || {
+            const SLICE: Duration = Duration::from_millis(20);
             while let Ok((mut pager, ctx)) = receive.recv() {
+                let mut slice = SLICE;
                 while pager.waiting() {
                     // Another table can come up while this one is counted.
+                    abandon.store(false, Ordering::Release);
                     match receive.try_recv() {
-                        Ok((next, _)) => pager = next,
+                        Ok((next, _)) => {
+                            (pager, slice) = (next, SLICE);
+                            continue;
+                        }
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => (),
                     }
                     let wanted = pager.state.lock().unwrap().wanted.take();
-                    let start = Instant::now();
-                    let result = if let Some(page) = wanted {
-                        pager.load(page, pager.patience())
-                    } else {
-                        loop {
-                            let result = pager.step(pager.patience());
-                            let state = pager.state.lock().unwrap();
-                            let more = !state.done && state.wanted.is_none();
-                            if result.is_err() || !more || start.elapsed().as_millis() > 20 {
-                                break result;
-                            }
-                        }
+                    let (left, shown) = (abandon.clone(), pager.clone());
+                    let limit = Limit {
+                        stop: Some(Box::new(move || {
+                            left.load(Ordering::Acquire)
+                                || wanted.is_none() && shown.state.lock().unwrap().wanted.is_some()
+                        })),
+                        ..pager.patience()
                     };
-                    if let Err(error) = result {
+                    let result = if let Some(page) = wanted {
+                        pager.load(page, limit)
+                    } else {
+                        let start = Instant::now();
+                        let enough = |s: &State| s.wanted.is_some() || start.elapsed() > slice;
+                        let result = pager.step(limit, &enough);
+                        // Resuming can mean to sort again, so do so less and less.
+                        slice = (slice * 2).min(Duration::from_secs(1));
+                        result
+                    };
+                    if let Err(error) = result
+                        && !error.is::<Stopped>()
+                    {
                         pager.fail(&error);
                     }
                     if wanted.is_some() {
@@ -445,15 +562,19 @@ impl Reader {
         Self {
             send,
             busy,
+            left,
             current: None,
         }
     }
 
     pub fn wake(&mut self, pager: &Arc<Pager>, ctx: &Context) {
         let other = self.current.as_ref().is_none_or(|p| !Arc::ptr_eq(p, pager));
-        if pager.waiting() && (!self.busy.swap(true, Ordering::AcqRel) || other) {
+        // A new table also ends the work on the last one.
+        if other || pager.waiting() && !self.busy.load(Ordering::Acquire) {
+            self.busy.store(true, Ordering::Release);
             self.current = Some(pager.clone());
             let _ = self.send.send((pager.clone(), ctx.clone()));
+            self.left.store(other, Ordering::Release);
         }
     }
 }

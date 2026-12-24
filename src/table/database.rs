@@ -3,7 +3,7 @@
 //! A single version is read a page at a time. A comparison holds the rows
 //! that differ and pairs them by primary key.
 use super::{
-    Field, Kind, Row, Sheet, Value,
+    Field, Kind, Link, Row, Sheet, Value,
     compare::{keyed, unkeyed},
     pager::{Pager, Rows},
     read::Budget,
@@ -13,9 +13,13 @@ use crate::{
     pages::{Input, Source},
 };
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags,
+    config::DbConfig,
+    types::{Value as Sql, ValueRef},
+};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -37,7 +41,29 @@ const FULL: usize = 200_000;
 
 pub struct Database {
     conn: Mutex<Connection>,
-    deadline: Arc<Mutex<Option<Instant>>>,
+    limit: Arc<Mutex<Limit>>,
+}
+
+/// When to give up on a query that is still running.
+#[derive(Default)]
+pub struct Limit {
+    pub until: Option<Instant>,
+    pub stop: Option<Box<dyn Fn() -> bool + Send>>,
+}
+
+impl Limit {
+    fn late(&self) -> bool {
+        self.until.is_some_and(|end| Instant::now() > end)
+    }
+}
+
+/// Nobody needs the result of this query any more.
+#[derive(Debug)]
+pub struct Stopped;
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Stopped")
+    }
 }
 
 struct Item {
@@ -105,47 +131,43 @@ impl Database {
         conn.execute_batch(
             "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cell_size_check=ON",
         )?;
-        let deadline = Arc::new(Mutex::new(None::<Instant>));
-        let limit = deadline.clone();
+        let limit = Arc::new(Mutex::new(Limit::default()));
+        let current = limit.clone();
         conn.progress_handler(
             10_000,
             Some(move || {
-                limit
-                    .lock()
-                    .unwrap()
-                    .is_some_and(|end| Instant::now() > end)
+                let limit = current.lock().unwrap();
+                limit.late() || limit.stop.as_ref().is_some_and(|stop| stop())
             }),
         )?;
         let database = Self {
             conn: Mutex::new(conn),
-            deadline,
+            limit,
         };
         Ok((database, hidden))
     }
 
-    /// Views can compute forever, so those need a deadline.
-    pub fn run<T>(
-        &self,
-        until: Option<Instant>,
-        run: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
+    /// Views can compute forever, so those need a limit.
+    pub fn run<T>(&self, limit: Limit, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn.lock().unwrap();
-        *self.deadline.lock().unwrap() = until;
+        *self.limit.lock().unwrap() = limit;
         let result = run(&conn);
-        *self.deadline.lock().unwrap() = None;
-        result.map_err(|error| {
-            let code = error.downcast_ref::<rusqlite::Error>();
-            match code.and_then(|e| e.sqlite_error_code()) {
-                Some(rusqlite::ErrorCode::OperationInterrupted) => {
+        let limit = std::mem::take(&mut *self.limit.lock().unwrap());
+        result.map_err(|error| match error.downcast_ref() {
+            Some(rusqlite::Error::SqlInputError { msg, .. }) => anyhow::anyhow!("{msg}"),
+            Some(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
+                if limit.late() {
                     anyhow::anyhow!("This view takes too long to compute")
+                } else {
+                    anyhow::anyhow!(Stopped)
                 }
-                _ => error,
             }
+            _ => error,
         })
     }
 
     fn items(&self) -> Result<Vec<Item>> {
-        let mut items = self.run(None, |conn| {
+        let mut items = self.run(Limit::default(), |conn| {
             let list = conn
                 .prepare(
                     "SELECT name, type, wr FROM pragma_table_list
@@ -190,23 +212,35 @@ impl Database {
     }
 
     fn fields(&self, table: &str) -> Result<Vec<Field>> {
-        self.run(None, |conn| {
-            let mut links: HashMap<String, String> = conn
-                .prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)")?
-                .query_map([table], |r| {
-                    let (from, table): (String, String) = (r.get(0)?, r.get(1)?);
-                    let to = r.get::<_, Option<String>>(2)?;
-                    let to = to.map_or(table.clone(), |to| format!("{table}.{to}"));
-                    Ok((from, to))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+        self.run(Limit::default(), |conn| {
+            let mut links = BTreeMap::<u32, Link>::new();
+            let mut statement = conn.prepare(
+                "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1)
+                 ORDER BY id, seq",
+            )?;
+            let mut rows = statement.query([table])?;
+            while let Some(r) = rows.next()? {
+                let link = links.entry(r.get(0)?).or_default();
+                link.table = r.get(1)?;
+                link.columns.push((r.get(2)?, r.get(3)?));
+            }
+            let mut links: Vec<_> = links.into_values().map(Arc::new).collect();
+            // A column can be part of several. Its own says the most.
+            links.sort_by_key(|link| link.columns.len());
+            let link = |name: &str| {
+                let uses = |link: &&Arc<Link>| {
+                    let mut columns = link.columns.iter();
+                    columns.any(|(from, _)| from.eq_ignore_ascii_case(name))
+                };
+                links.iter().find(uses).cloned()
+            };
             let fields = conn.prepare(
                 "SELECT name, type, \"notnull\", pk FROM pragma_table_xinfo(?1) WHERE hidden <> 1",
             )?
             .query_map([table], |r| {
                 let name: String = r.get(0)?;
                 Ok(Field {
-                    link: links.remove(&name),
+                    link: link(&name),
                     name: name.into(),
                     kind: r.get(1)?,
                     required: r.get(2)?,
@@ -221,7 +255,7 @@ impl Database {
 
     // The definitions themselves, first in the list of tables.
     fn definitions(&self) -> Result<Vec<[String; 3]>> {
-        self.run(None, |conn| {
+        self.run(Limit::default(), |conn| {
             let list = conn
                 .prepare(
                     "SELECT name, type, sql FROM sqlite_schema
@@ -283,6 +317,25 @@ pub fn value(value: ValueRef, cut: Cut) -> Value {
         }
     };
     Value::new(kind, text.into(), None)
+}
+
+/// What a cell holds, unless only the start of it was read.
+pub fn sql(value: &Value) -> Option<Sql> {
+    let text = &*value.text;
+    match value.kind {
+        Kind::Number => (text.parse().map(Sql::Integer))
+            .or_else(|_| text.parse().map(Sql::Real))
+            .ok(),
+        Kind::Text if text.len() > PREVIEW && text.ends_with('…') => None,
+        Kind::Text => Some(Sql::Text(text.to_owned())),
+        Kind::Blob => {
+            let digits = text.split(" · ").next()?.as_bytes();
+            let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+            let bytes = digits.chunks(2).map(byte);
+            bytes.collect::<Option<_>>().map(Sql::Blob)
+        }
+        _ => None,
+    }
 }
 
 pub(super) struct Contents {
@@ -639,7 +692,53 @@ mod tests {
         assert_eq!(cells(&sheets[2]), expected(&|v| format!("{}|{v}", v / 300)));
         assert_eq!(cells(&sheets[3]), expected(&|v| v.to_string()));
         assert!(sheets[1..].iter().all(|s| s.rows.len() == 1023));
+
+        let number = |n: usize| Value::new(Kind::Number, n.to_string().into(), None);
+        for sheet in load(
+            &mut [None, Some(Source::disk(dir.path(), "data")?)],
+            &|| false,
+        )?
+        .sheets
+        {
+            let sheet = Arc::new(sheet);
+            if !matches!(&*sheet.name, "a" | "b") {
+                continue;
+            }
+            for v in [1, 256, 257, 512, 513, 1024] {
+                let place = v - 1 - usize::from(v > 300);
+                let found = sheet.find(&[(1, number(v))], 1, &|| false)?;
+                assert_eq!(found, Some(place), "{} {v}", sheet.name);
+            }
+            assert_eq!(sheet.find(&[(1, number(300))], 1, &|| false)?, None);
+            let even = sheet
+                .clone()
+                .filtered(Some("v % 2 = 0 or y % 2 = 0 -- even"));
+            assert!(even.rows.pager().unwrap().reach(0, &|| false).is_err());
+            let column = sheet.fields[1].name.clone();
+            let even = sheet.filtered(Some(&format!("{column} % 2 = 0 -- even")));
+            let rows = cells(&even);
+            assert_eq!((rows.len(), even.rows.len()), (511, 511));
+            assert!(rows[510].ends_with("|1024"));
+        }
         Ok(())
+    }
+
+    #[test]
+    fn cells_read_back_as_the_values_they_show() {
+        for value in [
+            Sql::Integer(-3),
+            Sql::Real(1.),
+            Sql::Real(1e300),
+            Sql::Text("a · b".into()),
+            Sql::Blob(vec![0, 10, 255]),
+        ] {
+            assert_eq!(
+                sql(&super::value((&value).into(), Cut::Preview)),
+                Some(value)
+            );
+        }
+        let cut = super::value(ValueRef::Blob(&[7; 40]), Cut::Preview);
+        assert_eq!(sql(&cut), None);
     }
 
     #[test]

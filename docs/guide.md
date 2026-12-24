@@ -221,6 +221,10 @@ Comparison uses paths, sizes, CRC32, link targets and executable flags. Repackin
 
 **SQLite** databases open by their contents, whatever the extension. **Schema** lists every table, view, index and trigger with its definition. Press Enter or double-click a row to open that table, or choose it from the menu. Hover over a column heading for its key and references. Large tables are read as you scroll. Views show at most 100,000 rows and stop after two seconds of computing.
 
+Underlined values refer to another table. Press Enter, double-click or Ctrl+click one to go to its row, and **Alt+Left** to come back. If there is no such row, Tercet says so.
+
+**Alt+F** or the filter button shows only the rows that meet an SQL condition, such as `total > 100 AND status = 'open'`. Any condition that can follow `WHERE` works, including `LIKE` and subqueries on other tables. Enter applies it and Esc shows all rows again. Tables with changes in a comparison can't be filtered.
+
 A comparison pairs rows by primary key and columns by name. Tables without a primary key are paired by their contents. Views aren't compared. Past 200,000 cells, a table lists only its changed rows. Tercet never writes to a database, runs its triggers or creates files beside it. While another program has the database open, its latest saved changes appear too. A database in Git or an archive can be up to 256 MiB.
 
 Drag or hold Shift to select. Ctrl+C copies tab-separated cells. Ctrl+F searches across sheets. Alt+Down steps through changed cells. Tercet can align records by a unique first column and match inserted columns by the surrounding headings. When that's ambiguous, check the source or worksheet addresses. Tables are read-only. CSV, TSV and Excel files are limited to 500,000 cells per side.

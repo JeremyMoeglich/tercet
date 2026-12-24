@@ -41,16 +41,29 @@ impl App {
                 }
             }
             Some(Document::Table(table)) => {
-                let open = table.show(ui, &self.icons, &mut self.transfer, active);
+                let action = table.show(ui, &self.icons, &mut self.transfer, active);
                 if let Some(location) = table.take_location() {
                     self.session.bookmark = Some(Arc::new(Bookmark::Table(location)));
                 }
-                if let Some(format) = open {
-                    self.interpret(Options {
-                        format,
+                use crate::table::Action;
+                match action {
+                    Some(Action::Source) => self.interpret(Options {
+                        format: Format::Text,
                         language: None,
                         ..self.session.view.options
-                    });
+                    }),
+                    Some(Action::Missing(text)) => self.message(text),
+                    Some(action) => {
+                        // Back returns to the cell that led here.
+                        if let Some(visit) = self.session.visit() {
+                            self.session.remember(visit);
+                        }
+                        if let Some(Document::Table(table)) = &mut self.session.doc {
+                            table.open(&action);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    None => (),
                 }
             }
             Some(Document::Markdown(page)) => {

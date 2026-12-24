@@ -106,6 +106,7 @@ pub const PREVIOUS_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT
 pub const VIEWER: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::L);
 pub const CONTEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::C);
+pub const ROWS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::F);
 pub const WRAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
 pub const TREE_FILTER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 pub const PREVIOUS_PLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab);

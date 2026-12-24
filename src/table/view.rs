@@ -1,4 +1,4 @@
-use super::{Cell, Cells, Field, Input, Kind, Point, Row, Sheet, Table, between};
+use super::{Action, Cell, Cells, Field, Input, Kind, Point, Row, Sheet, Table, between};
 use crate::{
     icons::{Icon, Icons},
     theme::*,
@@ -21,7 +21,7 @@ fn letter(index: u16) -> String {
     name
 }
 
-fn limited(s: &str, limit: usize) -> String {
+pub(super) fn limited(s: &str, limit: usize) -> String {
     if s.len() > limit {
         format!("{}…", &s[..s.floor_char_boundary(limit)])
     } else {
@@ -100,7 +100,12 @@ impl Field {
         let name = format!("{sign}{}", self.name);
         let name = painter.text(at, Align2::LEFT_CENTER, name, font.clone(), color);
         let at = pos2(name.right() + 10., at.y);
-        painter.text(at, Align2::LEFT_CENTER, &self.kind, font, GUTTER);
+        let kind = painter.text(at, Align2::LEFT_CENTER, &self.kind, font.clone(), GUTTER);
+        if let Some(link) = &self.link {
+            let at = pos2(kind.right() + 10., at.y);
+            let text = format!("→ {}", link.table);
+            painter.text(at, Align2::LEFT_CENTER, text, font, GUTTER);
+        }
     }
 
     fn describe(&self) -> String {
@@ -112,25 +117,45 @@ impl Field {
             text.push_str("\nNever NULL");
         }
         if let Some(link) = &self.link {
-            text.push_str("\nRefers to ");
-            text.push_str(link);
+            text.push_str(&format!("\nRefers to {link}   Enter or Ctrl+click"));
         }
         text
     }
 }
 
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut n = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            n.push(',');
+        }
+        n.push(digit);
+    }
+    n
+}
+
 impl Sheet {
     fn count(&self) -> String {
-        let digits = self.rows.len().to_string();
-        let mut n = String::new();
-        for (i, digit) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i).is_multiple_of(3) {
-                n.push(',');
-            }
-            n.push(digit);
-        }
+        let n = grouped(self.rows.len());
+        let of = self.whole.as_ref().and_then(|s| s.rows.pager()?.total());
+        let of = of
+            .map(|n| format!(" of {}", grouped(n)))
+            .unwrap_or_default();
         match self.rows.pager() {
-            Some(pager) if pager.error().is_some() => "Cannot read".into(),
+            Some(pager) if pager.error().is_some() => {
+                let what = if self.whole.is_some() {
+                    "filter"
+                } else {
+                    "read"
+                };
+                format!("Cannot {what}")
+            }
+            Some(pager) if self.whole.is_some() && !pager.capped() => match pager.total() {
+                None if self.rows.len() == 0 => "Filtering…".into(),
+                None => format!("{n}+{of} rows"),
+                Some(_) => format!("{n}{of} rows"),
+            },
             Some(pager) if pager.capped() => format!("First {n} rows"),
             Some(pager) if pager.total().is_none() => format!("{n}+ rows"),
             _ if n == "1" => "1 row".into(),
@@ -191,7 +216,53 @@ impl Table {
         }
     }
 
-    fn bar(&mut self, ui: &mut Ui) {
+    fn filter_bar(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
+        let sheet = self.selection.sheet;
+        if self.draft.as_ref().is_none_or(|d| d.sheet != sheet) {
+            self.draft = None;
+            if self.sheets[sheet].rows.filter().is_none() {
+                return;
+            }
+            self.edit_filter();
+            self.draft.as_mut().unwrap().focus = false;
+        }
+        let draft = self.draft.as_mut().unwrap();
+        let mut close = false;
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.spacing_mut().item_spacing.x = 3.;
+            let width = (ui.available_width() - 48.).clamp(44., 720.);
+            let edit = TextEdit::singleline(&mut draft.text)
+                .desired_width(width)
+                .font(FontId::monospace(13.))
+                .hint_text("Rows where…   total > 100 AND status = 'open'")
+                .return_key(None)
+                .margin(Margin::symmetric(8, 5));
+            let input = search_field(ui, edit, std::mem::take(&mut draft.focus));
+            // Escape has already taken the focus.
+            close = active && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            apply = active && input.has_focus() && ui.input(crate::keys::enter);
+            if apply {
+                input.surrender_focus();
+            }
+            close |= icons
+                .button(ui, Icon::X, "", false)
+                .on_hover_text("Show all rows   Esc")
+                .clicked();
+        });
+        if close {
+            self.draft = None;
+            self.filter(sheet, None);
+        } else if apply {
+            let text = draft.text.trim().trim_end_matches(';').trim_end();
+            let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
+            let text = text[start.map_or(0, str::len)..].trim().to_owned();
+            self.filter(sheet, Some(text.as_str()).filter(|t| !t.is_empty()));
+        }
+    }
+
+    fn bar(&mut self, ui: &mut Ui, icons: &Icons) {
         let sheeted = !self.kind.delimited();
         if !self.compare && !sheeted {
             return;
@@ -199,6 +270,7 @@ impl Table {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let mut current = p.sheet;
+        let mut edit = false;
         ui.horizontal(|ui| {
             ui.set_height(31.);
             ui.add_space(8.);
@@ -218,7 +290,7 @@ impl Table {
                                 let count = if self.compare {
                                     Some(edits.len()).filter(|n| *n > 0)
                                 } else {
-                                    s.rows.pager().and_then(|pager| pager.total())
+                                    s.whole.as_ref().unwrap_or(s).rows.pager().and_then(|p| p.total())
                                 };
                                 let title = match count {
                                     Some(n) => format!("{}   ·   {n}", s.name),
@@ -234,7 +306,12 @@ impl Table {
             }
             let count = self.edits.len();
             let database = self.kind == Input::Database;
-            let status = if let Some(note) = &s.note {
+            let slow = |(start, _): &(std::time::Instant, _)| start.elapsed().as_millis() > 200;
+            let status = if self.follow.as_ref().is_some_and(slow) {
+                "Looking for the row…".into()
+            } else if s.whole.is_some() {
+                s.count()
+            } else if let Some(note) = &s.note {
                 note.clone()
             } else if !self.compare {
                 s.count()
@@ -273,6 +350,17 @@ impl Table {
                 Input::Database => "Tables open read-only, in the order of their keys.",
                 _ => "Cells only. See Source for delimiters, quoting and line endings.",
             });
+            if s.rows.pager().is_some()
+                && icons
+                    .button(ui, Icon::ListFilter, "", self.draft.is_some())
+                    .on_hover_ui(|ui| {
+                        let keys = ui.ctx().format_shortcut(&crate::keys::ROWS);
+                        ui.label(format!("Filter rows   {keys}"));
+                    })
+                    .clicked()
+            {
+                edit = true;
+            }
             if ui.available_width() > 98.
                 && let (Some(row), Some(col)) = (s.rows.get(p.row), s.columns.get(p.col))
             {
@@ -302,6 +390,8 @@ impl Table {
         });
         if current != p.sheet {
             self.open_sheet(current);
+        } else if edit {
+            self.edit_filter();
         }
     }
 
@@ -369,9 +459,10 @@ impl Table {
         icons: &Icons,
         transfer: &mut crate::transfer::Transfer,
         active: bool,
-    ) -> Option<super::Format> {
+    ) -> Option<Action> {
         let mut enter = false;
-        self.bar(ui);
+        self.bar(ui, icons);
+        self.filter_bar(ui, icons, active);
         self.search(ui, icons, active);
         let s = &self.sheets[self.selection.sheet];
         let error = s.rows.pager().and_then(|pager| pager.error());
@@ -400,33 +491,36 @@ impl Table {
             self.reveal = false;
             ui.ctx().request_repaint();
         }
-        if enter && self.kind == Input::Database {
-            self.open_listed();
+        if enter && self.kind.delimited() {
+            return Some(Action::Source);
         }
-        (enter && self.kind.delimited()).then_some(super::Format::Text)
+        if enter && self.kind == Input::Database {
+            if self.selection.sheet == 0 {
+                return self.listed().map(Action::Sheet);
+            }
+            self.follow(ui.ctx());
+        }
+        let (start, work) = self.follow.as_ref()?;
+        let Some(found) = work.get().cloned() else {
+            if start.elapsed().as_millis() < 200 {
+                let wait = std::time::Duration::from_millis(210);
+                ui.ctx().request_repaint_after(wait);
+            }
+            return None;
+        };
+        self.follow = None;
+        Some(found.map_or_else(Action::Missing, Action::Row))
     }
 
     // The first sheet lists the others.
-    fn open_listed(&mut self) {
-        let p = self.selection;
-        if p.sheet != 0 {
-            return;
-        }
-        let rows = self.sheets[0].rows.loaded();
-        let name = rows.get(p.row).and_then(|r| r.cell(0));
-        let Some(name) = name.map(|c| &*c.value.text) else {
-            return;
-        };
-        if let Some(sheet) = self
-            .sheets
-            .iter()
-            .position(|s| *s.name == *name && !std::ptr::eq(s, &self.sheets[0]))
-        {
-            self.open_sheet(sheet);
-        }
+    fn listed(&self) -> Option<usize> {
+        let row = self.sheets[0].rows.loaded().get(self.selection.row)?;
+        let name = &row.cell(0)?.value.text;
+        let mut sheets = self.sheets.iter().skip(1);
+        sheets.position(|s| *s.name == **name).map(|i| i + 1)
     }
 
-    fn open_sheet(&mut self, sheet: usize) {
+    pub(super) fn open_sheet(&mut self, sheet: usize) {
         if let Some(&p) = self.sheet_edits(sheet).first() {
             return self.go(p);
         }
@@ -556,6 +650,7 @@ impl Table {
             .interact_pointer_pos()
             .filter(|_| input.clicked() || input.is_pointer_button_down_on());
         let mut select = None;
+        let jump = ui.input(|i| i.modifiers.command);
         for row in (0..s.frozen).chain(start..stop) {
             // A blank row stands in until its page has been read.
             let blank;
@@ -664,7 +759,8 @@ impl Table {
                     select = Some((
                         at,
                         input.dragged() || ui.input(|i| i.modifiers.shift),
-                        input.double_clicked(),
+                        input.double_clicked()
+                            || input.clicked() && jump && self.link(at).is_some(),
                     ));
                 }
                 if c.index > 0 && (col == 0 || s.columns[col - 1].index + 1 < c.index) {
@@ -705,6 +801,13 @@ impl Table {
                     }
                     let mut job =
                         text::LayoutJob::simple_singleline(text, FontId::monospace(13.), color);
+                    if self.link(at).is_some() {
+                        let line = Stroke::new(1., color.gamma_multiply(0.45));
+                        job.sections[0].format.underline = line;
+                        if jump && input.hover_pos().is_some_and(|p| hit.contains(p)) {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                    }
                     job.wrap = text::TextWrapping::truncate_at_width((c.width - 18.).max(4.));
                     let galley = body.layout_job(job);
                     let clipped = galley.elided || cell.display().len() > 320;

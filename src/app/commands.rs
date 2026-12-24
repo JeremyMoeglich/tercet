@@ -42,6 +42,7 @@ pub(super) enum Action {
     StepResult(bool),
     StepMatch(bool),
     Find,
+    FilterRows,
     Undo(bool),
     Wrap,
     Whitespace,
@@ -66,6 +67,7 @@ const COMMANDS: &[Command] = &[
     ("Go to file", Some(keys::FILES), Open(Paths)),
     ("Search in files", Some(keys::SEARCH), Open(Content)),
     ("Find in file", Some(keys::FIND), Find),
+    ("Filter rows", Some(keys::ROWS), FilterRows),
     (
         "Inspect JSON field in explorer",
         Some(keys::DEFINITION),
@@ -410,6 +412,7 @@ impl App {
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find => r.can_find() || matches!(&r.doc, Some(Document::Archive(_))),
             StepMatch(_) => r.can_find(),
+            FilterRows => matches!(&r.doc, Some(Document::Table(t)) if t.can_filter()),
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.book.as_ref().is_some_and(|b| b.hex))
@@ -576,6 +579,7 @@ impl App {
                     FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
                     FileOnDisk(Desktop::MakeDefault) => "file type association",
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
+                    FilterRows => "where sql query condition database table",
                     Wrap => "wrap wrapping word enable disable",
                     IgnoreSpace => "ignore include comparison",
                     Minimap | Unreviewed => "show hide",
@@ -748,6 +752,11 @@ impl App {
                 }
             }
             Find => self.session.find(),
+            FilterRows => {
+                if let Some(Document::Table(table)) = &mut self.session.doc {
+                    table.edit_filter();
+                }
+            }
             Whitespace => self.session.view.whitespace ^= true,
             IgnoreSpace => self.toggle_ignore_space(),
             Minimap => self.session.view.minimap ^= true,

@@ -219,6 +219,7 @@ impl Sheet {
             fields: vec![],
             note: None,
             stop: change.is_some(),
+            whole: None,
         }
     }
 
