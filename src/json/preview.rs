@@ -13,29 +13,88 @@ use crate::{
 use eframe::egui::{text::LayoutJob, *};
 use std::{ops::Range, sync::Arc};
 
+// Text up to this size is laid out whole, and formatted in the same frame.
+const SMALL: usize = 16 * 1024;
+
 struct Code {
     text: Arc<String>,
-    offsets: Vec<usize>,
+    json: bool,
 }
+
+// The text of a string. A blank one is easier to recognise in quotes.
+fn decode(raw: &str) -> Option<String> {
+    let text = raw
+        .starts_with('"')
+        .then(|| serde_json::from_str::<String>(raw).ok())??;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+// Start of every row, and the end of the text. Count columns rather than
+// measuring, so this can run on a worker. Fallback fonts are wider.
+fn wrap(text: &str, columns: usize, cancel: impl Fn() -> bool) -> Vec<usize> {
+    let advance = |c| match c {
+        '\t' => 4,
+        ..'\u{2e80}' => 1,
+        _ => 2,
+    };
+    let mut rows = vec![0];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if cancel() {
+            break;
+        }
+        let end = at + line.len();
+        let (mut width, mut space) = (0, at);
+        for (i, c) in line.char_indices() {
+            let i = i + end - line.len();
+            width += advance(c);
+            if width > columns && !c.is_whitespace() {
+                // Keep an escape together. The colors depend on it.
+                let word = text[at..i].trim_end_matches('\\').len() + at;
+                let cut = [space, word, i].into_iter().find(|&n| n > at);
+                at = cut.unwrap_or(i + c.len_utf8());
+                rows.push(at);
+                width = text[at..(i + c.len_utf8()).max(at)]
+                    .chars()
+                    .map(advance)
+                    .sum();
+                space = at;
+            }
+            if c == ' ' {
+                space = i + 1;
+            }
+        }
+        at = end;
+        rows.push(end);
+    }
+    rows
+}
+
 impl Code {
-    fn new(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> anyhow::Result<Self> {
+    fn json(raw: &str, lines: bool, cancel: impl Fn() -> bool) -> anyhow::Result<Self> {
         let mut text = pretty(raw, lines, cancel)?;
         if text.ends_with('\n') {
             text.pop();
         }
-        let mut offsets = vec![0];
-        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        offsets.push(text.len());
         Ok(Self {
             text: Arc::new(text),
-            offsets,
+            json: true,
         })
     }
 
-    fn highlight(&self, first: usize, end: usize, selected: &str) -> LayoutJob {
-        let text = self.text[self.offsets[first]..self.offsets[end]].trim_end_matches('\n');
-        let mut lexer = Lexer::default();
+    // Lay out these rows, and return where a line was broken between them.
+    fn highlight(&self, rows: &[usize], selected: &str) -> (LayoutJob, Vec<usize>) {
+        let first = rows[0];
+        let text = self.text[first..rows[rows.len() - 1]].trim_end_matches('\n');
+        let partial = !self.text[..first].is_empty() && !self.text[..first].ends_with('\n');
+        let mut lexer = Lexer::starting(partial);
         let mut job = LayoutJob::default();
+        let mut added = Vec::new();
+        let mut breaks = rows
+            .iter()
+            .map(|&at| at - first)
+            .filter(|&at| at > 0 && at < text.len() && text.as_bytes()[at - 1] != b'\n')
+            .peekable();
         let mut hits = text
             .match_indices(selected)
             .take_while(|_| !selected.is_empty())
@@ -44,10 +103,20 @@ impl Code {
         let mut start = 0;
         for line in text.split_inclusive('\n') {
             let offset = start;
-            for (end, color) in lexer.spans(line) {
+            let spans = if self.json {
+                lexer.spans(line)
+            } else {
+                vec![(line.len(), CODE)]
+            };
+            for (end, color) in spans {
                 let end = offset + end;
                 while start < end {
                     let mut style = TextFormat::simple(FontId::monospace(13.), color);
+                    if breaks.next_if_eq(&start).is_some() {
+                        added.push(job.text.len());
+                        job.append("\n", 0., style.clone());
+                    }
+                    let end = end.min(*breaks.peek().unwrap_or(&end));
                     let to = match hits.peek() {
                         Some(r) if r.end <= start => {
                             hits.next();
@@ -65,40 +134,58 @@ impl Code {
                 }
             }
         }
-        job
+        (job, added)
     }
 
     fn show(
         &self,
         ui: &mut Ui,
         limit: f32,
+        rows: &mut Rows,
         selection: &mut FragmentSelection,
         transfer: &mut Transfer,
     ) {
-        let n = self.offsets.len() - 1;
-        if self.text.len() <= 16 * 1024 {
-            ScrollArea::vertical()
-                .max_height(limit)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    let label = Label::new(self.highlight(0, n, &selection.query)).wrap();
-                    selection.show(ui, label, self, 0, transfer);
-                });
-        } else {
-            // Virtualize long arrays and objects, retaining every line.
-            ui.spacing_mut().item_spacing.y = 0.;
-            let h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(13.)));
-            ScrollArea::both()
-                .max_height(limit)
-                .auto_shrink([false, true])
-                .show_rows(ui, h, n, |ui, range| {
-                    let label =
-                        Label::new(self.highlight(range.start, range.end, &selection.query))
-                            .extend();
-                    selection.show(ui, label, self, self.offsets[range.start], transfer);
-                });
+        let area = ScrollArea::vertical()
+            .max_height(limit)
+            .auto_shrink([false, true]);
+        if self.text.len() <= SMALL {
+            area.show(ui, |ui| {
+                selection.show(ui, self, &[0, self.text.len()], transfer);
+            });
+            return;
         }
+        // Virtualize long text, arrays and objects, retaining every line.
+        ui.spacing_mut().item_spacing.y = 0.;
+        let font = FontId::monospace(13.);
+        let h = ui.fonts_mut(|f| f.row_height(&font));
+        let sample = ui.painter().layout_no_wrap("0".repeat(64), font, CODE);
+        let columns = (ui.available_width() * 64. / sample.size().x) as usize;
+        if rows.columns != columns {
+            let text = self.text.clone();
+            rows.columns = columns;
+            rows.starts = if text.len() <= 1024 * 1024 {
+                Work::Ready(wrap(&text, columns, || false))
+            } else {
+                Work::background(ui.ctx(), move |cancel| wrap(&text, columns, cancel))
+            };
+        }
+        let Some(starts) = rows.starts.get() else {
+            ui.spinner();
+            return;
+        };
+        area.show_rows(ui, h, starts.len() - 1, |ui, range| {
+            // Trailing spaces and wide glyphs must not stretch the panel.
+            let area = UiBuilder::new().id_salt("rows").max_rect(ui.max_rect());
+            let rows = &starts[range.start..=range.end];
+            selection.show(&mut ui.new_child(area), self, rows, transfer);
+        });
     }
+}
+
+#[derive(Default)]
+struct Rows {
+    columns: usize,
+    starts: Work<Vec<usize>>,
 }
 
 // egui's shared label selection resets on a secondary press. Keep the
@@ -135,15 +222,18 @@ impl FragmentSelection {
         true
     }
 
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        label: Label,
-        code: &Code,
-        start: usize,
-        transfer: &mut Transfer,
-    ) {
-        let (origin, mut galley, response) = label.selectable(true).layout_in_ui(ui);
+    fn show(&mut self, ui: &mut Ui, code: &Code, rows: &[usize], transfer: &mut Transfer) {
+        let start = rows[0];
+        let whole = code.text.len() <= SMALL;
+        let (job, added) = code.highlight(rows, &self.query);
+        let label = Label::new(job).selectable(true);
+        let label = if whole { label.wrap() } else { label.extend() };
+        let (origin, mut galley, response) = label.layout_in_ui(ui);
+        let source = |range: &text::CCursorRange| {
+            let local = super::input::range(galley.text(), range.slice_str(galley.text()));
+            let at = |i| start + i - added.partition_point(|&n| n < i);
+            at(local.start)..at(local.end)
+        };
         let response = response.on_hover_cursor(CursorIcon::Text);
         let menu = response.secondary_clicked() || response.context_menu_opened();
         if self.active(ui, &response, menu) {
@@ -191,7 +281,7 @@ impl FragmentSelection {
             let query = selected
                 .as_ref()
                 .filter(|_| !self.all)
-                .map(|r| r.slice_str(galley.text()))
+                .map(|r| &code.text[source(r)])
                 .filter(|s| s.len() <= crate::selection::SMALL_TEXT_LIMIT)
                 .unwrap_or_default();
             if query != self.query {
@@ -208,9 +298,7 @@ impl FragmentSelection {
                     let bytes = if self.all {
                         0..code.text.len()
                     } else {
-                        let local =
-                            super::input::range(galley.text(), range.slice_str(galley.text()));
-                        start + local.start..start + local.end
+                        source(&range)
                     };
                     transfer.raw(ui.ctx(), code.text.clone(), bytes);
                 }
@@ -230,6 +318,7 @@ impl FragmentSelection {
 pub(super) struct Preview {
     id: Option<usize>,
     output: [Work<Result<Code, String>>; 2],
+    rows: [Rows; 2],
     selection: FragmentSelection,
 }
 
@@ -257,6 +346,7 @@ impl Preview {
         self.id = Some(id);
         self.selection = Default::default();
         self.output = Default::default();
+        self.rows = Default::default();
 
         // Ordinary selections must be ready for the very first paint. A
         // JSONL root needs a separate Oxc invocation for each record.
@@ -265,16 +355,36 @@ impl Preview {
             let range = data.fragment(id, side);
             let source = &data.source[side];
             let raw = &source[range.clone()];
-            let format = move |text: &str, cancel: &dyn Fn() -> bool| {
-                Code::new(text, records, cancel).map_err(|e| e.to_string())
+            let other = if sides.len() == 2 && raw.starts_with('"') {
+                node.span[1 - side].clone()
+            } else {
+                0..0
             };
-            self.output[side] =
-                if raw.len() > 16 * 1024 || (records && raw.lines().nth(512).is_some()) {
-                    let source = source.clone();
-                    Work::background(ctx, move |cancel| format(&source[range], cancel))
-                } else {
-                    Work::Ready(format(raw, &|| false))
-                };
+            let format = move |text: &str, other: &str, cancel: &dyn Fn() -> bool| {
+                // Two spellings of the same text differ only in their escapes.
+                if !records
+                    && let Some(text) = decode(text)
+                    && decode(other).as_ref() != Some(&text)
+                {
+                    return Ok(Code {
+                        text: Arc::new(text),
+                        json: false,
+                    });
+                }
+                Code::json(text, records, cancel).map_err(|e| e.to_string())
+            };
+            self.output[side] = if raw.len() > SMALL
+                || other.len() > SMALL
+                || (records && raw.lines().nth(512).is_some())
+            {
+                let source = source.clone();
+                let other = (data.source[1 - side].clone(), other);
+                Work::background(ctx, move |cancel| {
+                    format(&source[range], &other.0[other.1], cancel)
+                })
+            } else {
+                Work::Ready(format(raw, &data.source[1 - side][other], &|| false))
+            };
         }
         sides
     }
@@ -292,7 +402,6 @@ impl Preview {
         let node = &data.nodes[id];
         let per_side = if sides.len() == 2 { limit * 0.5 } else { limit };
         for side in sides {
-            let value = data.raw(id, side);
             let preview = self.output[side].get();
             ui.push_id(("json-fragment", id, side), |ui| {
                 ui.horizontal(|ui| {
@@ -309,21 +418,9 @@ impl Preview {
                     {
                         transfer.raw(ui.ctx(), data.source[side].clone(), data.fragment(id, side));
                     }
-                    if value.starts_with('"')
-                        && !data.is_records(id)
-                        && icons
-                            .button(ui, Icon::Quote, "", false)
-                            .on_hover_text("Copy text without JSON quotes or escapes")
-                            .clicked()
-                    {
-                        transfer.json_string(
-                            ui.ctx(),
-                            data.source[side].clone(),
-                            node.span[side].clone(),
-                        );
-                    }
                     if let Some(Ok(code)) = preview
-                        && code.offsets.len() > 2
+                        && code.json
+                        && code.text.contains('\n')
                         && icons
                             .button(ui, Icon::ListTree, "", false)
                             .on_hover_text("Copy formatted JSON")
@@ -333,19 +430,18 @@ impl Preview {
                     }
                 });
                 let mut available = per_side - 58.;
-                if value.len() <= 4096
-                    && value.starts_with('"')
-                    && let Ok(text) = serde_json::from_str::<String>(value)
+                if let Some(Ok(Code { text, json: false })) = preview
+                    && text.len() <= 4096
                 {
                     if text.starts_with('#')
-                        && let Ok(color) = Color32::from_hex(&text)
+                        && let Ok(color) = Color32::from_hex(text)
                     {
                         let (r, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
                         ui.painter().rect_filled(r, 5, color);
                         available -= 47.;
                     } else if (text.starts_with("https://") || text.starts_with("http://"))
-                        && let Ok(url) = url::Url::parse(&text)
+                        && let Ok(url) = url::Url::parse(text)
                         && let Some(host) = url.host_str()
                     {
                         ui.label(label(host, ACCENT));
@@ -359,9 +455,13 @@ impl Preview {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         match preview {
-                            Some(Ok(code)) => {
-                                code.show(ui, available.max(34.), &mut self.selection, transfer)
-                            }
+                            Some(Ok(code)) => code.show(
+                                ui,
+                                available.max(34.),
+                                &mut self.rows[side],
+                                &mut self.selection,
+                                transfer,
+                            ),
                             Some(Err(e)) => {
                                 ui.label(label(e, MINUS));
                             }
@@ -426,21 +526,63 @@ mod tests {
     }
 
     #[test]
-    fn preview_keeps_quotes_and_complete_long_arrays() -> anyhow::Result<()> {
-        let raw = r#""🌳\nblue""#;
-        let scalar = Code::new(raw, false, || false)?;
-        assert_eq!(scalar.highlight(0, 1, "blue").text, raw);
-        let source = format!(
-            "[{}]",
-            (0..6000)
-                .map(|i| i.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
+    fn strings_read_as_text_unless_only_their_spelling_changed() -> anyhow::Result<()> {
+        let data = Index::parse(
+            [
+                Some(r#"{"a":"one\ntwo","b":"\u00e9","c":" "}"#.into()),
+                Some(r#"{"a":"one\n\"2\"","b":"é","c":" "}"#.into()),
+            ],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        let mut preview = Preview::default();
+        let ctx = Context::default();
+        for (id, expected) in [
+            (1, ["one\ntwo", "one\n\"2\""]),
+            (2, [r#""\u00e9""#, "\"é\""]),
+        ] {
+            assert_eq!(preview.prepare(&ctx, &data, id), 0..2);
+            for (side, text) in preview.output.iter().zip(expected) {
+                assert_eq!(*side.get().unwrap().as_ref().unwrap().text, text);
+            }
+        }
+        preview.prepare(&ctx, &data, 3);
+        let blank = preview.output[1].get().unwrap().as_ref().unwrap();
+        assert_eq!(*blank.text, "\" \"");
+        Ok(())
+    }
+
+    #[test]
+    fn long_lines_wrap_without_changing_the_text_or_its_colors() -> anyhow::Result<()> {
+        let raw = format!(
+            r#"{{"key":"{}{}日本語日本語\"","n":[1]}}"#,
+            "words and ".repeat(9),
+            "x\\\"".repeat(9)
         );
-        let array = Code::new(&source, false, || false)?;
-        let end = array.offsets.len() - 1;
-        assert_eq!(array.highlight(end - 2, end, "").text, "  5999\n]");
-        assert!(array.highlight(0, 4, "").sections.len() >= 7);
+        let code = Code::json(&raw, false, || false)?;
+        let rows = wrap(&code.text, 20, || false);
+        for row in rows.windows(2) {
+            let row = &code.text[row[0]..row[1]];
+            assert!(row.trim_end().chars().count() <= 20, "{row:?}");
+        }
+        assert!(code.text[rows[2]..].starts_with("words and"));
+        let (whole, _) = code.highlight(&[0, code.text.len()], "");
+        for first in 0..rows.len() - 1 {
+            let (job, added) = code.highlight(&rows[first..], "");
+            let mut text = job.text.clone();
+            for &i in added.iter().rev() {
+                assert_eq!(text.remove(i), '\n');
+            }
+            assert_eq!(text, code.text[rows[first]..]);
+            let color = |job: &LayoutJob, at: usize| {
+                let part = job.sections.iter().find(|s| s.byte_range.end.0 > at);
+                part.unwrap().format.color
+            };
+            assert_eq!(color(&job, 0), color(&whole, rows[first]), "row {first}");
+        }
+        assert_eq!(wrap("a\tb\n\nlonger\n", 4, || false), [0, 2, 4, 5, 9, 12]);
         Ok(())
     }
 }

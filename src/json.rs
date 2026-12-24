@@ -46,6 +46,8 @@ pub struct Location {
 pub struct Explorer {
     data: Arc<Index>,
     selected: usize,
+    // The same field in every record, including the selected one.
+    related: Vec<usize>,
     moved: bool,
     columns: Vec<Column>,
     changes_only: bool,
@@ -131,6 +133,14 @@ fn short(s: &str, n: usize) -> String {
     text
 }
 
+// One line, cut at the end where fit would cut the middle of a name.
+fn line(ui: &Ui, text: &str, size: f32, room: f32, color: Color32) -> Arc<Galley> {
+    let font = FontId::proportional(size);
+    let mut job = text::LayoutJob::simple_singleline(short(text, 256), font, color);
+    job.wrap = text::TextWrapping::truncate_at_width(room);
+    ui.painter().layout_job(job)
+}
+
 impl crate::document::Navigation for Explorer {
     fn has_changes(&self) -> bool {
         self.changes() != 0
@@ -192,6 +202,7 @@ impl Explorer {
         let mut viewer = Self {
             data,
             selected: 0,
+            related: vec![],
             moved: false,
             columns: vec![],
             changes_only: false,
@@ -233,6 +244,7 @@ impl Explorer {
     pub fn restore(&mut self, location: &Location) {
         self.changes_only = location.changes_only && self.changes() != 0;
         self.columns.clear();
+        self.related.clear();
         let mut id = 0;
         let side = if self.data.compare {
             location.side
@@ -324,6 +336,12 @@ impl Explorer {
         self.side = self.data.nodes[id].side();
         self.load = None;
         self.reveal = true;
+        if self.related.binary_search(&id).is_err() {
+            self.related = self.data.related(id);
+            if self.changes_only {
+                self.related.retain(|&n| self.data.nodes[n].changed());
+            }
+        }
         let mut keep = 0;
         for parent in self.data.path(id) {
             let children = self.data.nodes[parent].children.clone();
@@ -353,6 +371,7 @@ impl Explorer {
     fn toggle_changes(&mut self) {
         self.changes_only = !self.changes_only;
         self.columns.clear();
+        self.related.clear();
         let mut id = self.selected;
         while self.changes_only && id != 0 && !self.data.nodes[id].changed() {
             id = self.data.nodes[id].parent;
@@ -367,18 +386,14 @@ impl Explorer {
         let data = &self.data;
         let node = &data.nodes[self.selected];
         if across_records && matches!(key, Key::ArrowUp | Key::ArrowDown) {
-            let path = data.path(self.selected);
-            let at = self.array(&path)?;
-            let range = data.items(path[at]);
-            let item = path[at + 1];
-            let candidate = |next| {
-                let field = data.related(next, &path[at + 2..]).unwrap_or(next);
-                (!self.changes_only || data.nodes[field].changed()).then_some(field)
-            };
+            let at = self.related.partition_point(|&n| n < self.selected);
             return if key == Key::ArrowUp {
-                (range.start..item).rev().find_map(candidate)
+                self.related[..at].last().copied()
             } else {
-                (item + 1..range.end).find_map(candidate)
+                self.related[at..]
+                    .iter()
+                    .copied()
+                    .find(|&n| n != self.selected)
             };
         }
         if key == Key::ArrowLeft {
@@ -403,9 +418,10 @@ impl Explorer {
         siblings.get(index)
     }
 
-    fn array(&self, path: &[usize]) -> Option<usize> {
-        path.windows(2)
-            .rposition(|pair| self.data.nodes[pair[1]].field().is_none())
+    // The columns already list the items of a single array.
+    fn lists_related(&self) -> bool {
+        let parent = |n: Option<&usize>| n.map(|&n| self.data.nodes[n].parent);
+        parent(self.related.first()) != parent(self.related.last())
     }
 
     fn controls(&mut self, ui: &mut Ui, icons: &Icons) {
@@ -638,7 +654,7 @@ impl Explorer {
             }
         }
         let mut child = panel(usize::MAX, width, inspector);
-        if let Some(hit) = self.inspector(&mut child, icons, foil, transfer, &path) {
+        if let Some(hit) = self.inspector(&mut child, icons, foil, transfer) {
             pick = Some(hit);
         }
         if active
@@ -700,6 +716,9 @@ impl Explorer {
         let reveal = selected
             .filter(|_| self.reveal)
             .and_then(|id| column.position(id));
+        // Align what the items of an array say behind the widest index.
+        let last = column.get(column.len() - 1).unwrap();
+        let indent = 32. + measure(ui, &data.key(last)) + 9.;
         let list = row_list(ui, "fields", H, ui.available_height(), reveal);
         let mut pick = None;
         list.show_rows(ui, H, column.len(), |ui, range| {
@@ -725,25 +744,32 @@ impl Explorer {
                 });
                 icons.paint(&p, icon, center + vec2(17., 0.), 14., color);
                 let key = data.key(id);
-                let title = fit(ui, &short(&key, 128), r.width() * 0.46);
+                let summary = data.summary(id);
+                let right = r.right_center() - vec2(27., 0.);
+                let says = data.identity(id).is_some();
                 let end = p
                     .text(
                         center + vec2(32., 0.),
                         Align2::LEFT_CENTER,
-                        title,
+                        fit(ui, &short(&key, 128), r.width() * 0.46),
                         FontId::proportional(13.),
-                        ink.fg,
+                        if says { ink.dim } else { ink.fg },
                     )
                     .right();
-                let right = r.right_center() - vec2(27., 0.);
-                let summary = data.summary(id);
-                p.text(
-                    right,
-                    Align2::RIGHT_CENTER,
-                    short(&summary, ((right.x - end - 12.) / 7.6).max(1.) as usize),
-                    FontId::monospace(12.),
-                    status,
-                );
+                if says {
+                    let color = if n.changed() { status } else { ink.fg };
+                    let room = right.x - r.left() - indent;
+                    let text = line(ui, &summary, 13., room, color);
+                    p.galley(center + vec2(indent, -text.size().y / 2.), text, color);
+                } else {
+                    p.text(
+                        right,
+                        Align2::RIGHT_CENTER,
+                        short(&summary, ((right.x - end - 12.) / 7.6).max(1.) as usize),
+                        FontId::monospace(12.),
+                        status,
+                    );
+                }
                 if !n.children.is_empty() {
                     icons.paint(
                         &p,
@@ -770,7 +796,6 @@ impl Explorer {
         icons: &Icons,
         foil: &Foil,
         transfer: &mut Transfer,
-        path: &[usize],
     ) -> Option<usize> {
         let id = self.selected;
         let data = &self.data;
@@ -791,93 +816,65 @@ impl Explorer {
         });
         ui.add(Label::new(RichText::new(short(&data.key(id), 110)).size(17.).strong()).wrap());
         ui.add_space(3.);
-        let at = self.array(path);
+        let listed = self.lists_related();
         let available = ui.available_height() - self.hint.height(ui);
-        let limit = (available * if at.is_some() { 0.55 } else { 1. }).max(80.);
+        let limit = (available * if listed { 0.55 } else { 1. }).max(80.);
         self.preview.show(ui, icons, transfer, data, id, limit);
-        self.load = self.hint.inspector(ui, at.is_some());
-        let Some(level) = at else {
+        self.load = self.hint.inspector(ui, listed);
+        if !listed {
             return pick;
-        };
-        let siblings = data.items(path[level]);
-        let tail = &path[level + 2..];
+        }
         ui.add_space(5.);
         ui.separator();
         ui.label(label(
-            format!(
-                "{}    ·    {}",
-                if !tail.is_empty() {
-                    "Related values"
-                } else if data.is_records(path[level]) {
-                    "Records"
-                } else {
-                    "Array items"
-                },
-                siblings.len()
-            ),
+            format!("Related values    ·    {}", self.related.len()),
             FG,
         ))
         .on_hover_text("Ctrl + Up / Down follows this path across records");
         ui.spacing_mut().item_spacing.y = 0.;
         const H: f32 = 29.;
-        let reveal = self.reveal.then_some(path[level + 1] - siblings.start);
-        let related = row_list(
-            ui,
-            ("related", path[level]),
-            H,
-            ui.available_height(),
-            reveal,
-        );
-        related.show_rows(ui, H, siblings.len(), |ui, range| {
-            for i in range {
-                let item = siblings.start + i;
-                let field = data.related(item, tail);
-                let target = field.unwrap_or(item);
-                let enabled = !self.changes_only || data.nodes[target].changed();
+        let reveal = self
+            .reveal
+            .then(|| self.related.binary_search(&id).ok())
+            .flatten();
+        let related = row_list(ui, "related", H, ui.available_height(), reveal);
+        related.show_rows(ui, H, self.related.len(), |ui, range| {
+            for &n in &self.related[range] {
                 let (r, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
                 let p = ui.painter().with_clip_rect(r);
-                let ink = foil.row(
-                    &p,
-                    Surface::Field,
-                    r,
-                    None,
-                    path[level + 1] == item || response.hovered(),
-                );
-                if let Some((_, color)) = field.and_then(|n| change(&data.nodes[n])) {
+                let ink = foil.row(&p, Surface::Field, r, None, n == id || response.hovered());
+                if let Some((_, color)) = change(&data.nodes[n]) {
                     p.rect_filled(Rect::from_min_size(r.min, vec2(2., H)), 0, color);
                 }
-                let value = field
-                    .map(|n| data.summary(n))
-                    .unwrap_or_else(|| "Missing".into());
-                let x = p
+                let path = data.path(n);
+                let index = path
+                    .windows(2)
+                    .filter(|p| data.nodes[p[1]].field().is_none() && data.items(p[0]).len() > 1)
+                    .map(|p| format!("[{}]", data.key(p[1])))
+                    .collect::<String>();
+                let value = data.summary(n);
+                let mut x = p
                     .text(
                         r.left_center() + vec2(8., 0.),
                         Align2::LEFT_CENTER,
-                        format!("[{}]", data.key(item)),
+                        index,
                         FontId::monospace(12.),
                         ink.dim,
                     )
                     .right();
-                let mut x = x;
-                if !tail.is_empty()
-                    && let Some(name) = data.identity(item)
-                    && name != value
-                    && r.right() - x > 140.
+                let owner = path.into_iter().rfind(|&n| data.nodes[n].field().is_none());
+                let says = owner.and_then(|n| data.identity(n));
+                let itself = owner == Some(n) && says.is_some();
+                let room = r.right() - x - 19.;
+                if let Some(says) = says
+                    && (itself || says != value.trim_matches('"') && room > 120.)
                 {
-                    let display = short(
-                        name.trim_matches('"'),
-                        ((r.right() - x) * 0.4 / 7.5) as usize,
-                    );
-                    x = p
-                        .text(
-                            pos2(x + 9., r.center().y),
-                            Align2::LEFT_CENTER,
-                            display,
-                            FontId::proportional(12.),
-                            ink.fg,
-                        )
-                        .right();
+                    let room = if itself { room } else { room * 0.4 };
+                    let text = line(ui, &says, 12., room, ink.fg);
+                    let at = pos2(x + 9., r.center().y - text.size().y / 2.);
+                    x = at.x + text.size().x;
+                    p.galley(at, text, ink.fg);
                 }
                 if value.starts_with("\"#")
                     && let Ok(swatch) = Color32::from_hex(value.trim_matches('"'))
@@ -889,25 +886,21 @@ impl Explorer {
                     );
                     x += 21.;
                 }
-                let color = if enabled {
-                    field.map_or(ink.dim, |n| kind(data, n).2)
-                } else {
-                    ink.dim
-                };
-                p.text(
-                    r.right_center() - vec2(10., 0.),
-                    Align2::RIGHT_CENTER,
-                    short(&value, ((r.right() - x - 19.) / 7.6) as usize),
-                    FontId::monospace(12.),
-                    color,
-                );
-                if enabled
-                    && response
-                        .on_hover_text(value)
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
+                if !itself {
+                    p.text(
+                        r.right_center() - vec2(10., 0.),
+                        Align2::RIGHT_CENTER,
+                        short(&value, ((r.right() - x - 19.) / 7.6) as usize),
+                        FontId::monospace(12.),
+                        kind(data, n).2,
+                    );
+                }
+                if response
+                    .on_hover_text(value)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
                 {
-                    pick = Some(target);
+                    pick = Some(n);
                 }
             }
         });
@@ -1088,7 +1081,7 @@ mod tests {
         let mut e = Explorer::parse(
             [
                 None,
-                Some(r#"[{"user":{"name":"A"}},{"user":{"name":"B"}}]"#.into()),
+                Some(r#"[{"user":{"name":"A"}},{},{"user":{"name":"B"}}]"#.into()),
             ],
             Default::default(),
             "UTF-8",
@@ -1100,10 +1093,15 @@ mod tests {
         assert_eq!(e.data.pointer(e.selected), "/0/user/name");
         assert_eq!(e.columns.len(), 3);
         e.select(e.navigate(Key::ArrowDown, true).unwrap());
-        assert_eq!(e.data.pointer(e.selected), "/1/user/name");
+        assert_eq!(e.data.pointer(e.selected), "/2/user/name");
+        assert!(e.lists_related());
         assert_eq!(e.navigate(Key::ArrowDown, true), None);
         e.select(e.navigate(Key::ArrowLeft, false).unwrap());
-        assert_eq!(e.data.pointer(e.selected), "/1/user");
+        assert_eq!(e.data.pointer(e.selected), "/2/user");
+        e.select(e.navigate(Key::ArrowLeft, false).unwrap());
+        e.select(e.navigate(Key::ArrowUp, true).unwrap());
+        assert_eq!(e.data.pointer(e.selected), "/1");
+        assert!(!e.lists_related());
         Ok(())
     }
 }

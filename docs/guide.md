@@ -211,9 +211,11 @@ Click a link to follow it. Headings, web pages and files in the project work, an
 
 ### JSON and schemas
 
-Use **Formatted JSON** to read minified data. **F12** or **Explore** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. Ctrl+Up and Ctrl+Down follow the same field across records. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
+Use **Formatted JSON** to read minified data. **F12** or **Explore** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
 
-**Changes only** keeps changed fields and their parents. Alt+Down steps through changes. Object order, whitespace and comments don't count as field edits. Arrays align on unique string or numeric `id` values when possible. Otherwise unchanged items anchor the comparison and equal-length gaps pair by position. Use the source diff to check ambiguous matches. JSON Lines uses the same rules.
+Records and other array items show their type, name or id and the start of their message, as far as they have them. An agent transcript reads as `user`, `assistant tool_use Bash` and so on. **Related values** lists the selected field in every record that has it, through nested arrays too. Ctrl+Up and Ctrl+Down step through that list, for example from one command an agent ran to the next.
+
+**Changes only** keeps changed fields and their parents, and only changed related values. Alt+Down steps through changes. Object order, whitespace and comments don't count as field edits. Arrays align on unique string or numeric `id` values when possible. Otherwise unchanged items anchor the comparison and equal-length gaps pair by position. Use the source diff to check ambiguous matches. JSON Lines uses the same rules.
 
 Hover over a field in a small file or select it in the explorer for schema help. A top-level `$schema` overrides the bundled associations for `package.json` and `tsconfig*.json`. Relative paths resolve in the same project and revision. For an HTTPS schema, inspect the address and choose **Load** in the explorer. Tercet follows internal references, skips external ones and shows descriptions, choices and deprecations. It doesn't validate the document.
 

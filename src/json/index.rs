@@ -357,14 +357,22 @@ impl Index {
         path
     }
 
-    // Follow the same field path in a sibling record. A missing field is
-    // distinct from a field whose JSON value is null.
-    pub fn related(&self, mut item: usize, tail: &[usize]) -> Option<usize> {
-        for &field in tail {
-            // The caller starts at the innermost array.
-            item = self.child(item, &self.nodes[field].key, self.nodes[field].side())?;
+    // Every place with the same fields below any item of the same arrays,
+    // in document order. Node ids ascend in that order too.
+    pub fn related(&self, id: usize) -> Vec<usize> {
+        let mut places = vec![0];
+        for &step in &self.path(id)[1..] {
+            let key = &self.nodes[step].key;
+            places = match key {
+                // A field has no index, so either side finds it.
+                Part::Field(_) => places
+                    .into_iter()
+                    .filter_map(|n| self.child(n, key, 1))
+                    .collect(),
+                Part::Item(_) => places.into_iter().flat_map(|n| self.items(n)).collect(),
+            };
         }
-        Some(item)
+        places
     }
 
     fn record_id(&self, item: usize, side: usize) -> Option<&str> {
@@ -418,32 +426,90 @@ impl Index {
         matches.next().is_none().then_some(id)
     }
 
-    pub fn identity(&self, id: usize) -> Option<&str> {
-        let mut best = None;
-        for child in self.nodes[id].children.clone().take(32) {
-            let priority = match self.nodes[child].field() {
-                Some("name" | "title" | "label") => 0,
-                Some("id" | "key" | "slug") => 1,
-                _ => continue,
+    // A few words to tell an object in an array from its neighbours: what kind
+    // it is, its name or else its id, and what it says. Events often wrap those in
+    // a message or payload, so look there when the object has no name.
+    pub fn identity(&self, id: usize) -> Option<String> {
+        if self.nodes[id].field().is_some() || !self.value(id).starts_with('{') {
+            return None;
+        }
+        let mut words = Vec::new();
+        self.describe(id, true, &mut words);
+        if words.is_empty() {
+            let values = self.nodes[id].children.clone().take(32);
+            words.extend(
+                values
+                    .map(|n| self.value(n))
+                    .filter(|raw| array::scalar_id(raw))
+                    .map(phrase)
+                    .filter(|word| !word.trim().is_empty())
+                    .take(3),
+            );
+        }
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+
+    fn describe(&self, id: usize, outer: bool, words: &mut Vec<String>) -> bool {
+        let node = &self.nodes[id];
+        let side = node.side();
+        let (mut kinds, mut named) = (false, false);
+        let (mut key, mut prose) = (None, None);
+        let mut inner = Vec::new();
+        for child in node.children.clone().take(32) {
+            let raw = self.raw(child, side);
+            let Some(field) = self.nodes[child].field() else {
+                break;
             };
-            let val = self.value(child);
-            if !val.starts_with(['{', '[']) && best.is_none_or(|(rank, _)| priority < rank) {
-                best = Some((priority, val));
+            if raw.starts_with('{') {
+                inner.push(child);
+            } else if raw.starts_with('[') {
+                inner.extend(self.items(child).next());
+            }
+            if !array::scalar_id(raw) {
+                continue;
+            }
+            match field {
+                "name" | "title" | "label" => named = true,
+                "type" | "kind" | "event" | "role" | "level" => kinds = true,
+                "id" | "key" | "slug" => {
+                    key.get_or_insert(raw);
+                    continue;
+                }
+                "message" | "msg" | "text" | "content" => {
+                    prose.get_or_insert(raw);
+                    continue;
+                }
+                _ => continue,
+            }
+            let word = phrase(raw);
+            // Don't repeat {"message":{"type":"message"}} or a role that
+            // is also the type of the event.
+            if !words.contains(&word) && node.field() != Some(&word) {
+                words.push(word);
             }
         }
-        best.map(|(_, v)| v)
+        let found = kinds || named || prose.is_some();
+        if !outer && !found {
+            return false;
+        }
+        if let Some(key) = key.filter(|_| outer && !named) {
+            words.push(phrase(key));
+        }
+        if let Some(prose) = prose {
+            words.push(phrase(prose));
+        } else if !named {
+            inner.into_iter().any(|n| self.describe(n, false, words));
+        }
+        found
     }
 
     pub fn summary(&self, id: usize) -> String {
+        if let Some(words) = self.identity(id) {
+            return words;
+        }
         let raw = self.value(id);
         if raw.starts_with(['[', '{']) {
             let range = self.nodes[id].children.clone();
-            if raw.starts_with('{')
-                && self.nodes[id].field().is_none()
-                && let Some(v) = self.identity(id)
-            {
-                return snippet(v);
-            }
             let items = self.items(id);
             let (count, unit) = if raw.starts_with('{') {
                 (range.len() - items.len(), "key")
@@ -471,6 +537,22 @@ pub(super) fn snippet(value: &str) -> String {
     } else {
         s.to_owned()
     }
+}
+
+// The start of a scalar as plain text.
+fn phrase(raw: &str) -> String {
+    if !raw.starts_with('"') {
+        return raw.to_owned();
+    }
+    let mut end = raw.floor_char_boundary(raw.len().min(512));
+    if end == raw.len() {
+        end -= 1;
+    }
+    // The cut can split an escape, and with it a surrogate pair.
+    (0..12)
+        .map(|n| &raw[..raw.floor_char_boundary(end.saturating_sub(n))])
+        .find_map(|s| serde_json::from_str(&format!("{s}\"")).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -549,22 +631,67 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn related_fields_distinguish_missing_and_null() -> Result<()> {
+    fn related_values_cross_every_array_on_the_way() -> Result<()> {
+        let source = concat!(
+            r#"[{"a":[{"b":1}]},{"b":0,"a":[{"b":null},{"c":2},{"b":3}]},"#,
+            r#"{"a":{"b":4}},{"a":[]},{"a":[{"b":[5]}]}]"#
+        );
         let t = Index::parse(
-            [
-                None,
-                Some(r#"[{"a":{"b":1}},{"name":"Sky","a":{"b":null}},{}]"#.into()),
-            ],
+            [None, Some(source.into())],
             Default::default(),
             "UTF-8",
             false,
             &|| false,
         )?;
-        assert_eq!(t.pointer(5), "/0/a/b");
-        assert_eq!(t.value(t.related(2, &[4, 5]).unwrap()), "null");
-        assert_eq!(t.related(3, &[4, 5]), None);
-        assert_eq!(t.summary(2), r#""Sky""#);
-        assert!(!t.nodes.iter().any(|n| n.changed()));
+        let id = super::super::resolve(&t, "/1/a/2/b", 1).unwrap();
+        let related = t.related(id);
+        assert!(related.is_sorted());
+        let values = related.iter().map(|&n| t.value(n)).collect::<Vec<_>>();
+        assert_eq!(values, ["1", "null", "3", "[5]"]);
+        assert_eq!(t.related(0), [0]);
+        Ok(())
+    }
+
+    #[test]
+    fn records_are_told_apart_by_what_they_say() -> Result<()> {
+        let long = "é".repeat(400) + "\\ud83d\\ude00";
+        let cases = [
+            (r#"{"name":"Sky","id":3,"on":true}"#, "Sky"),
+            (r#"{"on":true,"id":"a\u00e9"}"#, "aé"),
+            (r#"{"type":"object","record":13,"id":4}"#, "object 4"),
+            (
+                r#"{"time":1,"level":"warn","msg":"Slow\nquery"}"#,
+                "warn Slow\nquery",
+            ),
+            (
+                r#"{"user":{"role":"user","content":"Hi"},"type":"user"}"#,
+                "user Hi",
+            ),
+            (
+                r#"{"usage":{"in":1},"message":{"id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"type":"x"}}]},"type":"assistant"}"#,
+                "assistant tool_use Bash",
+            ),
+            (
+                r#"{"ts":2,"payload":{"type":"token_count"}}"#,
+                "token_count",
+            ),
+            (
+                r#"{"on":true,"x":1,"y":"two","z":null,"w":4,"v":5}"#,
+                "1 two 4",
+            ),
+            (r#"{"on":true,"list":[1]}"#, "2 keys"),
+            (&format!(r#"{{"text":"{long}"}}"#), &"é".repeat(255)),
+        ];
+        for (record, words) in cases {
+            let t = parse("[]", &format!("[{record}]"))?;
+            assert_eq!(t.summary(1), words);
+        }
+        // A deleted field describes only the old version.
+        let t = parse(
+            r#"{"list":[{"id":1,"name":"Old"}]}"#,
+            r#"{"list":[{"id":1,"type":"New"}]}"#,
+        )?;
+        assert_eq!(t.summary(2), "New 1");
         Ok(())
     }
 }
