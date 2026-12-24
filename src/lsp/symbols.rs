@@ -27,12 +27,26 @@ pub struct Outline {
 }
 
 impl Outline {
+    pub fn new(items: Vec<Symbol>, query: &str) -> Self {
+        let mut outline = Self {
+            items,
+            ..Self::default()
+        };
+        outline.filter(query);
+        outline
+    }
+
     pub fn len(&self) -> usize {
         self.matches.len()
     }
 
     pub fn get(&self, n: usize) -> &Symbol {
         &self.items[self.matches[n]]
+    }
+
+    /// The place of a match among all symbols.
+    pub fn index(&self, n: usize) -> usize {
+        self.matches[n]
     }
 
     pub fn filter(&mut self, query: &str) {

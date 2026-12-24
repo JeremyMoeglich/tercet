@@ -73,6 +73,11 @@ impl App {
 
     pub(super) fn load_outline(&mut self) {
         let r = &self.session;
+        self.chosen = 0;
+        if let Some(Document::Markdown(page)) = &r.doc {
+            self.outline = crate::lsp::Outline::new(page.headings(), &self.query);
+            return;
+        }
         let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current) else {
             self.close();
             return;
@@ -84,7 +89,6 @@ impl App {
             .map(|files| (files, hit.relative().into_owned()));
         self.jobs.outline(source, language, t.clone(), self.go_base);
         self.outline = Default::default();
-        self.chosen = 0;
         self.searching = true;
         self.search_error.clear();
     }
@@ -292,6 +296,23 @@ impl App {
             self.load(Some(target));
         } else if !matches!(jump, Jump::Change { .. }) || !self.cross_file(back) {
             self.session.view.land(&t, jump, None);
+        }
+    }
+
+    pub(super) fn go_to_symbol(&mut self, chosen: usize) {
+        if let Some(Document::Markdown(_)) = &self.session.doc {
+            let heading = self.outline.index(chosen);
+            self.close();
+            if let Some(previous) = self.session.visit() {
+                self.session.remember(previous);
+            }
+            if let Some(Document::Markdown(page)) = &mut self.session.doc {
+                page.go_to_heading(heading);
+            }
+        } else {
+            let symbol = self.outline.get(chosen);
+            self.seek(self.go_base, symbol.line, symbol.column);
+            self.session.leave_text();
         }
     }
 

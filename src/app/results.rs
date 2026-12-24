@@ -273,6 +273,11 @@ impl App {
             let inside = path.ancestors().skip(1).take_while(|p| p.starts_with(root));
             folders.extend(inside.map(Path::to_owned));
         }
+        if let Some(top) = &r.worktree {
+            let above = root.ancestors().skip(1);
+            let above = above.take_while(|p| p.starts_with(top));
+            folders.extend(above.map(Path::to_owned));
+        }
         Some(links::Origin {
             files,
             folders,

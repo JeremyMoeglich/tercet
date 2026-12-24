@@ -28,7 +28,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-pub use symbols::Outline;
+pub use symbols::{Outline, Symbol};
 use url::Url;
 pub use uses::{Use, Uses};
 

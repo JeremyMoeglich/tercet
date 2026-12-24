@@ -74,16 +74,17 @@ impl App {
                 }
             }
             Some(Document::Markdown(page)) => {
-                let action = page.show(ui, &self.icons, &mut self.frames, active);
+                let hover = &mut self.session.view.hover;
+                let was_hovering = Hover::requested(hover);
+                let action = page.show(ui, &self.icons, &mut self.frames, hover, active);
                 if let Some(location) = page.take_location() {
                     self.session.bookmark = Some(Arc::new(Bookmark::Markdown(location)));
                 }
                 match action {
                     Some(crate::markdown::Action::Source) => self.switch_view(),
-                    Some(crate::markdown::Action::Open(url)) => {
-                        self.look_for_link(crate::links::Candidates::exact(&url), None)
-                    }
-                    None => (),
+                    Some(crate::markdown::Action::Look(link)) => self.look_for_link(link, None),
+                    Some(crate::markdown::Action::Open(target)) => self.open_target(target),
+                    None => self.look_up_hover(ui.ctx(), &hit, was_hovering),
                 }
             }
             Some(Document::Json(explorer)) => {
@@ -182,12 +183,7 @@ impl App {
         } else {
             self.session.remember_find();
         }
-        let was_hovering = self
-            .session
-            .view
-            .hover
-            .as_ref()
-            .is_some_and(|h| h.requested);
+        let was_hovering = Hover::requested(&self.session.view.hover);
         // Clicking in the document places a caret or finishes a
         // selection. Let the reader see it until the pointer moves.
         if ui.rect_contains_pointer(ui.available_rect_before_wrap())
@@ -224,7 +220,7 @@ impl App {
         if let Some(action) = action {
             self.text_action(ui.ctx(), t, hit, action);
         } else {
-            self.text_hover(ui.ctx(), t, hit, was_hovering);
+            self.look_up_hover(ui.ctx(), hit, was_hovering);
         }
         if self.loading.is_none()
             && let Some(target) = self.session.view.paging.target
@@ -262,15 +258,8 @@ impl App {
         }
     }
 
-    fn text_hover(&mut self, ctx: &Context, t: &Arc<Text>, hit: &Hit, was_hovering: bool) {
-        if was_hovering
-            && !self
-                .session
-                .view
-                .hover
-                .as_ref()
-                .is_some_and(|h| h.requested)
-        {
+    fn look_up_hover(&mut self, ctx: &Context, hit: &Hit, was_hovering: bool) {
+        if was_hovering && !Hover::requested(&self.session.view.hover) {
             self.jobs.cancel_hover();
         }
         let origin = self.link_origin();
@@ -301,6 +290,9 @@ impl App {
                 }
             }
             HoverTarget::Field(side, line, column) => {
+                let Some(Document::Text(t)) = &self.session.doc else {
+                    return;
+                };
                 let request = hover.schema.hover(t.clone(), *side, *line, *column);
                 self.request_schema(hit, request);
             }

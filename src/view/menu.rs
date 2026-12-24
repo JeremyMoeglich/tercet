@@ -125,14 +125,7 @@ impl View {
                     writable.then_some(Action::Paste),
                     Some(Action::SelectAll),
                 ],
-                &[
-                    link.as_ref().map(|link| match link {
-                        links::Target::Url(_) => Action::OpenLink,
-                        links::Target::File(_) => Action::OpenFile,
-                        links::Target::Folder(_) => Action::ShowFolder,
-                    }),
-                    matches!(link, Some(links::Target::Url(_))).then_some(Action::CopyLink),
-                ],
+                &text_menu::link(link.as_ref()),
                 &[
                     selection
                         .is_some_and(|s| s.single_line())

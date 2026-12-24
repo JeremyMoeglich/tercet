@@ -59,7 +59,7 @@ impl App {
             {
                 action = Some(Open(Dialog::Commands));
             }
-            let icon = if self.session.in_worktree {
+            let icon = if self.session.worktree.is_some() {
                 Icon::GitBranch
             } else {
                 Icon::FolderOpen

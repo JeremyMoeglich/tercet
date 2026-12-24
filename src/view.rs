@@ -37,7 +37,8 @@ pub struct Leads<'a> {
 pub enum HoverTarget {
     Symbol(Position),
     Field(usize, usize, usize),
-    // Page, side and line of the text around the pointer.
+    // The text around the pointer: a page, side and line of a source, or a
+    // piece of a preview and where in it.
     Links((usize, usize, usize), Candidates),
 }
 
@@ -48,6 +49,26 @@ pub struct Hover {
     pub requested: bool,
     pub text: Option<std::sync::Arc<LayoutJob>>,
     pub link: Option<crate::links::Link>,
+}
+
+impl Hover {
+    /// Keep what was found while the pointer stays on the same target.
+    pub fn follow(hover: &mut Option<Self>, target: Option<HoverTarget>) {
+        if hover.as_ref().map(|h| &h.target) != target.as_ref() {
+            *hover = target.map(|target| Self {
+                target,
+                schema: Default::default(),
+                since: std::time::Instant::now(),
+                requested: false,
+                text: None,
+                link: None,
+            });
+        }
+    }
+
+    pub fn requested(hover: &Option<Self>) -> bool {
+        hover.as_ref().is_some_and(|h| h.requested)
+    }
 }
 
 #[derive(Default)]
@@ -1133,16 +1154,7 @@ impl View {
         if keys && ui.input(|i| i.events.contains(&Event::Copy)) {
             action = self.copy(t);
         }
-        if self.hover.as_ref().map(|h| &h.target) != pointed.as_ref() {
-            self.hover = pointed.map(|target| Hover {
-                target,
-                schema: Default::default(),
-                since: std::time::Instant::now(),
-                requested: false,
-                text: None,
-                link: None,
-            });
-        }
+        Hover::follow(&mut self.hover, pointed);
         action
     }
 }

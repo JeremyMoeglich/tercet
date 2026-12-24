@@ -25,8 +25,8 @@ impl From<Jump> for Arrival {
 // round trip. Only the active session has a watcher and language servers.
 pub(super) struct Session {
     pub location: Location,
-    // Whether a single file has a Git worktree around it.
-    pub in_worktree: bool,
+    // The top of the worktree around a file opened on its own.
+    pub worktree: Option<PathBuf>,
     pub inspection: Option<log::Inspection>,
     pub tracking: checkout::Tracking,
     // Mainline ref and its actual common ancestor with the worktree.
@@ -125,14 +125,14 @@ pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -
 impl Session {
     pub fn new(location: Location) -> Self {
         let all = !location.empty() && (location.folder() || location.snapshot_only());
-        let in_worktree = location.single_file().is_some_and(|file| {
-            file.ancestors()
-                .skip(1)
-                .any(|dir| dir.join(".git").exists())
+        let worktree = location.single_file().and_then(|file| {
+            let mut above = file.ancestors().skip(1);
+            above.find(|dir| dir.join(".git").exists())
         });
+        let worktree = worktree.map(Path::to_owned);
         Self {
             location,
-            in_worktree,
+            worktree,
             inspection: None,
             tracking: Default::default(),
             default_branch: None,
@@ -237,7 +237,7 @@ impl Session {
     }
 
     pub fn around(&self) -> &'static str {
-        if self.in_worktree {
+        if self.worktree.is_some() {
             "Open worktree"
         } else {
             "Open folder"

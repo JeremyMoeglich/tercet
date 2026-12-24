@@ -326,7 +326,10 @@ impl App {
                     }
                 }
                 if symbols {
-                    if self.session.view.mode == Mode::Compare {
+                    // A preview has the headings of both versions on one page.
+                    if self.session.view.mode == Mode::Compare
+                        && matches!(self.session.doc, Some(Document::Text(_)))
+                    {
                         let was = self.go_base;
                         let [before, after] = self.session.side_labels();
                         ui.selectable_value(&mut self.go_base, true, before);
@@ -698,11 +701,7 @@ impl App {
         }
         match pick {
             None => (),
-            Some(Choice::Result(i)) if symbols => {
-                let sym = self.outline.get(i);
-                self.seek(self.go_base, sym.line, sym.column);
-                self.session.leave_text();
-            }
+            Some(Choice::Result(i)) if symbols => self.go_to_symbol(i),
             Some(Choice::Result(i)) => self.open_result(i),
             Some(Choice::Command(action)) => {
                 self.close();

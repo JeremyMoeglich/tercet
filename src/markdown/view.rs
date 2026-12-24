@@ -5,9 +5,10 @@ use crate::theme::*;
 use crate::{
     document::media::Frames,
     icons::{Icon, Icons},
+    links::{self, Candidates},
     scroll::Paging,
     text_menu,
-    view::HEIGHT,
+    view::{HEIGHT, Hover, HoverTarget},
 };
 use eframe::egui::{text::LayoutJob, *};
 
@@ -20,7 +21,8 @@ const CELL: f32 = 12.;
 
 pub enum Action {
     Source,
-    Open(String),
+    Look(Candidates),
+    Open(links::Target),
 }
 
 pub struct Layout {
@@ -33,8 +35,8 @@ pub struct Layout {
     heights: Vec<(f32, bool)>,
     columns: HashMap<usize, Vec<[f32; 2]>>,
     paging: Paging,
-    // The link the menu was opened on.
-    link: Option<u32>,
+    // The path or address under the pointer that can be opened.
+    target: Option<(usize, Range<usize>)>,
 }
 
 impl Default for Layout {
@@ -47,7 +49,7 @@ impl Default for Layout {
             heights: vec![],
             columns: Default::default(),
             paging: Default::default(),
-            link: None,
+            target: None,
         }
     }
 }
@@ -79,6 +81,13 @@ struct Cell {
     galley: std::sync::Arc<Galley>,
     piece: usize,
     bytes: Range<usize>,
+}
+
+impl Cell {
+    fn covers(&self, at: Pos2) -> bool {
+        let at = at - self.origin.to_vec2();
+        self.galley.rows.iter().any(|r| r.rect().contains(at))
+    }
 }
 
 struct Body {
@@ -127,8 +136,13 @@ impl Piece {
     }
 
     // Later marks cover earlier ones.
-    fn job(&self, range: Range<usize>, marks: &[(Range<usize>, Color32)]) -> LayoutJob {
-        let mut cuts = vec![range.end];
+    fn job(
+        &self,
+        range: Range<usize>,
+        marks: &[(Range<usize>, Color32)],
+        target: Range<usize>,
+    ) -> LayoutJob {
+        let mut cuts = vec![range.end, target.start, target.end];
         cuts.extend(self.spans.iter().map(|(end, _)| *end));
         cuts.extend(marks.iter().flat_map(|(r, _)| [r.start, r.end]));
         cuts.retain(|&i| range.start < i && i <= range.end);
@@ -153,12 +167,17 @@ impl Piece {
                     Stroke::NONE
                 }
             };
+            let underline = if target.contains(&start) {
+                Stroke::new(1., ACCENT)
+            } else {
+                stroke(style.link.is_some(), style.ink.gamma_multiply(0.45))
+            };
             let format = TextFormat {
                 line_height: Some(self.size().1),
                 background: mark.map_or(shade, |m| m.1),
                 expand_bg: 2.,
                 italics: style.italic,
-                underline: stroke(style.link.is_some(), style.ink.gamma_multiply(0.45)),
+                underline,
                 strikethrough: stroke(style.strike, style.ink),
                 ..TextFormat::simple(self.font(style), style.ink)
             };
@@ -323,8 +342,10 @@ impl Preview {
     ) -> Body {
         let pages = self.pages.clone();
         let p = &pages.pieces[i];
+        let target = self.layout.target.clone().filter(|(piece, _)| *piece == i);
+        let target = target.map_or(0..0, |(_, range)| range);
         let layout = |range, width: f32, align: Align| {
-            let mut job = p.job(range, marks);
+            let mut job = p.job(range, marks, target.clone());
             job.wrap.max_width = width.max(20.);
             job.wrap.break_anywhere = matches!(p.kind, Kind::Code);
             job.halign = align;
@@ -530,12 +551,8 @@ impl Preview {
         {
             return link;
         }
-        let over = |c: &&Cell| {
-            let rows = &c.galley.rows;
-            rows.iter()
-                .any(|r| r.rect().translate(c.origin.to_vec2()).contains(at))
-        };
-        let point = self.point(std::slice::from_ref(cells.iter().find(over)?), at)?;
+        let cell = cells.iter().find(|c| c.covers(at))?;
+        let point = self.point(std::slice::from_ref(cell), at)?;
         let spans = &self.pages.pieces[point.piece].spans;
         // The nearest position can be on either side of the character.
         [point.byte.checked_sub(1), Some(point.byte)]
@@ -545,6 +562,15 @@ impl Preview {
                 let i = spans.partition_point(|(end, _)| *end <= byte);
                 spans.get(i)?.1.link
             })
+    }
+
+    // A path or address in the text, read as in a source file.
+    fn candidates(&self, cells: &[Cell], at: Pos2) -> Option<HoverTarget> {
+        let cell = cells.iter().find(|c| c.covers(at))?;
+        let point = self.point(std::slice::from_ref(cell), at)?;
+        let text = &self.pages.pieces[cell.piece].text[cell.bytes.clone()];
+        let found = links::at(text, point.byte - cell.bytes.start, true)?;
+        Some(HoverTarget::Links((0, cell.piece, cell.bytes.start), found))
     }
 
     fn marks(&self, i: usize) -> Vec<(Range<usize>, Color32)> {
@@ -582,8 +608,17 @@ impl Preview {
         ui: &mut Ui,
         icons: &Icons,
         frames: &mut Frames,
+        hover: &mut Option<Hover>,
         active: bool,
     ) -> Option<Action> {
+        self.layout.target = match &*hover {
+            Some(Hover {
+                target: HoverTarget::Links((_, piece, start), _),
+                link: Some(link),
+                ..
+            }) => Some((*piece, start + link.span.start..start + link.span.end)),
+            _ => None,
+        };
         if self.compare && self.edits.is_empty() {
             ui.horizontal(|ui| {
                 ui.set_height(31.);
@@ -666,13 +701,24 @@ impl Preview {
         }
         frames.keep(|slot| images.iter().any(|(_, i)| *i == slot));
 
-        let link = (response.hover_pos().filter(|_| !menu && !drag))
-            .and_then(|at| self.link(&cells, &images, at));
-        if response.secondary_clicked() {
-            self.layout.link = pointer.and_then(|at| self.link(&cells, &images, at));
-        }
+        // The menu stays with the text it was opened on.
+        let at = if response.secondary_clicked() {
+            pointer
+        } else if menu {
+            Popup::position_of_id(ui.ctx(), Popup::default_response_id(&response))
+        } else {
+            response.hover_pos().filter(|_| !drag)
+        };
+        let link = at.and_then(|at| self.link(&cells, &images, at));
+        let command = ui.input(|i| i.modifiers.command);
+        let pointed = at
+            .filter(|_| link.is_none() && (menu || command))
+            .and_then(|at| self.candidates(&cells, at));
+        Hover::follow(hover, pointed);
+        let found = hover.as_ref().and_then(|h| h.link.as_ref());
         if menu {
-            if let Some(chosen) = self.menu(ui, &response) {
+            let target = found.map(|l| &l.target);
+            if let Some(chosen) = self.menu(ui, &response, link, target) {
                 action = Some(chosen);
             }
         } else if drag {
@@ -687,17 +733,25 @@ impl Preview {
         } else if response.clicked() {
             if let Some(link) = link {
                 action = self.open(link);
+            } else if let Some(Hover {
+                target: HoverTarget::Links(_, candidates),
+                ..
+            }) = &*hover
+            {
+                action = Some(Action::Look(candidates.clone()));
             } else {
                 let at = pointer.and_then(|at| self.point(&cells, at));
                 self.select_unit(at, &response, ui.input(|i| i.modifiers.shift));
             }
             ui.ctx().request_repaint();
         }
-        if let Some(link) = link {
+        if let Some(link) = link.filter(|_| !menu) {
             let url = &self.pages.links[link as usize];
             response
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text_at_pointer(url);
+        } else if found.is_some() && !menu {
+            ui.set_cursor_icon(CursorIcon::PointingHand);
         } else if response.hovered() && (drag || !cells.is_empty()) {
             ui.set_cursor_icon(CursorIcon::Text);
         }
@@ -731,24 +785,34 @@ impl Preview {
                 self.follow(anchor);
                 None
             }
-            None => Some(Action::Open(url)),
+            None => Some(Action::Look(Candidates::exact(&url))),
         }
     }
 
-    fn menu(&mut self, ui: &Ui, response: &Response) -> Option<Action> {
+    fn menu(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        link: Option<u32>,
+        target: Option<&links::Target>,
+    ) -> Option<Action> {
         use text_menu::Action as Item;
-        let link = self.layout.link;
         let chosen = text_menu::show(
             response,
             &[
                 &[link.map(|_| Item::OpenLink), link.map(|_| Item::CopyLink)],
+                &text_menu::link(target),
                 &[self.selected().map(|_| Item::Copy), Some(Item::SelectAll)],
             ],
         )?;
-        match chosen {
-            Item::OpenLink => return self.open(link?),
-            Item::CopyLink => ui.copy_text(self.pages.links[link? as usize].clone()),
-            Item::Copy => ui.copy_text(self.copy()?),
+        match (chosen, target) {
+            (Item::CopyLink, Some(links::Target::Url(url))) => ui.copy_text(url.to_string()),
+            (Item::OpenLink | Item::OpenFile | Item::ShowFolder, Some(target)) => {
+                return Some(Action::Open(target.clone()));
+            }
+            (Item::OpenLink, None) => return self.open(link?),
+            (Item::CopyLink, _) => ui.copy_text(self.pages.links[link? as usize].clone()),
+            (Item::Copy, _) => ui.copy_text(self.copy()?),
             _ => self.select_all(),
         }
         None

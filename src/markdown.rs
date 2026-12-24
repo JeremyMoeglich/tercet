@@ -9,6 +9,7 @@ use crate::{
     diff,
     document::{Jump, Side, media::Picture},
     format::FileInfo,
+    lsp::Symbol,
     pages::{SMALL_FILE, Source},
 };
 use anyhow::{Context, Result, ensure};
@@ -237,12 +238,41 @@ impl Preview {
     pub fn follow(&mut self, anchor: &str) -> bool {
         let name = percent_encoding::percent_decode_str(anchor).decode_utf8_lossy();
         let found = self.pages.anchors.get(name.to_lowercase().as_str());
-        if let Some(&piece) = found {
-            self.layout.top(piece, 0.);
-            self.here = None;
-            self.updated = true;
+        let found = found.copied();
+        found.map(|piece| self.go_to_top(piece)).is_some()
+    }
+
+    fn heading_pieces(&self) -> impl Iterator<Item = (usize, &Piece)> {
+        let heading = |(_, p): &(usize, &Piece)| matches!(p.kind, Kind::Heading(_));
+        self.pages.pieces.iter().enumerate().filter(heading)
+    }
+
+    pub fn headings(&self) -> Vec<Symbol> {
+        let symbol = |(_, p): (usize, &Piece)| Symbol {
+            name: p.text.clone(),
+            detail: match p.side {
+                Some(0) => "section  ·  removed",
+                Some(_) => "section  ·  added",
+                None => "section",
+            }
+            .into(),
+            line: p.lines.start,
+            column: 0,
+        };
+        self.heading_pieces().map(symbol).collect()
+    }
+
+    pub fn go_to_heading(&mut self, n: usize) {
+        let heading = self.heading_pieces().nth(n).map(|(piece, _)| piece);
+        if let Some(piece) = heading {
+            self.go_to_top(piece);
         }
-        found.is_some()
+    }
+
+    fn go_to_top(&mut self, piece: usize) {
+        self.layout.top(piece, 0.);
+        self.here = None;
+        self.updated = true;
     }
 
     pub fn take_location(&mut self) -> Option<Location> {
@@ -550,6 +580,36 @@ mod tests {
         assert_eq!(p.take_location().unwrap().line, 8);
         p.restore(None, Some(&Location::anchor("top")));
         assert_eq!(p.take_location().unwrap().line, 4);
+    }
+
+    #[test]
+    fn headings_of_both_versions_lead_to_their_place() {
+        let mut p = preview(
+            Some("# Top\n\n## Old\n\ntext\n\n## End\n"),
+            "# Top\n\nmore\n\n## New `code`\n\ntext\n\n## End\n",
+        );
+        let headings = p.headings();
+        let list: Vec<_> = headings
+            .iter()
+            .map(|h| {
+                (
+                    h.name.as_str(),
+                    h.line,
+                    h.detail.rsplit(' ').next().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("Top", 0, "section"),
+                ("Old", 2, "removed"),
+                ("New code", 4, "added"),
+                ("End", 8, "section"),
+            ]
+        );
+        p.go_to_heading(3);
+        assert_eq!(p.take_location().unwrap().line, 8);
     }
 
     #[test]

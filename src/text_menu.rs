@@ -1,6 +1,6 @@
 //! Text commands shared between source files and previews.
 use crate::theme::{BORDER, DIM, FG, POPUP, SELECTION, label};
-use crate::{keys, lsp::Target};
+use crate::{keys, links, lsp::Target};
 use eframe::egui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,17 @@ impl Action {
                 _ => false,
             })
     }
+}
+
+/// What can be done with a link in any text.
+pub fn link(target: Option<&links::Target>) -> [Option<Action>; 2] {
+    let copy = matches!(target, Some(links::Target::Url(_))).then_some(Action::CopyLink);
+    let open = target.map(|target| match target {
+        links::Target::Url(_) => Action::OpenLink,
+        links::Target::File(_) => Action::OpenFile,
+        links::Target::Folder(_) => Action::ShowFolder,
+    });
+    [open, copy]
 }
 
 pub fn select_all(input: &InputState) -> bool {

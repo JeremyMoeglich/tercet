@@ -353,7 +353,10 @@ impl App {
             }
             Fold(_) => r.tree.has_folders(),
             Filter | StepResult(_) | Open(Paths | Content) => r.disk_list() || r.s.is_some(),
-            Open(Symbols) => self.loading.is_none() && self.available(Whitespace),
+            Open(Symbols) => {
+                self.loading.is_none()
+                    && (self.available(Whitespace) || matches!(r.doc, Some(Document::Markdown(_))))
+            }
             Open(Line) => matches!(&r.doc, Some(Document::Text(_))) && self.loading.is_none(),
             EndInspection => self.session.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
@@ -498,7 +501,7 @@ impl App {
                 .into();
             }
             OpenAround if r.repository() => "Open this repository",
-            OpenAround if !r.in_worktree => "Open folder around this file",
+            OpenAround if r.worktree.is_none() => "Open folder around this file",
             CopyPath(false) if !r.archive.path.is_empty() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
@@ -611,6 +614,7 @@ impl App {
                     FileOnDisk(Desktop::DefaultApp) => "external program application system launch",
                     FileOnDisk(Desktop::MakeDefault) => "file type association",
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
+                    Open(Symbols) => "outline heading section",
                     FilterRows => "where sql query condition database table",
                     Wrap => "wrap wrapping word enable disable",
                     IgnoreSpace => "ignore include comparison",
