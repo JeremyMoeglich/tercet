@@ -340,6 +340,7 @@ pub struct App {
     place_button: Rect,
     place_pending: bool,
     owner: windows::Owner,
+    drops: crate::drops::Drops,
     handover: Option<windows::Handover>,
 }
 impl App {
@@ -403,6 +404,7 @@ impl App {
             search_error: String::new(),
             places,
             owner: windows::Owner::new(cc, held),
+            drops: crate::drops::Drops::new(cc),
             handover: None,
             server: Default::default(),
             destination: Default::default(),
@@ -592,6 +594,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.save_marks();
         self.owner.shutdown();
+        self.drops = Default::default();
         self.jobs.shutdown();
     }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
@@ -683,14 +686,10 @@ impl eframe::App for App {
             let count = std::mem::take(&mut self.queued_changes);
             self.step_changes(count);
         }
+        let dropped = self.drops.take(&ctx);
         if !self.transfer.modal()
             && !self.destination.applying
-            && let Some(path) = ctx.input_mut(|input| {
-                std::mem::take(&mut input.raw.dropped_files)
-                    .into_iter()
-                    .map(|file| file.path().to_owned())
-                    .find(|path| path.is_dir() || path.is_file())
-            })
+            && let Some(path) = dropped
         {
             self.close();
             self.open_folder(Folder::Open(path));

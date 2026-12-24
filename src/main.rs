@@ -4,6 +4,7 @@ mod app;
 mod desktop;
 mod diff;
 mod document;
+mod drops;
 mod find;
 mod gutter;
 mod icons;

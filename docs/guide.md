@@ -120,7 +120,7 @@ Right-click a path for **Show in file manager**. **Open with default app** hands
 
 ## Open a file
 
-Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back.
+Open a file from your file manager or a terminal and it gets a window of its own, with the same viewers and editing but no file list or Git comparison. A file or folder dropped on a window or chosen with **Ctrl+O** opens there instead, and **Ctrl+Tab** goes back. If you drop several, the first one opens. Dropping doesn't work on GNOME with Wayland.
 
 **Open worktree** continues in the repository around the file, at the same line. Outside Git it's **Open folder**.
 
