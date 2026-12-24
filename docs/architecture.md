@@ -38,7 +38,8 @@ holding a file lock, which the system releases if the process dies. A window
 owns only the place it is showing. [Windows](../src/app/windows.rs) claims a
 place before switching to it and otherwise leaves a request for the owner,
 which [comes forward](../src/raise.rs) off the drawing thread because a hidden
-window may draw no frames.
+window may draw no frames. An owner on another display releases the place on
+that same thread, and its drawing thread follows once it runs.
 
 [Review marks](../src/marks.rs) rely on this. Only the owner writes them, so
 they need no merging. A session reads them again after its window has been

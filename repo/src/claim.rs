@@ -1,6 +1,8 @@
 //! One window shows a place at a time. The lock on its file belongs to the
 //! process, so a crash releases the place. A second window leaves a request
-//! beside the lock. The owner removes the file once it has read it.
+//! beside the lock. The owner removes the file once it has read it, unless
+//! the request comes from another display. Nobody there would see this window,
+//! so the owner gives up the place and leaves the sender to claim it.
 use crate::{
     location::{Location, Place},
     remote::Source,
@@ -35,10 +37,17 @@ pub struct Request {
     pub source: Option<Source>,
     // Permission from the desktop to take focus.
     pub token: Option<String>,
+    // Filled in by the registry.
+    #[serde(default)]
+    pub displays: Vec<String>,
 }
 
 #[derive(Clone)]
-pub struct Registry(PathBuf);
+pub struct Registry {
+    dir: PathBuf,
+    // Every name of the display this window is on.
+    displays: Vec<String>,
+}
 
 pub struct Claim {
     key: String,
@@ -67,14 +76,14 @@ pub struct Handoff {
 }
 
 impl Registry {
-    pub fn open(dir: PathBuf) -> Result<Self> {
+    pub fn open(dir: PathBuf, displays: Vec<String>) -> Result<Self> {
         fs::create_dir_all(&dir)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Self(dir))
+        Ok(Self { dir, displays })
     }
 
     // The lock file stays. Removing it could leave two windows holding
@@ -85,7 +94,7 @@ impl Registry {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.0.join(format!("{key}.lock")))?;
+            .open(self.dir.join(format!("{key}.lock")))?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(Claim { key, lock })),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -93,15 +102,25 @@ impl Registry {
         }
     }
 
-    pub fn ask(&self, request: &Request) -> Result<Handoff> {
+    // One name in common is enough. A program on a Wayland desktop may know
+    // only its X11 name.
+    pub fn elsewhere(&self, request: &Request) -> bool {
+        let shared = |name| self.displays.contains(name);
+        !self.displays.is_empty()
+            && !request.displays.is_empty()
+            && !request.displays.iter().any(shared)
+    }
+
+    pub fn ask(&self, request: &mut Request) -> Result<Handoff> {
         static SERIAL: AtomicU32 = AtomicU32::new(0);
-        let path = self.0.join(format!(
+        request.displays = self.displays.clone();
+        let path = self.dir.join(format!(
             "{}.{}-{}.request",
             request.place.key(),
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed)
         ));
-        let file = tempfile::NamedTempFile::new_in(&self.0)?;
+        let file = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(file.as_file(), request)?;
         file.persist(&path)?;
         Ok(Handoff {
@@ -114,24 +133,27 @@ impl Registry {
     // up must not reopen something much later.
     pub fn requests(&self, claim: &Claim) -> Vec<Request> {
         let mut found = vec![];
-        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             if !name.ends_with(".request") || name.split('.').next() != Some(&claim.key) {
                 continue;
             }
             let written = entry.metadata().and_then(|m| m.modified());
-            let data = fs::read(entry.path());
+            let request = fs::read(entry.path())
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok());
+            let recent = written.as_ref().is_ok_and(|written| {
+                SystemTime::now()
+                    .duration_since(*written)
+                    .is_ok_and(|age| age < 2 * PATIENCE)
+            });
+            let waiting = recent && request.as_ref().is_some_and(|r| self.elsewhere(r));
             // Another reader or the sender may have removed it first.
-            if fs::remove_file(entry.path()).is_err() {
+            if !waiting && fs::remove_file(entry.path()).is_err() {
                 continue;
             }
-            if let (Ok(written), Ok(data)) = (written, data)
-                && SystemTime::now()
-                    .duration_since(written)
-                    .is_ok_and(|age| age < 2 * PATIENCE)
-                && let Ok(request) = serde_json::from_slice(&data)
-            {
+            if let (true, Ok(written), Some(request)) = (recent, written, request) {
                 found.push((written, request));
             }
         }
@@ -148,7 +170,7 @@ impl Registry {
                 }
             })?;
         watcher
-            .watch(&self.0, notify::RecursiveMode::NonRecursive)
+            .watch(&self.dir, notify::RecursiveMode::NonRecursive)
             .context("Could not watch for other windows")?;
         Ok(watcher)
     }
@@ -172,7 +194,10 @@ impl Drop for Handoff {
 #[test]
 fn a_place_has_one_owner_and_passes_requests_to_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let registry = Registry::open(dir.path().join("windows"))?;
+    let registry = Registry::open(
+        dir.path().join("windows"),
+        vec!["wayland-0".into(), ":0".into()],
+    )?;
     let place = Location::local("/work/shop".into(), None).place();
     let other = Location::file("/work/shop/prices.csv".into()).place();
     let owner = registry.claim(&place)?.unwrap();
@@ -180,7 +205,7 @@ fn a_place_has_one_owner_and_passes_requests_to_it() -> Result<()> {
     // A file and the folder around it are different places.
     let file = registry.claim(&other)?.unwrap();
 
-    let request = Request {
+    let mut request = Request {
         place: place.clone(),
         view: None,
         file: Some(Position {
@@ -190,8 +215,9 @@ fn a_place_has_one_owner_and_passes_requests_to_it() -> Result<()> {
         }),
         source: None,
         token: Some("permission".into()),
+        displays: vec![],
     };
-    let handoff = registry.ask(&request)?;
+    let handoff = registry.ask(&mut request)?;
     assert!(!handoff.accepted());
     assert!(registry.requests(&file).is_empty());
     assert_eq!(registry.requests(&owner), std::slice::from_ref(&request));
@@ -199,9 +225,21 @@ fn a_place_has_one_owner_and_passes_requests_to_it() -> Result<()> {
     assert!(registry.requests(&owner).is_empty());
 
     // Giving up withdraws the request.
-    drop(registry.ask(&request)?);
+    drop(registry.ask(&mut request)?);
     assert!(registry.requests(&owner).is_empty());
+
+    // A program that knows only the X11 name is on the same desktop.
+    let old = Registry::open(dir.path().join("windows"), vec![":0".into()])?;
+    let handoff = old.ask(&mut request)?;
+    assert!(!registry.elsewhere(&registry.requests(&owner)[0]));
+    assert!(handoff.accepted());
+
+    // Another display waits for the place instead of an answer.
+    let away = Registry::open(dir.path().join("windows"), vec!["localhost:10.0".into()])?;
+    let handoff = away.ask(&mut request)?;
+    assert!(registry.elsewhere(&registry.requests(&owner)[0]));
+    assert!(!handoff.accepted());
     drop(owner);
-    assert!(registry.claim(&place)?.is_some());
+    assert!(away.claim(&place)?.is_some());
     Ok(())
 }

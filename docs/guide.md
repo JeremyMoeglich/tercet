@@ -158,7 +158,7 @@ Installing Tercet adds it to **Open with** and leaves your defaults alone. To ch
 
 **Ctrl+O** lists recent folders, worktrees and hosted reviews. Search by name, branch, path or revision. Paste a path and press Enter to open the file or the worktree around the folder, or Shift+Enter to browse exactly that folder. **Ctrl+Tab** returns to the previous place in this window.
 
-**Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open.
+**Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open. If the other window is on [another display](#run-on-a-server), such as the desktop you left before connecting with SSH, the place moves to you instead. The other window keeps its position, and **Ctrl+Tab** there takes the place back.
 
 Each worktree remembers its last comparison. **Keep this comparison in the menu** adds a range or commit to the top of that worktree's comparison menu, and branches in it continue to advance. **Pin to recent places** keeps the worktree at the top of the list. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed.
 
@@ -295,15 +295,17 @@ The slider beside the speaker sets the volume, as do Up and Down. When both vers
 - **In memory** · Navigation, filters and undo steps last only while retained in the window. Returning to a review rechecks the files. A failed refresh leaves the previous view visible with a warning. Ctrl+R retries.
 - **Network** · Local viewing needs no account. Hosted browsing contacts the selected service. Tercet stores no access tokens and posts no reviews. Opening JSON makes no schema requests. Loading an HTTPS schema uses curl without forge credentials and keeps the result in memory. Language servers, Git helpers and external applications have their own behavior.
 
-## Run without a GPU
+## Run on a server
 
-Tercet draws on the processor when there is no GPU. Windows and macOS need nothing extra. A Linux desktop usually has what it needs. A bare server lacks the window libraries and Mesa's software driver. On Debian or Ubuntu:
+**Without a GPU** Tercet draws on the processor. Windows and macOS need nothing extra. A Linux desktop usually has what it needs. A bare server lacks the window libraries and Mesa's software driver. On Debian or Ubuntu:
 
 ```sh
 sudo apt install libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 mesa-vulkan-drivers
 ```
 
-This works over a remote desktop or a forwarded X11 display (`ssh -X`). OpenGL is used when Vulkan is missing or can't draw on that display.
+OpenGL is used when Vulkan is missing or can't draw on that display.
+
+**To see the window** on another computer, use a remote desktop. `ssh -X server tercet .` also works, but only a local network is fast enough for it. Every frame waits for about twenty answers from your display before it is sent, so with 20 ms between the computers the window falls seconds behind while you scroll. From a Wayland desktop, `waypipe ssh server tercet .` should avoid that wait. It has not been tested with Tercet yet.
 
 ## Build from source
 

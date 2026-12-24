@@ -1,5 +1,6 @@
 //! One window shows a place at a time. Selecting a place that another
-//! window has brings that window forward and leaves this one as it was.
+//! window has brings that window forward and leaves this one as it was. If
+//! the other one is on another display, the place moves here instead.
 use super::*;
 use crate::{
     claim::{Claim, Handoff, Position, Registry, Request, Watcher},
@@ -46,15 +47,28 @@ impl Owner {
         let sweep = {
             let (registry, held) = (registry.clone(), held.clone());
             let send = Mutex::new(send);
+            let ctx = cc.egui_ctx.clone();
             move || {
-                let held = held.lock().unwrap();
-                let (Some(registry), Some(claim), Some(raise)) =
-                    (&registry, &held.claim, &held.raise)
+                let mut held = held.lock().unwrap();
+                let Shared {
+                    claim,
+                    raise: Some(raise),
+                } = &mut *held
                 else {
                     return;
                 };
-                for request in registry.requests(claim) {
-                    raise.run(request.token.as_deref());
+                let (Some(registry), Some(owned)) = (&registry, &*claim) else {
+                    return;
+                };
+                for request in registry.requests(owned) {
+                    // Release the place here as well. The window may be
+                    // hidden, and it has nothing left to save.
+                    if registry.elsewhere(&request) {
+                        *claim = None;
+                        ctx.request_repaint();
+                    } else {
+                        raise.run(request.token.as_deref());
+                    }
                     let _ = send.lock().unwrap().send(request);
                 }
             }
@@ -134,6 +148,7 @@ impl App {
                 file,
                 source: None,
                 token: None,
+                displays: vec![],
             },
             location,
             sent: None,
@@ -189,6 +204,14 @@ impl App {
     }
 
     fn requested(&mut self, ctx: &Context, request: Request) {
+        if let Some(registry) = &self.owner.registry
+            && registry.elsewhere(&request)
+        {
+            if request.place == self.session.place() {
+                self.give_up_place(ctx);
+            }
+            return;
+        }
         // Leave a running checkout alone. The window is already in front.
         if self.destination.applying {
             return;
@@ -236,6 +259,18 @@ impl App {
                 self.focus_after_scan = Some(Focus::Source(source));
             }
         }
+    }
+
+    // A window on another display has this place now. Keep the session, so
+    // that taking the place back returns to the same line.
+    fn give_up_place(&mut self, ctx: &Context) {
+        let name = self.session.origin().name().into_owned();
+        let empty = Location::local(PathBuf::new(), None);
+        self.recent
+            .switch(&mut self.session, empty, &Switch::Recent);
+        self.clear_session(ctx);
+        let back = ctx.format_shortcut(&keys::PREVIOUS_PLACE);
+        self.search_error = format!("{name} moved to another display · {back} brings it back");
     }
 
     // A file of the project being read opens in it.

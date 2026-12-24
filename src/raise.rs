@@ -1,5 +1,6 @@
-//! Bring this window to the front for another one. A hidden Wayland window
-//! draws no frames, so this runs on the thread that received the request.
+//! Which display a window opens on, and bringing it to the front there for
+//! another one. A hidden Wayland window draws no frames, so that runs on the
+//! thread that received the request.
 use eframe::egui::Context;
 #[cfg(target_os = "linux")]
 use wgpu::rwh::RawDisplayHandle;
@@ -121,6 +122,37 @@ impl Permission {
         #[cfg(not(target_os = "linux"))]
         None
     }
+}
+
+// The names of the display windows open on. A Wayland desktop has a second
+// one for X11 programs. Other systems have a single desktop.
+pub fn displays() -> Vec<String> {
+    if !cfg!(target_os = "linux") {
+        return vec![];
+    }
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+pub const NO_DISPLAY: &str = "Tercet can’t reach a display to open a window on. Over SSH, connect with ssh -X or use a remote desktop.";
+
+// Check before a window elsewhere gives up its place for one that can't open.
+pub fn reach() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let result = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) {
+            wayland_client::Connection::connect_to_env()
+                .map(drop)
+                .map_err(anyhow::Error::from)
+        } else {
+            x11rb::connect(None).map(drop).map_err(anyhow::Error::from)
+        };
+        result.map_err(|e| anyhow::anyhow!("{NO_DISPLAY}\n\n{e}"))?;
+    }
+    Ok(())
 }
 
 // Permission for a launch that is about to exit in favor of a window.

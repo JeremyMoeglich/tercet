@@ -111,7 +111,7 @@ fn reserve(
         .or_else(dirs::cache_dir)
         .unwrap_or_else(std::env::temp_dir)
         .join("tercet-windows");
-    let registry = match claim::Registry::open(dir) {
+    let registry = match claim::Registry::open(dir, raise::displays()) {
         Ok(registry) => registry,
         // Reading files is still useful without finding other windows.
         Err(e) => {
@@ -124,6 +124,7 @@ fn reserve(
     }
     let mut claim = registry.claim(&request.place)?;
     if claim.is_none() {
+        raise::reach()?;
         request.token = raise::borrow();
         let sent = registry.ask(request)?;
         while claim.is_none() {
@@ -158,7 +159,7 @@ fn run(start: app::Start) -> Result<()> {
             rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':').trim()
         });
         let help = if matches!(error, eframe::Error::WinitEventLoop(_)) && cfg!(target_os = "linux") {
-            "Tercet can’t reach a display to open a window on. Over SSH, connect with ssh -X or use a remote desktop."
+            raise::NO_DISPLAY
         } else if !matches!(error, eframe::Error::Wgpu(_)) {
             return anyhow::anyhow!("{detail}");
         } else if cfg!(target_os = "macos") {

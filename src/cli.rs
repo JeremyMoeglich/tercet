@@ -15,7 +15,8 @@ tercet URL [--instance-path /gitlab] [--inspect]
 
 Open a project, a single file or a hosted review. A directory remembers its
 last comparison. Choose a view to override it, or to see a file in it. A window
-that already has the same thing open comes to the front.
+that already has the same thing open comes to the front, or gives it up if it
+is on another display.
 
   --folder          Browse this directory, even inside a Git worktree
   --snapshot REF    Browse the files at a branch, tag or commit
@@ -111,6 +112,7 @@ fn opening(location: &Location) -> Request {
         file: None,
         source: None,
         token: None,
+        displays: vec![],
     }
 }
 

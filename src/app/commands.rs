@@ -887,7 +887,12 @@ impl App {
             self.undo_forget(ctx);
             return;
         }
-        if self.dialog == Some(Checkout) || self.session.location.empty() {
+        let welcome = self.session.location.empty();
+        if welcome && self.has_previous() && pressed(keys::PREVIOUS_PLACE) {
+            self.previous_place(ctx);
+            return;
+        }
+        if self.dialog == Some(Checkout) || welcome {
             return;
         }
         if pressed(keys::COMMANDS) || pressed(keys::PALETTE) {

@@ -8,7 +8,7 @@ Tercet is a native file viewer for reviewing Git changes on Linux, Windows and m
 
 [Download a release](https://github.com/JeremyMoeglich/tercet/releases) or [build from source](docs/guide.md#build-from-source). Tercet uses a GPU if there is one and works without. Install Git on your PATH for comparisons. You can browse a folder without Git.
 
-- **Linux** · Extract the x64 or ARM64 tarball. Run `./tercet` or use `./install.sh` for a desktop entry and a binary in `~/.local/bin`. Requires glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL 9 or newer), Vulkan or OpenGL, and Wayland or X11. [A server without a GPU](docs/guide.md#run-without-a-gpu) may need a few packages.
+- **Linux** · Extract the x64 or ARM64 tarball. Run `./tercet` or use `./install.sh` for a desktop entry and a binary in `~/.local/bin`. Requires glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL 9 or newer), Vulkan or OpenGL, and Wayland or X11. [A server without a GPU](docs/guide.md#run-on-a-server) may need a few packages.
 - **Windows** · Run the x64 installer or extract the portable ZIP and open `tercet.exe`. Requires DirectX 12 or Vulkan. SmartScreen may flag the unsigned build.
 - **macOS** · Extract the universal ZIP and drag `tercet.app` to Applications. Requires Metal. Gatekeeper may block the unnotarized build.
 
