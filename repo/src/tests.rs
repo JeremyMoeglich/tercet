@@ -727,6 +727,7 @@ fn one_odd_entry_leaves_the_other_changes_complete() -> Result<()> {
     let head = git::resolve(root, "HEAD")?;
     assert_eq!(git::gitlink(root, None, "nested/agent")?, Some(head));
     assert_eq!(git::gitlink(root, None, "nested/empty")?, None);
+    assert!(!s.changes["nested/empty"].has_patch(false));
     // The picker counts what Changes lists.
     let tree = &git::worktrees(root, &|| false)?[0];
     let summary = git::summary(tree, &git::Mainline::read(root, &|| false), &|| false)?;

@@ -537,6 +537,8 @@ pub struct Change {
     pub blobs: Box<str>,
     pub conflict: Option<Conflict>,
     pub deferred: bool,
+    // A repository that was never added to this one.
+    pub nested: bool,
 }
 
 impl Change {
@@ -569,7 +571,9 @@ impl Change {
     pub fn has_patch(&self, hunk: bool) -> bool {
         // A type change is two patches (delete and create). Taking a
         // hunk from just one of them can delete the file outright.
-        self.kind != 'U' && !(hunk && (self.kind == 'T' || self.modes.contains(&GITLINK)))
+        self.kind != 'U'
+            && !self.nested
+            && !(hunk && (self.kind == 'T' || self.modes.contains(&GITLINK)))
     }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -750,6 +754,7 @@ fn raw(data: &[u8], has_target: bool) -> Result<BTreeMap<String, Change>> {
                     .flatten(),
                 conflict: (kind == 'U').then_some(Conflict::Unresolved),
                 deferred: false,
+                nested: false,
             },
         );
     }
@@ -1001,6 +1006,7 @@ fn changes(
         changes.entry(path.clone()).or_insert(Change {
             kind: 'A',
             modes: [0, GITLINK],
+            nested: true,
             ..Default::default()
         });
     }
@@ -1534,7 +1540,7 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
     let mut paths: Vec<_> = s
         .changes
         .iter()
-        .filter(|(_, ch)| !ch.deferred && ch.kind != 'U')
+        .filter(|(_, ch)| !ch.deferred && ch.kind != 'U' && !ch.modes.contains(&GITLINK))
         .map(|(p, _)| p.as_str())
         .collect();
     if paths.len() > COUNT_LIMIT {

@@ -22,8 +22,7 @@ pub(in crate::app) fn git_info(change: &crate::git::Change) -> Option<String> {
     let [a, b] = change.modes;
     let mode = |value| match value {
         SYMLINK => "Symbolic link",
-        // Git has an ID for everything it was told about.
-        GITLINK if a == 0 && change.blobs.is_empty() => "Nested repository",
+        GITLINK if change.nested => "Nested repository",
         GITLINK => "Submodule",
         0o100755 => "Executable",
         _ => "Regular file",
