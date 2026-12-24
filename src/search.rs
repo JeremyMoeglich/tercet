@@ -26,6 +26,8 @@ pub struct Hit {
     pub line: Option<usize>,
     pub column: usize,
     pub preview: String,
+    // The function or type around the line, if its syntax tells.
+    pub within: String,
     // Zero for an individual hit. Grouped results count matching lines
     // up to LIMIT + 1, which also tells the UI when a count is a lower bound.
     pub lines: usize,
@@ -104,7 +106,9 @@ impl Hit {
         }
     }
 
+    // What a result says about its line is spent on arrival.
     pub fn take_match(&mut self) -> Option<String> {
+        self.within.clear();
         let mut preview = std::mem::take(&mut self.preview);
         let mark = self.mark.take()?;
         preview.truncate(mark.end);
@@ -118,6 +122,7 @@ impl Hit {
             line: None,
             column: 0,
             preview: String::new(),
+            within: String::new(),
             lines: 0,
             mark: None,
             base: false,
@@ -270,7 +275,7 @@ impl Options {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
 pub enum Origin {
     #[default]
     Search,

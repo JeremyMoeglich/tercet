@@ -41,6 +41,14 @@ pub struct Position {
     pub word: String,
     pub base: bool,
 }
+
+impl Position {
+    pub fn at(&self, hit: &Hit) -> bool {
+        (hit.base, hit.line, hit.column) == (self.base, Some(self.line), self.column)
+            && hit.relative() == self.path
+    }
+}
+
 fn server(language: Language) -> Option<(&'static str, &'static str)> {
     Some(match language.0 {
         "Rust" => (RA, "rust"),

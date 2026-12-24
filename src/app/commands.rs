@@ -464,7 +464,7 @@ impl App {
             Saved(_) => true,
             Commits => r.s.is_some(),
             CommitDetails => r.toolbar_commit().is_some(),
-            Open(Log | Definition | Checkout) => false,
+            Open(Log | Definition(_) | Checkout) => false,
         }
     }
 

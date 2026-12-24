@@ -145,11 +145,7 @@ impl<'a> Source<'a> {
     /// What the name at this position declares. A field or variant leads to
     /// the type that has it.
     pub fn declaration(&self, line: usize, column: usize) -> Option<Declaration> {
-        let at = self.byte(line, column)?;
-        let name = self
-            .tree
-            .root_node()
-            .descendant_for_byte_range(at, at + 1)?;
+        let name = self.node((line, column))?;
         let node = name.parent()?;
         let declares = is(node, "name", name) || is(node, "key", name);
         if let Some(outer) = above(name).find(|n| declares_type(*n)) {
@@ -244,6 +240,27 @@ impl<'a> Source<'a> {
         }
     }
 
+    fn node(&self, (line, column): (usize, usize)) -> Option<Node<'_>> {
+        let at = self.byte(line, column)?;
+        self.tree.root_node().descendant_for_byte_range(at, at + 1)
+    }
+
+    /// The function or declaration around a position.
+    pub fn around(&self, at: (usize, usize)) -> Option<String> {
+        self.node(at).map(|n| self.within(n))
+    }
+
+    /// The braces that hold a declaration, or the whole file. A name stands
+    /// for one thing there, even in overloads. A constructor belongs with the
+    /// class it makes.
+    pub fn scope(&self, at: (usize, usize)) -> Option<usize> {
+        let name = self.node(at)?;
+        above(name)
+            .filter(|n| n.parent().is_none() || self.text(*n).starts_with('{'))
+            .nth(usize::from(self.text(name) == "constructor"))
+            .map(|n| n.start_byte())
+    }
+
     /// `variants` lists the enum variants that are looked up on their own.
     pub fn usage(
         &self,
@@ -252,11 +269,7 @@ impl<'a> Source<'a> {
         variants: &[&str],
     ) -> Option<Usage> {
         let at = self.byte(line, column)?;
-        let leaf = |tree: &Tree| {
-            let node = tree.root_node().descendant_for_byte_range(at, at + 1)?;
-            Some((self.text(node), node.id()))
-        };
-        leaf(&self.tree)?;
+        let around = self.node((line, column))?;
         // Macro arguments are bare tokens. Read them as ordinary code.
         let mut tree = self.tree.clone();
         let mut pattern = false;
@@ -277,10 +290,6 @@ impl<'a> Source<'a> {
         if pattern && role == Role::Construct {
             role = Role::Read;
         }
-        let around = self
-            .tree
-            .root_node()
-            .descendant_for_byte_range(at, at + 1)?;
         Some(Usage {
             role,
             within: self.within(around),
@@ -543,8 +552,13 @@ impl<'a> Source<'a> {
                     | "type_item"
                     | "function_declaration"
                     | "generator_function_declaration"
+                    | "function_signature"
                     | "method_definition"
+                    | "method_signature"
+                    | "abstract_method_signature"
                     | "public_field_definition"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
                     | "interface_declaration"
                     | "type_alias_declaration"
                     | "enum_declaration" => self.name(n).to_owned(),
@@ -562,9 +576,10 @@ impl<'a> Source<'a> {
             }
             let owner = match n.kind() {
                 "impl_item" => n.child_by_field_name("type"),
-                "trait_item" | "class_declaration" | "abstract_class_declaration" => {
-                    n.child_by_field_name("name")
-                }
+                "trait_item"
+                | "interface_declaration"
+                | "class_declaration"
+                | "abstract_class_declaration" => n.child_by_field_name("name"),
                 _ => continue,
             };
             if let Some(owner) = owner {

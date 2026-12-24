@@ -630,7 +630,7 @@ fn semantic_navigation() -> Result<()> {
         word: "sum".into(),
         base: false,
     };
-    let jump = client.lookup(&files, &pos, || false)?.unwrap();
+    let jump = client.lookup(&files, &pos, || false)?.remove(0);
     let hover = client.hover(&files, &pos, || false)?;
     assert!(hover.text.contains("sum"), "{}", hover.text);
     assert_eq!(jump.path, "sum.h");
@@ -669,12 +669,12 @@ fn rust_definition_across_modules() -> Result<()> {
     };
     let start = std::time::Instant::now();
     client.prepare(&files, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(&files, &pos, || false)?.unwrap();
+    let jump = client.lookup(&files, &pos, || false)?.remove(0);
     eprintln!("rust cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "src/math.rs");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(&files, &pos, || false)?.unwrap(), jump);
+    assert_eq!(client.lookup(&files, &pos, || false)?.remove(0), jump);
     eprintln!("rust warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),
@@ -714,12 +714,12 @@ fn ts_definition_across_modules() -> Result<()> {
     };
     let start = std::time::Instant::now();
     client.prepare(&files, &pos.path, pos.language, || false)?;
-    let jump = client.lookup(&files, &pos, || false)?.unwrap();
+    let jump = client.lookup(&files, &pos, || false)?.remove(0);
     eprintln!("ts cold definition {:?}", start.elapsed());
     assert_eq!(jump.path, "math.ts");
     assert_eq!(jump.line, Some(0));
     let start = std::time::Instant::now();
-    assert_eq!(client.lookup(&files, &pos, || false)?.unwrap(), jump);
+    assert_eq!(client.lookup(&files, &pos, || false)?.remove(0), jump);
     eprintln!("ts warm definition {:?}", start.elapsed());
     let var = lsp::Position {
         word: "n".into(),

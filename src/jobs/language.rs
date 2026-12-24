@@ -98,8 +98,8 @@ fn navigate(
             }
         }
         Target::Definition => {
-            if let Ok(hit) = session.lookup(&files, &pos, cancel) {
-                return Event::Results(Ok(hit.into_iter().collect()), origin);
+            if let Ok(hits) = session.lookup(&files, &pos, cancel) {
+                return Event::Results(Ok(hits), origin);
             }
         }
     }

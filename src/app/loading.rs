@@ -102,7 +102,7 @@ impl App {
             } else {
                 Mode::Current
             };
-            self.open_at(hit, mode, jump);
+            self.open_at(*hit, mode, jump);
             self.session.leave_text();
         } else if self.session.current.is_none() && !self.session.filter.all {
             let modified = |purpose| {

@@ -175,10 +175,14 @@ impl App {
         reset
     }
 
-    fn result_tag(&self, hit: &Hit) -> String {
+    fn result_tag(&self, hit: &Hit, d: Dialog) -> String {
         if hit.lines == 0 {
-            // A use in a file that differs from the version being read.
-            let apart = hit.disk && !self.session.search.disk;
+            // A place in a file that differs from the version being read.
+            let disk = match d {
+                Dialog::Content => self.session.search.disk,
+                _ => self.session.current.as_ref().is_some_and(|h| h.disk),
+            };
+            let apart = hit.disk && !disk;
             return if apart { "On disk" } else { "" }.to_owned();
         }
         let mut tag = hit
@@ -272,7 +276,8 @@ impl App {
                 Origin::Words => "Word matches",
                 _ => "Search in files",
             },
-            Dialog::Definition => "Possible definitions from text",
+            Dialog::Definition(Origin::Words) => "Possible definitions of",
+            Dialog::Definition(_) => "Definitions of",
             Dialog::Symbols => "Go to symbol",
         };
         let mut pick = None;
@@ -281,7 +286,7 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let id = Id::unique("chooser").with(d);
         let palette = d == Dialog::Commands;
-        let definitions = d == Dialog::Definition;
+        let definitions = matches!(d, Dialog::Definition(_));
         let symbols = d == Dialog::Symbols;
         let uses = d == Dialog::Content && self.session.search.origin == Origin::References;
         let contents = |ui: &mut Ui| {
@@ -292,14 +297,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
                 ui.label(RichText::new(title).size(17.).strong());
-                if uses {
-                    let room = width - 330.;
-                    let name = fit_font(
-                        ui,
-                        &self.session.search.symbol,
-                        room,
-                        FontId::proportional(17.),
-                    );
+                if uses || definitions {
+                    let (name, taken) = if uses {
+                        (&self.session.search.symbol, 330.)
+                    } else {
+                        (&self.query, 230.)
+                    };
+                    let name = fit_font(ui, name, width - taken, FontId::proportional(17.));
                     ui.label(RichText::new(name).size(17.).color(ACCENT));
                 }
                 // Keep widget IDs stable if a reply arrives while a menu is open.
@@ -343,9 +347,6 @@ impl App {
                             .on_hover_text("Inferred from the text of this version");
                     }
                 }
-                if d == Dialog::Definition {
-                    ui.label(label(&self.query, ACCENT));
-                }
             });
             let filtered = d == Dialog::Content && self.session.search_filtered();
             if filtered {
@@ -363,7 +364,7 @@ impl App {
                 }
             }
             ui.add_space(6.);
-            let reset = d != Dialog::Definition && self.picker_input(ui, d, changed);
+            let reset = !definitions && self.picker_input(ui, d, changed);
             if uses {
                 self.uses_filter(ui);
             }
@@ -422,8 +423,7 @@ impl App {
             } else {
                 48.
             };
-            let room = (ctx.content_rect().height() - list_top(ctx) - 186.)
-                .clamp(0., if definitions { 240. } else { 480. });
+            let room = (ctx.content_rect().height() - list_top(ctx) - 186.).clamp(0., 480.);
             // Definitions are listed after the files.
             let files = match d {
                 Dialog::Paths => self.hits.partition_point(|h| h.mark.is_none()),
@@ -602,12 +602,10 @@ impl App {
                             self.path_row(ui, &response, &ink, h, &name);
                             continue;
                         }
-                        let within =
-                            (self.session.search.uses.as_ref()).map_or("", |u| u.within(i));
-                        let detail = if within.is_empty() {
+                        let detail = if h.within.is_empty() {
                             name
                         } else {
-                            format!("{within}    ·    {name}")
+                            format!("{}    ·    {name}", h.within)
                         };
                         (h.preview.replace('\t', " "), detail)
                     };
@@ -618,7 +616,7 @@ impl App {
                         ink.fg
                     };
                     let pos = rect.left_top() + vec2(10., 14.);
-                    if matches!(d, Dialog::Content | Dialog::Definition)
+                    if (definitions || d == Dialog::Content)
                         && self.hits[i].mark.as_ref().is_some_and(|m| !m.is_empty())
                     {
                         let line = Rect::from_min_size(rect.min, vec2(rect.width(), 28.));
@@ -633,11 +631,11 @@ impl App {
                         painter.text(pos, Align2::LEFT_CENTER, top, font, color);
                     }
                     let mut width = rect.width() - 20.;
-                    if d == Dialog::Content {
+                    if definitions || d == Dialog::Content {
                         let bounds = painter.text(
                             rect.right_top() + vec2(-10., 34.),
                             Align2::RIGHT_CENTER,
-                            self.result_tag(&self.hits[i]),
+                            self.result_tag(&self.hits[i], d),
                             FontId::proportional(12.),
                             ink.dim,
                         );

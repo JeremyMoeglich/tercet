@@ -316,7 +316,7 @@ impl App {
     pub(super) fn review_layer(&mut self, ctx: &Context, layer: Local, path: &str) {
         self.change_comparison(ctx, layer.comparison());
         if !matches!(&self.focus_after_scan, Some(Focus::File(hit,_)) if hit.path==path) {
-            self.focus_after_scan = Some(Focus::File(Hit::file(path), None));
+            self.focus_after_scan = Some(Focus::File(Hit::file(path).into(), None));
         }
     }
 
@@ -333,7 +333,7 @@ impl App {
                 .current
                 .as_ref()
                 .filter(|h| !h.external)
-                .map(|h| Focus::File(Hit::file(&h.path), jump));
+                .map(|h| Focus::File(Hit::file(&h.path).into(), jump));
             self.compare_to(
                 ctx,
                 Location::local(root.to_owned(), Some(cmp)),

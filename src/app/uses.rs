@@ -51,7 +51,7 @@ impl UsesList {
                 None => !u.part,
             }
             && words.iter().all(|w| {
-                [&u.within, &u.hit.path, &u.hit.preview]
+                [&u.hit.within, &u.hit.path, &u.hit.preview]
                     .iter()
                     .any(|text| text.to_lowercase().contains(w))
             })
@@ -63,12 +63,6 @@ impl UsesList {
             .iter()
             .filter(|u| self.matches(u, role, words))
             .count()
-    }
-
-    pub fn within(&self, i: usize) -> &str {
-        self.shown
-            .get(i)
-            .map_or("", |&i| self.uses.items[i].within.as_str())
     }
 
     // The chosen field or variant, without the variant that has it.

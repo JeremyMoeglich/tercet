@@ -9,13 +9,12 @@ use std::io::Read;
 
 const LIMIT: usize = 20_000;
 const MEMBERS: usize = 200;
-const BYTES: u64 = 64 << 20;
+pub(super) const BYTES: u64 = 64 << 20;
 
 pub struct Use {
     pub hit: Hit,
     // Unknown for a language whose syntax we don't read.
     pub role: Option<Role>,
-    pub within: String,
     pub member: Option<usize>,
     // A literal counts once however many fields it sets.
     pub part: bool,
@@ -45,12 +44,12 @@ impl Session {
         let end = Instant::now() + patience("textDocument/references");
         server.settle(end, &cancel)?;
         ensure!(!server.failed, FAILED);
-        let declared = self.definition(root, pos, &cancel)?;
+        let declared = self.definitions(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
         let direct = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
-        let places = server.query("textDocument/definition", pos.line, pos.column, &cancel)?;
 
-        let declared = declared.filter(|h| !h.external).and_then(|at| {
+        let several = declared.len() > 1;
+        let declared = declared.first().filter(|h| !h.external).and_then(|at| {
             let path = at.relative().into_owned();
             let language = Language::detect(&at.path, "");
             let text = read(root, &path, &mut BYTES.clone())?;
@@ -70,7 +69,7 @@ impl Session {
             // A field read through a union belongs to several types, so none
             // of them can stand for it.
             if let Some((_, m)) = owner
-                && places.as_array().is_some_and(|p| p.len() > 1)
+                && several
             {
                 kind = members[m].kind;
                 members.clear();
@@ -120,7 +119,6 @@ impl Session {
                 let mut item = Use {
                     hit: hit.clone(),
                     role: None,
-                    within: String::new(),
                     member: *member,
                     part: false,
                     test: Purpose::of(&hit.path) == Purpose::Test,
@@ -132,7 +130,7 @@ impl Session {
                         continue;
                     };
                     item.role = Some(usage.role);
-                    item.within = usage.within;
+                    item.hit.within = usage.within;
                     item.test |= usage.test;
                     if let Some(method) = usage.method {
                         calls.push((items.len(), method));
@@ -149,10 +147,9 @@ impl Session {
                                 hit: Hit {
                                     line: Some(usage.site.0),
                                     column: usage.site.1,
-                                    ..hit.clone()
+                                    ..item.hit.clone()
                                 },
                                 role: item.role,
-                                within: item.within.clone(),
                                 member: None,
                                 part: false,
                                 test: item.test,
@@ -246,7 +243,7 @@ fn collect(root: &Path, reply: &Value, member: Option<usize>, out: &mut Vec<(Hit
     );
 }
 
-fn read(root: &Path, path: &Path, budget: &mut u64) -> Option<String> {
+pub(super) fn read(root: &Path, path: &Path, budget: &mut u64) -> Option<String> {
     if !files::entry_type(root, path)?.is_file() {
         return None;
     }

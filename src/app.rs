@@ -84,7 +84,7 @@ enum Dialog {
     Viewer,
     Paths,
     Content,
-    Definition,
+    Definition(Origin),
     Revisions(Pick),
     Trees,
     Checkout,
@@ -257,7 +257,7 @@ fn picker_list(
 }
 
 enum Focus {
-    File(Hit, Option<Jump>),
+    File(Box<Hit>, Option<Jump>),
     Position(crate::claim::Position),
     Source(crate::remote::Source),
 }

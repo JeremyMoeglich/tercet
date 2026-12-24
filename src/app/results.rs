@@ -516,20 +516,6 @@ impl App {
         self.refresh_picker(Duration::from_millis(65));
     }
 
-    fn open_definition(&mut self, hit: Hit) {
-        if let Some(here) = self.session.symbol()
-            && hit.base == here.base
-            && hit.line == Some(here.line)
-            && hit.column == here.column
-            && hit.relative() == here.path
-        {
-            self.close();
-            self.message("Already at definition · Shift+F12 for references".into());
-            return;
-        }
-        self.open_lookup(hit, Mode::Compare);
-    }
-
     pub(super) fn open_result(&mut self, index: usize) {
         let Some(hit) = self.hits.get(index).cloned() else {
             return;
@@ -552,8 +538,8 @@ impl App {
                     self.result_message(index);
                 }
             }
-            Some(Dialog::Definition) => self.open_definition(hit),
-            _ if hit.mark.is_some() => self.open_definition(hit),
+            Some(Dialog::Definition(_)) => self.open_lookup(hit, Mode::Compare),
+            _ if hit.mark.is_some() => self.open_lookup(hit, Mode::Compare),
             _ => {
                 let mode = if hit.base {
                     Mode::Previous
@@ -619,14 +605,21 @@ impl App {
         }
         match self.lookup.take() {
             Some((_, Lookup::Definition(word))) => match hits {
+                // The definition itself leads to its uses.
+                Ok(h)
+                    if let Some(here) =
+                        self.session.symbol().filter(|p| h.iter().any(|h| p.at(h))) =>
+                {
+                    self.navigate_symbol(here, crate::lsp::Target::References);
+                }
                 Ok(mut h) if h.len() == 1 => {
-                    self.open_definition(h.pop().unwrap());
+                    self.open_lookup(h.pop().unwrap(), Mode::Compare);
                     if origin == Origin::Words {
                         self.message(format!("Possible definition of {word} · From text"));
                     }
                 }
                 Ok(h) if !h.is_empty() => {
-                    self.dialog(Dialog::Definition);
+                    self.dialog(Dialog::Definition(origin));
                     self.query = word;
                     self.hits = h;
                 }
