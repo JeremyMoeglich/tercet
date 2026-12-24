@@ -49,10 +49,9 @@ impl App {
                 }
             }
             Some(Document::Table(table)) => {
-                let action = table.show(ui, &self.icons, &mut self.transfer, active);
-                if let Some(location) = table.take_location() {
-                    self.session.bookmark = Some(Arc::new(Bookmark::Table(location.into())));
-                }
+                let find = &mut self.session.view.find;
+                let action = table.show(ui, &self.icons, find, &mut self.transfer, active);
+                self.session.follow_viewer();
                 use crate::table::Action;
                 match action {
                     Some(Action::Source) => self.interpret(Options {
@@ -76,12 +75,10 @@ impl App {
                 }
             }
             Some(Document::Markdown(page)) => {
-                let hover = &mut self.session.view.hover;
+                let View { find, hover, .. } = &mut self.session.view;
                 let was_hovering = Hover::requested(hover);
-                let action = page.show(ui, &self.icons, &mut self.frames, hover, active);
-                if let Some(location) = page.take_location() {
-                    self.session.bookmark = Some(Arc::new(Bookmark::Markdown(location)));
-                }
+                let action = page.show(ui, &self.icons, find, &mut self.frames, hover, active);
+                self.session.follow_viewer();
                 match action {
                     Some(crate::markdown::Action::Source) => self.switch_view(),
                     Some(crate::markdown::Action::Look(link)) => self.look_for_link(link, None),
@@ -90,11 +87,17 @@ impl App {
                 }
             }
             Some(Document::Json(explorer)) => {
-                explorer.show(ui, &self.icons, &self.foil, &mut self.transfer, active);
+                let find = &mut self.session.view.find;
+                explorer.show(
+                    ui,
+                    &self.icons,
+                    &self.foil,
+                    find,
+                    &mut self.transfer,
+                    active,
+                );
                 let field = explorer.schema_request();
-                if let Some(location) = explorer.take_location() {
-                    self.session.bookmark = Some(Arc::new(Bookmark::Json(location)));
-                }
+                self.session.follow_viewer();
                 if let Some(request) = field {
                     self.request_schema(&hit, request);
                 }

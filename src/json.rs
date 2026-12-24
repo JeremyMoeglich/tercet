@@ -7,9 +7,9 @@ mod preview;
 pub mod schema;
 mod search;
 use self::index::{Index, Part, snippet};
-use self::search::Search;
 use crate::icons::Icon;
 use crate::{
+    find::{Find, Finder, Pattern},
     format::FileInfo,
     icons::Icons,
     paint::{Foil, Surface},
@@ -52,8 +52,7 @@ pub struct Explorer {
     columns: Vec<Column>,
     changes_only: bool,
     reveal: bool,
-    focus_search: bool,
-    search: Option<Search>,
+    finder: Finder<usize>,
     preview: preview::Preview,
     hint: schema::Hint,
     side: usize,
@@ -145,11 +144,8 @@ impl crate::document::Navigation for Explorer {
     fn has_changes(&self) -> bool {
         self.changes() != 0
     }
-    fn find(&mut self) {
-        self.focus_search = true;
-    }
-    fn handles_escape(&self) -> bool {
-        self.search.is_some() || self.preview.has_selection()
+    fn handles_escape(&self, finding: bool) -> bool {
+        !finding && self.preview.has_selection()
     }
 
     fn step_change(&mut self, back: bool, wrap: bool) -> bool {
@@ -174,13 +170,11 @@ impl crate::document::Navigation for Explorer {
     }
 
     fn has_matches(&self) -> bool {
-        self.search.as_ref().is_some_and(|s| !s.hits().is_empty())
+        self.finder.has_matches()
     }
 
-    fn step_match(&mut self, back: bool) {
-        if !self.search.as_mut().is_some_and(|s| s.step(back)) {
-            self.find();
-        }
+    fn selected_text(&self) -> Option<String> {
+        self.preview.selected_line().map(Into::into)
     }
 }
 impl Explorer {
@@ -207,8 +201,7 @@ impl Explorer {
             columns: vec![],
             changes_only: false,
             reveal: false,
-            focus_search: false,
-            search: None,
+            finder: Default::default(),
             preview: Default::default(),
             hint: Default::default(),
             side: 1,
@@ -377,9 +370,7 @@ impl Explorer {
             id = self.data.nodes[id].parent;
         }
         self.select(id);
-        if let Some(search) = &mut self.search {
-            search.restart();
-        }
+        self.finder.refresh();
     }
 
     fn navigate(&self, key: Key, across_records: bool) -> Option<usize> {
@@ -424,25 +415,11 @@ impl Explorer {
         parent(self.related.first()) != parent(self.related.last())
     }
 
-    fn controls(&mut self, ui: &mut Ui, icons: &Icons) {
-        let compact = ui.available_width() < 630.;
-        let searching = self.search.is_some();
-        if icons
-            .button(
-                ui,
-                Icon::Search,
-                if compact { "" } else { "Find" },
-                searching,
-            )
-            .on_hover_text("Find key, value or JSON pointer   Ctrl+F")
-            .clicked()
-        {
-            self.focus_search = !searching;
-            self.search = None;
-        }
+    fn controls(&mut self, ui: &mut Ui) {
         if !self.data.compare {
             return;
         }
+        let compact = ui.available_width() < 630.;
         let count = self.changes();
         if count == 0 {
             ui.label(label(
@@ -550,6 +527,7 @@ impl Explorer {
         ui: &mut Ui,
         icons: &Icons,
         foil: &Foil,
+        find: &mut Find,
         transfer: &mut Transfer,
         active: bool,
     ) {
@@ -577,37 +555,24 @@ impl Explorer {
                 }
             });
         }
-        if active && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.search = None;
-        }
         let mut pick = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.);
-                self.controls(ui, icons);
+                self.controls(ui);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(6.);
                     pick = self.breadcrumbs(ui, icons, &self.data.path(self.selected));
                 });
             });
         });
-        if self.focus_search {
-            self.search.get_or_insert_default();
-        }
-        if let Some(search) = &mut self.search {
-            let (field, close) = search.bar(
-                ui,
-                icons,
-                std::mem::take(&mut self.focus_search),
-                &self.data,
-                self.changes_only,
-            );
-            pick = field.or(pick);
-            if close {
-                self.search = None;
-            }
-        }
+        let scan = |ctx: &Context, pattern: &Pattern, from| {
+            search::search(ctx, self.data.clone(), pattern, self.changes_only, from)
+        };
+        let hint = "Find key, value or /path";
+        let hit = (self.finder).show(ui, icons, find, hint, self.selected, scan);
+        pick = hit.or(pick);
         if let Some(n) = pick.take() {
             self.select(n);
         }
@@ -1074,6 +1039,42 @@ mod tests {
                 (target == item).then_some(item + 1)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn find_starts_from_the_selected_field_but_goes_to_a_pointer() -> anyhow::Result<()> {
+        // The older version comes first where the two differ.
+        let e = Explorer::parse(
+            [
+                Some(r#"{"a":[{"x":"hit"}],"b":"hit","c":"hit"}"#.into()),
+                Some(r#"{"new":0,"a":[{"x":"hit"},{"x":"hit"}],"c":"hit"}"#.into()),
+            ],
+            Default::default(),
+            "UTF-8",
+            false,
+            &|| false,
+        )?;
+        let find = |query: &str, regex: bool, from: &str| {
+            let from = (0..2).find_map(|side| resolve(&e.data, from, side));
+            let mut pattern = Pattern::default();
+            (pattern.query, pattern.regex) = (query.into(), regex);
+            let ctx = Context::default();
+            let work = search::search(&ctx, e.data.clone(), &pattern, false, from.unwrap());
+            let found = loop {
+                match work.get() {
+                    Some(found) => break found,
+                    None => std::thread::yield_now(),
+                }
+            };
+            let next = found.hits.get(found.first).or(found.hits.first());
+            (found.hits.len(), next.map(|&id| e.data.pointer(id)))
+        };
+        let at = |s: &str| Some(s.to_owned());
+        assert_eq!(find("hit", false, "/a/0/x"), (4, at("/a/0/x")));
+        assert_eq!(find("hit", false, "/a/1"), (4, at("/a/1/x")));
+        assert_eq!(find("^hit$", true, "/b"), (4, at("/b")));
+        assert_eq!(find("/a/0/x", false, "/c"), (1, at("/a/0/x")));
         Ok(())
     }
 

@@ -135,6 +135,8 @@ Type a whole name such as `addItem`, `addItem()` or `Cart::add` to go to its def
 
 Text search covers what the sidebar filter lists, so `src/ !test` in the filter leaves the tests out. The filter appears above the query, where × clears it. **Search in folder** on a folder's right-click menu sets the filter to that folder. In a comparison, search can use either version and stay within changed files, added lines or removed lines.
 
+Find works the same in text, tables, the JSON explorer and Markdown previews. It starts from where you are, with the text you selected or else your last query. Esc closes it, and F3 goes on from the last match. When the file changes, the matches follow without moving you.
+
 Large text searches group matching lines by file. Use F4 between files and F3 within one. Back returns to the position before the first result. Start a project search from Find to carry the query over.
 
 Click the filename to copy its path. On Unix, copy a name containing invalid bytes or line breaks and paste the Git-quoted spelling directly into Ctrl+P.
@@ -268,7 +270,7 @@ Patches and `diff` code blocks color added and removed lines.
 
 ### JSON and schemas
 
-Use **Formatted JSON** to read minified data. **F12** or **Explorer** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F takes a key, a value or a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
+Use **Formatted JSON** to read minified data. **F12** or **Explorer** takes you to the field at your reading position. Press F12 again to return to it in source or formatted text. A selected string reads as plain text with its line breaks, and a selection in it copies that text. Ctrl+F also takes a pointer like `/users/1/name`. Ctrl+Shift+C copies the pointer.
 
 Records and other array items show their type, name or id and the start of their message, as far as they have them. An agent transcript reads as `user`, `assistant tool_use Bash` and so on. **Related values** lists the selected field in every record that has it, through nested arrays too. Ctrl+Up and Ctrl+Down step through that list, for example from one command an agent ran to the next.
 

@@ -323,6 +323,12 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    /// Selected text that Find can look for.
+    pub fn selected_line(&self) -> Option<&str> {
+        let text = self.selection.query.as_str();
+        (!text.is_empty() && !text.contains('\n')).then_some(text)
+    }
+
     pub fn has_selection(&self) -> bool {
         self.selection.all
             || self

@@ -414,7 +414,11 @@ impl App {
                 r.view.find.refresh();
             } else {
                 r.view.updates.clear();
-                r.view.find.invalidate();
+                if text.is_none() && r.doc.is_some() {
+                    r.view.find.refresh();
+                } else {
+                    r.view.find.invalidate();
+                }
                 r.view.selection = None;
                 r.view.occurrences = Default::default();
             }

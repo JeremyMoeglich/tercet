@@ -208,6 +208,27 @@ impl Session {
         }
     }
 
+    /// Keep up with where the reader is in a structured viewer.
+    pub fn follow_viewer(&mut self) {
+        let place = match &mut self.doc {
+            Some(Document::Table(table)) => table
+                .take_location()
+                .map(|place| Bookmark::Table(place.into())),
+            Some(Document::Markdown(page)) => page.take_location().map(Bookmark::Markdown),
+            Some(Document::Json(explorer)) => explorer.take_location().map(Bookmark::Json),
+            _ => return,
+        };
+        let moved = place.is_some() && place.as_ref() != self.bookmark.as_deref();
+        if self.view.find.first_move(moved)
+            && let Some(previous) = self.visit()
+        {
+            self.remember(previous);
+        }
+        if let Some(place) = place {
+            self.bookmark = Some(Arc::new(place));
+        }
+    }
+
     pub fn remember(&mut self, visit: Visit) {
         self.history.files.push_back(visit);
         self.history.trim();

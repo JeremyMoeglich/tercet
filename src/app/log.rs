@@ -78,7 +78,9 @@ impl Review {
         };
         let about = label(format!("{}    ·    {branch}", about.author), DIM);
         ui.add(Label::new(about).wrap());
-        let action = self.description.show(ui, icons, frames, &mut None, false);
+        let action =
+            self.description
+                .show(ui, icons, &mut Default::default(), frames, &mut None, false);
         let link = match action? {
             markdown::Action::Look(link) => link.name().to_owned(),
             markdown::Action::Open(links::Target::Url(url)) => url.into(),

@@ -993,9 +993,9 @@ impl App {
             && self
                 .session
                 .navigation()
-                .is_some_and(|viewer| viewer.handles_escape())
+                .is_some_and(|viewer| viewer.handles_escape(self.session.view.find.open))
         {
-            // The active viewer clears its selection or search.
+            // The active viewer clears its selection or filter.
         } else if pressed(keys::ESCAPE) {
             if self.session.view.find.open {
                 self.session.view.find.hide();

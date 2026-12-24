@@ -2,6 +2,7 @@ use super::{
     Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Sheet, Table, between,
 };
 use crate::{
+    find::{Find, Pattern},
     icons::{Icon, Icons},
     theme::*,
 };
@@ -259,7 +260,7 @@ impl Sheet {
 
 impl Draft {
     /// Returns the condition to apply. An empty one shows all rows.
-    fn show(&mut self, ui: &mut Ui, icons: &Icons, active: bool, find: bool) -> Option<String> {
+    fn show(&mut self, ui: &mut Ui, icons: &Icons, active: bool) -> Option<String> {
         let id = ui.scope_id().with("filter");
         let edit = TextEdit::singleline(&mut self.text)
             .id(id)
@@ -274,11 +275,12 @@ impl Draft {
         if focus == Some(false) {
             field.surrender_focus();
         }
+        self.typing = field.has_focus();
         let end = |x| Rect::from_center_size(pos2(x, field.rect.center().y), Vec2::splat(16.));
         let icon = end(field.rect.left() + 15.);
         icons.image(Icon::ListFilter, DIM).paint_at(ui, icon);
         // Escape has already taken the focus. It also works from the cells.
-        let cells = !find && !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx());
+        let cells = !ui.ctx().egui_wants_keyboard_input() && !Popup::is_any_open(ui.ctx());
         let mut clear = active
             && (field.lost_focus() || cells && !self.text.is_empty())
             && ui.input_mut(|i| crate::keys::consume(i, crate::keys::ESCAPE));
@@ -316,42 +318,18 @@ impl Draft {
 }
 
 impl Table {
-    fn search(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
-        let f = &mut self.find;
-        if !f.open {
-            return;
-        }
-        let escape = active && ui.input(|i| i.key_pressed(Key::Escape));
-        let input = crate::find::Bar {
-            hint: "Find in cells",
-            focus: std::mem::take(&mut f.focus),
-            position: f.lookup.position(),
-        }
-        .show(
-            ui,
-            icons,
-            &mut f.lookup.query,
-            [(&mut f.case, Icon::CaseSensitive, "Match case")],
-        );
-        if input.close || escape {
-            f.open = false;
-            return;
-        }
-        let next = f.lookup.update(
-            ui,
-            input,
-            |hit| *hit < f.from,
-            |ctx, query| {
-                let sheets = self.sheets.clone();
-                if self.kind == Input::Database {
-                    super::search_database(ctx, sheets, query, f.case)
-                } else {
-                    super::search(ctx, sheets, query, f.case)
-                }
-            },
-        );
-        if let Some(next) = next {
-            self.select(next, false);
+    fn search(&mut self, ui: &mut Ui, icons: &Icons, find: &mut Find) {
+        let scan = |ctx: &Context, pattern: &Pattern, from| {
+            let sheets = self.sheets.clone();
+            if self.kind == Input::Database {
+                super::search_database(ctx, sheets, pattern, from)
+            } else {
+                super::search(ctx, sheets, pattern, from)
+            }
+        };
+        let hint = "Find in file";
+        if let Some(hit) = (self.finder).show(ui, icons, find, hint, self.selection, scan) {
+            self.select(hit, false);
         }
     }
 
@@ -409,7 +387,7 @@ impl Table {
             }
             let mut error = None;
             if let Some(pager) = s.rows.pager() {
-                filter = draft.show(ui, icons, active, self.find.open);
+                filter = draft.show(ui, icons, active);
                 // Reading rows can still fail after the first of them.
                 error = draft.error.clone();
                 error = error.or_else(|| pager.error().filter(|_| s.whole.is_some()));
@@ -583,13 +561,14 @@ impl Table {
         &mut self,
         ui: &mut Ui,
         icons: &Icons,
+        find: &mut Find,
         transfer: &mut crate::transfer::Transfer,
         active: bool,
     ) -> Option<Action> {
         let mut enter = false;
         let action = self.advance(ui.ctx());
         self.bar(ui, icons, active);
-        self.search(ui, icons, active);
+        self.search(ui, icons, find);
         let s = &self.sheets[self.selection.sheet];
         let error = s.rows.pager().and_then(|pager| pager.error());
         let unreadable = error.is_some() && s.rows.len() == 0 && s.whole.is_none();
@@ -1105,7 +1084,7 @@ impl Table {
                     body.rect_filled(rect, 0, HOVER);
                 } else if cell.is_some_and(|c| c.change.is_some()) {
                     body.rect_filled(rect, 0, ink.word);
-                } else if self.find.open && self.find.lookup.hits().binary_search(&at).is_ok() {
+                } else if self.finder.marks().binary_search(&at).is_ok() {
                     body.rect_filled(rect, 0, MATCH);
                 }
                 body.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));

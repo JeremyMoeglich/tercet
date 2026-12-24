@@ -1,5 +1,5 @@
-mod lookup;
-pub use lookup::{Lookup, pattern};
+mod finder;
+pub use finder::{Finder, Found, scan};
 
 use crate::{
     document::{Row, Text},
@@ -146,12 +146,7 @@ pub struct Matches {
     page: usize,
 }
 impl Pattern {
-    pub fn scan(
-        &self,
-        t: &Text,
-        split: bool,
-        cancel: impl Fn() -> bool,
-    ) -> Result<Matches, String> {
+    pub fn compile(&self) -> Result<regex::Regex, String> {
         let pattern = if self.regex {
             self.query.clone()
         } else {
@@ -162,10 +157,19 @@ impl Pattern {
         } else {
             pattern
         };
-        let expression = RegexBuilder::new(&pattern)
+        RegexBuilder::new(&pattern)
             .case_insensitive(!self.case)
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn scan(
+        &self,
+        t: &Text,
+        split: bool,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Matches, String> {
+        let expression = self.compile()?;
         let mut index = Index::default();
         let mut lines = vec![];
         let mut total = 0;
@@ -402,7 +406,7 @@ pub struct Find {
 }
 impl Find {
     pub fn show(&mut self, seed: Option<String>, origin: Option<Selection>) {
-        if self.open && origin.is_none() {
+        if self.open && seed.is_none() && origin.is_none() {
             self.focus = true;
             return;
         }
@@ -447,6 +451,15 @@ impl Find {
         true
     }
 
+    /// Like `first_jump`, once a viewer has gone to the match.
+    pub fn first_move(&mut self, moved: bool) -> bool {
+        let first = self.target.take().is_some() && moved && self.history == History::Initial;
+        if first {
+            self.history = History::InFile;
+        }
+        first
+    }
+
     pub fn following_result(&self, focus: Option<usize>) -> bool {
         self.history == History::FromResults
             && self
@@ -472,15 +485,19 @@ impl Find {
     pub fn has_matches(&self) -> bool {
         self.results.as_ref().is_some_and(|m| m.count > 0)
     }
-    pub fn step(&mut self, back: bool) {
+    /// A viewer `found` matches of its own.
+    pub fn step(&mut self, back: bool, found: bool) {
+        let known = self.results.is_some() || found && !self.dirty;
+        if !self.open && !known {
+            self.show(None, None);
+            return;
+        }
+        self.open = true;
         let delta = if back { -1 } else { 1 };
         if self.results.is_some() {
-            self.open = true;
             self.advance(delta);
-        } else if !self.open {
-            self.show(None, None);
-        } else if let Some(steps) = &mut self.pending {
-            *steps += delta;
+        } else if !self.pattern.query.is_empty() {
+            *self.pending.get_or_insert(0) += delta;
         }
     }
 
@@ -668,117 +685,23 @@ impl Find {
             .map(|m| (self.target.unwrap_or(self.current), m.count))
     }
 
-    pub fn bar(
+    /// The options apply to every viewer, and so does the query.
+    fn field(
         &mut self,
         ui: &mut Ui,
         icons: &Icons,
-        jobs: &Jobs,
-        t: &Arc<Text>,
-        split: bool,
-        top: usize,
-    ) {
-        let bar = Bar {
-            hint: "Find in file",
-            focus: std::mem::take(&mut self.focus),
-            position: self.position(),
-        };
-        let input = bar.show(
-            ui,
-            icons,
-            &mut self.pattern.query,
-            [
-                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
-                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
-                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
-            ],
-        );
-        if input.close {
-            jobs.cancel_find();
-            self.hide();
-            return;
+        hint: &'static str,
+        position: Option<(usize, usize)>,
+    ) -> Option<Input> {
+        if !self.open {
+            return None;
         }
-        if input.changed {
-            if self.history == History::FromResults {
-                self.history = History::Initial;
-            }
-            self.reset(match self.start {
-                Start::At(s) => Start::At(s),
-                _ => Start::Top,
-            });
-        }
-        if self.dirty {
-            self.dirty = false;
-            let rows = if split { &t.split } else { &t.unified };
-            // Only a short literal over bounded, resident text is safe
-            // here. Paging, regex compilation and larger scans stay off the UI.
-            if !self.pattern.query.is_empty()
-                && self.pattern.query.len() <= 16
-                && !self.pattern.regex
-                && !self.pattern.word
-                && t.book.is_none()
-                && rows.len() <= 256
-                && t.lines.iter().flatten().map(|l| l.raw.len()).sum::<usize>() <= 8192
-            {
-                jobs.cancel_find();
-                self.receive(self.pattern.scan(t, split, || false), t, rows, top);
-            } else {
-                jobs.find(t.clone(), split, self.pattern.clone());
-            }
-        }
-        if let Some(back) = input.step {
-            self.step(back);
-        }
-        if !self.pattern.query.is_empty() {
-            input.status(ui, self.position(), self.error.as_deref());
-        }
-    }
-}
-
-pub struct Bar {
-    pub hint: &'static str,
-    pub focus: bool,
-    pub position: Option<(usize, usize)>,
-}
-
-pub struct Input {
-    pub changed: bool,
-    pub step: Option<bool>,
-    pub close: bool,
-    counter: Rect,
-}
-
-impl Input {
-    // The match under the cursor and the count must refer to the same keystroke.
-    fn status(&self, ui: &mut Ui, position: Option<(usize, usize)>, error: Option<&str>) {
-        let status = match position {
-            _ if error.is_some() => "Search failed".into(),
-            None => "Searching…".into(),
-            Some((_, 0)) => "No results".into(),
-            Some((i, count)) => format!("{} of {count}", i + 1),
-        };
-        let info = ui.place(
-            self.counter,
-            Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
-        );
-        if let Some(error) = error {
-            info.on_hover_text(error);
-        }
-    }
-}
-
-impl Bar {
-    pub fn show<const N: usize>(
-        self,
-        ui: &mut Ui,
-        icons: &Icons,
-        query: &mut String,
-        options: [(&mut bool, Icon, &str); N],
-    ) -> Input {
-        ui.horizontal(|ui| {
+        let mut close = false;
+        let input = ui.horizontal(|ui| {
             ui.add_space(10.);
             // Reserve enough room for both numbers even when stepping backwards.
-            let count = self.position.map_or(0, |(_, count)| count);
-            let counter = (measure(ui, &format!("{count} of {count}")) + 4.).max(100.);
+            let count = position.map_or(0, |(_, count)| count);
+            let counter = measure(ui, &format!("{count} of {count}")) + 4.;
             let button = if ui.available_width() < 660. {
                 ui.spacing_mut().button_padding.x = 5.;
                 28.
@@ -786,17 +709,23 @@ impl Bar {
                 34.
             };
             ui.spacing_mut().item_spacing.x = 3.;
-            let buttons = 3. + N as f32;
-            let controls = buttons * button + (buttons + 2.) * ui.spacing().item_spacing.x;
-            let width = (ui.available_width() - controls - counter).clamp(44., 360.);
-            let edit = TextEdit::singleline(query)
+            let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
+            let room = ui.available_width() - controls;
+            let counter = counter.max((room - 44.).min(100.));
+            let width = (room - counter).clamp(44., 360.);
+            let edit = TextEdit::singleline(&mut self.pattern.query)
                 .desired_width(width)
-                .hint_text(self.hint)
+                .hint_text(hint)
                 .return_key(None)
                 .margin(Margin::symmetric(8, 5));
-            let res = crate::theme::search_field(ui, edit, self.focus);
+            let focus = std::mem::take(&mut self.focus);
+            let res = crate::theme::search_field(ui, edit, focus);
             let mut changed = res.changed();
-            for (flag, icon, title) in options {
+            for (flag, icon, title) in [
+                (&mut self.pattern.case, Icon::CaseSensitive, "Match case"),
+                (&mut self.pattern.word, Icon::WholeWord, "Match whole words"),
+                (&mut self.pattern.regex, Icon::Regex, "Regular expression"),
+            ] {
                 if icons
                     .button(ui, icon, "", *flag)
                     .on_hover_text(title)
@@ -829,7 +758,7 @@ impl Bar {
                 res.request_focus();
                 ui.ctx().request_repaint();
             }
-            let close = icons
+            close = icons
                 .button(ui, Icon::X, "", false)
                 .on_hover_text("Close   Esc")
                 .clicked();
@@ -837,10 +766,88 @@ impl Bar {
                 counter,
                 changed,
                 step,
-                close,
             }
-        })
-        .inner
+        });
+        let input = input.inner;
+        if close {
+            self.hide();
+            return None;
+        }
+        if input.changed {
+            if self.history == History::FromResults {
+                self.history = History::Initial;
+            }
+            self.reset(match self.start {
+                Start::At(s) => Start::At(s),
+                _ => Start::Top,
+            });
+        }
+        Some(input)
+    }
+
+    pub fn bar(
+        &mut self,
+        ui: &mut Ui,
+        icons: &Icons,
+        jobs: &Jobs,
+        t: &Arc<Text>,
+        split: bool,
+        top: usize,
+    ) {
+        let Some(input) = self.field(ui, icons, "Find in file", self.position()) else {
+            jobs.cancel_find();
+            return;
+        };
+        if self.dirty {
+            self.dirty = false;
+            let rows = if split { &t.split } else { &t.unified };
+            // Only a short literal over bounded, resident text is safe
+            // here. Paging, regex compilation and larger scans stay off the UI.
+            if !self.pattern.query.is_empty()
+                && self.pattern.query.len() <= 16
+                && !self.pattern.regex
+                && !self.pattern.word
+                && t.book.is_none()
+                && rows.len() <= 256
+                && t.lines.iter().flatten().map(|l| l.raw.len()).sum::<usize>() <= 8192
+            {
+                jobs.cancel_find();
+                self.receive(self.pattern.scan(t, split, || false), t, rows, top);
+            } else {
+                jobs.find(t.clone(), split, self.pattern.clone());
+            }
+        }
+        if let Some(back) = input.step {
+            self.step(back, false);
+        }
+        if !self.pattern.query.is_empty() {
+            input.status(ui, self.position(), self.error.as_deref());
+        }
+    }
+}
+
+struct Input {
+    changed: bool,
+    step: Option<bool>,
+    counter: Rect,
+}
+
+impl Input {
+    // The match under the cursor and the count must refer to the same keystroke.
+    fn status(&self, ui: &mut Ui, position: Option<(usize, usize)>, error: Option<&str>) {
+        let status = match position {
+            _ if error.is_some() => "Search failed".into(),
+            None => "Searching…".into(),
+            Some((_, 0)) => "No results".into(),
+            Some((i, count)) => format!("{} of {count}", i + 1),
+        };
+        let info = ui.place(
+            self.counter,
+            Label::new(label(status, if error.is_some() { MINUS } else { DIM })).truncate(),
+        );
+        if let Some(error) = error {
+            info.on_hover_text(error);
+        }
     }
 }
 
@@ -878,7 +885,7 @@ fn occurrences_context_and_unicode_columns() {
     f.hide();
     f.ranges(&t, 0, 1, 0, 0..usize::MAX, &mut spans);
     assert!(spans.is_empty());
-    f.step(false);
+    f.step(false, false);
     assert_eq!(f.active(&t, &t.split), Some((1, 0, 0)));
     p.word = true;
     let words = Text::new("", "cat. cat5 5cat _cat catç Cat", "txt");
@@ -922,20 +929,20 @@ fn matches_across_blocks_keep_global_indices() -> anyhow::Result<()> {
         find.dirty = false;
         find.receive(find.pattern.scan(t, false, || false), t, &t.unified, 0);
     };
-    find.step(false);
+    find.step(false, false);
     resolve(&mut find, &first);
     assert_eq!(find.active(&first, &first.unified), Some((0, 1, 4)));
-    find.step(false);
+    find.step(false, false);
     assert_eq!(find.destination(), Some(2));
     find.hide();
     assert_eq!(find.destination(), None);
-    find.step(false);
+    find.step(false, false);
     assert_eq!(find.destination(), Some(2));
     let last = book.page(2, || false)?;
     find.turn_page(2);
     resolve(&mut find, &last);
     assert_eq!(find.active(&last, &last.unified), Some((1, 1, 0)));
-    find.step(false);
+    find.step(false, false);
     assert_eq!(find.destination(), Some(0));
     Ok(())
 }
@@ -1024,7 +1031,7 @@ fn find_uses_source_boundaries_across_rows_and_blocks() -> anyhow::Result<()> {
     let mut spans = vec![];
     find.ranges(&t, 1, 1, 1, 0..usize::MAX, &mut spans);
     assert_eq!(spans, [(0, 4, true)]);
-    find.step(false);
+    find.step(false, false);
     find.ranges(&next, 0, 1, 0, 0..usize::MAX, &mut spans);
     assert_eq!(spans, [(0, 2, true)]);
     pattern.word = true;

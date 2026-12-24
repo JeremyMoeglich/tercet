@@ -155,16 +155,6 @@ struct Point {
     byte: usize,
 }
 
-#[derive(Default)]
-struct Find {
-    open: bool,
-    focus: bool,
-    case: bool,
-    /// Where the reader was when Find opened.
-    from: Point,
-    lookup: crate::find::Lookup<(Point, usize)>,
-}
-
 pub struct Preview {
     pub info: FileInfo,
     pub encoding: &'static str,
@@ -174,7 +164,7 @@ pub struct Preview {
     edits: Vec<usize>,
     /// The change or match last stepped to, until the reader scrolls.
     here: Option<usize>,
-    find: Find,
+    finder: crate::find::Finder<(Point, usize)>,
     selection: Option<[Point; 2]>,
     layout: view::Layout,
     updated: bool,
@@ -229,7 +219,7 @@ impl Preview {
             compare,
             edits,
             here: None,
-            find: Default::default(),
+            finder: Default::default(),
             selection: None,
             layout: Default::default(),
             updated: true,
@@ -411,32 +401,15 @@ impl crate::document::Navigation for Preview {
             .or_else(|| diff::next_change(&self.edits, None, back).filter(|_| wrap));
         next.map(|piece| self.go(piece)).is_some()
     }
-    fn find(&mut self) {
-        if !self.find.open {
-            let piece = self.here.unwrap_or(self.layout.position().0);
-            self.find.from = Point { piece, byte: 0 };
-        }
-        self.find.open = true;
-        self.find.focus = true;
-        if let Some((a, b)) = self.selected()
-            && a.piece == b.piece
-        {
-            self.find.from = a;
-            self.find.lookup.query = self.pages.pieces[a.piece].text[a.byte..b.byte].into();
-            self.find.lookup.restart();
-        }
-    }
     fn has_matches(&self) -> bool {
-        !self.find.lookup.hits().is_empty()
+        self.finder.has_matches()
     }
-    fn step_match(&mut self, back: bool) {
-        self.find.open = true;
-        if !self.find.lookup.step(back) {
-            self.find();
-        }
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selected()?;
+        (a.piece == b.piece).then(|| self.pages.pieces[a.piece].text[a.byte..b.byte].into())
     }
-    fn handles_escape(&self) -> bool {
-        self.find.open || self.selected().is_some()
+    fn handles_escape(&self, finding: bool) -> bool {
+        !finding && self.selected().is_some()
     }
 }
 

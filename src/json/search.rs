@@ -1,27 +1,29 @@
 use super::{Index, resolve};
 use crate::{
-    find::{Bar, Lookup},
-    icons::Icons,
+    find::{Found, Pattern, scan},
     work::Work,
 };
-use eframe::egui::Ui;
+use eframe::egui::Context;
 use std::sync::Arc;
-pub(super) type Search = Lookup<usize>;
 
-fn search(
-    ctx: &eframe::egui::Context,
+pub(super) fn search(
+    ctx: &Context,
     data: Arc<Index>,
-    query: &str,
+    pattern: &Pattern,
     changes_only: bool,
-) -> Work<Vec<usize>> {
+    from: usize,
+) -> Work<Found<usize>> {
+    let query = pattern.query.as_str();
+    let regex = pattern.regex;
     let mut pointer = query.starts_with('/').then(|| query.to_owned());
     let paths = query.contains('/');
-    let numeric = query.bytes().all(|b| b.is_ascii_digit());
+    let numeric = regex || query.bytes().all(|b| b.is_ascii_digit());
     let mut path = [String::new(), String::new()];
     let mut levels = vec![(0..1, [0; 2])];
-    Search::scan(ctx, query, false, move |found, pattern, slice| {
-        // A pointer can designate different records on either side of an
-        // insertion. Prefer the current version and make both reachable.
+    scan(ctx, pattern, move |found, pattern, slice| {
+        // A pointer names a place, wherever the reader is. It can designate
+        // different records on either side of an insertion. Prefer the
+        // current version and make both reachable.
         if pointer.is_some() && slice.pause(data.nodes.len() > 4096) {
             return false;
         }
@@ -29,19 +31,19 @@ fn search(
             for side in [1, 0] {
                 if let Some(id) = resolve(&data, &q, side)
                     && (!changes_only || data.nodes[id].changed())
-                    && !found.contains(&id)
+                    && !found.hits.contains(&id)
                 {
-                    found.push(id);
+                    found.hits.push(id);
                 }
             }
-            if !found.is_empty() {
+            if !found.hits.is_empty() {
                 return true;
             }
         }
         let scalar = |raw: &str| {
             !raw.starts_with(['[', '{'])
                 && (pattern.is_match(raw)
-                    || raw.contains('\\')
+                    || (regex || raw.contains('\\'))
                         && serde_json::from_str::<String>(raw).is_ok_and(|s| pattern.is_match(&s)))
         };
         // Siblings are contiguous. Keep a depth-first cursor and both
@@ -64,6 +66,9 @@ fn search(
                 return false;
             }
             siblings.start += 1;
+            if id == from {
+                found.first = found.hits.len();
+            }
             if changes_only && !node.changed() {
                 continue;
             }
@@ -85,40 +90,13 @@ fn search(
                             && node.span.iter().all(|s| !s.is_empty())
                             && scalar(data.raw(id, 0))))
             {
-                found.push(id);
+                found.hits.push(id);
             }
             if !node.children.is_empty() {
                 levels.push((node.children.clone(), path.each_ref().map(String::len)));
             }
         }
+        found.ahead = found.hits.get(found.first) != Some(&from);
         true
     })
-}
-
-impl Search {
-    pub(super) fn bar(
-        &mut self,
-        ui: &mut Ui,
-        icons: &Icons,
-        focus: bool,
-        data: &Arc<Index>,
-        changes: bool,
-    ) -> (Option<usize>, bool) {
-        let input = Bar {
-            hint: "Find key, value or /path",
-            focus,
-            position: self.position(),
-        }
-        .show(ui, icons, &mut self.query, []);
-        if input.close {
-            return (None, true);
-        }
-        let pick = self.update(
-            ui,
-            input,
-            |_| false,
-            |ctx, query| search(ctx, data.clone(), query, changes),
-        );
-        (pick, false)
-    }
 }

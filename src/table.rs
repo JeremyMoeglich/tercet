@@ -13,6 +13,7 @@ mod view;
 use crate::work::Work;
 use crate::{
     document::{Jump, Side},
+    find::{self, Finder, Found, Pattern},
     format::{FileInfo, Format},
     pages::Source,
 };
@@ -444,16 +445,6 @@ fn unique(mut positions: impl Iterator<Item = usize>) -> Option<usize> {
     positions.next().is_none().then_some(first)
 }
 
-#[derive(Default)]
-struct Find {
-    open: bool,
-    focus: bool,
-    case: bool,
-    /// Where the reader was. The first match follows it.
-    from: Point,
-    lookup: crate::find::Lookup<Point>,
-}
-
 /// A condition being typed. Enter applies it, unless SQLite rejects it.
 #[derive(Default)]
 struct Draft {
@@ -461,6 +452,7 @@ struct Draft {
     text: String,
     /// Take or give up the keyboard in the next frame.
     focus: Option<bool>,
+    typing: bool,
     /// What the field was filled in with.
     suggestion: Option<String>,
     error: Option<String>,
@@ -481,7 +473,7 @@ pub struct Table {
     selection: Point,
     anchor: Point,
     reveal: bool,
-    find: Find,
+    finder: Finder<Point>,
     draft: Draft,
     next: Option<Next>,
     uses: Option<Uses>,
@@ -505,24 +497,11 @@ impl crate::document::Navigation for Table {
         }
     }
 
-    fn handles_escape(&self) -> bool {
-        self.find.open || self.can_filter()
-    }
-    fn find(&mut self) {
-        if !self.find.open {
-            self.find.from = self.selection;
-        }
-        self.find.open = true;
-        self.find.focus = true;
-    }
     fn has_matches(&self) -> bool {
-        !self.find.lookup.hits().is_empty()
+        self.finder.has_matches()
     }
-    fn step_match(&mut self, back: bool) {
-        self.find.open = true;
-        if !self.find.lookup.step(back) {
-            self.find();
-        }
+    fn handles_escape(&self, finding: bool) -> bool {
+        self.can_filter() && (self.draft.typing || !finding)
     }
 }
 impl Table {
@@ -620,7 +599,7 @@ impl Table {
             selection: Point::default(),
             anchor: Point::default(),
             reveal: true,
-            find: Find::default(),
+            finder: Finder::default(),
             draft: Draft::default(),
             next: None,
             uses: None,
@@ -863,49 +842,14 @@ fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
 // Any more are not worth stepping through.
 const HITS: usize = 100_000;
 
-// A database is read from disk as it is searched.
-fn search_database(
-    ctx: &eframe::egui::Context,
-    sheets: Arc<[Arc<Sheet>]>,
-    query: &str,
-    case: bool,
-) -> Work<Vec<Point>> {
-    let Some(re) = crate::find::pattern(query, case) else {
-        return Work::Ready(vec![]);
-    };
-    Work::thread(ctx, move |cancel| {
-        let mut found = vec![];
-        for (sheet, s) in sheets.iter().enumerate() {
-            let mut visit = |row: usize, r: &Row| {
-                for cell in r.cells.iter().filter(|c| re.is_match(&c.value.text)) {
-                    let col = s.columns.partition_point(|c| c.index < cell.col);
-                    ensure!(found.len() < HITS, "Too many matches");
-                    found.push(Point { sheet, row, col });
-                }
-                Ok(())
-            };
-            // A table that can't be read says so in place.
-            let _ = match s.rows.pager() {
-                Some(pager) => pager.all(Cut::Text, cancel, &mut visit),
-                None => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
-            };
-            found.sort_unstable();
-            if found.len() == HITS || cancel() {
-                break;
-            }
-        }
-        found
-    })
-}
-
 fn search(
     ctx: &eframe::egui::Context,
     sheets: Arc<[Arc<Sheet>]>,
-    query: &str,
-    case: bool,
-) -> Work<Vec<Point>> {
+    pattern: &Pattern,
+    from: Point,
+) -> Work<Found<Point>> {
     let (mut sheet, mut row, mut index) = (0, 0, 0);
-    crate::find::Lookup::scan(ctx, query, case, move |found, re, slice| {
+    find::scan(ctx, pattern, move |found, re, slice| {
         while let Some(s) = sheets.get(sheet) {
             while let Some(r) = s.rows.loaded().get(row) {
                 while let Some(cell) = r.cells.get(index) {
@@ -917,7 +861,7 @@ fn search(
                     }
                     if re.is_match(&v.text) || v.formula.as_ref().is_some_and(|v| re.is_match(v)) {
                         let col = s.columns.partition_point(|c| c.index < cell.col);
-                        found.push(Point { sheet, row, col });
+                        found.hits.push(Point { sheet, row, col });
                     }
                     index += 1;
                 }
@@ -927,7 +871,52 @@ fn search(
             row = 0;
             sheet += 1;
         }
+        found.first = found.hits.partition_point(|hit| *hit < from);
+        found.ahead = found.hits.get(found.first) != Some(&from);
         true
+    })
+}
+
+// A database is read from disk as it is searched.
+fn search_database(
+    ctx: &eframe::egui::Context,
+    sheets: Arc<[Arc<Sheet>]>,
+    pattern: &Pattern,
+    from: Point,
+) -> Work<Found<Point>> {
+    let pattern = pattern.clone();
+    Work::thread(ctx, move |cancel| {
+        let mut found = Found::default();
+        let re = match pattern.compile() {
+            Ok(re) => re,
+            Err(error) => {
+                found.error = Some(error);
+                return found;
+            }
+        };
+        let hits = &mut found.hits;
+        for (sheet, s) in sheets.iter().enumerate() {
+            let mut visit = |row: usize, r: &Row| {
+                for cell in r.cells.iter().filter(|c| re.is_match(&c.value.text)) {
+                    let col = s.columns.partition_point(|c| c.index < cell.col);
+                    ensure!(hits.len() < HITS, "Too many matches");
+                    hits.push(Point { sheet, row, col });
+                }
+                Ok(())
+            };
+            // A table that can't be read says so in place.
+            let _ = match s.rows.pager() {
+                Some(pager) => pager.all(Cut::Text, cancel, &mut visit),
+                None => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
+            };
+            hits.sort_unstable();
+            if hits.len() == HITS || cancel() {
+                break;
+            }
+        }
+        found.first = hits.partition_point(|hit| *hit < from);
+        found.ahead = hits.get(found.first) != Some(&from);
+        found
     })
 }
 

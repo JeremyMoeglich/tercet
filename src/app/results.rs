@@ -192,8 +192,9 @@ impl Session {
     }
 
     pub(super) fn find(&mut self) {
-        if let Some(viewer) = self.navigation_mut() {
-            viewer.find();
+        if let Some(viewer) = self.navigation() {
+            let selected = viewer.selected_text();
+            self.view.find.show(selected, None);
             return;
         }
         match &mut self.doc {
@@ -204,8 +205,9 @@ impl Session {
     }
 
     pub(super) fn step_match(&mut self, back: bool) {
-        if let Some(viewer) = self.navigation_mut() {
-            viewer.step_match(back);
+        if let Some(viewer) = self.navigation() {
+            let found = viewer.has_matches();
+            self.view.find.step(back, found);
             return;
         }
         let result = self.current_result();
@@ -230,7 +232,7 @@ impl Session {
                 v.open_find(t);
             }
         }
-        v.find.step(back);
+        v.find.step(back, false);
     }
 
     // Each picker validates these paths against its own source.

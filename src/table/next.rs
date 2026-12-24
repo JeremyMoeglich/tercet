@@ -360,8 +360,7 @@ impl Table {
             let mut sheets = self.sheets.to_vec();
             sheets[sheet] = view;
             self.sheets = sheets.into();
-            self.find.lookup.restart();
-            self.find.from = p;
+            self.finder.refresh();
         }
         if !matches!(next.goal, Goal::Sort) {
             self.draft = super::Draft {

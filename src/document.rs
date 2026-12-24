@@ -70,15 +70,19 @@ pub enum Bookmark {
     Markdown(crate::markdown::Location),
 }
 
-/// Structured viewers own their selection and search. A step that reaches
+/// Structured viewers own their selection and matches. A step that reaches
 /// the edge returns false so the review can try another file before wrapping.
 pub trait Navigation {
     fn has_changes(&self) -> bool;
     fn step_change(&mut self, back: bool, wrap: bool) -> bool;
-    fn find(&mut self);
     fn has_matches(&self) -> bool;
-    fn step_match(&mut self, back: bool);
-    fn handles_escape(&self) -> bool;
+    /// What Find starts with.
+    fn selected_text(&self) -> Option<String> {
+        None
+    }
+    /// Escape closes Find before the viewer gets it, unless the reader is
+    /// typing somewhere else.
+    fn handles_escape(&self, finding: bool) -> bool;
 }
 
 impl Document {

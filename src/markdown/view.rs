@@ -4,13 +4,14 @@ use super::*;
 use crate::theme::*;
 use crate::{
     document::media::Frames,
+    find::{self, Find, Pattern},
     icons::{Icon, Icons},
     links::{self, Candidates},
     scroll::Paging,
     text_menu,
     view::{HEIGHT, Hover, HoverTarget},
 };
-use eframe::egui::{text::LayoutJob, *};
+use eframe::egui::{self, text::LayoutJob, *};
 
 const WIDTH: f32 = 820.;
 const MARGIN: f32 = 30.;
@@ -229,48 +230,38 @@ impl Edge {
 }
 
 impl Preview {
-    fn search(&mut self, ui: &mut Ui, icons: &Icons, active: bool) {
-        let f = &mut self.find;
-        if !f.open {
-            return;
-        }
-        let escape = active && ui.input(|i| i.key_pressed(Key::Escape));
-        let input = crate::find::Bar {
-            hint: "Find in preview",
-            focus: std::mem::take(&mut f.focus),
-            position: f.lookup.position(),
-        }
-        .show(
-            ui,
-            icons,
-            &mut f.lookup.query,
-            [(&mut f.case, Icon::CaseSensitive, "Match case")],
-        );
-        if input.close || escape {
-            f.open = false;
-            return;
-        }
-        let pages = self.pages.clone();
-        let passed = |(at, _): &(Point, usize)| *at < f.from;
-        let next = f.lookup.update(ui, input, passed, |ctx, query| {
+    fn search(&mut self, ui: &mut Ui, icons: &Icons, find: &mut Find) {
+        let here = match self.selected() {
+            Some((start, _)) => start,
+            None => Point {
+                piece: self.here.unwrap_or(self.layout.position().0),
+                byte: 0,
+            },
+        };
+        let pages = &self.pages;
+        let scan = |ctx: &egui::Context, pattern: &Pattern, from| {
+            let pages = pages.clone();
             let mut piece = 0;
-            crate::find::Lookup::scan(ctx, query, f.case, move |found, re, slice| {
+            find::scan(ctx, pattern, move |found, re, slice| {
                 while let Some(p) = pages.pieces.get(piece) {
                     if slice.checkpoint(piece, || p.text.len() > 4096) {
                         return false;
                     }
-                    found.extend(re.find_iter(&p.text).map(|m| {
+                    found.hits.extend(re.find_iter(&p.text).map(|m| {
                         let byte = m.start();
                         (Point { piece, byte }, m.end())
                     }));
                     piece += 1;
                 }
+                found.first = found.hits.partition_point(|hit| *hit < from);
                 true
             })
-        });
-        if let Some((at, _)) = next {
+        };
+        let hint = "Find in file";
+        if let Some((at, _)) = self.finder.show(ui, icons, find, hint, (here, 0), scan) {
             self.layout.reveal(at.piece, at.byte);
             self.here = Some(at.piece);
+            self.selection = None;
             self.updated = true;
         }
     }
@@ -583,21 +574,19 @@ impl Preview {
         let p = &self.pages.pieces[i];
         let word = DIFF[p.side.unwrap_or(1)].word;
         let mut marks: Vec<_> = p.words.iter().map(|r| (r.clone(), word)).collect();
-        if self.find.open {
-            let hits = self.find.lookup.hits();
-            let current = self.find.lookup.position().map(|(n, _)| n);
-            let first = hits.partition_point(|(at, _)| at.piece < i);
-            for (n, (at, end)) in hits.iter().enumerate().skip(first) {
-                if at.piece != i {
-                    break;
-                }
-                let ink = if current == Some(n) {
-                    CURRENT_MATCH
-                } else {
-                    MATCH
-                };
-                marks.push((at.byte..*end, ink));
+        let hits = self.finder.marks();
+        let current = self.finder.position().map(|(n, _)| n);
+        let first = hits.partition_point(|(at, _)| at.piece < i);
+        for (n, (at, end)) in hits.iter().enumerate().skip(first) {
+            if at.piece != i {
+                break;
             }
+            let ink = if current == Some(n) {
+                CURRENT_MATCH
+            } else {
+                MATCH
+            };
+            marks.push((at.byte..*end, ink));
         }
         if let Some((a, b)) = self.selected()
             && (a.piece..=b.piece).contains(&i)
@@ -613,6 +602,7 @@ impl Preview {
         &mut self,
         ui: &mut Ui,
         icons: &Icons,
+        find: &mut Find,
         frames: &mut Frames,
         hover: &mut Option<Hover>,
         active: bool,
@@ -635,7 +625,7 @@ impl Preview {
                     );
             });
         }
-        self.search(ui, icons, active);
+        self.search(ui, icons, find);
         if self.pages.pieces.is_empty() {
             let text = if self.layout.embedded {
                 "No description"

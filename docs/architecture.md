@@ -84,7 +84,9 @@ are undone while it is read, so paging, Find, selection and comparison work
 on the result without knowing.
 
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
-its own Find and change positions. JSON, tables and Markdown implement it. A format
+its matches and change positions. JSON, tables and Markdown implement it. What
+Find looks for and whether it is open belong to the window, which also shows the
+bar. Such a viewer adds a [Finder](../src/find/finder.rs) with its own scan. A format
 with a meaningful position can carry a typed bookmark through Back and reload.
 Finding it again can take long, so do that on the reader, which can tell when
 nobody waits any more. On the window's thread, leave it for later.
