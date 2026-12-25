@@ -106,16 +106,20 @@ pub fn dir() -> PathBuf {
         .join("tercet/marks")
 }
 
-// Never expand compressed data for a review mark. Above the limit, a write
-// invalidates the mark.
+// Above the limit, a write invalidates the mark.
+const LIMIT: u64 = 8 << 20;
+
+/// What a mark on a file with these contents remembers of them.
+pub fn version(bytes: &[u8]) -> Option<u64> {
+    (bytes.len() as u64 <= LIMIT).then(|| crate::files::raw_version(bytes))
+}
+
+// Never expand compressed data for a review mark.
 fn digest(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Option<u64> {
-    const LIMIT: u64 = 8 << 20;
     let mut src = Source::version(s, false, path, cancel).ok()?;
-    let whole = src.size <= LIMIT
-        && src.buffer_up_to(LIMIT).is_ok()
-        && src.size <= LIMIT
-        && src.prefix.len() as u64 == src.size;
-    whole.then(|| crate::files::raw_version(&src.prefix))
+    let whole =
+        src.size <= LIMIT && src.buffer_up_to(LIMIT).is_ok() && src.prefix.len() as u64 == src.size;
+    whole.then(|| version(&src.prefix)).flatten()
 }
 
 impl Check {

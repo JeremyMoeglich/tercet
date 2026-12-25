@@ -37,23 +37,62 @@ impl fmt::Display for Edit {
 }
 
 impl Edit {
-    // The separator that came with a name says little in a list.
+    // The comma that came with a new name says little in a list, and neither
+    // does punctuation around an edit that stayed as it was.
     fn brief(&self) -> Self {
-        let one_sided = self.0.iter().any(|s| s.is_empty());
-        let separator = |c| matches!(c, ',' | ';' | ' ') || one_sided && matches!(c, '.' | ':');
-        Self(self.0.each_ref().map(|s| match s.trim_matches(separator) {
-            "" => s.clone(),
-            name => name.into(),
-        }))
+        let mut sides = self.0.each_ref().map(AsRef::as_ref);
+        let one_sided = sides.contains(&"");
+        let separator = |c| matches!(c, ',' | ';' | ' ');
+        if let Some(name) = sides.iter_mut().find(|s| one_sided && !s.is_empty()) {
+            let end = |c| separator(c) || matches!(c, '.' | ':');
+            *name = name.trim_start_matches(separator).trim_end_matches(end);
+        }
+        while let [Some(c), Some(d)] = sides.map(|s| s.chars().next_back())
+            && c == d
+            && separator(c)
+        {
+            sides = sides.map(|s| &s[..s.len() - 1]);
+        }
+        Self(sides.map(Into::into))
     }
 
     // A rename often covers a_b, a-b, AB and Ab at the same time.
     fn key(&self) -> Self {
         let brief = self.brief();
-        let fold = |s: &str| s.to_lowercase().replace(['_', '-'], "").into();
+        let fold = |s: &str| {
+            let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+            let s = s.strip_prefix('.').unwrap_or(s).trim_start_matches(':');
+            let mut last = None;
+            let mut rest = s.chars();
+            let mut out = String::new();
+            while let Some(c) = rest.next() {
+                if !(matches!(c, '_' | '-') && letter(last) && letter(rest.clone().next())) {
+                    out.extend(c.to_lowercase());
+                }
+                last = Some(c);
+            }
+            out.into()
+        };
         let key = Self(brief.0.each_ref().map(|s| fold(s)));
         if key.0[0] == key.0[1] { brief } else { key }
     }
+
+    // A row has a single line.
+    fn name(&self) -> String {
+        let text = self.brief().to_string();
+        text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The tokens on both sides that differ, or their surroundings with them.
+type Hunk = [Range<usize>; 2];
+
+fn starts(h: &Hunk) -> [usize; 2] {
+    h.each_ref().map(|r| r.start)
+}
+
+fn ends(h: &Hunk) -> [usize; 2] {
+    h.each_ref().map(|r| r.end)
 }
 
 struct Token<'a> {
@@ -95,13 +134,10 @@ impl<'a> Side<'a> {
     }
 
     // The space in front of a token, or at the end.
-    fn gap(&self, i: usize) -> Range<usize> {
+    fn space(&self, i: usize) -> &'a str {
         let start = i.checked_sub(1).map_or(0, |i| self.tokens[i].range.end);
-        let end = self
-            .tokens
-            .get(i)
-            .map_or(self.text.len(), |t| t.range.start);
-        start..end
+        let next = self.tokens.get(i);
+        &self.text[start..next.map_or(self.text.len(), |t| t.range.start)]
     }
 
     fn slice(&self, r: &Range<usize>) -> &'a str {
@@ -111,60 +147,86 @@ impl<'a> Side<'a> {
         &self.text[self.tokens[r.start].range.start..self.tokens[r.end - 1].range.end]
     }
 
-    // The same text up to where either end meets the given characters.
-    fn around(&self, r: &Range<usize>, stop: impl Fn(char) -> bool) -> &'a str {
-        let start = self.gap(r.start).end;
-        let end = if r.is_empty() {
-            start
-        } else {
-            self.tokens[r.end - 1].range.end
-        };
-        let before = self.text[..start].trim_end_matches(|c| !stop(c)).len();
-        let after = &self.text[end..];
-        &self.text[before..end + after.find(stop).unwrap_or(after.len())]
+    // Its lines are indented as far as they are from the first one.
+    fn text(&self, r: &Range<usize>) -> Box<str> {
+        let text = self.slice(r);
+        if !text.contains('\n') {
+            return text.into();
+        }
+        let start = self.tokens[r.start].range.start;
+        let line = &self.text[self.text[..start].rfind('\n').map_or(0, |i| i + 1)..];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        text.replace(&format!("\n{indent}"), "\n").into()
     }
 }
 
 // A formatter breaks and joins lines around a longer or shorter name,
 // next to some punctuation. Any other difference in space could mean
 // something, also at either end of the text.
-fn reflowed(sides: &[Side; 2], gaps: [Range<usize>; 2]) -> bool {
-    let breaks = [0, 1].map(|i| sides[i].text[gaps[i].clone()].contains('\n'));
-    if breaks[0] == breaks[1] {
-        return false;
-    }
-    let i = usize::from(breaks[0]);
-    let before = &sides[i].text[..gaps[i].start];
-    let after = &sides[i].text[gaps[i].end..];
-    let ends = [before.chars().next_back(), after.chars().next()];
-    if ends.iter().any(Option::is_none) || ends.iter().flatten().all(|&c| word(c)) {
-        return false;
-    }
-    // Joining a line to a comment hides it.
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    !["//", "#", "--"].iter().any(|mark| line.contains(mark))
+fn reflowed(sides: &[Side; 2], at: [usize; 2]) -> bool {
+    let breaks = [0, 1].map(|i| sides[i].space(at[i]).contains('\n'));
+    let wraps = |i: usize| {
+        let Side { text, tokens } = &sides[i];
+        let Some(last) = at[i].checked_sub(1).map(|n| &tokens[n]) else {
+            return false;
+        };
+        let Some(next) = tokens.get(at[i]) else {
+            return false;
+        };
+        // Joining a line to a comment hides it.
+        let line = text[..last.range.end]
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default();
+        !comments(line) && !(last.text.ends_with(word) && next.text.starts_with(word))
+    };
+    breaks[0] != breaks[1] && wraps(0) && wraps(1)
 }
 
-// What follows an inserted or removed piece can take over the space in
-// front of it, but stays as far from the start of its line.
-fn beside(sides: &[Side; 2], gaps: &[Range<usize>; 2]) -> bool {
-    let [old, new] = [0, 1].map(|i| {
-        let gap = &sides[i].text[gaps[i].clone()];
-        let line = gap.rsplit_once('\n').map(|(_, indent)| indent);
-        line.or((gaps[i].start == 0).then_some(gap))
-    });
-    old.is_none() || new.is_none() || old == new || sides.iter().any(|s| s.tokens.is_empty())
+fn spaced(sides: &[Side; 2], at: [usize; 2]) -> bool {
+    sides[0].space(at[0]) == sides[1].space(at[1]) || reflowed(sides, at)
+}
+
+// Whether what follows on the same line could be part of a comment.
+fn comments(line: &str) -> bool {
+    ["//", "#", "--"].iter().any(|mark| line.contains(mark))
+}
+
+// An edit says nothing about the text on either side of it. That has to keep
+// its lines and their indentation.
+fn undisturbed(sides: &[Side; 2], h: &Hunk) -> bool {
+    let (front, back) = (starts(h), ends(h));
+    let Some(i) = h.iter().position(Range::is_empty) else {
+        return spaced(sides, front) && spaced(sides, back);
+    };
+    if sides[i].text.is_empty() {
+        return true;
+    }
+    // There was one space where the inserted piece now has two. What follows
+    // it stays on its line, or on the one that the piece now begins.
+    let space = sides[i].space(front[i]);
+    let [first, last] = [front, back].map(|at| sides[1 - i].space(at[1 - i]));
+    if front != [0; 2] && !space.contains('\n') {
+        return (!first.contains('\n') || reflowed(sides, front))
+            && (!last.contains('\n') || reflowed(sides, back));
+    }
+    let indent = space.rsplit('\n').next();
+    if last.contains('\n') {
+        (first == space || last == space) && last.rsplit('\n').next() == indent
+    } else {
+        first == space
+    }
 }
 
 // The same insertion next to a repeated token can be placed in several
 // ways, "a, " or ", a". Settle on one, preferably from a space on.
-fn settle(sides: &[Side; 2], h: &mut [Range<usize>; 2], from: usize, to: usize) {
+fn settle(sides: &[Side; 2], h: &mut Hunk, within: Hunk) {
     let i = usize::from(h[0].is_empty());
     if !h[1 - i].is_empty() {
         return;
     }
     let t = &sides[i].tokens;
-    let shift = |h: &mut [Range<usize>; 2], back: bool| {
+    let shift = |h: &mut Hunk, back: bool| {
         for r in h {
             *r = if back {
                 r.start - 1..r.end - 1
@@ -173,21 +235,49 @@ fn settle(sides: &[Side; 2], h: &mut [Range<usize>; 2], from: usize, to: usize) 
             };
         }
     };
-    while h[i].start > from && t[h[i].start - 1].text == t[h[i].end - 1].text {
+    while h[i].start > within[i].start && t[h[i].start - 1].text == t[h[i].end - 1].text {
         shift(h, true);
     }
     let rank = |r: &Range<usize>| {
-        let gap = &sides[i].text[sides[i].gap(r.start)];
-        (!gap.is_empty()) as u8 + gap.contains('\n') as u8
+        let space = sides[i].space(r.start);
+        (!space.is_empty()) as u8 + space.contains('\n') as u8
     };
     let mut best = h.clone();
-    while h[i].end < to && t[h[i].start].text == t[h[i].end].text {
+    while h[i].end < within[i].end && t[h[i].start].text == t[h[i].end].text {
         shift(h, false);
         if rank(&h[i]) >= rank(&best[i]) {
             best = h.clone();
         }
     }
     *h = best;
+}
+
+// Take in the same surroundings on both sides, with any other hunk there, up
+// to where both meet the given space.
+fn widen(sides: &[Side; 2], hunks: &[Hunk], k: usize, stop: impl Fn(&str) -> bool) -> Hunk {
+    let stops = |at: [usize; 2]| stop(sides[0].space(at[0])) && stop(sides[1].space(at[1]));
+    let mut start = starts(&hunks[k]);
+    let mut above = hunks[..k].iter().rev().peekable();
+    while start != [0; 2] && !stops(start) {
+        start = match above.next_if(|h| ends(h) == start) {
+            Some(h) => starts(h),
+            None => start.map(|n| n - 1),
+        };
+    }
+    let mut end = ends(&hunks[k]);
+    let mut below = hunks[k + 1..].iter().peekable();
+    while end != sides.each_ref().map(|s| s.tokens.len()) && !stops(end) {
+        end = match below.next_if(|h| starts(h) == end) {
+            Some(h) => ends(h),
+            None => end.map(|n| n + 1),
+        };
+    }
+    [start[0]..end[0], start[1]..end[1]]
+}
+
+fn holds(outer: &Hunk, inner: &Hunk) -> bool {
+    let within = |(a, b): (&Range<usize>, &Range<usize>)| a.start <= b.start && b.end <= a.end;
+    outer.iter().zip(inner).all(within)
 }
 
 // A number, a sign or a single letter means nothing on its own.
@@ -199,6 +289,23 @@ fn telling(s: &str) -> bool {
                 .iter()
                 .any(|v| w.eq_ignore_ascii_case(v))
     })
+}
+
+// Whether an edit can be understood without the text around it. It shouldn't
+// end within a string, open a bracket or turn what follows into a comment.
+fn clear(sides: &[Side; 2], h: &Hunk) -> bool {
+    let depth = |s: &str| {
+        let count = |set: [char; 3]| s.matches(set).count() as isize;
+        count(['(', '[', '{']) - count([')', ']', '}'])
+    };
+    let whole = |i: usize| {
+        let ends = h[i].end == sides[i].tokens.len() || sides[i].space(h[i].end).contains('\n');
+        let text = sides[i].slice(&h[i]);
+        text.matches(['"', '`']).count().is_multiple_of(2) && (ends || !comments(text))
+    };
+    let edit = [0, 1].map(|i| sides[i].slice(&h[i]));
+    let telling = edit.iter().any(|s| telling(s));
+    telling && depth(edit[0]) == depth(edit[1]) && whole(0) && whole(1)
 }
 
 /// Every edit between two texts, or None if they can't all be named.
@@ -239,64 +346,69 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
     input.update_before(sides[0].tokens.iter().map(|t| t.text));
     input.update_after(sides[1].tokens.iter().map(|t| t.text));
     let diff = Diff::compute(Algorithm::Myers, &input);
-    let mut hunks = diff
+    let mut hunks: Vec<Hunk> = diff
         .hunks()
         .map(|h| [h.before, h.after].map(|r| r.start as usize..r.end as usize))
-        .chain([end.map(|n| n..n)])
-        .peekable();
-    let mut named = false;
-    let mut done = [0; 2];
-    let mut after = false;
-    while let Some(mut h) = hunks.next() {
-        let last = h[0].start == end[0] && h[1].start == end[1];
-        if let Some(next) = hunks.peek() {
-            let i = usize::from(h[0].is_empty());
-            settle(sides, &mut h, done[i], next[i].start);
+        .collect();
+    for k in 0..hunks.len() {
+        // Leave a token between any two of them.
+        let from = k
+            .checked_sub(1)
+            .map_or([0; 2], |k| ends(&hunks[k]).map(|n| n + 1));
+        let to = (hunks.get(k + 1)).map_or(end, |h| starts(h).map(|n| n - 1));
+        settle(sides, &mut hunks[k], [from[0]..to[0], from[1]..to[1]]);
+        if !undisturbed(sides, &hunks[k]) {
+            return None;
         }
-        // Removing "x " from "(x y)" takes a space from its neighbour.
-        let edge = !last && h.iter().any(Range::is_empty);
-        let same = h[0].start - done[0];
-        for k in 0..=same {
-            let gaps = [0, 1].map(|i| sides[i].gap(done[i] + k));
-            if sides[0].text[gaps[0].clone()] != sides[1].text[gaps[1].clone()]
-                && !((k == 0 && after || k == same && edge) && beside(sides, &gaps))
-                && !reflowed(sides, gaps)
-            {
-                return None;
-            }
+    }
+    // Everything in between stayed as it was.
+    let mut at = [0; 2];
+    let mut next = hunks.iter().peekable();
+    loop {
+        if let Some(h) = next.next_if(|h| starts(h) == at) {
+            at = ends(h);
+        } else if !spaced(sides, at) {
+            return None;
         }
-        after = edge;
-        done = [h[0].end, h[1].end];
-        if last {
+        if at == end {
             break;
         }
-        let mut edit = [0, 1].map(|i| sides[i].slice(&h[i]));
+        at = at.map(|n| n + 1);
+    }
+    let mut named: Vec<Hunk> = vec![];
+    for (k, h) in hunks.iter().enumerate() {
         // A list spread over several lines gains a comma at its end.
-        let i = usize::from(edit[0].is_empty());
-        if edit[1 - i].is_empty() && edit[i] == "," {
-            let gaps = [0, 1].map(|i| sides[i].gap(h[i].end));
+        let i = usize::from(h[0].is_empty());
+        if h[1 - i].is_empty() && sides[i].slice(&h[i]) == "," {
             let next = sides[i].tokens.get(h[i].end).map(|t| t.text);
-            if matches!(next, Some(")" | "]" | "}" | ">")) && reflowed(sides, gaps) {
+            if matches!(next, Some(")" | "]" | "}" | ">"))
+                && sides[i].space(h[i].end).contains('\n')
+                && reflowed(sides, ends(h))
+            {
                 continue;
             }
         }
-        if !edit.iter().any(|s| telling(s)) {
-            edit = [0, 1].map(|i| sides[i].around(&h[i], char::is_whitespace));
+        let mut edit = h.clone();
+        if !clear(sides, &edit) {
+            edit = widen(sides, &hunks, k, |space| !space.is_empty());
         }
-        if !edit.iter().any(|s| telling(s)) {
-            edit = [0, 1].map(|i| sides[i].around(&h[i], |c| c == '\n'));
+        if !clear(sides, &edit) {
+            edit = widen(sides, &hunks, k, |space| space.contains('\n'));
         }
-        if !edit.iter().any(|s| telling(s)) {
-            return None;
+        // Wider edits speak for the ones they took in.
+        while named.pop_if(|e| holds(&edit, e)).is_some() {}
+        if !named.last().is_some_and(|e| holds(e, &edit)) {
+            named.push(edit);
         }
-        let edit = edit.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
-        if edit.iter().any(|s| s.len() > NAME) {
-            return None;
-        }
-        found.insert(Edit(edit.map(String::into_boxed_str)));
-        named = true;
     }
-    Some(named)
+    for h in &named {
+        let edit = Edit([0, 1].map(|i| sides[i].text(&h[i])));
+        if !edit.0.iter().any(|s| telling(s)) || edit.0.iter().any(|s| s.len() > NAME) {
+            return None;
+        }
+        found.insert(edit);
+    }
+    Some(!named.is_empty())
 }
 
 /// One changed file and its edits.
@@ -318,10 +430,13 @@ impl<'a> File<'a> {
         if !matches!(change.kind, 'M' | 'R') || old != new || matches!(new, SYMLINK | GITLINK) {
             return None;
         }
-        let [Ok(old), Ok(new)] = sides.map(std::str::from_utf8) else {
-            return None;
-        };
-        let mut found = edits(old, new)?;
+        let mut found = BTreeSet::new();
+        if sides[0] != sides[1] {
+            let [Ok(old), Ok(new)] = sides.map(std::str::from_utf8) else {
+                return None;
+            };
+            found = edits(old, new)?;
+        }
         if let Some(from) = &change.old {
             found.extend(edits(from, path)?);
         }
@@ -422,7 +537,7 @@ impl Group {
         let names = edits
             .iter()
             .filter(|(e, _)| seen.insert(e.key()))
-            .map(|(e, _)| e.brief().to_string())
+            .map(|(e, _)| e.name())
             .collect();
         let files = files.iter().map(|f| (f.path.to_owned(), f.version));
         Self {
@@ -491,16 +606,12 @@ fn names(sets: &[(Vec<usize>, Vec<&File>)]) -> Option<Vec<usize>> {
 fn an_edit_is_named_in_full_or_not_at_all() {
     let named = |old: &str, new: &str| {
         let found = edits(old, new)?;
-        Some(found.iter().map(Edit::to_string).collect::<Vec<_>>())
+        Some(found.iter().map(Edit::name).collect::<Vec<_>>())
     };
     for (old, new, names) in [
         ("use a::store;\n", "use a::rows;\n", &["store → rows"][..]),
-        ("f(id, row, x)\n", "f(id, x)\n", &["− row,"]),
-        (
-            "f(\n    id,\n)\n",
-            "f(\n    id,\n    now,\n)\n",
-            &["+ now,"],
-        ),
+        ("f(id, row, x)\n", "f(id, x)\n", &["− row"]),
+        ("f(\n    id,\n)\n", "f(\n    id,\n    now,\n)\n", &["+ now"]),
         // The formatter wrapped the longer line.
         (
             "go(ab, cd)\n",
@@ -508,15 +619,39 @@ fn an_edit_is_named_in_full_or_not_at_all() {
             &["go → travel"],
         ),
         // What a value belongs to is part of the edit.
-        ("on: true,\n", "on: false,\n", &["on: true, → on: false,"]),
+        ("on: true,\n", "on: false,\n", &["on: true → on: false"]),
         ("wait(1)\n", "wait(2)\n", &["wait(1) → wait(2)"]),
+        ("x = 1\n", "x = 1;\n", &[]),
+        ("name = 1\n", "name = 1;\n", &["name = 1 → name = 1;"]),
+        (
+            "a: string;\n",
+            "a: string | null;\n",
+            &["string → string | null"],
+        ),
+        (
+            "'a'\n\"use it\"\n",
+            "'a'\n\"use it\";\n",
+            &["\"use it\" → \"use it\";"],
+        ),
+        ("    // go();\n", "    go();\n", &["// go() → go()"]),
+        ("go();\n", "// off go();\n", &["go() → // off go()"]),
+        (
+            "return a + one\n",
+            "return (a + one)\n",
+            &["return a + one → return (a + one)"],
+        ),
+        (
+            "f(1)(2, go)\n",
+            "f(3)(4, go)\n",
+            &["f(1)(2, go) → f(3)(4, go)"],
+        ),
         (
             "let is = a < b;\n",
             "let is = a <= b;\n",
-            &["let is = a < b; → let is = a <= b;"],
+            &["let is = a < b → let is = a <= b"],
         ),
     ] {
-        assert_eq!(named(old, new).unwrap(), names, "{new}");
+        assert_eq!(named(old, new).unwrap_or_default(), names, "{new}");
     }
     for (old, new) in [
         // Space can carry meaning, whether or not something else changed.
@@ -528,11 +663,120 @@ fn an_edit_is_named_in_full_or_not_at_all() {
         ("go(a)", "run(a)\n"),
         ("    go()\n    a\n", "a\n"),
         ("}\n", ")\n"),
+        // An insertion doesn't pull code into a comment or out of it.
+        ("on() // why\ngo()\n", "on() // why not go()\n"),
+        ("on() // why go()\n", "on() // why not\ngo()\n"),
     ] {
         assert_eq!(named(old, new), None, "{new}");
     }
     let long = format!("{}\n", "word ".repeat(40));
     assert_eq!(named("", &long), None);
+}
+
+// Doing what the names say somewhere in the old text has to lead to the new one.
+#[test]
+fn the_names_account_for_every_difference() {
+    fn pieces(text: &str) -> Vec<&str> {
+        let mut found = vec![];
+        for (i, line) in text.split('\n').enumerate() {
+            found.extend((i > 0).then_some("\n"));
+            found.extend(Side::new(line).tokens.iter().map(|t| t.text));
+        }
+        found
+    }
+    // Next to punctuation, but not after a comment, a line can be wrapped. The
+    // last one of a list then gains a comma.
+    let wraps = |text: &[&str], at: usize| {
+        let line = text[..at].rsplit(|t| *t == "\n").next().unwrap();
+        let ends = [at.checked_sub(1), Some(at + 1)].map(|i| text.get(i?));
+        let after = text.iter().skip(at + 1).find(|t| **t != "\n");
+        text[at..].starts_with(&[",", "\n"]) && after == Some(&")")
+            || text.get(at) == Some(&"\n")
+                && ends.iter().all(Option::is_some)
+                && ends.iter().flatten().any(|t| !t.contains(word))
+                && !line.windows(2).any(|w| w == ["/", "/"])
+    };
+    // Where a side ends up. A name may leave out what separates it.
+    let ends = |text: &[&str], name: &[&str], alone: bool| {
+        let extra = |text: &[&str]| {
+            let separator = |t: &&&str| [",", ";", ".", ":", "\n"].contains(*t);
+            let n = text.iter().take_while(separator).count();
+            if alone && !name.is_empty() { n } else { 0 }
+        };
+        let starts = (0..=extra(text)).filter(|&n| text[n..].starts_with(name));
+        let ends = starts.flat_map(|n| {
+            let end = n + name.len();
+            end..=end + extra(&text[end..])
+        });
+        ends.collect::<Vec<_>>()
+    };
+    let follows = |old: &[&str], new: &[&str], names: &[[Vec<&str>; 2]]| {
+        let mut reached = vec![vec![false; new.len() + 1]; old.len() + 1];
+        reached[0][0] = true;
+        for i in 0..=old.len() {
+            for j in 0..=new.len() {
+                if !reached[i][j] {
+                    continue;
+                }
+                if i < old.len() && old.get(i) == new.get(j) {
+                    reached[i + 1][j + 1] = true;
+                }
+                if wraps(old, i) {
+                    reached[i + 1][j] = true;
+                }
+                if wraps(new, j) {
+                    reached[i][j + 1] = true;
+                }
+                for [from, to] in names {
+                    let alone = from.is_empty() || to.is_empty();
+                    for x in ends(&old[i..], from, alone) {
+                        for y in ends(&new[j..], to, alone) {
+                            reached[i + x][j + y] = true;
+                        }
+                    }
+                }
+            }
+        }
+        reached[old.len()][new.len()]
+    };
+    let words = [
+        "go", "rows", "x", "1", "2", "null", "(", ")", ",", ";", "//", "|", "!", ".", " ", " ",
+        " ", "\n",
+    ];
+    let mut seed = 77u32;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 16) as usize % n
+    };
+    let mut named = 0;
+    for _ in 0..40_000 {
+        let mut text: Vec<_> = (0..2 + random(12))
+            .map(|_| words[random(words.len())])
+            .collect();
+        let old = text.concat() + "\n";
+        for _ in 0..1 + random(3) {
+            let at = random(text.len());
+            let end = at + random(2);
+            let new = (0..random(3)).map(|_| words[random(words.len())]);
+            text.splice(at..end, new.collect::<Vec<_>>());
+            text.push(" ");
+        }
+        let new = text.concat().trim_end_matches(' ').to_owned() + "\n";
+        let Some(found) = edits(&old, &new) else {
+            continue;
+        };
+        named += 1;
+        let names: Vec<_> = found.iter().map(Edit::brief).collect();
+        let names: Vec<_> = names
+            .iter()
+            .map(|e| e.0.each_ref().map(|s| pieces(s)))
+            .collect();
+        let [a, b] = [&old, &new].map(|s| pieces(s));
+        assert!(follows(&a, &b, &names), "{old:?} {new:?} {found:?}");
+    }
+    assert!(named > 5_000, "{named}");
 }
 
 #[test]
@@ -570,4 +814,14 @@ fn only_files_with_nothing_else_are_grouped() {
     let listed: Vec<_> = found.0[0].files.keys().map(String::as_str).collect();
     assert_eq!(listed, ["a.ts", "b.ts", "d.ts", "rows/g.ts"]);
     assert!(Repeats::find(&files[..3]).0.is_empty());
+
+    // A sign doesn't separate words.
+    let signs = ["at(-1)", "at(1)"];
+    let keys = signs.map(|old| edits(old, "at(2)").unwrap().pop_first().unwrap().key());
+    assert_ne!(keys[0], keys[1]);
+    // An image that moved along holds nothing else.
+    let bytes: [&[u8]; 2] = [b"\xff\0"; 2];
+    let moved = File::new("rows/g.ts", &renamed, bytes, None).unwrap();
+    assert_eq!(moved.edits, edits("store/g.ts", "rows/g.ts").unwrap());
+    assert!(File::new("rows/g.ts", &renamed, [b"\xff\0", b"\xff\x01"], None).is_none());
 }

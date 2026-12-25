@@ -5,6 +5,7 @@ use crate::{
     document::Comparison,
     format,
     git::{COMPARED, Change, Counts, Snapshot, Stats},
+    marks,
     moves::{self, Links},
     pages::Versions,
     repeats::{self, Repeats},
@@ -47,10 +48,10 @@ pub fn find(
         let moved = moves::File::new(path, names, texts, &file.diff, &hash, left);
         lines.fetch_add(moved.count(), Ordering::Relaxed);
         let version = s.right.is_none();
-        let version = version.then(|| crate::files::raw_version(&file.bytes[1]));
+        let version = version.then(|| marks::version(&file.bytes[1])).flatten();
         let sides = file.bytes.each_ref().map(Vec::as_slice);
         let repeated = repeats::File::new(path, change, sides, version);
-        ((path.to_owned(), file.counts()), moved, repeated)
+        (file.counts().map(|c| (path.to_owned(), c)), moved, repeated)
     });
     if cancel() {
         return Links::new();
@@ -65,7 +66,7 @@ pub fn find(
     let mut stats = Stats::new();
     let (mut moved, mut repeated) = (vec![], vec![]);
     for (counts, file, edits) in files {
-        stats.extend([counts]);
+        stats.extend(counts);
         moved.push(file);
         repeated.extend(edits);
     }
@@ -82,24 +83,27 @@ pub fn find(
 
 /// Only how much each file changed.
 pub fn count(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Stats> {
-    let files = read(s, &cancel, |path, _, file| (path.to_owned(), file.counts()))?;
-    Ok(files.into_iter().collect())
+    let files = read(s, &cancel, |path, _, file| {
+        Some((path.to_owned(), file.counts()?))
+    })?;
+    Ok(files.into_iter().flatten().collect())
 }
 
-/// Both versions of a changed text file. One that was added or deleted has an
-/// empty side.
+/// Both versions of a changed file. One that was added or deleted has an empty
+/// side. Any other than a text file is only here if it moved as it was.
 struct File {
     bytes: [Vec<u8>; 2],
+    text: bool,
     texts: [String; 2],
     diff: Diff,
 }
 
 impl File {
-    fn counts(&self) -> Counts {
-        Counts {
+    fn counts(&self) -> Option<Counts> {
+        self.text.then(|| Counts {
             plus: self.diff.count_additions() as usize,
             minus: self.diff.count_removals() as usize,
-        }
+        })
     }
 
     // Both sides must be accounted for before calling a move.
@@ -111,6 +115,7 @@ impl File {
     ) -> Result<Option<Self>> {
         let mut texts = [const { String::new() }; 2];
         let mut bytes = [vec![], vec![]];
+        let mut text = true;
         for side in 0..2 {
             if change.kind == ['A', 'D'][side] {
                 continue;
@@ -124,7 +129,8 @@ impl File {
             let Some(mut source) = source else {
                 return Ok(None);
             };
-            if !format::is_text(source.sample()) {
+            text &= format::is_text(source.sample());
+            if !text && change.kind != 'R' {
                 return Ok(None);
             }
             let encoding = source.encoding(0);
@@ -133,16 +139,26 @@ impl File {
             if read.is_err() || source.prefix.len() as u64 > MAX_INPUT {
                 return Ok(None);
             }
-            let (text, _) = encoding.decode_with_bom_removal(&source.prefix);
-            texts[side] = text.into_owned();
+            if text {
+                let (text, _) = encoding.decode_with_bom_removal(&source.prefix);
+                texts[side] = text.into_owned();
+            }
             bytes[side] = source.prefix;
         }
+        if !text && bytes[0] != bytes[1] {
+            return Ok(None);
+        }
         let diff = Comparison::Exact.diff(texts[0].as_bytes(), texts[1].as_bytes());
-        Ok(Some(Self { bytes, texts, diff }))
+        Ok(Some(Self {
+            bytes,
+            text,
+            texts,
+            diff,
+        }))
     }
 }
 
-// Visits every text file and returns the results in the order of the list.
+// Visits every file that can be compared. The results keep the order of the list.
 fn read<'a, T: Send>(
     s: &'a Snapshot,
     cancel: &(impl Fn() -> bool + Sync),
