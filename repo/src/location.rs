@@ -1,7 +1,7 @@
 //! A checked-out review remembers exactly what was put on disk. Restoring
 //! a location reads those commits and never runs a checkout.
 use crate::{
-    git::Compare,
+    git::{self, Compare},
     pair::Pair,
     remote::{Remote, Target},
 };
@@ -200,6 +200,10 @@ impl Location {
         match self {
             Self::File { file } => file.is_file(),
             Self::Pair(pair) => pair.missing().is_none(),
+            Self::Local {
+                root,
+                comparison: Some(cmp),
+            } => !git::gone(root) || git::outlives(root, cmp),
             _ => self.root().is_none_or(Path::is_dir),
         }
     }

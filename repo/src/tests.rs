@@ -317,6 +317,58 @@ fn diverged_branch_and_worktree() -> Result<()> {
     Ok(())
 }
 #[test]
+fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> Result<()> {
+    let t = init();
+    let main = t.path();
+    fs::write(main.join("file"), "one")?;
+    fs::write(main.join(".gitattributes"), "*.lock generated\n")?;
+    commit(main);
+    // Inside the main worktree, where Git would answer for that one instead.
+    let root = main.join("agents/a");
+    let add = ["worktree", "add", "-qB", "feat", root.to_str().unwrap()];
+    run(main, &add);
+    fs::write(root.join("file"), "two")?;
+    fs::write(root.join("deps.lock"), "")?;
+    commit(&root);
+    let branch = Compare::through("refs/heads/feat".into());
+    let staged = git::Local::Staged.comparison();
+    assert_eq!(git::index(&root, &branch)?.changes.len(), 2);
+
+    run(
+        main,
+        &["worktree", "remove", "--force", root.to_str().unwrap()],
+    );
+    fs::create_dir_all(root.join("target"))?;
+    fs::write(main.join("file"), "staged in main")?;
+    run(main, &["add", "file"]);
+    let s = git::index(&root, &branch)?;
+    assert_eq!(s.changes.len(), 2);
+    assert!(s.changes["deps.lock"].deferred);
+    assert_eq!(git::stats(&s)?["file"].plus, 1);
+    assert_eq!(
+        git::contents(&root, s.right.as_deref(), "file")?,
+        b"two".to_vec()
+    );
+    for cmp in [&staged, &Compare::branch(), &Compare::commit("HEAD".into())] {
+        assert!(git::index(&root, cmp).is_err());
+    }
+    assert!(git::contents(&root, Some(git::INDEX), "file").is_err());
+    assert!(git::resolve(&root, "HEAD~0").is_err());
+    assert_eq!(git::worktrees(&root, &|| false)?[0].branch, "main");
+
+    // Commits still arrive from other worktrees.
+    let mut watch = None;
+    Watch::sync(&mut watch, &s, &branch, &|| false)?;
+    let feat = main.join(".git/refs/heads/feat").canonicalize()?;
+    let moved = Changes::Paths([(feat, false)].into());
+    assert!(watch.unwrap().relevant(&s, moved).is_some());
+
+    fs::remove_dir_all(&root)?;
+    run(main, &add);
+    assert_eq!(git::index(&root, &staged)?.changes.len(), 0);
+    Ok(())
+}
+#[test]
 fn default_comparison_follows_the_nearest_local_or_fetched_fork() -> Result<()> {
     let dir = init();
     let root = dir.path();

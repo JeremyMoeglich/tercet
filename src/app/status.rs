@@ -78,7 +78,7 @@ impl App {
                 "Compare revisions…",
                 Action::Open(Dialog::Revisions(Pick::Range)),
             ),
-            Issue::Removed => (
+            Issue::Removed(main) => (
                 match r.location.pair().and_then(|pair| pair.missing()) {
                     Some(gone) => format!(
                         "{} no longer exists",
@@ -87,8 +87,9 @@ impl App {
                     .into(),
                     None => "Worktree no longer available".into(),
                 },
-                "Open…",
-                Action::Open(Dialog::Places),
+                main.as_ref().map_or("Open…", |_| "Open main worktree"),
+                main.as_ref()
+                    .map_or(Action::Open(Dialog::Places), |_| Action::MainWorktree),
             ),
             Issue::Folder => (
                 "Some files could not be listed".into(),

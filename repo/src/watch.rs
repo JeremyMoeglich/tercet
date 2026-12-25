@@ -64,6 +64,8 @@ struct Batch {
 pub struct Observer {
     inner: RecommendedWatcher,
     dirs: HashSet<PathBuf>,
+    // Folders to watch as soon as they are there again.
+    missing: HashSet<PathBuf>,
     changes: Arc<Mutex<Option<Batch>>>,
 }
 
@@ -110,6 +112,7 @@ impl Observer {
         Ok(Self {
             inner,
             dirs: HashSet::new(),
+            missing: HashSet::new(),
             changes,
         })
     }
@@ -122,6 +125,7 @@ impl Observer {
             .chain(dirs.difference(&self.dirs).map(PathOp::watch_non_recursive))
             .collect::<Vec<_>>();
         let mut failure = None;
+        self.missing.clear();
         while !batch.is_empty() {
             match self.inner.update_paths(batch) {
                 Ok(()) => break,
@@ -131,7 +135,11 @@ impl Observer {
                     match err.origin {
                         Some(PathOp::Watch(path, _)) => {
                             dirs.remove(&path);
-                            failure = Some(err.source);
+                            if matches!(path.try_exists(), Ok(false)) {
+                                self.missing.insert(path);
+                            } else {
+                                failure = Some(err.source);
+                            }
                         }
                         Some(PathOp::Unwatch(_)) => {}
                         _ => failure = Some(err.source),
@@ -148,10 +156,21 @@ impl Observer {
     }
 
     pub fn watches(&self, dirs: &HashSet<PathBuf>) -> bool {
-        dirs.is_subset(&self.dirs)
+        dirs.iter()
+            .all(|dir| self.dirs.contains(dir) || self.missing.contains(dir))
     }
 
     pub fn due(&mut self) -> Option<Changes> {
+        if self.missing.iter().any(|dir| dir.exists()) {
+            let _ = self.subscribe(&self.dirs | &self.missing);
+            // Whoever creates it is probably still filling it.
+            let now = Instant::now();
+            *self.changes.lock().unwrap() = Some(Batch {
+                first: now,
+                last: now,
+                changes: Changes::All,
+            });
+        }
         let mut batch = self.changes.lock().unwrap();
         let pending = batch.as_ref()?;
         // An appended log beside the open file can keep a directory
@@ -280,13 +299,21 @@ impl<'a> Watch<'a> {
     }
 
     fn new(root: &Path, cancel: &'a dyn Fn() -> bool) -> Result<Self> {
-        let dirs = git::line(root, &["rev-parse", "--git-dir", "--git-common-dir"])?;
+        let dirs = git::line(
+            root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+        )?;
         let (git_dir, common) = dirs.split_once('\n').context("Missing Git directory")?;
         Ok(Self {
             cancel,
             observer: Observer::new()?,
-            git_dir: root.join(git_dir),
-            common: root.join(common),
+            git_dir: git_dir.into(),
+            common: common.into(),
             metadata: HashSet::new(),
             nested: HashMap::new(),
             ignored: HashSet::new(),
@@ -488,4 +515,19 @@ impl<'a> Watch<'a> {
         }
         (git_changed || !paths.is_empty()).then_some(Changes::Paths(paths))
     }
+}
+
+#[test]
+fn a_folder_that_was_deleted_is_watched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a");
+    let mut observer = Observer::new().unwrap();
+    observer.subscribe([folder.clone()].into()).unwrap();
+    assert!(observer.due().is_none());
+    std::fs::create_dir(&folder).unwrap();
+    // Nothing is read before whoever creates it had time to fill it.
+    assert!(observer.due().is_none());
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(matches!(observer.due(), Some(Changes::All)));
+    assert!(observer.dirs.contains(&folder) && observer.missing.is_empty());
 }

@@ -270,6 +270,7 @@ pub struct Worktree {
     pub summary: String,
 }
 
+/// The main worktree comes first.
 pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>> {
     let raw = run(
         git(root).args(["worktree", "list", "--porcelain", "-z"]),
@@ -300,7 +301,7 @@ pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>
             }
         }
     }
-    result.retain(|w| !w.branch.is_empty() && w.root.exists());
+    result.retain(|w| !w.branch.is_empty() && !super::gone(&w.root));
     Ok(result)
 }
 

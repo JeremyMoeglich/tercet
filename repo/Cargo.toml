@@ -11,6 +11,7 @@ fixtures = []
 
 [dependencies]
 anyhow.workspace = true
+dunce.workspace = true
 notify = "9"
 percent-encoding.workspace = true
 serde.workspace = true
@@ -19,7 +20,6 @@ tempfile.workspace = true
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-dunce.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(unix)'.dependencies]

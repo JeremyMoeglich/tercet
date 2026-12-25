@@ -18,7 +18,8 @@ survive new features, with no promise of compatibility for outside callers.
    move between scans. Preserve the choice in history and use the resolved
    snapshot for reads. The older side is a revision or a plain folder.
    [Pair](../repo/src/pair.rs) compares two paths that no repository relates.
-   Ask the snapshot what a side is before running Git on it. All files reads
+   Ask the snapshot what a side is before running Git on it. Git runs in the
+   worktree, or in its repository once the worktree is gone. All files reads
    the directory independently of Git. [Checkout](../repo/src/checkout.rs)
    owns worktree creation and switching, including the final checks immediately
    before mutation.

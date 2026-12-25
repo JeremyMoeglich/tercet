@@ -15,8 +15,38 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
+
+// Where the commits of each linked worktree are kept. Deleting its folder
+// leaves them there, along with its branch.
+static HOMES: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+
+fn remember_home(root: &Path) -> Option<()> {
+    let link = fs::read_to_string(root.join(".git")).ok()?;
+    let dir = root.join(link.strip_prefix("gitdir: ")?.trim_end());
+    let common = fs::read_to_string(dir.join("commondir")).ok()?;
+    let home = dunce::canonicalize(dir.join(common.trim_end())).ok()?;
+    HOMES.lock().unwrap().insert(root.into(), home);
+    Some(())
+}
+
+/// Whether this is no longer a worktree. A build that was still running can
+/// leave a folder behind, where Git would answer for a repository around it.
+pub fn gone(root: &Path) -> bool {
+    matches!(root.join(".git").try_exists(), Ok(false))
+}
+
+// What to ask instead of a worktree that is gone.
+fn home(root: &Path) -> Option<PathBuf> {
+    let home = HOMES.lock().unwrap().get(root).cloned();
+    home.filter(|_| gone(root))
+}
+
+/// Whether the commits to compare are still there without their worktree.
+pub fn outlives(root: &Path, compare: &Compare) -> bool {
+    compare.shared() && home(root).is_some()
+}
 
 pub(crate) fn git(root: &Path) -> Command {
     let mut c = crate::command("git");
@@ -38,7 +68,14 @@ pub(crate) fn git(root: &Path) -> Command {
     ] {
         c.env_remove(name);
     }
-    c.current_dir(root)
+    let home = home(root);
+    if home.is_some() {
+        // This index belongs to another worktree, and reading attributes
+        // takes some worktree even if they come from a commit.
+        c.env("GIT_INDEX_FILE", root.join(".git/index"));
+        c.env("GIT_WORK_TREE", ".");
+    }
+    c.current_dir(home.as_deref().unwrap_or(root))
         .args([
             "--no-optional-locks",
             "--literal-pathspecs",
@@ -466,6 +503,9 @@ impl std::fmt::Display for Unresolved {
 }
 
 pub fn resolve(root: &Path, rev: &str) -> Result<String> {
+    if matches!(rev.split(['~', '^', '@']).next(), Some("" | "HEAD")) && home(root).is_some() {
+        bail!(Unresolved(rev.to_owned()));
+    }
     // A search such as :/fix takes everything after it as its text, and
     // finds only commits.
     let peel = if rev.starts_with(":/") {
@@ -491,6 +531,9 @@ pub fn resolve(root: &Path, rev: &str) -> Result<String> {
 // Read both from one Git process. A named branch at the same commit
 // is still a different checkout.
 fn head_ref(root: &Path) -> Option<(String, String)> {
+    if home(root).is_some() {
+        return None;
+    }
     let raw = run(
         git(root).args(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]),
         || false,
@@ -1114,6 +1157,12 @@ pub fn index(root: &Path, compare: &Compare) -> Result<Index> {
 }
 
 pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) -> Result<Index> {
+    ensure!(
+        !gone(root) || outlives(root, compare),
+        "Not a Git worktree · {}",
+        root.display()
+    );
+    remember_home(root);
     // Git status provides both layers, missing files and untracked paths
     // in a single traversal. Read the tracked names straight from the index.
     std::thread::scope(|scope| {

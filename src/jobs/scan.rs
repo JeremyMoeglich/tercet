@@ -32,6 +32,9 @@ pub(super) struct Scanner {
 // you read are worse.
 const PATIENCE: Duration = Duration::from_millis(400);
 
+// Creating a worktree again takes several steps. Try again in between.
+const RETRY: Duration = Duration::from_secs(1);
+
 struct Analysis {
     snapshot: Arc<Snapshot>,
     cancel: Receiver<()>,
@@ -143,6 +146,14 @@ fn cancelled(cancel: &Receiver<()>) -> bool {
     matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Disconnected))
 }
 
+// Whether the folders this compares or was opened from are no longer there.
+fn gone(location: &Location) -> bool {
+    match location.pair() {
+        Some(pair) => pair.missing().is_some(),
+        None => location.comparison().is_some() && location.root().is_some_and(git::gone),
+    }
+}
+
 impl Worker {
     fn preview(
         &self,
@@ -180,9 +191,15 @@ impl Worker {
         let mut watch: Option<Watch> = None;
         let mut pair = location.pair().map(|pair| pair::Scanner::new(pair.clone()));
         let mut missed_edits = false;
+        let mut lost = false;
         let mut changes = Changes::All;
         while !stale() {
             let start = std::time::Instant::now();
+            lost |= gone(&location);
+            if lost {
+                // A new folder at the same path needs new watches.
+                watch = None;
+            }
             let result = match &location {
                 Location::Checkout {
                     root,
@@ -208,6 +225,7 @@ impl Worker {
             let refresh_refs = watch.as_ref().is_none_or(Watch::needs_update);
             let structural = changes.structural();
             let mut issue = None;
+            let failed = result.is_err();
             match result {
                 Ok(None) if pair.is_some() => {}
                 Ok(None) => emit(Event::Current),
@@ -285,13 +303,7 @@ impl Worker {
                 Err(e) => {
                     // Include edits from the failed batch on the next successful scan.
                     missed_edits = true;
-                    let cause = if location
-                        .root()
-                        .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
-                        || location.pair().is_some_and(|p| p.missing().is_some())
-                    {
-                        Issue::Removed
-                    } else if e.is::<process::NotStarted>() {
+                    let cause = if e.is::<process::NotStarted>() {
                         Issue::Program
                     } else if location.remote().is_none()
                         && let Some(rev) = e.downcast_ref::<git::Unresolved>()
@@ -302,6 +314,15 @@ impl Worker {
                     };
                     issue = Some((cause, format!("{e:#}")));
                 }
+            }
+            let away = gone(&location);
+            lost = away || lost && failed;
+            if away {
+                let main = location
+                    .comparison()
+                    .and_then(|_| git::worktrees(location.root()?, &stale).ok())
+                    .and_then(|trees| Some(trees.into_iter().next()?.root));
+                issue = Some((Issue::Removed(main), location.address().into()));
             }
             if let Some(pair) = &mut pair {
                 let watching = pair.watch(structural, &stale);
@@ -328,14 +349,18 @@ impl Worker {
                 (_, Some(watch), Some(s)) => Some(watch.due(s)),
                 _ => None,
             };
+            let done = std::time::Instant::now();
             changes = loop {
                 match cancel.recv_timeout(Duration::from_millis(120)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if gone(&location) != lost && (!lost || done.elapsed() > RETRY) {
+                            break Changes::All;
+                        }
                         match due() {
                             Some(Some(changes)) => break changes,
-                            Some(None) => {}
-                            // Nothing here can change.
-                            None => return,
+                            // Fixed commits only lose their worktree.
+                            None if location.preview() => return,
+                            _ => {}
                         }
                     }
                     _ => return,
@@ -390,4 +415,51 @@ fn returning_does_not_wait_for_previous_work_or_skip_content_changes() {
     let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);
+}
+
+#[test]
+fn a_worktree_can_be_deleted_and_created_again() {
+    let dir = tercet_repo::fixtures::init();
+    let main = dir.path();
+    std::fs::write(main.join("file"), "first").unwrap();
+    tercet_repo::fixtures::commit(main);
+    let other = tempfile::tempdir().unwrap();
+    let root = other.path().join("agent");
+    let path = root.to_str().unwrap();
+    let git = |args: &[&str]| tercet_repo::fixtures::run(main, args);
+    git(&["worktree", "add", "-q", path]);
+    let (events, rx) = mpsc::channel();
+    let mut scanner = Scanner::new(Arc::new(move |_, event| {
+        let _ = events.send(event);
+    }));
+    let timeout = Duration::from_secs(10);
+    let next = || loop {
+        if let Event::Done(issue) = rx.recv_timeout(timeout).unwrap() {
+            break issue;
+        }
+    };
+    // Fixed commits need no watch and are read without the worktree.
+    let fixed = git::resolve(main, "HEAD").unwrap();
+    for cmp in [Compare::branch(), Compare::commit(fixed)] {
+        let live = cmp.live();
+        let location = Location::local(root.clone(), Some(cmp));
+        scanner.submit(location, None, Preview::default());
+        assert!(next().is_none());
+        git(&["worktree", "remove", "--force", path]);
+        loop {
+            // Git deletes the files one at a time.
+            if let Some((Issue::Removed(tree), _)) = next() {
+                assert_eq!(tree.unwrap().file_name(), main.file_name());
+                break;
+            }
+        }
+        git(&["worktree", "add", "-q", path]);
+        while next().is_some() {}
+        std::fs::write(root.join("file"), "second").unwrap();
+        while live
+            && !matches!(rx.recv_timeout(timeout).unwrap(),
+                Event::Snapshot { snapshot, .. } if snapshot.changes.contains_key("file"))
+        {}
+        std::fs::write(root.join("file"), "first").unwrap();
+    }
 }

@@ -20,6 +20,7 @@ pub(super) enum Action {
     Saved(usize),
     OpenAround,
     PreviousPlace,
+    MainWorktree,
     OnDisk,
     ReopenPlace,
     Navigate(bool),
@@ -523,7 +524,7 @@ impl App {
             CommitDetails => r.single_commit().is_some(),
             OnServer => r.location.remote().is_some(),
             Open(Checkout) => r.location.preview() && r.tracking.clone.is_some(),
-            Open(Log | Definition(_)) => false,
+            MainWorktree | Open(Log | Definition(_)) => false,
         }
     }
 
@@ -810,6 +811,11 @@ impl App {
                 }
             }
             PreviousPlace => self.previous_place(ctx),
+            MainWorktree => {
+                if let Some((crate::jobs::Issue::Removed(Some(root)), _)) = &self.session.issue {
+                    self.open_worktree(ctx, root.clone());
+                }
+            }
             OnDisk => self.on_disk(ctx),
             ReopenPlace => self.undo_forget(ctx),
             Navigate(forward) => self.navigate(ctx, forward, 1),

@@ -48,7 +48,8 @@ pub enum Issue {
     Scan,
     Program,
     Revision(String),
-    Removed,
+    // With the main worktree, if that is still there.
+    Removed(Option<PathBuf>),
     Watch,
     Folder,
 }

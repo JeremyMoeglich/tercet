@@ -115,11 +115,12 @@ impl App {
                 title.on_hover_text(problem.detail);
             }
             ui.add_space(6.);
+            let gone = matches!(r.issue, Some((crate::jobs::Issue::Removed(_), _)));
             let open = matches!(problem.action, commands::Action::Open(Dialog::Places));
             if let Some(action) = problem.control(ui, self.busy) {
                 self.run(ui.ctx(), action);
             }
-            if !open
+            if !gone
                 && self.session.location.comparison().is_some()
                 && button(ui, "Browse files on disk", false).clicked()
             {

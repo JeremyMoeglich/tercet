@@ -190,7 +190,7 @@ Start with `/`, `~/` or `./` to open something by its path. The list shows what 
 
 Each worktree remembers its last comparison. **Keep this comparison in the menu** adds a range or commit to the top of that worktree's comparison menu, and branches in it continue to advance. **Pin to recent places** keeps the worktree at the top of the list. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed.
 
-Click the branch beside the folder name or press **Ctrl+W**. Search by branch, the subject of its last commit or path. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window. After a restart, the picker still selects the checkout, but the earlier comparison history is gone.
+Click the branch beside the folder name or press **Ctrl+W**. Search by branch, the subject of its last commit or path. When you view another local branch, **On disk** names your actual checkout. **Ctrl+W**, then **Enter**, returns to its last working or staged comparison in this window.
 
 | Action | What happens |
 | --- | --- |
@@ -198,7 +198,9 @@ Click the branch beside the folder name or press **Ctrl+W**. Search by branch, t
 | View | Read a local branch that has no worktree. Enter opens its committed changes without touching the checkout. Back returns |
 | Switch… | Choose a worktree to check out that branch in. Shift+Enter opens the same confirmation |
 
-Tercet checks the destination again before switching. It blocks tracked edits, locks, unfinished Git operations and detached work that needs saving. Untracked and ignored files can stay if Git can switch without overwriting them. Tercet never stashes your work. New worktrees are ordinary Git worktrees. Manage them with `git worktree list` and `git worktree remove <path>`.
+Tercet checks the destination again before switching. It blocks tracked edits, locks, unfinished Git operations and detached work that needs saving. Untracked and ignored files can stay if Git can switch without overwriting them. Tercet never stashes your work.
+
+When the worktree you're reading is deleted, its commits stay readable and **Open main worktree** appears at the bottom. The comparison continues by itself if the worktree is created again.
 
 ### Repositories inside a repository
 
