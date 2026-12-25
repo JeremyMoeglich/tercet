@@ -214,36 +214,14 @@ struct Change {
     added: String,
 }
 
-// One place in the old text that another program changed. Repeated text can
-// make more than one position valid. Treat the entire ambiguous stretch as
-// changed, including its endpoints.
+// Whole lines in one place of the old text that another program changed.
+// Repeated lines can make more than one position valid. Treat the entire
+// ambiguous stretch as changed, including its endpoints.
 #[derive(Clone)]
 struct Touched {
     first: usize,
     last: usize,
     delta: isize,
-}
-
-impl Touched {
-    fn between(old: &str, new: &str, start: usize) -> Self {
-        let prefix = old
-            .bytes()
-            .zip(new.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let suffix = old
-            .bytes()
-            .rev()
-            .zip(new.bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let common = old.len().min(new.len());
-        Self {
-            first: start + prefix.min(common - suffix),
-            last: start + old.len() - suffix.min(common - prefix),
-            delta: new.len() as isize - old.len() as isize,
-        }
-    }
 }
 
 // Everything another program changed in one write, from top to bottom.
@@ -260,23 +238,23 @@ impl Outside {
         let mut hunks = vec![edge([0; 2])];
         hunks.extend(crate::diff::changes(&lines[0], &lines[1]));
         hunks.push(edge(lines.each_ref().map(Vec::len)));
-        let starts = lines.map(|lines| {
-            let mut at = 0;
-            let mut starts = vec![0];
-            starts.extend(lines.iter().map(|line| {
-                at += line.len();
-                at
-            }));
-            starts
-        });
-        let bytes = |side: usize, lines: Range<u32>| {
-            starts[side][lines.start as usize]..starts[side][lines.end as usize]
-        };
-        // Include the unchanged lines up to the changes above and below.
+        let size = |lines: &[&str]| lines.iter().map(|l| l.len()).sum::<usize>();
+        let mut start = 0;
         let touched = hunks.windows(3).map(|h| {
-            let a = bytes(0, h[0].before.end..h[2].before.start);
-            let b = bytes(1, h[0].after.end..h[2].after.start);
-            Touched::between(&old[a.clone()], &new[b], a.start)
+            // Include the unchanged lines up to the changes above and below.
+            let a = &lines[0][h[0].before.end as usize..h[2].before.start as usize];
+            let b = &lines[1][h[0].after.end as usize..h[2].after.start as usize];
+            let prefix = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+            let ends = a.iter().rev().zip(b.iter().rev());
+            let suffix = ends.take_while(|(a, b)| a == b).count();
+            let common = a.len().min(b.len());
+            let touched = Touched {
+                first: start + size(&a[..prefix.min(common - suffix)]),
+                last: start + size(&a[..a.len() - suffix.min(common - prefix)]),
+                delta: size(b) as isize - size(a) as isize,
+            };
+            start += size(&a[..(h[1].before.end - h[0].before.end) as usize]);
+            touched
         });
         Self(touched.collect())
     }
@@ -1103,6 +1081,28 @@ mod tests {
             text.replace_range(change.at..change.at + change.added.len(), "");
         }
         assert_eq!(text, latest);
+    }
+
+    #[test]
+    fn undo_never_repeats_a_line_that_another_program_put_back() {
+        for latest in [
+            "new\nalpha\nbeta\ngamma\n",
+            "alpha 2\nbeta\ngamma\n",
+            "alpha\nbeta\ngamma\nnew\n",
+        ] {
+            let mut file = FileEdits {
+                changes: [Change {
+                    at: "alpha\n".len(),
+                    removed: "beta\n".into(),
+                    added: String::new(),
+                }]
+                .into(),
+                next: 1,
+                ..Default::default()
+            };
+            file.follow(Outside::between("alpha\ngamma\n", latest));
+            assert!(!file.available(false), "{latest}");
+        }
     }
 
     #[test]
