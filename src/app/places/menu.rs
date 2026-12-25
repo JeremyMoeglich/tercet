@@ -63,6 +63,7 @@ impl<'a> Item<'a> {
         let address = location.address();
         let comparison = location
             .comparison()
+            .filter(|c| !c.auto_worktree())
             .map(|c| (c.label(), &c.base, &c.target));
         let shown = [&*self.name, &self.target, &self.detail, &address];
         let compared = comparison
@@ -336,12 +337,11 @@ impl App {
                         .chain(self.recent.iter())
                         .find(|r| s.matches(r))
                 });
-                Item::new(
-                    s,
-                    tree,
-                    session,
-                    self.subjects.name(&s.location).to_string(),
-                )
+                // What the default comparison leads to depends on the
+                // branch. Name only one that was chosen.
+                let chosen = s.location.comparison().is_none_or(|c| !c.auto_worktree());
+                let view = chosen.then(|| self.subjects.name(&s.location).to_string());
+                Item::new(s, tree, session, view.unwrap_or_default())
             })
             .filter(|row| row.matches(&words))
             .collect();
@@ -495,12 +495,12 @@ impl App {
                 }
                 let hover = row.hover;
                 if path.contains('…') || title.contains('…') {
-                    row.tooltip(format!(
-                        "{}    {}\n{}\n{address}",
-                        item.name,
-                        item.target,
-                        self.subjects.name(&entry.location)
-                    ));
+                    let Item { name, target, .. } = item;
+                    let detail = match item.detail.as_str() {
+                        "" => "",
+                        detail => &format!("{detail}\n"),
+                    };
+                    row.tooltip(format!("{name}    {target}\n{detail}{address}"));
                 }
                 let action = |offset, icon, title| {
                     let rect = Rect::from_center_size(

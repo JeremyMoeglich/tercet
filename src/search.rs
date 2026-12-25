@@ -1321,7 +1321,13 @@ fn disk_matches(
                     break;
                 }
             }
-            None
+            // Files that are gone have no matches, but this tells more.
+            if compared.s.in_git() {
+                git::gone(root).then(|| "Worktree no longer available".into())
+            } else {
+                let missing = root.metadata().err();
+                missing.map(|e| format!("{} · {e}", root.display()))
+            }
         } else {
             files::walk_first(root, first, stopped, |path, ty, file| {
                 if named && !first(path, ty) {

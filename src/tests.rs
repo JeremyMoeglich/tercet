@@ -1239,6 +1239,12 @@ fn go_to_file_keeps_deletions_and_both_names_of_a_rename() -> Result<()> {
         let query = format!("{}:2", other.path().display());
         let found = search::paths::lookup(&scope, &query, true, &[], &names, |_| {}, || false)?;
         assert!(found[0].external && found[0].line == Some(1));
+        // Git lists only the example.
+        fs::write(root.join(".gitignore"), ".env\n")?;
+        fs::write(root.join(".env"), "")?;
+        fs::write(root.join(".env.example"), "")?;
+        let found = lookup(".env")?;
+        assert!(found[0].path == ".env" && found[0].disk);
     }
     Ok(())
 }
@@ -2310,6 +2316,10 @@ fn a_search_means_the_same_in_git_and_on_disk() -> Result<()> {
         );
         assert_eq!(git.len(), disk.len());
     }
+    // Without the files, no match would say too much.
+    let s = git::index(root, &Compare::branch())?;
+    fs::remove_dir_all(root)?;
+    assert!(grep(&s, "foo", false, &Default::default()).is_err());
     Ok(())
 }
 

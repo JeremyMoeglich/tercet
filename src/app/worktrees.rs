@@ -50,7 +50,7 @@ impl App {
         let words = Words::new(query);
         let checkouts = &self.picker.checkouts;
         let trees: Vec<_> = (checkouts.trees.iter())
-            .filter(|w| words.matches([&*w.branch, &w.root.to_string_lossy()]))
+            .filter(|w| words.matches([&*w.branch, &w.subject, &w.root.to_string_lossy()]))
             .collect();
         let branches: Vec<_> = (checkouts.branches.iter())
             .filter(|(name, subject)| words.matches([&**name, subject]))
@@ -101,9 +101,12 @@ impl App {
             let place = self.places.checked_out(tree);
             let name = place.map_or_else(|| tree.branch.clone(), Location::label);
             let title = format!("{name}    {}", tree.summary);
-            let path = tree.root.display().to_string();
+            let mut detail = tree.root.display().to_string();
+            if !tree.subject.is_empty() {
+                detail = format!("{}   ·   {detail}", tree.subject);
+            }
             let right = row.rect.right();
-            self.checkout_row(ui, row, Icon::FolderOpen, &title, &path, (verb, right));
+            self.checkout_row(ui, row, Icon::FolderOpen, &title, &detail, (verb, right));
         });
         let none = if query.is_empty() { "" } else { "No matches" };
         if !self.picker.note(ui, count, none) {

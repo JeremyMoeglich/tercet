@@ -1040,6 +1040,7 @@ fn checkout_preserves_the_index_ignored_files_and_edits_made_after_selection() -
     let plan = prepare()?;
     let choices = git::checkouts(root, &|| false)?;
     assert_eq!(choices.trees[0].branch, "main");
+    assert_eq!(choices.trees[0].subject, "fixture");
     assert_eq!(
         choices
             .branches

@@ -267,6 +267,8 @@ pub struct Worktree {
     pub attached: bool,
     pub locked: bool,
     pub branch: String,
+    /// What its last commit is called, if this comes from `checkouts`.
+    pub subject: String,
     pub summary: String,
 }
 
@@ -285,6 +287,7 @@ pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>
                 attached: false,
                 locked: false,
                 branch: String::new(),
+                subject: String::new(),
                 summary: String::new(),
             });
         } else if let Some(w) = result.last_mut() {
@@ -361,6 +364,12 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
             w.branch = ref_label(&name).to_owned();
             w.attached = true;
         }
+    }
+    let heads: Vec<_> = trees.iter().map(|w| w.head.clone()).collect();
+    let subjects = crate::history::subjects(root, &heads).unwrap_or_default();
+    let subjects: HashMap<_, _> = subjects.into_iter().collect();
+    for w in &mut trees {
+        w.subject = subjects.get(&w.head).cloned().unwrap_or_default();
     }
     trees.sort_by_key(|w| w.root == root);
     let open: HashSet<_> = trees

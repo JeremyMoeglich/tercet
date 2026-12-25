@@ -386,7 +386,24 @@ pub fn lookup(
         hits
     };
     let hits = match source {
-        Files::Comparison(s) => files(s, query, changes, recent, &cancel),
+        Files::Comparison(s) => {
+            let mut hits = files(s, query, changes, recent, &cancel);
+            // Git doesn't list what it ignores, such as .env next to an
+            // example of it. A folder's name in front leads to the others.
+            let (name, ..) = links::place(query);
+            if source.live()
+                && !hits.iter().any(|h| h.path.eq_ignore_ascii_case(&name))
+                && files::listed_file(&s.root, &name)
+            {
+                let ignored = Hit {
+                    disk: true,
+                    ignored: true,
+                    ..Hit::file(name)
+                };
+                hits.insert(0, ignored);
+            }
+            hits
+        }
         Files::Folder(root) => {
             let partial = |hits| partial(with_recent(hits));
             disk_files(root, query, recent, disk, partial, &cancel)?
