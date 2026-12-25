@@ -4,6 +4,7 @@ use super::*;
 use crate::document::Text;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::Event as Input;
+use imara_diff::Hunk;
 use std::{collections::VecDeque, ops::Range};
 mod indent;
 mod save;
@@ -12,8 +13,9 @@ use save::replace;
 // The app routes edits, shortcuts and selection movement in different
 // parts of a frame. Finish the preceding gesture before routing text, even
 // if e.g. Ctrl+P and the first letters of a filename arrived together.
+// Enter and Tab open and focus things, except while typing in a file.
 // Returns whether this frame carries a user action.
-pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
+pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>, typing: bool) -> bool {
     // egui-winit can emit Key(Alt+C) immediately followed by Text("c").
     // Discard the paired text even for unbound shortcuts. Leave AltGr
     // (also reported as Ctrl+Alt on some layouts), IME commits and the
@@ -82,6 +84,7 @@ pub(super) fn order(events: &mut Vec<Input>, pending: &mut Vec<Input>) -> bool {
                 | Key::SuperRight => continue,
                 _ if crate::selection::motion(*key) && !modifiers.alt => Navigation,
                 Key::Delete | Key::Backspace if !modifiers.alt => Text,
+                Key::Enter | Key::Tab if typing && input(event).is_some() => Text,
                 Key::Enter
                 | Key::Tab
                 | Key::Escape
@@ -211,18 +214,18 @@ struct Change {
     added: String,
 }
 
-// Enclose an outside edit in one conservative range in the old
-// text. Repeated text can make more than one position valid. Treat
-// the entire ambiguous stretch as changed, including its endpoints.
-#[derive(Clone, Copy)]
-struct Outside {
+// One place in the old text that another program changed. Repeated text can
+// make more than one position valid. Treat the entire ambiguous stretch as
+// changed, including its endpoints.
+#[derive(Clone)]
+struct Touched {
     first: usize,
     last: usize,
     delta: isize,
 }
 
-impl Outside {
-    fn between(old: &str, new: &str) -> Self {
+impl Touched {
+    fn between(old: &str, new: &str, start: usize) -> Self {
         let prefix = old
             .bytes()
             .zip(new.bytes())
@@ -236,26 +239,59 @@ impl Outside {
             .count();
         let common = old.len().min(new.len());
         Self {
-            first: prefix.min(common - suffix),
-            last: old.len() - suffix.min(common - prefix),
+            first: start + prefix.min(common - suffix),
+            last: start + old.len() - suffix.min(common - prefix),
             delta: new.len() as isize - old.len() as isize,
         }
     }
+}
 
-    fn offset(self, range: Range<usize>) -> Option<isize> {
-        if range.end < self.first {
-            Some(0)
-        } else if range.start > self.last {
-            Some(self.delta)
-        } else {
-            None
-        }
+// Everything another program changed in one write, from top to bottom.
+#[derive(Clone)]
+struct Outside(Vec<Touched>);
+
+impl Outside {
+    fn between(old: &str, new: &str) -> Self {
+        let lines = [old, new].map(|s| s.split_inclusive('\n').collect::<Vec<_>>());
+        let edge = |at: [usize; 2]| {
+            let [before, after] = at.map(|n| n as u32..n as u32);
+            Hunk { before, after }
+        };
+        let mut hunks = vec![edge([0; 2])];
+        hunks.extend(crate::diff::changes(&lines[0], &lines[1]));
+        hunks.push(edge(lines.each_ref().map(Vec::len)));
+        let starts = lines.map(|lines| {
+            let mut at = 0;
+            let mut starts = vec![0];
+            starts.extend(lines.iter().map(|line| {
+                at += line.len();
+                at
+            }));
+            starts
+        });
+        let bytes = |side: usize, lines: Range<u32>| {
+            starts[side][lines.start as usize]..starts[side][lines.end as usize]
+        };
+        // Include the unchanged lines up to the changes above and below.
+        let touched = hunks.windows(3).map(|h| {
+            let a = bytes(0, h[0].before.end..h[2].before.start);
+            let b = bytes(1, h[0].after.end..h[2].after.start);
+            Touched::between(&old[a.clone()], &new[b], a.start)
+        });
+        Self(touched.collect())
+    }
+
+    // How far a range has moved, unless something in it changed.
+    fn offset(&self, range: Range<usize>) -> Option<isize> {
+        let above = self.0.partition_point(|t| t.last < range.start);
+        let clear = self.0.get(above).is_none_or(|t| range.end < t.first);
+        clear.then(|| self.0[..above].iter().map(|t| t.delta).sum())
     }
 
     // Before the watcher has caught up, only merge if the entire
     // target plus three lines on either side are unchanged.
     fn merge(
-        self,
+        &self,
         old: &str,
         latest: &str,
         edited: &mut String,
@@ -269,7 +305,14 @@ impl Outside {
             .match_indices('\n')
             .nth(3)
             .map_or(old.len(), |(i, _)| target.end + i + 1);
-        let offset = self.offset(left..right).context("File changed on disk")?;
+        // Between two changes nothing else tells apart lines that occur twice.
+        let lines = &old[left..right];
+        let between = self.0.first().is_some_and(|t| t.last < left)
+            && self.0.last().is_some_and(|t| t.first > right);
+        let offset = self
+            .offset(left..right)
+            .filter(|_| !between || old.find(lines) == old.rfind(lines))
+            .context("File changed on disk")?;
         let start = target
             .start
             .checked_add_signed(offset)
@@ -283,18 +326,18 @@ impl Outside {
 
     // Each undo step uses offsets in the text at that point in
     // history. Walk outwards from the current revision, stopping
-    // on either side at the first step touching the outside edit.
+    // on either side at the first step touching an outside edit.
     fn follow(&mut self, change: &mut Change, redo: bool) -> bool {
         let (before, after) = change.sides(redo);
-        let size_delta = after.len() as isize - before.len() as isize;
-        if change.at + before.len() < self.first {
-            self.first = self.first.saturating_add_signed(size_delta);
-            self.last = self.last.saturating_add_signed(size_delta);
-        } else if change.at > self.last {
-            change.at = change.at.saturating_add_signed(self.delta);
-        } else {
+        let Some(offset) = self.offset(change.at..change.at + before.len()) else {
             return false;
+        };
+        let delta = after.len() as isize - before.len() as isize;
+        for below in self.0.iter_mut().filter(|t| t.first > change.at) {
+            below.first = below.first.saturating_add_signed(delta);
+            below.last = below.last.saturating_add_signed(delta);
         }
+        change.at = change.at.saturating_add_signed(offset);
         true
     }
 }
@@ -336,7 +379,7 @@ impl FileEdits {
     }
 
     fn follow(&mut self, outside: Outside) {
-        let mut undo = outside;
+        let mut undo = outside.clone();
         let mut redo = outside;
         let first = (0..self.next)
             .rev()
@@ -484,19 +527,9 @@ impl History {
             .filter(|f| Some(f.version) == t.version);
         let mut value = old.clone();
         let mut cut = None;
-        let mut group = match actions[0] {
-            Action::Insert(_) => Some(Group::Typing),
-            Action::Indent { back: false } if range.is_empty() => Some(Group::Typing),
-            Action::Delete { back, word: false } if range.is_empty() => Some(if back {
-                Group::Backspace
-            } else {
-                Group::Delete
-            }),
-            _ => None,
-        };
         let undone = matches!(actions[0], Action::Undo(false));
         let reverted = matches!(actions[0], Action::Revert(..));
-        let (mut selected, mut record, mut target) = if let Action::Undo(redo) = actions[0] {
+        let (mut selected, mut steps, mut target) = if let Action::Undo(redo) = actions[0] {
             let Some(file) = previous.filter(|f| f.available(redo)) else {
                 return Ok(None);
             };
@@ -514,7 +547,7 @@ impl History {
                 && after.ends_with('\n')
                 && !after.trim().is_empty();
             let caret = change.at + if lines { 0 } else { after.len() };
-            (caret..caret, None, target)
+            (caret..caret, vec![], target)
         } else {
             let mut at = range.start;
             let mut tail = value.len() - range.end;
@@ -527,7 +560,18 @@ impl History {
             } else {
                 "\n"
             };
+            let mut steps = vec![];
             for action in actions {
+                let group = match action {
+                    Action::Insert(_) => Some(Group::Typing),
+                    Action::Indent { back: false } if range.is_empty() => Some(Group::Typing),
+                    Action::Delete { back, word: false } if range.is_empty() => Some(if back {
+                        Group::Backspace
+                    } else {
+                        Group::Delete
+                    }),
+                    _ => None,
+                };
                 let mut selected = None;
                 let added = match action {
                     Action::Undo(_) => break,
@@ -597,9 +641,22 @@ impl History {
                 };
                 at = at.min(range.start);
                 tail = tail.min(value.len() - range.end);
+                let removed = value[range.clone()].to_owned();
                 value.replace_range(range.clone(), &added);
-                let pos = range.start + added.len();
-                range = selected.unwrap_or(pos..pos);
+                let (start, end) = (range.start, range.start + added.len());
+                range = selected.unwrap_or(end..end);
+                if added == removed {
+                    continue;
+                }
+                let group = group.filter(|group| {
+                    !added.contains('\n') && (*group == Group::Typing || !removed.contains('\n'))
+                });
+                let change = Change {
+                    at: start,
+                    removed,
+                    added,
+                };
+                steps.push((change, group));
             }
             if value == old {
                 // Pasting the same text still replaces the selection. Move
@@ -607,18 +664,7 @@ impl History {
                 self.group = None;
                 return Ok(Some(Edit::at(&value, range, bom)));
             }
-            let change = Change {
-                at,
-                removed: old[at..old.len() - tail].into(),
-                added: value[at..value.len() - tail].into(),
-            };
-            if change.added.contains('\n')
-                || (group != Some(Group::Typing)
-                    && (change.removed.contains('\n') || !change.added.is_empty()))
-            {
-                group = None;
-            }
-            (range, Some(change), at..old.len() - tail)
+            (range, steps, at..old.len() - tail)
         };
         let steady = steady(&old, &value, &target).filter(|_| !reverted);
         // Agents write to the same file while the reader types. Follow
@@ -640,7 +686,7 @@ impl History {
             for at in [&mut target.start, &mut target.end]
                 .into_iter()
                 .chain([&mut selected.start, &mut selected.end])
-                .chain(record.as_mut().map(|c| &mut c.at))
+                .chain(steps.iter_mut().map(|(change, _)| &mut change.at))
             {
                 *at = at.saturating_add_signed(offset);
             }
@@ -659,48 +705,66 @@ impl History {
                 path: root.join(relative),
                 ..Default::default()
             });
-        for &update in &outside {
+        let concurrent = !outside.is_empty();
+        for update in outside {
             file.follow(update);
         }
-        let record_step = record.is_some();
-        if let Some(change) = record {
-            let extend = index == Some(0)
-                && self.group == group
+        let recorded = !steps.is_empty();
+        if undone {
+            file.next -= 1;
+        } else if !recorded {
+            file.next += 1;
+        }
+        let mut last = self.group.take().filter(|_| {
+            index == Some(0)
                 && self
                     .saved
-                    .is_some_and(|i| i.elapsed() < Duration::from_millis(750));
-            file.record(change, group, extend);
-        } else if undone {
-            file.next -= 1;
-        } else {
-            file.next += 1;
+                    .is_some_and(|i| i.elapsed() < Duration::from_millis(750))
+        });
+        for (change, group) in steps {
+            file.record(change, group, last == group);
+            last = group;
+            self.group = group;
         }
         let version = crate::files::version(value.as_bytes(), bom);
         file.version = version;
         self.files.push_front(file);
-        if record_step {
+        if recorded {
             self.trim();
         }
-        self.group = group;
         self.undone = undone;
         self.saved = Some(Instant::now());
 
         let mut edit = Edit::at(&value, selected, bom);
         edit.steady = steady;
         edit.data = Some((value, version));
-        edit.concurrent = (!outside.is_empty()).then_some(disk);
+        edit.concurrent = concurrent.then_some(disk);
         Ok(Some(edit))
     }
 }
 
 impl App {
+    // No field, menu or dialog takes the keys.
+    fn reads_keys(&self, ctx: &Context) -> bool {
+        self.dialog.is_none()
+            && !self.transfer.modal()
+            && !ctx.egui_wants_keyboard_input()
+            && !Popup::is_any_open(ctx)
+    }
+
+    // Whether Enter and Tab are as good as any letter at this caret.
+    pub(super) fn typing(&self, ctx: &Context) -> bool {
+        let r = &self.session;
+        self.reads_keys(ctx)
+            && r.pending.is_none()
+            && matches!(&r.doc, Some(Document::Text(t)) if t.editable)
+            && r.view
+                .selection
+                .is_some_and(|s| s.kind == SelectionKind::Active && s.empty())
+    }
+
     pub(super) fn edit_input(&mut self, ctx: &Context) {
-        if self.dialog.is_some()
-            || self.transfer.modal()
-            || ctx.egui_wants_keyboard_input()
-            || Popup::is_any_open(ctx)
-            || ctx.current_pass_index() != 0
-        {
+        if !self.reads_keys(ctx) || ctx.current_pass_index() != 0 {
             return;
         }
         let r = &mut self.session;
@@ -813,6 +877,8 @@ impl App {
             if !t.editable || caret.is_none() {
                 return;
             }
+        }
+        if actions.iter().any(|a| matches!(a, Action::Indent { .. })) {
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
         }
         if !t.editable {
@@ -984,6 +1050,51 @@ mod tests {
         let mut expected = latest;
         expected.insert(at + "🍊\n".len(), 'x');
         assert_eq!(typed, expected);
+        // Between two changes, an exact copy could just as well be meant.
+        let twice = format!("one\n{block}two\n{block}three\n");
+        let latest = twice.replace("one", "1").replace("three", "3");
+        assert!(
+            Outside::between(&twice, &latest)
+                .merge(&twice, &latest, &mut twice.clone(), 30..30)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn typing_and_undo_survive_changes_above_and_below() {
+        let lines = |r: Range<usize>| r.map(|n| format!("{n}\n")).collect::<String>();
+        let old = lines(0..40);
+        let latest = format!("use new;\n{}30.5\n{}", lines(1..31), lines(31..40));
+        let at = old.find("20\n").unwrap();
+        let mut typed = old.clone();
+        typed.insert(at, 'x');
+        Outside::between(&old, &latest)
+            .merge(&old, &latest, &mut typed, at..at)
+            .unwrap();
+        assert_eq!(typed, latest.replace("\n20\n", "\nx20\n"));
+
+        // The last step added a line above the first one.
+        let step = |text: &str, added: &str| Change {
+            at: old.find(text).unwrap(),
+            removed: String::new(),
+            added: added.into(),
+        };
+        let mut file = FileEdits {
+            changes: [step("20\n", "0"), step("18\n", "17.5\n")].into(),
+            next: 2,
+            ..Default::default()
+        };
+        let edited = |text: &str| {
+            text.replace("\n18\n", "\n17.5\n18\n")
+                .replace("\n20\n", "\n020\n")
+        };
+        file.follow(Outside::between(&edited(&old), &edited(&latest)));
+        assert_eq!(file.next, 2);
+        let mut text = edited(&latest);
+        for change in file.changes.iter().rev() {
+            text.replace_range(change.at..change.at + change.added.len(), "");
+        }
+        assert_eq!(text, latest);
     }
 
     #[test]
@@ -1018,9 +1129,27 @@ mod tests {
             Input::Text("¢".into()),
         ];
         let mut pending = vec![];
-        order(&mut events, &mut pending);
+        order(&mut events, &mut pending, false);
         assert!(events.iter().all(|e| input(e).is_none()));
         assert!(matches!(pending.as_slice(), [Input::Text(s)] if s == "¢"));
+    }
+
+    #[test]
+    fn enter_and_tab_wait_for_nothing_while_typing() {
+        let events: Vec<_> = [Key::Enter, Key::Tab, Key::Enter]
+            .map(|key| Input::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .into();
+        for (typing, together) in [(true, 3), (false, 1)] {
+            let mut now = events.clone();
+            order(&mut now, &mut vec![], typing);
+            assert_eq!(now.len(), together);
+        }
     }
 
     #[test]
@@ -1035,7 +1164,7 @@ mod tests {
         let (press, release) = (key(true), key(false));
         let mut events = vec![press.clone(); 3];
         let mut pending = vec![press.clone(), release.clone(), press.clone(), press.clone()];
-        order(&mut events, &mut pending);
+        order(&mut events, &mut pending, false);
         assert_eq!(events, [press.clone(), release]);
         assert_eq!(pending, [press]);
     }

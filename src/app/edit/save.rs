@@ -154,6 +154,11 @@ pub(super) fn open(root: &Path, relative: &Path) -> Result<(fs::File, fs::Metada
         ErrorKind::PermissionDenied => anyhow::anyhow!("File is write-protected"),
         _ => e.into(),
     })?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) == 0 {
+        // Another program put a new file in its place just now.
+        return open(root, relative);
+    }
     let meta = crate::files::edit_metadata(&file)?;
     Ok((file, meta))
 }

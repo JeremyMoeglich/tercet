@@ -698,7 +698,8 @@ impl eframe::App for App {
         use eframe::egui::Event::*;
         // A delayed Enter belongs to the last interaction. Continuing to
         // use the picker (even selecting its query) cancels that open.
-        let action = edit::order(&mut raw.events, &mut self.pending_input);
+        let typing = self.typing(ctx);
+        let action = edit::order(&mut raw.events, &mut self.pending_input, typing);
         if action {
             self.picker.keys.enter = false;
             self.tree_nav.cancel_open();

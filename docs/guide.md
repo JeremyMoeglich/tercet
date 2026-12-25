@@ -162,7 +162,7 @@ An underline marks a reading position or text you can't edit. You can navigate, 
 
 **Ctrl+Z** undoes an edit in the current file. **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can visit other files and come back. Undo history is bounded, lives in memory and clears on checkout.
 
-Agents can write to the file while you type. Tercet combines its edit with the newest copy on disk as long as the lines around your caret are the ones you see. Otherwise typing stops with a message, and you continue from the updated text. There is no draft to recover. A file that another program keeps open for writing can't be saved. A program that read the file before your edit and writes it back afterwards still overwrites what you typed.
+Agents can write to the rest of the file while you type, and undo keeps working. If they change one of the three lines above or below your caret, or the line itself, typing stops with a message and you continue from the updated text. There is no draft to recover. A file that another program keeps open for writing can't be saved. A program that writes back what it read before your edit overwrites what you typed.
 
 Editing is limited to writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line. Tercet preserves the byte-order mark and untouched line endings. Large files, links, Git metadata and previews are read-only.
 
@@ -238,7 +238,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 ## Language servers
 
-Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. Colors stay when another program edits the file. **Ctrl+Shift+L** opens the language and viewer picker. Automatic goes by the name, then by a `#!` line or contents that are JSON, JSON Lines, XML or SVG. This includes Nix, PowerShell, CSS, HTML, YAML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. In Hex, **Ctrl+F** finds text and bytes wherever they are in the file, also across rows. Pairs of digits such as `7F 45 4C 46` or `7f454c46` find those bytes as well as that text. In a regular expression, `\xFF` is a byte. The view menu also has an encoding override.
+Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. **Ctrl+Shift+L** opens the language and viewer picker. Automatic goes by the name, then by a `#!` line or contents that are JSON, JSON Lines, XML or SVG. This includes Nix, PowerShell, CSS, HTML, YAML, WGSL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. In Hex, **Ctrl+F** finds text and bytes wherever they are in the file, also across rows. Pairs of digits such as `7F 45 4C 46` or `7f454c46` find those bytes as well as that text. In a regular expression, `\xFF` is a byte. The view menu also has an encoding override.
 
 For type hovers, definitions and uses, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
