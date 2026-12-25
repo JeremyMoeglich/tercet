@@ -42,6 +42,13 @@ impl Pictures {
             _ => None,
         }
     }
+    /// Whether what is behind them can show through.
+    pub fn transparent(&self) -> bool {
+        match &self.media {
+            Media::Image(_) => true,
+            Media::Video(player) => player.animation,
+        }
+    }
     pub fn format(&self) -> Format {
         match self.media {
             Media::Image(_) => Format::Image,
@@ -162,6 +169,13 @@ impl Decoder {
             });
             started.map(|side| Some(side?.join().unwrap()))
         });
+        // Whatever keeps both from opening, such as a missing program, isn't
+        // the fault of one of them.
+        if matches!(opened, [Some(Err(_)), Some(Err(_))])
+            && let [_, Some(Err(error))] = opened
+        {
+            return Err(error);
+        }
         let mut pics = [None, None];
         for (i, side) in opened.into_iter().enumerate() {
             if let Some((data, picture)) = side.transpose().context(Side(i))? {

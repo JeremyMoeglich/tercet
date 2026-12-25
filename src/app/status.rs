@@ -224,10 +224,10 @@ impl App {
             text: vec![(text, color)],
         };
         // Most copies are done before this could be read.
-        if let Some(since) = self.transfer.since()
+        if let Some((verb, since)) = self.transfer.progress()
             && overdue(ctx, since, 400)
         {
-            return Some(working("Copying   ·   Esc to cancel".into(), DIM));
+            return Some(working(format!("{verb}   ·   Esc to cancel"), DIM));
         }
         let mut servers = self.progress.iter();
         let server = servers.find(|(_, (since, _))| overdue(ctx, *since, 750));

@@ -195,12 +195,6 @@ impl Bitmap {
         }
         image::RgbaImage::from_raw(width, height, pixels).context("Invalid image")
     }
-
-    /// Replace an opaque video frame.
-    pub fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) {
-        upload(queue, &self.texture, pixels);
-        self.version.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 #[derive(Clone)]
@@ -278,10 +272,18 @@ impl Textures {
 
     pub fn bitmap(&self, w: u32, h: u32, pixels: &[u8], smooth: bool) -> Bitmap {
         let bitmap = self.blank(w, h, smooth);
-        upload(&self.gpu.queue, &bitmap.texture, pixels);
-        let view = bitmap.texture.create_view(&Default::default());
-        self.pass(&view, &self.premultiply_light, None);
+        self.write(&bitmap, pixels, false);
         bitmap
+    }
+
+    /// Replace what a bitmap shows.
+    pub fn write(&self, bitmap: &Bitmap, pixels: &[u8], opaque: bool) {
+        upload(&self.gpu.queue, &bitmap.texture, pixels);
+        if !opaque {
+            let view = bitmap.texture.create_view(&Default::default());
+            self.pass(&view, &self.premultiply_light, None);
+        }
+        bitmap.version.fetch_add(1, Ordering::Relaxed);
     }
 
     fn pass(

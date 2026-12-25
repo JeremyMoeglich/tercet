@@ -21,6 +21,8 @@ use std::{
 
 const INLINE: usize = 1024 * 1024;
 const WARN_MIB: usize = 64;
+const COPYING: &str = "Copying";
+const SAVING: &str = "Saving";
 const PROMPT: usize = WARN_MIB * 1024 * 1024;
 #[derive(Clone)]
 enum Request {
@@ -122,6 +124,30 @@ impl Write for Preview {
     }
 }
 
+// Nothing is written until the reader has chosen where.
+fn write_file(
+    name: &str,
+    cancel: Cancel,
+    write: impl FnOnce(&mut io::BufWriter<&mut File>) -> Result<()>,
+) -> Result<Prepared> {
+    let path = crate::desktop::ask(|dialog| dialog.set_file_name(name).save_file())
+        .context("There is no file dialog to choose a place with")?;
+    let Some(path) = path else {
+        return Ok(Prepared::Saved);
+    };
+    let mut temp = tempfile::Builder::new();
+    #[cfg(unix)]
+    temp.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut temp = temp.tempfile_in(path.parent().context("No folder")?)?;
+    let mut out = io::BufWriter::new(temp.as_file_mut());
+    write(&mut out)?;
+    out.flush()?;
+    drop(out);
+    ensure!(!cancel(), "Cancelled");
+    temp.persist(path)?;
+    Ok(Prepared::Saved)
+}
+
 enum Prepared {
     Small(String),
     Ask(Request, Option<u64>),
@@ -148,7 +174,8 @@ impl Drop for Owner {
 
 #[derive(Default)]
 pub struct Transfer {
-    task: Option<(Instant, Work<Result<Prepared>>)>,
+    // What it does, and since when.
+    task: Option<(&'static str, Instant, Work<Result<Prepared>>)>,
     confirm: Option<(Request, Option<u64>)>,
     error: Option<String>,
     #[cfg(target_os = "linux")]
@@ -158,13 +185,14 @@ impl Transfer {
     fn spawn(
         &mut self,
         ctx: &Context,
+        verb: &'static str,
         work: impl FnOnce(Cancel) -> Result<Prepared> + Send + 'static,
     ) {
         let work = Work::thread(ctx, move |cancel| {
             // Without a result it would seem to go on forever.
             caught(|| work(cancel)).flatten()
         });
-        self.task = Some((Instant::now(), work));
+        self.task = Some((verb, Instant::now(), work));
     }
     fn copy_now(&mut self, ctx: &Context, value: String) {
         self.task = None;
@@ -179,7 +207,7 @@ impl Transfer {
             return self.copy_now(ctx, value.to_owned());
         }
         let request = Request::Text { text, selection };
-        self.spawn(ctx, move |cancel| request.prepare(cancel));
+        self.spawn(ctx, COPYING, move |cancel| request.prepare(cancel));
     }
     pub fn patch(
         &mut self,
@@ -188,7 +216,7 @@ impl Transfer {
         path: String,
         hunk: Option<(usize, usize)>,
     ) {
-        self.spawn(ctx, move |cancel| {
+        self.spawn(ctx, COPYING, move |cancel| {
             Request::Patch(s, path, hunk).prepare(cancel)
         });
     }
@@ -196,7 +224,9 @@ impl Transfer {
         if range.len() <= SMALL_TEXT_LIMIT {
             return self.copy_now(ctx, data[range].to_owned());
         }
-        self.spawn(ctx, move |cancel| Request::Raw(data, range).prepare(cancel));
+        self.spawn(ctx, COPYING, move |cancel| {
+            Request::Raw(data, range).prepare(cancel)
+        });
     }
     pub fn cells(&mut self, ctx: &Context, cells: crate::table::Cells) {
         if let Some(text) = cells.single()
@@ -204,7 +234,9 @@ impl Transfer {
         {
             return self.copy_now(ctx, text.to_owned());
         }
-        self.spawn(ctx, move |cancel| Request::Cells(cells).prepare(cancel));
+        self.spawn(ctx, COPYING, move |cancel| {
+            Request::Cells(cells).prepare(cancel)
+        });
     }
     pub fn json_string(&mut self, ctx: &Context, data: Arc<String>, range: std::ops::Range<usize>) {
         if range.len() <= SMALL_TEXT_LIMIT
@@ -212,7 +244,7 @@ impl Transfer {
         {
             return self.copy_now(ctx, value);
         }
-        self.spawn(ctx, move |cancel| {
+        self.spawn(ctx, COPYING, move |cancel| {
             let raw = &data[range.clone()];
             let request = if raw.contains('\\') {
                 let text: String = serde_json::from_str(raw)?;
@@ -224,9 +256,16 @@ impl Transfer {
             request.prepare(cancel)
         });
     }
+    /// Save one version of what is open where the reader chooses.
+    pub fn file(&mut self, ctx: &Context, request: crate::document::Request, side: usize) {
+        self.spawn(ctx, SAVING, move |cancel| {
+            let (source, name) = crate::document::stored(request, side, cancel)?;
+            write_file(&name, cancel, |out| source.write(out, cancel))
+        });
+    }
     /// Encode a picture and offer it without a file.
     pub fn picture(&mut self, ctx: &Context, picture: Arc<Picture>, textures: Textures) {
-        self.spawn(ctx, move |cancel| {
+        self.spawn(ctx, COPYING, move |cancel| {
             let image = picture.image(&textures, cancel)?;
             drop(textures);
             #[cfg(target_os = "linux")]
@@ -254,9 +293,9 @@ impl Transfer {
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }
-    /// Since when, if anything is being copied.
-    pub fn since(&self) -> Option<Instant> {
-        self.task.as_ref().map(|(since, _)| *since)
+    /// What is going on, and since when.
+    pub fn progress(&self) -> Option<(&'static str, Instant)> {
+        self.task.as_ref().map(|(verb, since, _)| (*verb, *since))
     }
     pub fn modal(&self) -> bool {
         self.confirm.is_some() || self.error.is_some()
@@ -276,7 +315,7 @@ impl Transfer {
             }
             self.owner = None;
         }
-        let Some(result) = self.task.as_mut().and_then(|(_, work)| work.take()) else {
+        let Some(result) = self.task.as_mut().and_then(|(.., work)| work.take()) else {
             return;
         };
         self.task = None;
@@ -285,7 +324,7 @@ impl Transfer {
             Ok(Prepared::Ask(request, size)) => self.confirm = Some((request, size)),
             #[cfg(not(target_os = "linux"))]
             Ok(Prepared::Large(file, Content::Text)) => {
-                self.spawn(ctx, move |cancel| {
+                self.spawn(ctx, COPYING, move |cancel| {
                     let text = io::read_to_string(file)?;
                     if !cancel() {
                         arboard::Clipboard::new()?.set_text(text)?;
@@ -374,27 +413,14 @@ impl Transfer {
         if let Some(save) = action
             && let Some((req, _)) = self.confirm.take()
         {
-            self.spawn(ctx, move |cancel| {
+            self.spawn(ctx, if save { SAVING } else { COPYING }, move |cancel| {
                 if save {
-                    let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(if matches!(req, Request::Patch(..)) {
-                            "change.patch"
-                        } else {
-                            "selection.txt"
-                        })
-                        .save_file()
-                    else {
-                        return Ok(Prepared::Saved);
+                    let name = if matches!(req, Request::Patch(..)) {
+                        "change.patch"
+                    } else {
+                        "selection.txt"
                     };
-                    let mut temp =
-                        tempfile::NamedTempFile::new_in(path.parent().context("No folder")?)?;
-                    let mut out = io::BufWriter::new(temp.as_file_mut());
-                    req.write(&mut out, cancel)?;
-                    out.flush()?;
-                    drop(out);
-                    ensure!(!cancel(), "Cancelled");
-                    temp.persist(path)?;
-                    Ok(Prepared::Saved)
+                    write_file(name, cancel, |out| req.write(out, cancel))
                 } else {
                     let mut out = io::BufWriter::new(Spool::default());
                     req.write(&mut out, cancel)?;

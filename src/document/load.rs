@@ -3,6 +3,7 @@
 //! with a less specialized viewer.
 use super::{Comparison, Document, Jump, Link, Mode, Request, Side, Text, media};
 use crate::{
+    files::Files,
     format::{FileInfo, Format},
     language::Language,
     pages::{Book, Source, archive::Stack},
@@ -49,83 +50,166 @@ pub fn link(request: &Request, doc: Option<&Document>) -> Option<Link> {
     Some(Link { target, file: None })
 }
 
+/// Both versions of a file, as a comparison knows them.
+struct Versions<'a> {
+    files: &'a Files,
+    names: [&'a str; 2],
+    kind: char,
+    modes: [u16; 2],
+}
+
+impl<'a> Versions<'a> {
+    fn new(files: &'a Files, path: &'a str) -> Self {
+        let change = files.comparison().and_then(|s| s.changes.get(path));
+        let old = change.and_then(|c| c.old.as_deref());
+        Self {
+            files,
+            names: [old.unwrap_or(path), path],
+            kind: change.map_or('=', |c| c.kind),
+            modes: change.map_or([0; 2], |c| c.modes),
+        }
+    }
+
+    fn source(&self, side: usize, name: &str, cancelled: impl Fn() -> bool) -> Result<Source> {
+        let root = self.files.root();
+        match self.files.comparison() {
+            None => Source::follow(root, name),
+            Some(s) if self.modes[side] == crate::git::GITLINK => {
+                Source::gitlink(root, s.revision(side == 0), name)
+            }
+            Some(s) => Source::version(s, side == 0, name, cancelled),
+        }
+    }
+}
+
+// Whatever was asked for, from inside any archives and tables. Only the
+// compressed format leaves it as it is stored.
+fn read(
+    request: &mut Request,
+    format: Format,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Sources> {
+    let versions = Versions::new(&request.files, &request.path);
+    let entry = request.entry.as_deref();
+    // One version of a cell can still come from the comparison of a table.
+    let compared = entry.is_some_and(|entry| entry.only.is_some());
+    let mode = if compared {
+        Mode::Compare
+    } else {
+        request.mode
+    };
+    let wanted = mode.sides(versions.kind);
+    if let Some(s) = request.files.comparison()
+        && (s.changes.get(&request.path)).is_some_and(|c| c.conflict.is_some())
+    {
+        ensure!(
+            !(0..2).any(|i| wanted[i] && s.revision(i == 0) == Some(crate::git::INDEX)),
+            "There is no single staged version of this file until the conflict is resolved."
+        );
+    }
+    let file = |side: usize| {
+        let source = versions.source(side, versions.names[side], cancelled);
+        source.context("Cannot read file").context(Side(side))
+    };
+    let files = || {
+        Ok([
+            wanted[0].then(|| file(0)).transpose()?,
+            wanted[1].then(|| file(1)).transpose()?,
+        ])
+    };
+    // On refresh, replay the path by name on each side. Ordinary
+    // navigation can start inside the deepest still-open archive.
+    let mut outer = |format| {
+        read_sources(
+            &mut request.archives,
+            &request.members,
+            &request.path,
+            format,
+            cancelled,
+            files,
+        )
+    };
+    let Some(entry) = entry else {
+        return outer(format);
+    };
+    let values = match &request.values {
+        Some(values) => values.read()?,
+        None => {
+            let name = request.members.last().map_or(&*request.path, AsRef::as_ref);
+            read_again(entry, name, outer(entry.options.format)?, cancelled)?
+        }
+    };
+    read_entry(entry, values, request.mode, format, cancelled)
+}
+
+/// One version of what a request would show, byte for byte, and what to call
+/// it on its own.
+pub fn stored(
+    mut request: Request,
+    side: usize,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<(Source, String)> {
+    request.archives.truncate(request.members.len());
+    let sources = read(&mut request, Format::Compressed, &cancelled)?;
+    let info = FileInfo::detect("", &sources, 0);
+    let source = sources.into_iter().nth(side).flatten();
+    let source = source.context("This version no longer exists")?;
+    let Some(entry) = &request.entry else {
+        let versions = Versions::new(&request.files, &request.path);
+        let member = request.members.last().map(AsRef::as_ref);
+        let path = member.unwrap_or(versions.names[side]);
+        return Ok((source, path.rsplit('/').next().unwrap().to_owned()));
+    };
+    // A value has no name of its own, only a place in its table.
+    let mut name = entry.name.replace(['/', '\\', '\n'], "-");
+    let kind = match info.format {
+        _ if name.ends_with(".sql") => None,
+        Format::Image if info.language == Language::XML => Some("svg"),
+        Format::Image => image::guess_format(source.sample())
+            .ok()
+            .and_then(|kind| kind.extensions_str().first().copied()),
+        Format::Pdf => Some("pdf"),
+        Format::Text if info.language == Language::JSON => Some("json"),
+        Format::Text => Some("txt"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        name = name + "." + kind;
+    }
+    Ok((source, name))
+}
+
 pub fn open(
     request: &mut Request,
     media: &mut media::Decoder,
     cancelled: impl Fn() -> bool + Sync,
 ) -> Result<Document> {
     let mut options = request.options;
-    let root = request.files.root();
-    let s = request.files.comparison();
-    let path = request.path.as_str();
-    let mode = request.mode;
     let entry = request.entry.clone();
     let entry = entry.as_deref();
-    let block = request.block;
-    let ch = s.and_then(|s| s.changes.get(path));
-    let old = ch.and_then(|c| c.old.as_deref()).unwrap_or(path);
-    let kind = ch.map(|c| c.kind).unwrap_or('=');
-    // One version of a cell can still come from the comparison of a table.
-    let compared = entry.is_some_and(|entry| entry.only.is_some());
-    let [read_old, read_new] = if compared { Mode::Compare } else { mode }.sides(kind);
-    if ch.is_some_and(|c| c.conflict.is_some())
-        && let Some(s) = s
-    {
-        ensure!(
-            !((read_old && s.revision(true) == Some(crate::git::INDEX))
-                || (read_new && s.revision(false) == Some(crate::git::INDEX))),
-            "There is no single staged version of this file until the conflict is resolved."
-        );
-    }
-    let modes = ch.map_or([0; 2], |c| c.modes);
-    let source = |side: usize, name: &str| match s {
-        None => Source::follow(root, name),
-        Some(s) if modes[side] == crate::git::GITLINK => {
-            Source::gitlink(root, s.revision(side == 0), name)
-        }
-        Some(s) => Source::version(s, side == 0, name, &cancelled),
-    };
-    let read = |side, name| {
-        source(side, name)
-            .context("Cannot read file")
-            .context(Side(side))
-    };
     let depth = request.members.len();
-    let archives = &mut request.archives;
     let browse = entry.is_none()
         && match options.format {
             Format::Archive => true,
-            Format::Auto => {
-                (archives.get(depth)).is_none_or(|dir| dir.info.automatic() == Format::Archive)
-            }
+            Format::Auto => (request.archives.get(depth))
+                .is_none_or(|dir| dir.info.automatic() == Format::Archive),
             _ => false,
         };
-    archives.truncate(depth + usize::from(browse));
-    if let Some(dir) = archives.get(depth) {
+    request.archives.truncate(depth + usize::from(browse));
+    if let Some(dir) = request.archives.get(depth) {
         return Ok(Document::Archive(dir.listing()));
     }
-    // On refresh, replay the path by name on each side. Ordinary
-    // navigation can start inside the deepest still-open archive.
-    let format = entry.map_or(options.format, |entry| entry.options.format);
-    let mut outer = || {
-        read_sources(archives, &request.members, path, format, &cancelled, || {
-            Ok([
-                read_old.then(|| read(0, old)).transpose()?,
-                read_new.then(|| read(1, path)).transpose()?,
-            ])
-        })
-    };
+    let mut sources = read(request, options.format, &cancelled)?;
+    let root = request.files.root();
+    let versions = Versions::new(&request.files, &request.path);
+    let Versions {
+        kind,
+        modes,
+        names: [old, path],
+        ..
+    } = versions;
+    let mode = request.mode;
     let member = request.members.last().map(AsRef::as_ref);
-    let mut sources = match entry {
-        Some(entry) => {
-            let values = match &request.values {
-                Some(values) => values.read()?,
-                None => read_again(entry, member.unwrap_or(path), outer()?, &cancelled)?,
-            };
-            read_entry(entry, values, mode, options.format, &cancelled)?
-        }
-        None => outer()?,
-    };
     let member = entry.map(|entry| entry.name.as_str()).or(member);
     let old = member.unwrap_or(old);
     let path = member.unwrap_or(path);
@@ -155,7 +239,10 @@ pub fn open(
     let crlf = |s: &Source| s.sample().windows(2).any(|w| w == b"\r\n");
     file_info.converted = member.is_none()
         && matches!(&sources, [Some(a), Some(b)] if crlf(a) != crlf(b))
-        && s.is_some_and(|s| s.in_git() && s.right.is_none())
+        && versions
+            .files
+            .comparison()
+            .is_some_and(|s| s.in_git() && s.right.is_none())
         && crate::git::converts_endings(root, path);
     let pointer = |&m: &u16| matches!(m, crate::git::SYMLINK | crate::git::GITLINK);
     if (modes.iter().any(pointer) || sources.iter().flatten().any(|s| s.link))
@@ -209,16 +296,17 @@ pub fn open(
         "A value in a table can't be opened this way"
     );
     if matches!(format, Format::Video | Format::Audio) {
-        return media.video(sources, file_info, block, &cancelled);
+        return media.video(sources, file_info, request.block, &cancelled);
     }
     if format == Format::Markdown {
         let mut images = Images::default();
         let mut picture = |side: usize, url: &str| {
-            let folder = s.map_or(Some(root), |s| s.folder(side == 0));
+            let comparison = request.files.comparison();
+            let folder = comparison.map_or(Some(root), |s| s.folder(side == 0));
             let root = folder.unwrap_or(root);
             let place = place(root, [old, path][side], url).filter(|_| member.is_none())?;
             let source = if let Ok(inside) = place.strip_prefix(root) {
-                source(side, &crate::files::display(inside)?)
+                versions.source(side, &crate::files::display(inside)?, &cancelled)
             } else if folder.is_some() {
                 Source::disk(
                     place.parent()?,
@@ -240,7 +328,7 @@ pub fn open(
     }
     if format == Format::Archive {
         let dir = crate::pages::archive::Directory::open(sources, file_info, &cancelled)?;
-        archives.push(dir.clone());
+        request.archives.push(dir.clone());
         return Ok(Document::Archive(dir.listing()));
     }
     if file_info.member
@@ -279,6 +367,16 @@ pub fn open(
         if let Some(i) = sources.iter().position(large) {
             let limit = limit >> 20;
             return Err(anyhow::anyhow!("The file is larger than {limit} MiB")).context(Side(i));
+        }
+        // An animated image plays like a video. Without FFmpeg, or when asked
+        // for as an image, it shows its first frame.
+        if options.format == Format::Auto && media::raster::animated(&mut sources)? {
+            let player = media.video(sources, file_info, request.block, &cancelled);
+            if player.is_ok() || cancelled() {
+                return player;
+            }
+            request.options.format = Format::Image;
+            return open(request, media, cancelled);
         }
         let result = media.preview(&mut sources, format, file_info, &cancelled);
         if result.is_err() && options.format == Format::Auto && file_info.lines {
@@ -685,5 +783,43 @@ mod tests {
         ] {
             assert_eq!(at(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_copy_is_what_is_stored_in_the_version_on_screen() -> Result<()> {
+        use std::io::Write;
+        use tercet_repo::fixtures::*;
+        let dir = init();
+        let root = dir.path();
+        // Compressed itself, and inside an archive.
+        let zip = |text: &str| -> Result<[Vec<u8>; 2]> {
+            let mut gz = flate2::write::GzEncoder::new(vec![], Default::default());
+            gz.write_all(text.as_bytes())?;
+            let gz = gz.finish()?;
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+            zip.start_file("a/log.gz", zip::write::SimpleFileOptions::default())?;
+            zip.write_all(&gz)?;
+            Ok([gz, zip.finish()?.into_inner()])
+        };
+        let ([old, before], [new, after]) = (zip("before")?, zip("after")?);
+        std::fs::write(root.join("old.zip"), &before)?;
+        commit(root);
+        std::fs::write(root.join("old.zip"), &after)?;
+        let s = crate::git::index(root, &crate::git::Compare::since("HEAD"))?;
+        let copy = |side: usize, members: &[&str]| -> Result<_> {
+            let files = Files::Comparison(s.clone());
+            let request = Request {
+                members: members.iter().map(|&m| m.into()).collect(),
+                ..Request::new(files, "old.zip".into(), Mode::Compare)
+            };
+            let (source, name) = stored(request, side, || false)?;
+            let mut out = vec![];
+            source.write(&mut out, || false)?;
+            Ok((name, out))
+        };
+        assert_eq!(copy(0, &[])?, ("old.zip".into(), before));
+        assert_eq!(copy(0, &["a/log.gz"])?, ("log.gz".into(), old));
+        assert_eq!(copy(1, &["a/log.gz"])?, ("log.gz".into(), new));
+        Ok(())
     }
 }

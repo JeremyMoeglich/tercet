@@ -129,20 +129,13 @@ pub enum Folder {
     Around(PathBuf, Option<usize>, usize),
 }
 fn choose(start: PathBuf, pick: fn(rfd::FileDialog) -> Option<PathBuf>) -> anyhow::Result<Event> {
-    // Over SSH, the desktop's own service would open it on the wrong screen.
-    let remote = cfg!(target_os = "linux") && std::env::var_os("SSH_CONNECTION").is_some();
-    let asked = Instant::now();
-    if !remote {
-        if let Some(path) = pick(rfd::FileDialog::new().set_directory(&start)) {
-            return Ok(Event::Folder(Ok(Some(Name::from(path).open()?))));
-        }
-        // A missing dialog looks like a cancelled one. Nobody cancels it
-        // this quickly.
-        if asked.elapsed() > Duration::from_millis(300) {
-            return Ok(Event::Folder(Ok(None)));
-        }
-    }
-    Ok(Event::Browse(start))
+    Ok(
+        match crate::desktop::ask(|dialog| pick(dialog.set_directory(&start))) {
+            Some(Some(path)) => Event::Folder(Ok(Some(Name::from(path).open()?))),
+            Some(None) => Event::Folder(Ok(None)),
+            None => Event::Browse(start),
+        },
+    )
 }
 
 pub enum Query {

@@ -61,6 +61,7 @@ pub(super) enum Action {
     Collapse,
     SetMode(Mode),
     CopyPath(bool),
+    SaveCopy,
     CopyFilePatch,
     CopyHunk,
     CopyLocation,
@@ -253,6 +254,7 @@ const COMMANDS: &[Command] = &[
     ("Copy file patch", None, CopyFilePatch),
     ("Copy relative path", None, CopyPath(false)),
     ("Copy absolute path", None, CopyPath(true)),
+    ("Save a copy…", None, SaveCopy),
     (
         Desktop::DefaultApp.label(),
         None,
@@ -400,6 +402,7 @@ impl App {
                 false
             }
             CopyPath(false) => r.current.is_some(),
+            SaveCopy => r.stored_base().is_some(),
             Open(Viewer) | Locate => {
                 r.current.is_some() && !matches!(r.doc, Some(Document::Missing))
             }
@@ -580,6 +583,15 @@ impl App {
             OpenAround if r.worktree.is_none() => "Open folder around this file",
             CopyPath(false) if r.archive.inside() => "Copy entry path",
             CopyPath(true) if !r.archive.path.is_empty() => "Copy archive path on disk",
+            SaveCopy
+                if r.view.mode == Mode::Compare
+                    && r.only().is_none()
+                    && r.entry_only().is_none()
+                    && let Some(base) = r.stored_base() =>
+            {
+                let version = r.file_labels()[usize::from(!base)];
+                return format!("Save a copy from {version}…").into();
+            }
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",
             Sidebar if self.sidebar_hidden => "Show sidebar",
@@ -722,6 +734,7 @@ impl App {
                     FileOnDisk(Desktop::MakeDefault) => "file type association",
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
                     Open(Symbols) => "outline heading section",
+                    SaveCopy => "save as export extract download",
                     FilterRows => "where sql query condition database table",
                     Wrap => "wrap wrapping word enable disable",
                     IgnoreSpace => "ignore include comparison",
@@ -988,6 +1001,12 @@ impl App {
                 }
             }
             CopyLocation => self.copy_location(ctx),
+            SaveCopy => {
+                let r = &self.session;
+                if let Some((base, request)) = r.stored_base().zip(r.request()) {
+                    self.transfer.file(ctx, request, usize::from(!base));
+                }
+            }
             CopyPath(absolute) => {
                 let r = &self.session;
                 let Some(hit) = &r.current else {

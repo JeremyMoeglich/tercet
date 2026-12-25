@@ -166,7 +166,7 @@ Agents can write to the rest of the file while you type, and undo keeps working.
 
 Only writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line can be edited. Bytes that aren’t UTF-8 show as � and make a file read-only, as do links, Git metadata and previews. The byte-order mark and line endings are preserved.
 
-Right-click a path for **Show in file manager**. **Open with default app** hands the actual working file to the associated program for supported documents, media, archives and design formats such as Excel and Blender. It doesn't export older revisions or archive entries. If Tercet is the default itself, another program listed for that type opens.
+Right-click a path for **Show in file manager**. **Open with default app** hands documents, media and archives on disk to the associated program. An older version, an archive entry or a database value has **Save a copy…** instead, also in **F1**. It writes the stored bytes where you choose. If Tercet is the default itself, another program listed for that type opens.
 
 ## Open a file
 
@@ -293,7 +293,7 @@ Hover over a field in a small file or select it in the explorer for schema help.
 
 Gzip, Zstandard, xz and bzip2 streams open read-only as their decoded contents, even without an extension. **Hex** shows decoded bytes and **Compressed bytes** shows the stored stream. An incomplete stream can leave readable pages with a warning. Expanded streams have a 1 GiB limit per version.
 
-ZIP and tar open as a list, including JAR, DOCX, `.tar.gz`, `.tar.zst`, `.tar.xz` and `.tar.bz2`. Ctrl+F filters entries. Click or press Enter to go inside, including nested archives. Back restores your filter and position. Tercet doesn't extract entries into the project or follow member links. Encrypted entries can't be opened.
+ZIP and tar open as a list, including JAR, DOCX, `.tar.gz`, `.tar.zst`, `.tar.xz` and `.tar.bz2`. Ctrl+F filters entries. Click or press Enter to go inside, including nested archives. Back restores your filter and position. Tercet doesn't follow member links. Encrypted entries can't be opened.
 
 Comparison uses paths, sizes, CRC32, link targets and executable flags. Repacking or changing timestamps alone doesn't count. If only the version of a package's top folder changed, the list compares what's inside. Alt+Down follows changed entries. Ctrl+Enter inside a member returns to the outer list. Marking that list covers the whole archive.
 
@@ -329,7 +329,7 @@ Two versions of an image with the same dimensions are compared pixel by pixel. T
 
 A **PDF** scrolls from page to page with the wheel, a drag, the arrow keys, Space, Page Up and Page Down. Ctrl and the wheel zoom. A comparison opens on the **first page that changed**. Alt+Down goes on to what differs further down on it, if that is out of view, and then to the next such page. Outlines show what differs on it, and the marks beside the scroll bar where such pages are. Pages that look the same stay next to each other when others are added or removed between them. If something else on every page moved, such as its number, all of them count as changed and are paired in order. A manual with a thousand pages takes a few seconds to compare. You can read on meanwhile.
 
-Tercet itself reads PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, Radiance HDR and binary PPM. AVIF, HEIC, JPEG XL, JPEG 2000, OpenEXR, DDS and PSD need FFmpeg, as video does, and what it supports differs between versions. The images before and after the current file are decoded in advance, so stepping through screenshots doesn't wait for them. Photos are turned the way the camera was held. HDR and OpenEXR images appear as on an ordinary screen, with everything brighter than white cut off. Animations show their first frame.
+Tercet itself reads PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, Radiance HDR and binary PPM. AVIF, HEIC, JPEG XL, JPEG 2000, OpenEXR, DDS and PSD need FFmpeg, as video does, and what it supports differs between versions. The images before and after the current file are decoded in advance. Photos are turned the way the camera was held. HDR and OpenEXR images appear as on an ordinary screen, with everything brighter than white cut off. An animated **GIF** plays like a video and repeats. Without FFmpeg, and in other formats, animations show their first frame.
 
 An image with a side longer than your graphics driver allows, often 16,384 pixels, or with more than 134 million pixels is **reduced** to a half, a third and so on. The size above it stays that of the file. Images that need more than 1 GiB to decode aren't shown.
 

@@ -1,10 +1,13 @@
 //! Pixels of image files. The image crate reads the common formats. The local
 //! FFmpeg reads the others.
 use super::video;
-use crate::process;
+use crate::{pages::Source, process};
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{Vec2, vec2};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits,
+    codecs::gif::GifDecoder,
+};
 use std::{
     io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     sync::LazyLock,
@@ -61,6 +64,26 @@ pub fn detect(b: &[u8]) -> bool {
 pub fn tga(b: &[u8]) -> bool {
     matches!(b, [_, 0 | 1, 1..=3 | 9..=11, _, _, _, _, _, _, _, _, _, w, x, h, y, 8 | 15 | 16 | 24 | 32, ..]
         if [w, x] != [&0; 2] && [h, y] != [&0; 2])
+}
+
+/// Whether these are GIFs and one of them has a second frame.
+pub fn animated(sources: &mut [Option<Source>; 2]) -> Result<bool> {
+    let mut animated = false;
+    for source in sources.iter_mut().flatten() {
+        if native(source.sample()) != Some(ImageFormat::Gif) {
+            return Ok(false);
+        }
+        source.buffer()?;
+        let moves = || -> Result<bool> {
+            let mut limits = Limits::no_limits();
+            limits.max_alloc = Some(MEMORY);
+            let mut decoder = GifDecoder::new(Cursor::new(&source.prefix))?;
+            decoder.set_limits(limits)?;
+            Ok(decoder.into_frames().nth(1).transpose()?.is_some())
+        };
+        animated |= moves().unwrap_or(false);
+    }
+    Ok(animated)
 }
 
 pub struct Raster {

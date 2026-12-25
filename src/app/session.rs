@@ -341,6 +341,52 @@ impl Session {
                 && matches!(&self.doc, Some(Document::Text(t)) if self.view.active_side(t) == Some(0))
     }
 
+    /// Whether the older version is on screen without being a file on disk, or
+    /// else the newer one. The one being read comes first.
+    pub fn stored_base(&self) -> Option<bool> {
+        let hit = self.current.as_ref()?;
+        let change = self.change();
+        let mode = self.entry_only().unwrap_or(self.view.mode);
+        let shown = mode.sides(change.map_or('=', |c| c.kind));
+        let stored = |base: bool| {
+            let side = usize::from(!base);
+            let on_disk = hit.disk || self.s.as_ref().is_none_or(|s| s.folder(base).is_some());
+            shown[side]
+                && (self.archive.inside() || !on_disk)
+                && change.is_none_or(|c| c.modes[side] != crate::git::GITLINK)
+        };
+        let first = self.active_base();
+        [first, !first]
+            .into_iter()
+            .find(|&base| stored(base))
+            .filter(|_| !matches!(self.doc, Some(Document::Missing)))
+    }
+
+    /// Reads what is open.
+    pub fn request(&self) -> Option<crate::document::Request> {
+        let hit = self.current.as_ref()?;
+        let entry = self.archive.entry.as_ref();
+        let values = entry
+            .zip(self.table.as_ref())
+            .and_then(|(entry, table)| table.selected_values(&entry.location));
+        // Limit the reader and file watch to the external file’s parent.
+        // Project searches and the language server stay rooted at the caller.
+        let (files, path) = match hit.external_file() {
+            Some((root, name)) => (crate::files::Files::Folder(root), name.to_owned()),
+            None => (self.files(hit.disk)?, hit.path.clone()),
+        };
+        Some(crate::document::Request {
+            read_only: hit.external,
+            members: self.archive.path.clone(),
+            entry: entry.cloned(),
+            values,
+            archives: self.archives.clone(),
+            options: self.view.options,
+            link: self.link.clone(),
+            ..crate::document::Request::new(files, path, self.view.mode)
+        })
+    }
+
     pub fn file_labels(&self) -> [&str; 2] {
         file_labels(&self.location, self.current.as_ref(), self.s.as_deref())
     }

@@ -190,6 +190,7 @@ impl App {
                         Action::Locate,
                         Action::FileOnDisk(Desktop::DefaultApp),
                         Action::FileOnDisk(Desktop::Reveal),
+                        Action::SaveCopy,
                         Action::CopyPath(false),
                         Action::CopyPath(true),
                         Action::CopyLocation,

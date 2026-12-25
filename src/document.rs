@@ -10,7 +10,7 @@ use crate::{
     pages::Book,
     table::{Entry, Values},
 };
-pub use load::{link, open};
+pub use load::{link, open, stored};
 use media::Pictures;
 use std::{
     path::{Path, PathBuf},

@@ -581,7 +581,7 @@ impl ImageView<'_> {
             let Some(pic) = pic else { continue };
             let image = panes.place(i, pic.size, scale, zoom.at.pan, ppp);
             let (cell, layer) = (panes.cell(i), ui.painter().with_clip_rect(panes.clip(i)));
-            if matches!(images.media, Media::Image(_)) {
+            if images.transparent() {
                 let area = image.intersect(cell);
                 if area.is_positive() {
                     prefs.background.paint(&layer, icons, area, 20.);

@@ -197,9 +197,9 @@ impl App {
         };
         let r = &mut self.session;
         let Some(hit) = &r.current else { return };
-        let Some(files) = r.files(hit.disk) else {
+        if r.files(hit.disk).is_none() {
             return;
-        };
+        }
 
         let mode = r.shown_mode(hit);
         if r.view.mode != mode {
@@ -224,24 +224,10 @@ impl App {
         };
         self.loading = Some((Instant::now(), loading));
         let jump = r.pending.as_ref().map(|a| a.jump);
-        let entry = r.archive.entry.as_ref();
-        let values = entry
-            .zip(r.table.as_ref())
-            .and_then(|(entry, table)| table.selected_values(&entry.location));
-        // Limit the reader and file watch to the external file’s parent.
-        // Project searches and the language server stay rooted at the caller.
-        let (files, path) = match hit.external_file() {
-            Some((root, name)) => (crate::files::Files::Folder(root), name.to_owned()),
-            None => (files, hit.path.clone()),
-        };
+        let Some(request) = r.request() else { return };
         let request = Request {
             ignore_space: self.preferences.ignore_space,
-            read_only: hit.external,
             bookmark: r.bookmark.clone(),
-            members: r.archive.path.clone(),
-            entry: r.archive.entry.clone(),
-            values,
-            archives: r.archives.clone(),
             jump,
             block: if matches!(jump, Some(Jump::Start)) {
                 0
@@ -255,9 +241,7 @@ impl App {
                 _ => r.pending.as_ref().and_then(|a| a.from.clone()),
             },
             page,
-            options: r.view.options,
-            link: r.link.clone(),
-            ..Request::new(files, path, mode)
+            ..request
         };
         self.jobs.load(request, ahead);
     }

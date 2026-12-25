@@ -1,9 +1,12 @@
 //! Explicit desktop actions for the worktree. Only Reveal may fall back to
 //! the containing directory if a path no longer exists on disk.
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
@@ -78,6 +81,20 @@ pub fn document(path: &Path) -> bool {
     }) && path
         .components()
         .all(|c| matches!(c,std::path::Component::Normal(p) if !p.eq_ignore_ascii_case(".git")))
+}
+
+/// Let the system's own dialog pick a file or folder. Without a dialog there
+/// is no answer, unlike when someone cancels it.
+pub fn ask(pick: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>) -> Option<Option<PathBuf>> {
+    // Over SSH, the desktop's own service would open it on the wrong screen.
+    if cfg!(target_os = "linux") && std::env::var_os("SSH_CONNECTION").is_some() {
+        return None;
+    }
+    let asked = Instant::now();
+    let path = pick(rfd::FileDialog::new());
+    // A missing dialog looks like a cancelled one. Nobody cancels it this
+    // quickly.
+    (path.is_some() || asked.elapsed() > Duration::from_millis(300)).then_some(path)
 }
 
 /// Says why no window opened if nobody would read it in a terminal.

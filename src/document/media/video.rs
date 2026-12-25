@@ -56,8 +56,7 @@ fn program(name: &str) -> Result<PathBuf> {
 }
 
 pub fn input(program: &std::path::Path, file: &mut File) -> Result<Command> {
-    const FORMATS: &str =
-        "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape";
+    const FORMATS: &str = "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,gif,ogg,mp3,aac,flac,wav,w64,aiff,caf,wv,amr,ape";
     read(program, file, FORMATS, 128 << 20)
 }
 
@@ -116,6 +115,7 @@ struct Info {
     height: u32,
     fps: f64,
     duration: f64,
+    animation: bool,
 }
 
 pub struct Track {
@@ -191,7 +191,14 @@ fn probe(file: &mut File, ffprobe: &std::path::Path, cancel: &dyn Fn() -> bool) 
     };
     let (width, height) = (dimension("width")?, dimension("height")?);
     let duration = duration(v)?;
-    let fps = ["avg_frame_rate", "r_frame_rate"]
+    let animation = v["codec_name"] == "gif";
+    let mut rates = ["avg_frame_rate", "r_frame_rate"];
+    if animation {
+        // Its frames can last for seconds or for a moment. Take the rate that
+        // shows them all.
+        rates.reverse();
+    }
+    let fps = rates
         .iter()
         .find_map(|k| ratio(v[k].as_str()?))
         .unwrap_or(30.);
@@ -219,6 +226,7 @@ fn probe(file: &mut File, ffprobe: &std::path::Path, cancel: &dyn Fn() -> bool) 
         height: (h * scale).round().max(1.) as u32,
         fps: fps.clamp(1., 60.),
         duration,
+        animation,
     };
     let codec = v["codec_name"].as_str().unwrap_or("Video").to_uppercase();
     let dimensions = format!("{width} × {height}");
@@ -418,7 +426,7 @@ impl Film {
         program: PathBuf,
         info: Info,
     ) -> (Self, Arc<Picture>) {
-        let bitmap = Arc::new(textures.blank(info.width, info.height, true));
+        let bitmap = Arc::new(textures.blank(info.width, info.height, !info.animation));
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
             size: eframe::egui::vec2(info.width as f32, info.height as f32)
@@ -460,6 +468,9 @@ struct Session {
     pending: Option<usize>,
     started: Option<(Instant, usize)>,
     waiting: Instant,
+    // What an animated image goes on with. Its decoder starts once the one
+    // before has nothing left to do, so nobody waits for it.
+    again: Option<Box<Session>>,
 }
 
 impl Session {
@@ -476,13 +487,15 @@ pub struct Player {
     // Drop the receivers before joining the workers, including on exit.
     session: Option<Session>,
     clips: [Option<Clip>; 2],
-    queue: wgpu::Queue,
+    textures: Textures,
     frame: usize,
     fps: f64,
     last: usize,
     duration: f64,
     /// Whether any version has a picture.
     pub visual: bool,
+    /// An animated image repeats and can be transparent.
+    pub animation: bool,
     /// The version whose sound plays.
     side: Arc<AtomicUsize>,
     problem: Option<String>,
@@ -520,15 +533,18 @@ impl Player {
         let audible = |i: usize| clips[i].as_ref().is_some_and(|c: &Clip| c.sound.is_some());
         let side = usize::from(audible(1));
         let last = ((duration * fps).round() as usize).saturating_sub(1);
+        let mut films = clips.iter().flatten().filter_map(|c| c.film.as_ref());
+        let animation = last > 0 && films.any(|film| film.info.animation);
         let mut player = Self {
             session: None,
             clips,
-            queue: textures.gpu.queue.clone(),
+            textures: textures.clone(),
             frame: 0,
             fps,
             last,
             duration,
             visual,
+            animation,
             side: Arc::new(AtomicUsize::new(side)),
             problem: None,
         };
@@ -613,6 +629,14 @@ impl Player {
         }
         // Stop the old sound before the new one starts.
         self.session = None;
+        let mut session = self.start(frame, play);
+        if play && self.animation {
+            session.again = Some(Box::new(self.start(0, true)));
+        }
+        self.session = Some(session);
+    }
+
+    fn start(&self, frame: usize, play: bool) -> Session {
         let sounds = self
             .clips
             .each_ref()
@@ -640,7 +664,7 @@ impl Player {
                 ready: None,
             })
         });
-        self.session = Some(Session {
+        Session {
             _live: live,
             sound,
             frames,
@@ -649,7 +673,8 @@ impl Player {
             pending: None,
             started: None,
             waiting: Instant::now(),
-        });
+            again: None,
+        }
     }
 
     pub fn ended(&self, side: usize) -> bool {
@@ -723,7 +748,8 @@ impl Player {
                 }
             }
             self.frame = s.next;
-            if s.pending.is_some() || !s.play || self.frame >= self.last {
+            let ended = self.frame >= self.last && !self.animation;
+            if s.pending.is_some() || !s.play || ended {
                 done = true;
                 break;
             }
@@ -739,7 +765,8 @@ impl Player {
         for (clip, pixels) in self.clips.iter().zip(latest) {
             let film = clip.as_ref().and_then(|c| c.film.as_ref());
             if let (Some(film), Some(data)) = (film, pixels) {
-                film.bitmap.write(&self.queue, &data);
+                self.textures
+                    .write(&film.bitmap, &data, !film.info.animation);
             }
         }
         if done {
@@ -756,6 +783,15 @@ impl Player {
         }
         let (_, base) = s.started.unwrap();
         let due = (s.next - base) as f64 / self.fps - s.elapsed();
+        if due <= 0.
+            && s.next > self.last
+            && let Some(mut session) = s.again.take()
+        {
+            session.waiting = now;
+            session.again = Some(Box::new(self.start(0, true)));
+            self.session = Some(*session);
+            return Ok(Some(Duration::ZERO));
+        }
         Ok(Some(Duration::from_secs_f64(due.max(0.))))
     }
 }

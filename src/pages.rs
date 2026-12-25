@@ -15,9 +15,12 @@ pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 pub use spool::{Spool, Store, unnamed};
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     fmt::Write as _,
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
@@ -84,8 +87,15 @@ impl Source {
             file.rewind()?;
             return Ok(file);
         }
-        let mut reader = compressed::Limited::new(Cursor::new(self.prefix).chain(self.input));
-        spool(&mut reader, cancel)
+        spool(&mut compressed::Limited::new(self.reader()), cancel)
+    }
+
+    fn reader(self) -> impl Read {
+        Cursor::new(self.prefix).chain(self.input)
+    }
+
+    pub fn write(self, out: &mut impl Write, cancel: impl Fn() -> bool) -> Result<()> {
+        transfer(&mut self.reader(), out, &cancel)
     }
 
     /// One side of a comparison.
@@ -373,12 +383,16 @@ struct Side {
 }
 fn spool(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<File> {
     let mut out = Spool::default();
+    transfer(reader, &mut out, cancel)?;
+    Ok(out.finish()?)
+}
+fn transfer(reader: &mut impl Read, out: &mut impl Write, cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut buffer = vec![0; 65536];
     loop {
         ensure!(!cancel(), "Cancelled");
         let n = reader.read(&mut buffer)?;
         if n == 0 {
-            return Ok(out.finish()?);
+            return Ok(());
         }
         out.write_all(&buffer[..n])?;
     }
@@ -765,7 +779,7 @@ fn aligned_cut(
 // currently reporting and retain at most one page of large-file edits.
 pub struct ChangedLines {
     side: usize,
-    ranges: Vec<std::ops::Range<usize>>,
+    ranges: Vec<Range<usize>>,
     rolling: Option<([Side; 2], [Window; 2])>,
 }
 
@@ -963,6 +977,29 @@ fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
     });
 }
 
+type Parts = Vec<Range<usize>>;
+
+// Where lines of the older version are in the text of a page. Not for one with
+// a line that is shown in pieces, which can match across them.
+fn parts(t: &Text, lines: Vec<usize>) -> Option<Parts> {
+    if t.positions.iter().flatten().any(|at| at.1 != 0) {
+        return None;
+    }
+    let old = &t.lines[0];
+    let mut parts: Parts = vec![];
+    let (mut next, mut end) = (0, 0);
+    for n in lines {
+        let start = end + crate::document::size(&old[next..n]);
+        end = start + crate::document::size(&old[n..=n]);
+        next = n + 1;
+        match parts.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => parts.push(start..end),
+        }
+    }
+    Some(parts)
+}
+
 pub struct Book {
     sides: [Option<Side>; 2],
     mode: Mode,
@@ -970,6 +1007,8 @@ pub struct Book {
     pub hex: bool,
     pub encoding: &'static str,
     file_info: FileInfo,
+    // By page and whether both versions are next to each other.
+    removed: Mutex<HashMap<(usize, bool), Parts>>,
 }
 impl Book {
     pub fn new(
@@ -999,6 +1038,7 @@ impl Book {
             hex,
             encoding: name,
             file_info,
+            removed: Default::default(),
         }))
     }
     // Keep already published pages readable after an interrupted stream.
@@ -1045,25 +1085,83 @@ impl Book {
         let idx = side.index.lock().unwrap();
         idx.done && idx.blocks.get(page).map(Block::end) == idx.blocks.last().map(Block::end)
     }
-    // Find needs only a count for blocks outside the viewport. Read
-    // complete lines of one decoded version into a reusable buffer. Keep
-    // split lines, hex dumps and comparisons on the display path.
-    pub fn whole_lines<'a>(
+    // The text of one version if no line of it goes on in another block.
+    fn whole_lines<'a>(
         &self,
+        side: usize,
         page: usize,
         buf: &'a mut Vec<u8>,
-    ) -> Result<Option<std::borrow::Cow<'a, str>>> {
-        if self.hex || (self.mode == Mode::Compare && self.comparison != Comparison::Same) {
+    ) -> Result<Option<Cow<'a, str>>> {
+        let input = self.input(side);
+        let Some((input, block)) = input.and_then(|side| Some((side, side.block(page)?))) else {
+            return Ok(Some("".into()));
+        };
+        block.read(&input.store, buf)?;
+        let whole = block.at.1 == 0 && buf.ends_with(b"\n") || buf.is_empty();
+        Ok(whole.then(|| String::from_utf8_lossy(buf)))
+    }
+
+    /// Count what Find looks for on a page without laying it out, unless a
+    /// line is split or it isn't known yet what the older version adds.
+    pub fn tally(
+        &self,
+        page: usize,
+        split: bool,
+        [old, new]: &mut [Vec<u8>; 2],
+        count: impl Fn(&str) -> usize,
+    ) -> Result<Option<usize>> {
+        if self.hex {
             return Ok(None);
         }
-        let Some(side) = self.input(usize::from(self.mode != Mode::Previous)) else {
+        let newer = usize::from(self.mode != Mode::Previous);
+        let Some(new) = self.whole_lines(newer, page, new)? else {
             return Ok(None);
         };
-        let Some(block) = side.block(page).filter(|b| b.at.1 == 0) else {
+        if self.mode != Mode::Compare || self.comparison == Comparison::Same {
+            return Ok(Some(count(&new)));
+        }
+        let Some(old) = self.whole_lines(0, page, old)? else {
             return Ok(None);
         };
-        block.read(&side.store, buf)?;
-        Ok(buf.ends_with(b"\n").then(|| String::from_utf8_lossy(buf)))
+        let removed = if old == new || count(&old) == 0 {
+            0
+        } else if let Some(parts) = self.removed.lock().unwrap().get(&(page, split)) {
+            parts.iter().map(|part| count(&old[part.clone()])).sum()
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(count(&new) + removed))
+    }
+
+    /// Find out for `tally` which lines of the older version some pages show
+    /// as rows of their own. That is most of the work of laying them out.
+    pub fn learn(
+        self: &Arc<Self>,
+        pages: Range<usize>,
+        split: bool,
+        older: impl Fn(&Text) -> Vec<usize> + Sync,
+        cancel: &(impl Fn() -> bool + Sync),
+    ) {
+        if self.mode != Mode::Compare {
+            return;
+        }
+        std::thread::scope(|scope| {
+            for page in pages {
+                let known = self.removed.lock().unwrap().contains_key(&(page, split));
+                let (book, older) = (self.clone(), &older);
+                scope.spawn(move || {
+                    // Whatever fails here fails again where it is reported.
+                    if !known
+                        && !cancel()
+                        && let Ok(t) = book.page(page, cancel)
+                        && let Some(parts) = parts(&t, older(&t))
+                    {
+                        let mut removed = book.removed.lock().unwrap();
+                        removed.insert((page, split), parts);
+                    }
+                });
+            }
+        });
     }
 
     // Find can start a match on the last row of one block and finish on

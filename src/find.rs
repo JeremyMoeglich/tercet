@@ -135,6 +135,22 @@ fn segments(
     Ok(parts)
 }
 
+// With ignored whitespace a context row can have different raw text in its two
+// panes. Unified always shows the target.
+fn apart(t: &Text, split: bool, row: &Row) -> bool {
+    row.changed
+        || split
+            && t.comparison == crate::document::Comparison::IgnoreSpace
+            && (row.a.zip(row.b)).is_some_and(|(a, b)| t.lines[0][a].raw != t.lines[1][b].raw)
+}
+
+// The lines of the older version that count next to the newer ones.
+fn older(t: &Text, split: bool) -> Vec<usize> {
+    let rows = if split { &t.split } else { &t.unified };
+    let rows = rows.iter().filter(|row| apart(t, split, row));
+    rows.filter_map(|row| row.a).collect()
+}
+
 struct LineHits {
     row: usize,
     side: Option<usize>,
@@ -177,7 +193,7 @@ impl Pattern {
         &self,
         t: &Text,
         split: bool,
-        cancel: impl Fn() -> bool,
+        cancel: impl Fn() -> bool + Sync,
     ) -> Result<Matches, String> {
         if let Some(book) = t.book.as_ref().filter(|b| b.hex) {
             return hex::scan(self, t, book, split, cancel).map_err(|e| e.to_string());
@@ -189,8 +205,19 @@ impl Pattern {
         if self.index.is_none()
             && let Some(book) = &t.book
         {
+            // A plain literal cannot cross a line ending. Regex anchors and
+            // empty matches must see each line alone.
+            let count = |data: &str| {
+                let count = |s: &str| expression.find_iter(s).count();
+                if self.regex || self.query.contains(['\r', '\n']) {
+                    data.lines().map(count).sum()
+                } else {
+                    count(data)
+                }
+            };
             let mut page = 0;
-            let mut buf = vec![];
+            let mut learned = 0;
+            let mut buf = Default::default();
             let mut resume = [Resume::default(); 2];
             loop {
                 if cancel() {
@@ -207,21 +234,22 @@ impl Pattern {
                 index.starts.push(total);
                 if resume.iter().any(|r| r.previous.is_some()) {
                     index.continued.insert(page, resume);
-                } else if page != t.page
-                    && let Some(data) = book
-                        .whole_lines(page, &mut buf)
-                        .map_err(|e| e.to_string())?
-                {
-                    // A plain literal cannot cross a line ending. Regex
-                    // anchors and empty matches must see each line alone.
-                    let count = |s: &str| expression.find_iter(s).count();
-                    total += if self.regex || self.query.contains(['\r', '\n']) {
-                        data.lines().map(count).sum::<usize>()
-                    } else {
-                        count(&data)
+                } else if page != t.page {
+                    let mut tally = || {
+                        let found = book.tally(page, split, &mut buf, count);
+                        found.map_err(|e| e.to_string())
                     };
-                    page += 1;
-                    continue;
+                    let mut found = tally()?;
+                    if found.is_none() && page >= learned {
+                        learned = n.min(page + 8);
+                        book.learn(page..learned, split, |t| older(t, split), &cancel);
+                        found = tally()?;
+                    }
+                    if let Some(found) = found {
+                        total += found;
+                        page += 1;
+                        continue;
+                    }
                 }
                 let other;
                 let text = if page == t.page {
@@ -272,14 +300,7 @@ impl Pattern {
             if cancel() {
                 break;
             }
-            // With ignored whitespace a context row can have different raw
-            // text in its two panes. Unified always shows the target.
-            let separate = r.changed
-                || (split
-                    && t.comparison == crate::document::Comparison::IgnoreSpace
-                    && r.a
-                        .zip(r.b)
-                        .is_some_and(|(a, b)| t.lines[0][a].raw != t.lines[1][b].raw));
+            let separate = apart(t, split, r);
             for (side, n) in [r.a, r.b].into_iter().enumerate() {
                 let Some(n) = n else { continue };
                 if side == 0 && !separate && r.b.is_some() {
@@ -1164,6 +1185,66 @@ fn find_uses_source_boundaries_across_rows_and_blocks() -> anyhow::Result<()> {
         let count = regex::Regex::new(re)?.find_iter(&line).count();
         let m = pattern.scan(&t, false, || false).unwrap();
         assert_eq!(m.count, count, "{re}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_page_out_of_view_counts_like_the_one_on_screen() -> anyhow::Result<()> {
+    use crate::{
+        document::{Comparison, Mode},
+        pages::{Book, ROWS, Source},
+    };
+    // A line that moves inside a rewrite can end up in one row or in two.
+    let page = |n: usize, old: bool| -> String {
+        let name = if old { "before" } else { "after" };
+        let mut lines: Vec<_> = (0..ROWS)
+            .map(|i| match i % 97 {
+                5 => format!("    let {name}_{n} = shared_call({i});"),
+                40 if old => format!("shared {i}\tshared"),
+                40 => format!("shared {i}  shared"),
+                60..68 => format!("    {name}({}) shared", i * (n + 1)),
+                _ => format!("same {n} {i}"),
+            })
+            .collect();
+        if !old {
+            lines[62..70].rotate_left(3);
+        }
+        lines.join("\n") + "\n"
+    };
+    let source = |old| {
+        (0..4)
+            .map(|n| page(n, old))
+            .collect::<String>()
+            .into_bytes()
+    };
+    for comparison in [Comparison::Exact, Comparison::IgnoreSpace] {
+        let sides = [true, false].map(|old| Some(Source::bytes(source(old))));
+        let info = Default::default();
+        let book = Book::new(sides, Mode::Compare, comparison, false, 0, info)?;
+        let last = book.page(usize::MAX, || false)?;
+        for query in ["zzz", "after", "shared", "same", "^ ", "\\(1\\d*\\)|;$"] {
+            for split in [false, true] {
+                let pattern = Pattern {
+                    query: query.into(),
+                    regex: true,
+                    ..Default::default()
+                };
+                let expression = pattern.compile().unwrap();
+                let mut shown = 0;
+                for i in 0..=last.page {
+                    let text = book.page(i, || false)?;
+                    let mut resume = Default::default();
+                    let page = Pattern::local(&expression, &text, split, 0, &mut resume, &|| false);
+                    shown += page.unwrap().1;
+                }
+                // The first scan has to find out what the second knows.
+                for _ in 0..2 {
+                    let found = pattern.scan(&last, split, || false).unwrap();
+                    assert_eq!(found.count, shown, "{query} {split}");
+                }
+            }
+        }
     }
     Ok(())
 }
