@@ -89,10 +89,13 @@ contexts:
     - match: '(?=\S)'
       push: statements
       with_prototype:
-        - match: '(?i)^(?=.{5}[CDEFHILOP]|\*\*)'
+        - match: '(?i)^(?=.{5}[CDEFHILOP]|\*\*(?!\*))'
           pop: true
         - include: margin
         - include: remarks
+        # A change mark. Some leave out **FREE and begin a statement here.
+        - match: '(?i)^(?!DCL-|(?:{{operations}}){{end}})\S.{4}(?= {2,}[^ =])'
+          scope: comment.line.rpg
 
   margin:
     - match: '(?<=^.{80}).+'
@@ -118,7 +121,7 @@ contexts:
   calculation:
     # RPG IV has the operation in columns 26 to 35 and RPG III in 28 to 32,
     # where the next entry can follow without a space.
-    - match: '(?i)(?<=^.{25})[A-Z][A-Z\d-]*|(?<=^.{25}  )[A-Z][A-Z-]{1,4}'
+    - match: '(?i)(?<=^.{25})[A-Z][A-Z\d-]*|(?<=^.{25}  |^.{26}'')[A-Z][A-Z-]{1,4}'
       scope: keyword.control.rpg
     - include: values
 
@@ -269,13 +272,14 @@ contexts:
     - match: '(?=\n)'
       pop: true
 
+  # A row of more stars is a remark.
   data-start:
-    - match: '^\*\*.*'
+    - match: '^\*\*(?!\*).*'
       scope: keyword.control.rpg
       set: data
 
   data:
-    - match: '^\*\*.*'
+    - match: '^\*\*(?!\*).*'
       scope: keyword.control.rpg
 
   sql-lines:

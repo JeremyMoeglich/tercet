@@ -118,7 +118,7 @@ fn navigate(
     }
     let options = match target {
         Target::Definition => search::Options::definition(pos.language),
-        Target::References => search::Options::WORD,
+        Target::References => search::Options::word(pos.language),
     };
     let mut hits = search::content(
         &files,

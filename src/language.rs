@@ -383,6 +383,11 @@ impl Language {
             }
     }
 
+    /// Whether names that differ only in case are different names.
+    pub fn case_sensitive(self) -> bool {
+        !matches!(self, Self::RPG | Self::CL)
+    }
+
     pub fn identifier(self, line: &str, index: usize) -> Option<(usize, String)> {
         let mut offset = 0;
         let (byte, c) = line.char_indices().find(|(_, c)| {
@@ -520,17 +525,22 @@ mod tests {
 0001 C                   EVAL      TOTAL = 'It''s' + *BLANKS                    note
      C                   Z-ADD     DATE          TOTAL
      C           TOTAL     DOWEQ'0'
+     C           'TEN LONG'DSPLY
+********** COPIED
      D LONG            C                   CONST('one +
      D                                     *two')
      D WHEN            S               D   INZ(*SYS)
       * WHEN
        WHEN = %date('http://x');
+#0002    if TOTAL = 1;
 ";
         let colors = token_colors("RPG", columns);
-        for word in ["C", "D", "EVAL", "Z-ADD", "DOWEQ"] {
+        for word in ["C", "D", "EVAL", "Z-ADD", "DOWEQ", "DSPLY"] {
             assert!(colors(word).contains(&theme::KEYWORD), "{word}");
         }
         assert_eq!(colors("0001 "), [theme::COMMENT]);
+        assert_eq!(colors("#0002"), [theme::COMMENT]);
+        assert_eq!(colors("if"), [theme::KEYWORD]);
         assert_eq!(colors("note"), [theme::COMMENT]);
         assert_eq!(colors("''"), [theme::KEYWORD]);
         assert_eq!(colors("*BLANKS"), [theme::CONSTANT]);

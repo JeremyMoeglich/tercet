@@ -331,7 +331,7 @@ impl App {
             self.session.search = Search {
                 base: pos.base,
                 disk: files.comparison().is_none(),
-                options: crate::search::Options::WORD,
+                options: crate::search::Options::word(pos.language),
                 origin: Origin::References,
                 symbol: pos.word.clone(),
                 ..Default::default()
@@ -969,7 +969,7 @@ fn the_uses_of_a_name_leave_the_text_search_as_it_was() {
     r.turn_to_search(true);
     r.search = Search {
         origin: Origin::Words,
-        options: search::Options::WORD,
+        options: search::Options::word(crate::language::Language::RPG),
         symbol: "name".into(),
         ..Default::default()
     };

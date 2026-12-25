@@ -160,7 +160,7 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         ),
         (
             "src/orders.rpgle",
-            "**free\ntotal = 1;\nDCL-PROC total;\n  total = total(2);\n",
+            "**free\ntotal = 1;\nDCL-PROC total;\n  DCL-S total int(5);\n// dcl-proc total;\n  total = total(2);\n",
         ),
         ("vendor/load.ts", "export function load() {}\n"),
     ] {
@@ -188,6 +188,17 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         assert_eq!(find("walk")?, ["src/page.ts:11:11"]);
         assert_eq!(find("SIZE")?, ["src/pages.rs:3:11"]);
         assert_eq!(find("total")?, ["src/orders.rpgle:3:10"]);
+        let options = search::Options::definition(crate::language::Language::RPG);
+        let hits = search::content(
+            &source,
+            "Total",
+            false,
+            &options,
+            &Default::default(),
+            |_| {},
+            || false,
+        )?;
+        assert_eq!(hits.len(), 2);
         assert!(find("page.ts")?.is_empty());
         assert!(find("loa")?.is_empty());
     }

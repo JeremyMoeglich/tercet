@@ -201,8 +201,9 @@ fn line_match(
     } else if matches!(language, Language::RPG | Language::CL) {
         // Neither has the types and bindings of other languages. What looks
         // like one is an assignment or a command.
-        let kind = prefix.split_whitespace().next_back()?.to_ascii_lowercase();
-        if !kind.starts_with("dcl-") && kind != "begsr" {
+        let mut words = prefix.split_whitespace();
+        let kind = words.next()?.to_ascii_lowercase();
+        if words.next().is_some() || !kind.starts_with("dcl-") && kind != "begsr" {
             return None;
         }
     } else {
@@ -225,8 +226,10 @@ fn line_match(
     let first = prefix.split_whitespace().next().unwrap_or_default();
     if source.is_none()
         && line[0].is_ascii_whitespace()
-        && (matches!(first, "" | "let" | "var" | "dcl-s")
-            || first == "const" && language.0 != "Rust")
+        && (matches!(
+            first.to_ascii_lowercase().as_str(),
+            "" | "let" | "var" | "dcl-s" | "dcl-c" | "dcl-subf" | "dcl-parm"
+        ) || first == "const" && language.0 != "Rust")
     {
         let rest = std::str::from_utf8(&line[name.end()..]).ok()?.trim();
         let value = rest.split_once('=').map_or("", |(_, value)| value.trim());
@@ -271,17 +274,17 @@ pub struct Options {
 }
 
 impl Options {
-    pub const WORD: Self = Self {
-        kind: Kind::Literal,
-        case: true,
-        word: true,
-        area: Area::All,
-        paths: String::new(),
-    };
+    pub fn word(language: Language) -> Self {
+        Self {
+            case: language.case_sensitive(),
+            word: true,
+            ..Self::default()
+        }
+    }
     pub fn definition(language: Language) -> Self {
         Self {
             kind: Kind::Declaration(Some(language)),
-            case: true,
+            case: language.case_sensitive(),
             ..Self::default()
         }
     }
