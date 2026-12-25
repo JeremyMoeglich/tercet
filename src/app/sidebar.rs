@@ -81,7 +81,7 @@ pub(super) fn change_name(kind: char) -> &'static str {
     }
 }
 
-pub(super) fn edits(ui: &mut Ui, group: &Group) {
+fn edits(ui: &mut Ui, group: &Group) {
     const MOST: usize = 12;
     for (edit, files) in group.edits.iter().take(MOST) {
         ui.label(format!("{edit}   ×{files}"));
@@ -206,7 +206,7 @@ impl Session {
                 .map(|c| (c.base.as_str(), c.target.as_str()));
             if !s.partial.is_empty() && !s.indexed() {
                 let title = if matches!(endpoints, Some(("HEAD", ""))) {
-                    "Working tree matches HEAD"
+                    "Files on disk match HEAD"
                 } else {
                     "No net changes in this comparison"
                 };
@@ -1068,16 +1068,7 @@ impl App {
                 .icons
                 .button(ui, Icon::FolderOpen, "", false)
                 .on_hover_ui(|ui| {
-                    let branch = self
-                        .session
-                        .s
-                        .as_ref()
-                        .map(|s| s.branch.as_str())
-                        .filter(|b| !b.is_empty());
-                    ui.label(branch.map_or_else(
-                        || "Open working copy on disk".to_owned(),
-                        |b| format!("Open on disk · {b}"),
-                    ));
+                    ui.label("Browse files on disk");
                     ui.weak(root.display().to_string());
                 })
                 .clicked()
@@ -1423,12 +1414,7 @@ impl App {
             if muted {
                 icon.set_opacity(0.55);
             }
-            if ch.is_some_and(|c| c.modes.contains(&crate::git::GITLINK)) {
-                self.icons
-                    .paint(&icon, Icon::FolderOpen, at(x + 4.), 15., ink.dim);
-            } else {
-                self.icons.file(&icon, &row.path, at(x + 4.), ink.dim);
-            }
+            self.icons.entry(&icon, &row.path, ch, at(x + 4.), ink.dim);
         }
         let name = one_line(row.name());
         let (dir, name) = if row.folder {
@@ -1438,7 +1424,7 @@ impl App {
         }
         .unwrap_or(("", &name));
         // What the tooltip has to say, because the row doesn't.
-        let mut cut = false;
+        let mut cut;
         let mut counted = false;
         let target;
         let dir = match &row.link {
@@ -1552,7 +1538,9 @@ impl App {
             let names = group.names.join(", ");
             let mut job = text::LayoutJob::simple_singleline(names, font, color);
             job.wrap = text::TextWrapping::truncate_at_width(end - at(x + 18.).x);
-            text.layout_job(job)
+            let galley = text.layout_job(job);
+            cut = galley.elided || group.names.len() < group.edits.len();
+            galley
         } else {
             let shown = fit(ui, name, end - at(x + 18.).x);
             cut = shown != name;
@@ -1585,11 +1573,11 @@ impl App {
             });
         }
         let mut action = None;
-        if res.secondary_clicked() || res.context_menu_opened() {
+        if row.group.is_none() && (res.secondary_clicked() || res.context_menu_opened()) {
             res.context_menu(|ui| action = self.session.row_menu(ui, row, ch, reviewed));
         } else if hover && res.hovered() {
             let mut info = self.session.row_info(row, ch, counted);
-            if cut {
+            if cut && row.group.is_none() {
                 let path = one_line(&row.path);
                 info.insert(
                     0,
@@ -1602,8 +1590,10 @@ impl App {
             if row.group.is_some() || !info.is_empty() {
                 beside(&res, r).show(|ui| {
                     if let Some(group) = &row.group {
+                        if cut {
+                            edits(ui, group);
+                        }
                         ui.weak("Nothing else changes in these files");
-                        edits(ui, group);
                     }
                     for line in info {
                         ui.label(line);
@@ -1640,9 +1630,6 @@ impl Session {
                 "Mark reviewed"
             };
             action(ui, title, Action::Mark(!done));
-            if row.group.is_some() {
-                return selected;
-            }
             ui.separator();
         }
         if row.folder {
@@ -1655,17 +1642,12 @@ impl Session {
                 action(ui, "Search in folder", Action::SearchFolder);
                 action(ui, "Filter to folder", Action::OnlyFolder);
             }
-        } else if let Some(ch) = ch {
+        } else if ch.is_some_and(|ch| Mode::only(ch.kind).is_none()) {
             let [before, after] = self.side_labels();
-            if Mode::only(ch.kind).is_none() {
-                action(ui, "Show diff", Action::Open(Mode::Compare));
-            }
-            if ch.kind != 'D' {
-                action(ui, &format!("Show {after}"), Action::Open(Mode::Current));
-            }
-            if ch.kind != 'A' {
-                action(ui, &format!("Show {before}"), Action::Open(Mode::Previous));
-            }
+            action(ui, "Show diff", Action::Open(Mode::Compare));
+            let only = |name| format!("{name} only");
+            action(ui, &only(before), Action::Open(Mode::Previous));
+            action(ui, &only(after), Action::Open(Mode::Current));
         }
         if local
             && ch.is_some_and(|c| c.modes[1] == crate::git::GITLINK)

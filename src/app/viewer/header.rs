@@ -8,13 +8,14 @@ impl Session {
     pub(in crate::app) fn endpoints(&self, ui: &mut Ui, mode: Mode) {
         let Some(s) = &self.s else { return };
         let [before, after] = self.side_labels();
-        let mut show = |name, id: Option<&str>| {
-            let value = match id {
-                Some(crate::git::INDEX) => "Git index",
-                None => "Files on disk",
-                Some(hash) => hash,
+        let mut show = |name: &str, id: Option<&str>| {
+            let text = match id {
+                Some(id) if id != crate::git::INDEX => format!("{name}    {id}"),
+                // The view already goes by this name.
+                _ if mode != Mode::Compare => return,
+                _ => name.into(),
             };
-            ui.label(label(format!("{name}    {value}"), DIM));
+            ui.label(label(text, DIM));
         };
         let value = |base| match self.location.pair() {
             Some(pair) if base => pair.before.to_str(),
@@ -145,7 +146,7 @@ impl App {
                         if !self
                             .session
                             .change()
-                            .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                            .is_some_and(crate::git::Change::repository)
                             && let Some(sizes) = file.description()
                         {
                             ui.weak(sizes);
@@ -344,6 +345,10 @@ impl App {
                     } else if r.next_committed().is_some() {
                         ui.weak("Continues in the commit");
                     }
+                    if self.available(MarkRepeats) {
+                        let all = format!("All {} with this edit", r.unreviewed_repeats());
+                        ui.label(hint(ui, &all, keys::ADVANCE_GROUP));
+                    }
                 }
             });
             if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
@@ -394,14 +399,11 @@ impl App {
             ui.separator();
             return action;
         }
-        let repeats = self.available(MarkRepeats);
         let caption = if advance == ShowUpdate {
             Some(match r.view.updates.len() {
                 1 => "1 unseen edit".to_owned(),
                 n => format!("{n} unseen edits"),
             })
-        } else if repeats {
-            Some(format!("Mark all {}", r.unreviewed_repeats()))
         } else {
             interrupted.filter(|_| !entry).map(|v| {
                 if hit.path == v.hit.path
@@ -416,25 +418,13 @@ impl App {
         if let Some(caption) = caption
             && ui.available_width() > 226.
         {
-            let (name, key, choice) = if repeats {
-                let name = "Mark all files that repeat this edit";
-                (name, keys::ADVANCE_GROUP, MarkRepeats)
-            } else {
-                (name, key, advance)
-            };
             let button = Button::new(label(caption, ACCENT)).frame_when_inactive(false);
             if ui
                 .add_enabled(enabled, button)
-                .on_hover_ui(|ui| {
-                    ui.label(hint(ui, name, key));
-                    if let Some((group, _)) = r.repeated().filter(|_| repeats) {
-                        ui.weak("Nothing else changes in these files");
-                        sidebar::edits(ui, group);
-                    }
-                })
+                .on_hover_text(hint(ui, name, key))
                 .clicked()
             {
-                action = Some(choice);
+                action = Some(advance);
             }
             ui.separator();
         }
@@ -469,16 +459,24 @@ impl App {
         let entry = r.entry_only();
         let selectable = r.only().is_none() && entry.is_none();
         let entry = entry.filter(|_| r.archive.entry.is_none());
+        let repository = r.change().filter(|c| c.repository());
+        let repository = repository.map(|c| match c.kind {
+            _ if c.nested => "Nested repository",
+            'A' => "New submodule",
+            'D' => "Deleted submodule",
+            _ => "Submodule",
+        });
         let version = match r.change().map(|c| c.kind) {
             _ if entry == Some(Mode::Current) => "New entry",
             _ if entry == Some(Mode::Previous) => "Deleted entry",
             _ if r.committed().is_some() => "Committed",
             _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
             _ if unchanged => "No changes",
-            Some('A') if !r.snapshot_only() => "New file",
-            Some('D') => "Deleted file",
+            Some('A') if !r.snapshot_only() => repository.unwrap_or("New file"),
+            Some('D') => repository.unwrap_or("Deleted file"),
             _ if mode == Mode::Previous => before,
             _ if mode == Mode::Current => after,
+            _ if let Some(name) = repository => name,
             _ if paired => second,
             _ => first,
         };
@@ -532,11 +530,7 @@ impl App {
                     if !selected && choice == Mode::Compare && self.available(Action::Split) {
                         button = button.shortcut_text(ui.ctx().format_shortcut(&keys::SPLIT));
                     }
-                    if ui
-                        .add(button)
-                        .on_hover_ui(|ui| r.endpoints(ui, choice))
-                        .clicked()
-                    {
+                    if ui.add(button).clicked() {
                         picked = Some((choice, flag));
                         ui.close();
                     }

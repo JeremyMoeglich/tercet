@@ -159,7 +159,7 @@ isn't an exact path. It reads a folder on disk from the top down and goes on
 from there for the next query. [Text](../src/search.rs) on disk is read
 directly, and only revisions and the index are searched by Git. Both answer
 with what they have so far. Until the first scan is done, the folder stands in
-for a comparison with the working tree.
+for a comparison with the files on disk.
 
 ## Comparing the changed files with each other
 

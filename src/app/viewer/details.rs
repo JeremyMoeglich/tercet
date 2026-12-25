@@ -102,16 +102,19 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         notes.push(why.label().into());
     }
     let partial = r.s.as_ref().is_some_and(|s| {
-        r.current
-            .as_ref()
-            .is_some_and(|hit| !hit.external && s.partial.contains(&hit.path))
+        !s.indexed()
+            && r.current
+                .as_ref()
+                .is_some_and(|hit| !hit.external && s.partial.contains(&hit.path))
     });
     if let Some(c) = change {
         let [a, b] = c.modes;
-        // The header shows where a link leads.
-        let link = [a, b].iter().all(|m| matches!(*m, 0 | SYMLINK));
-        if !link
-            && (a != b || b == GITLINK)
+        // The header shows where a link leads, and names a repository.
+        let told = [SYMLINK, GITLINK]
+            .iter()
+            .any(|kind| c.modes.iter().all(|m| *m == 0 || m == kind));
+        if !told
+            && a != b
             && let Some(summary) = git_info(c)
         {
             notes.push(summary);

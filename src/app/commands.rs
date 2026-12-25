@@ -146,7 +146,7 @@ const COMMANDS: &[Command] = &[
     ("Copy JSON pointer", Some(keys::COPY_LOCATION), JsonPointer),
     ("Copy JSON value or unquoted text", None, JsonValue),
     (
-        "Open worktree, view or switch local branch",
+        "Worktrees and local branches",
         Some(keys::WORKTREES),
         Open(Trees),
     ),
@@ -164,15 +164,11 @@ const COMMANDS: &[Command] = &[
     ("Open on its server", None, OnServer),
     ("Check out for review…", None, Open(Checkout)),
     ("Commits in comparison", Some(keys::COMMITS), Commits),
-    ("Show commit details", None, CommitDetails),
+    ("Commit details…", None, CommitDetails),
     ("Show this change in its commit", None, Committed),
-    ("Show one commit", None, Open(Revisions(Pick::Commit))),
-    (
-        "Browse snapshot at branch, tag or commit",
-        None,
-        Open(Revisions(Pick::Snapshot)),
-    ),
-    ("Compare revisions", None, Open(Revisions(Pick::Range))),
+    ("One commit…", None, Open(Revisions(Pick::Commit))),
+    ("Browse a snapshot…", None, Open(Revisions(Pick::Snapshot))),
+    ("Compare revisions…", None, Open(Revisions(Pick::Range))),
     (
         "Choose start of comparison",
         Some(keys::BASE),
@@ -236,9 +232,9 @@ const COMMANDS: &[Command] = &[
     ("Collapse all folders", None, Fold(false)),
     ("Expand all folders", None, Fold(true)),
     ("Open as…", Some(keys::VIEWER), Open(Viewer)),
-    ("Show file diff", None, SetMode(Mode::Compare)),
-    ("Show previous version", None, SetMode(Mode::Previous)),
-    ("Show current version", None, SetMode(Mode::Current)),
+    ("Show diff", None, SetMode(Mode::Compare)),
+    ("Older version only", None, SetMode(Mode::Previous)),
+    ("Newer version only", None, SetMode(Mode::Current)),
     ("Ignore whitespace in diff", None, IgnoreSpace),
     ("Show minimap", None, Minimap),
     ("Zoom in", Some(gui_zoom::kb_shortcuts::ZOOM_IN), ZoomIn),
@@ -276,7 +272,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("Keep this comparison in the menu", None, SaveComparison),
     ("Pin to recent places", None, PinPlace),
-    ("Open folder without Git", None, OnDisk),
+    ("Browse files on disk", None, OnDisk),
     (
         "Reopen last removed entry",
         Some(keys::REOPEN_PLACE),
@@ -298,6 +294,11 @@ pub(super) fn bindings(
         (key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers))
             .then_some((shortcut, action))
     })
+}
+
+pub(super) fn title(action: Action) -> &'static str {
+    let command = COMMANDS.iter().find(|(_, _, a)| *a == action);
+    command.map_or("", |(name, ..)| name)
 }
 
 impl Session {
@@ -563,7 +564,6 @@ impl App {
                 .inspection
                 .as_ref()
                 .map_or(name, log::Inspection::return_to),
-            OnDisk if r.snapshot() && !self.unavailable() => "Open working copy on disk",
             PinPlace if self.places.pinned(r) => "Unpin from recent places",
             SaveComparison if self.is_saved() => "Remove this comparison from the menu",
             SaveComparison if r.inspection.is_some() => "Keep this commit in the menu",
@@ -621,10 +621,10 @@ impl App {
             ExploreJson if matches!(&r.doc, Some(Document::Error { .. })) => "Show JSON source",
             List(true) if r.snapshot() => "Show all files in snapshot",
             SetMode(Mode::Previous) => {
-                return format!("{name} · {} only", r.side_labels()[0]).into();
+                return format!("{} only", r.side_labels()[0]).into();
             }
             SetMode(Mode::Current) => {
-                return format!("{name} · {} only", r.side_labels()[1]).into();
+                return format!("{} only", r.side_labels()[1]).into();
             }
             _ => name,
         };
@@ -693,12 +693,13 @@ impl App {
                     StepChange(_) => "hunk diff",
                     Mark(_) => "viewed done",
                     MarkListed => "viewed done all listed filtered",
-                    Open(Trees) => "checkout",
+                    Open(Trees) => "checkout open view switch branch",
                     Refresh => "reload",
                     Open(Server) => "pr mr remote github gitlab forgejo",
-                    SetMode(Mode::Previous) => "before",
-                    SetMode(Mode::Current) => "after",
-                    Open(Revisions(Pick::Commit)) => "single commit",
+                    SetMode(Mode::Previous) => "before previous version show",
+                    SetMode(Mode::Current) => "after current version show",
+                    Open(Revisions(Pick::Commit)) => "single show commit",
+                    Open(Revisions(Pick::Snapshot)) => "files branch tag commit revision",
                     Open(Revisions(Pick::Range)) => "range",
                     Open(Revisions(Pick::After)) => "base",
                     Open(Places) => "switch folder project file",
@@ -708,7 +709,7 @@ impl App {
                     OpenAround => "folder worktree submodule nested",
                     PreviousPlace => "previous folder switch back",
                     ReopenPlace => "forgotten folder",
-                    OnDisk => "worktree folder on disk",
+                    OnDisk => "worktree working copy folder without git",
                     EndInspection | ResumeReview => "back return resume",
                     Working(Local::All) => "working tree",
                     Revert => "discard restore undo hunk",
@@ -730,7 +731,7 @@ impl App {
                     ZoomOut => "smaller text font size scale",
                     ResetZoom => "normal text font size scale",
                     Collapse => "show collapse",
-                    SetMode(Mode::Compare) => "unified split compare",
+                    SetMode(Mode::Compare) => "unified split compare file",
                     Split => "split unified side by side wipe",
                     _ => "",
                 };

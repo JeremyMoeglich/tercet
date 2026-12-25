@@ -251,7 +251,15 @@ impl App {
                 .left()
                 - 12.;
         }
-        let clipped = path_label(ui, &self.icons, r.with_max_x(end), path, ink, hit.ignored);
+        let clipped = path_label(
+            ui,
+            &self.icons,
+            r.with_max_x(end),
+            path,
+            change,
+            ink,
+            hit.ignored,
+        );
         if self.hover_rows && response.hovered() {
             if let Some(old) = change.and_then(|c| c.old.as_deref()) {
                 response.clone().on_hover_text(format!("{old}  →  {path}"));
@@ -847,6 +855,7 @@ pub(super) fn path_label(
     icons: &Icons,
     r: Rect,
     path: &str,
+    change: Option<&crate::git::Change>,
     ink: &RowInk,
     ignored: bool,
 ) -> bool {
@@ -855,7 +864,13 @@ pub(super) fn path_label(
     if ignored {
         icon.set_opacity(0.55);
     }
-    icons.file(&icon, path, r.left_center() + vec2(19., 0.), ink.dim);
+    icons.entry(
+        &icon,
+        path,
+        change,
+        r.left_center() + vec2(19., 0.),
+        ink.dim,
+    );
     let path = &*one_line(path);
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let start = r.left_center() + vec2(36., 0.);

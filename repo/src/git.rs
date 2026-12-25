@@ -382,7 +382,10 @@ impl Compare {
             return Ok((id.clone(), Some(id)));
         }
         if self.base == INDEX {
-            ensure!(self.live(), "Compare staged files with the working tree");
+            ensure!(
+                self.live(),
+                "Staged files can only be compared to the ones on disk"
+            );
             return Ok((INDEX.into(), None));
         }
         let right = match self.target.as_str() {
@@ -479,7 +482,7 @@ pub fn ref_label(name: &str) -> &str {
         INDEX => return "Staged",
         PARENT => return "First parent",
         BRANCH => return "Branch point",
-        "" => return "Working tree",
+        "" => return "On disk",
         _ => {}
     }
     for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
@@ -568,6 +571,11 @@ pub struct Change {
 }
 
 impl Change {
+    /// Whether it is another repository, not a file.
+    pub fn repository(&self) -> bool {
+        self.modes.contains(&GITLINK)
+    }
+
     /// Whether the file is what it was in another place.
     pub fn moved(&self) -> bool {
         self.similarity == Some(100) && self.modes[0] == self.modes[1]
@@ -611,9 +619,7 @@ impl Change {
     pub fn has_patch(&self, hunk: bool) -> bool {
         // A type change is two patches (delete and create). Taking a
         // hunk from just one of them can delete the file outright.
-        self.kind != 'U'
-            && !self.nested
-            && !(hunk && (self.kind == 'T' || self.modes.contains(&GITLINK)))
+        self.kind != 'U' && !self.nested && !(hunk && (self.kind == 'T' || self.repository()))
     }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

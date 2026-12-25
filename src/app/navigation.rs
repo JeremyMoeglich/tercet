@@ -267,8 +267,8 @@ impl App {
                 }
                 ui.label(&comparison);
                 self.session.endpoints(ui, Mode::Compare);
-                ui.label(hint(ui, "Change start", keys::BASE));
-                ui.label(hint(ui, "Change end", keys::TARGET));
+                ui.label(hint(ui, "Choose start", keys::BASE));
+                ui.label(hint(ui, "Choose end", keys::TARGET));
             });
         self.comparison_popup(ui, &chooser);
         open
@@ -363,7 +363,7 @@ impl App {
         if let Some(id) = self.session.single_commit() {
             let id = label(crate::git::ref_label(id), DIM);
             if ui
-                .add(Button::new("Commit details…").right_text(id))
+                .add(Button::new(commands::title(CommitDetails)).right_text(id))
                 .clicked()
             {
                 picked = Some(CommitDetails);
@@ -489,35 +489,25 @@ impl App {
         ui.separator();
         let single = cmp.base == crate::git::PARENT;
         let snapshot = cmp.snapshot_only();
-        for (mode, title, detail, selected) in [
-            (
-                Pick::Commit,
-                "One commit…",
-                "Against its first parent",
-                single,
-            ),
+        for (mode, detail, selected) in [
+            (Pick::Commit, "Against its first parent", single),
             (
                 Pick::Range,
-                "Compare revisions…",
                 "Choose start and end",
                 !local && !single && !snapshot,
             ),
-            (
-                Pick::Snapshot,
-                "Browse a snapshot…",
-                "Files at a revision",
-                snapshot,
-            ),
+            (Pick::Snapshot, "Files at a revision", snapshot),
         ] {
+            let choose = Open(Dialog::Revisions(mode));
             if ui
                 .add(
-                    Button::new(title)
+                    Button::new(commands::title(choose))
                         .right_text(label(detail, DIM))
                         .selected(selected && self.session.location.remote().is_none()),
                 )
                 .clicked()
             {
-                picked = Some(Open(Dialog::Revisions(mode)));
+                picked = Some(choose);
             }
         }
         picked

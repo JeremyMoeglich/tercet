@@ -107,7 +107,7 @@ impl Row {
 
     pub fn title(&self) -> &str {
         match self.kind {
-            Kind::Worktree => "Working tree",
+            Kind::Worktree => "On disk",
             Kind::Commit if self.subject.is_empty() => "(no subject)",
             Kind::Commit => &self.subject,
             _ => git::ref_label(&self.name),
@@ -341,13 +341,13 @@ impl History {
             restrict(&mut self.rows, &self.parents, pivot, cmp, source);
         }
         if source {
-            self.rows[0].disabled = Some("The working tree can only be the final snapshot");
+            self.rows[0].disabled = Some("Files on disk can only be the end");
             self.rows[1].disabled = (pick == Pick::After && !cmp.live())
-                .then_some("Choose Working tree as the end to see unstaged changes");
+                .then_some("Choose On disk as the end to see unstaged changes");
         } else if cmp.base == git::INDEX {
             for row in &mut self.rows[1..] {
                 row.disabled = Some(
-                    "Staged files can only be compared to the working tree. Change the start first.",
+                    "Staged files can only be compared to the ones on disk. Change the start first.",
                 );
             }
         }

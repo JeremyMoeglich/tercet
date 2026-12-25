@@ -172,7 +172,8 @@ impl Cell {
 
 impl Field {
     /// The type and the table it refers to are shown only if they fit.
-    fn paint(&self, painter: &Painter, rect: Rect, numeric: bool, selected: bool) {
+    /// Returns where the text begins.
+    fn paint(&self, painter: &Painter, rect: Rect, numeric: bool, selected: bool) -> f32 {
         let (sign, color) = match self.side {
             Some(0) => ("− ", MINUS),
             Some(_) => ("+ ", PLUS),
@@ -195,6 +196,7 @@ impl Field {
         let align = [Align2::LEFT_CENTER, Align2::RIGHT_CENTER][usize::from(numeric)];
         let at = align.align_size_within_rect(galley.size(), rect).min;
         painter.galley(at, galley, color);
+        at.x
     }
 
     fn describe(&self, referrers: &[&str]) -> String {
@@ -206,29 +208,19 @@ impl Field {
             text.push_str("\nNever NULL");
         }
         if let Some(link) = &self.link {
-            text.push_str(&format!("\nRefers to {link}   Enter or Ctrl+click"));
+            text.push_str(&format!("\nRefers to {link}"));
         }
         if !referrers.is_empty() {
-            let key = if self.link.is_some() {
-                "Shift+F12"
-            } else {
-                "Enter"
-            };
-            let names = referrers.join(", ");
-            text.push_str(&format!("\nReferred to by {names}   {key}"));
+            text.push_str(&format!("\nReferred to by {}", referrers.join(", ")));
         }
         text
     }
 }
 
-/// Shows which way a column is sorted, in the margin across from its text.
-/// That stays where it is and keeps its room.
-fn arrow(painter: &Painter, rect: Rect, numeric: bool, descending: bool, waiting: bool) {
-    let center = if numeric {
-        rect.left_center() + vec2(6.5, 0.)
-    } else {
-        rect.right_center() - vec2(6.5, 0.)
-    };
+/// Shows which way a column is sorted: across from its heading, or before one
+/// that is aligned to the right.
+fn arrow(painter: &Painter, rect: Rect, heading: Option<f32>, descending: bool, waiting: bool) {
+    let center = pos2(heading.unwrap_or(rect.right()) - 6.5, rect.center().y);
     let text = match (waiting, descending) {
         (true, _) => "…",
         (_, true) => "↓",
@@ -1004,18 +996,11 @@ impl Table {
                 if selected || hovered && sorts {
                     cells.rect_filled(rect, 0, HOVER);
                 }
-                if let Some(descending) = order(c.index) {
-                    arrow(
-                        &cells,
-                        rect,
-                        c.numeric && field.is_some(),
-                        descending,
-                        waiting,
-                    );
-                }
+                let mut start = None;
                 if let Some(field) = field {
                     let room = rect.shrink2(vec2(9., 0.));
-                    field.paint(&cells, room, c.numeric, selected);
+                    let at = field.paint(&cells, room, c.numeric, selected);
+                    start = c.numeric.then_some(at);
                 } else {
                     cells.text(
                         rect.center(),
@@ -1024,6 +1009,9 @@ impl Table {
                         FontId::monospace(12.),
                         if selected { ACCENT } else { DIM },
                     );
+                }
+                if let Some(descending) = order(c.index) {
+                    arrow(&cells, rect, start, descending, waiting);
                 }
                 cells.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
             }
@@ -1194,12 +1182,6 @@ impl Table {
                         rect
                     };
                     let space = space.shrink2(vec2(9., 0.));
-                    if frozen
-                        && self.kind.delimited()
-                        && let Some(descending) = order(c.index)
-                    {
-                        arrow(&body, rect, c.numeric, descending, waiting);
-                    }
                     let room = space.width().max(4.);
                     let mut text = cell.preview((room / CHAR) as usize);
                     if self.kind.delimited()
@@ -1220,11 +1202,18 @@ impl Table {
                     job.wrap = text::TextWrapping::truncate_at_width(room);
                     let galley = body.layout_job(job);
                     let clipped = galley.elided || cell.display().len() > 320;
-                    let pad = if c.numeric && !alone || cell.value.kind == Kind::Number {
+                    let right = c.numeric && !alone || cell.value.kind == Kind::Number;
+                    let pad = if right {
                         space.right() - galley.size().x
                     } else {
                         space.left()
                     };
+                    if frozen
+                        && self.kind.delimited()
+                        && let Some(descending) = order(c.index)
+                    {
+                        arrow(&body, rect, right.then_some(pad), descending, waiting);
+                    }
                     body.galley(
                         pos2(pad, rect.center().y - galley.size().y * 0.5),
                         galley,

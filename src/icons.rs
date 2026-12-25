@@ -1,5 +1,6 @@
 use crate::{
     document::media::Texture,
+    git::Change,
     theme::{ACCENT, FG, beside, label, measure},
 };
 use anyhow::Context as _;
@@ -184,6 +185,21 @@ impl Icons {
             );
         } else {
             self.paint(p, Icon::File, center, 15., fallback);
+        }
+    }
+    /// A file, or a repository that takes the place of one.
+    pub fn entry(
+        &self,
+        p: &Painter,
+        path: &str,
+        change: Option<&Change>,
+        center: Pos2,
+        color: Color32,
+    ) {
+        if change.is_some_and(Change::repository) {
+            self.paint(p, Icon::FolderOpen, center, 15., color);
+        } else {
+            self.file(p, path, center, color);
         }
     }
     pub fn paint(&self, p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {

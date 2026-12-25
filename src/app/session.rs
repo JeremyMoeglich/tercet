@@ -107,7 +107,7 @@ pub(super) fn file_labels<'a>(
 }
 
 pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -> [&'a str; 2] {
-    use crate::git::{INDEX, PARENT, ref_label as short};
+    use crate::git::{PARENT, ref_label as short};
     if let Some(remote) = location.remote() {
         return match remote.target {
             crate::remote::Target::Review(_) => ["Base", "Head"],
@@ -126,8 +126,6 @@ pub(super) fn side_labels<'a>(location: &'a Location, s: Option<&'a Snapshot>) -
         _ => "Before",
     };
     let after = match cmp.target.as_str() {
-        INDEX => "Staged",
-        "" => "Working tree",
         _ if cmp.snapshot_only() => "Snapshot",
         _ if cmp.base == PARENT => "Commit",
         name if short(name).len() <= 16 => short(name),

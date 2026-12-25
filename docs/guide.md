@@ -10,10 +10,10 @@ Imagine editing a file, staging it and editing it again. The copy on disk, the o
 
 | What do you want to see? | Choose | Before | After |
 | --- | --- | --- | --- |
-| Everything I've done on this branch | Branch changes | Branch point | Files on disk |
-| What differs from my last commit | Uncommitted changes | HEAD | Files on disk |
-| What my next commit will contain | Staged changes | HEAD | Git index |
-| What I've edited since staging | Unstaged changes | Git index | Files on disk |
+| Everything I've done on this branch | Branch changes | Branch point | On disk |
+| What differs from my last commit | Uncommitted changes | HEAD | On disk |
+| What my next commit will contain | Staged changes | HEAD | Staged |
+| What I've edited since staging | Unstaged changes | Staged | On disk |
 | What one commit introduced | One commit… | First parent | Selected commit |
 | Files at one revision | Browse a snapshot… | — | Branch, tag or commit |
 
@@ -46,7 +46,7 @@ Revision options override the remembered comparison. For example, to see the net
 | `--base main` | Start at the split with local `main` and include edits on disk |
 | `--target topic` | Review the commits on `topic` from the automatic branch point |
 | `--base main --target topic --direct` | Compare the two branch tips directly |
-| `--base v1.0 --staged` | Compare a release tag with the current staging area |
+| `--base v1.0 --staged` | Compare a release tag with what is staged |
 | `--commit HEAD~2` | Inspect only that commit |
 | `--snapshot origin/main` | Browse the last fetched files for that branch |
 | `--folder` | Browse this directory even inside a larger worktree |
@@ -59,11 +59,11 @@ Revision options override the remembered comparison. For example, to see the net
 
 A symbolic link names what it leads to, as in `CLAUDE.md → AGENTS.md`, in the list and above the open file. Opening it shows the contents of that file, read-only. Click the target above to go there, for example to edit it. If the link itself changed in Git, the comparison shows its old and new target instead. An older revision shows only the target. A link to a folder selects that folder in the list, or opens it as a place of its own if it is outside this one.
 
-Switching lists keeps the document and reading position. The folder beside **Snapshot** opens the working copy at the nearest matching passage. Hover to check which directory you'll enter. Back returns to the snapshot.
+Switching lists keeps the document and reading position. The folder beside **Snapshot** opens the files on disk at the nearest matching passage. Back returns to the snapshot.
 
 For a large change, choose **Largest changes first** in the menu beside the path filter. Code comes first, then tests, then data and prose, each with the most changed lines on top. Files without line counts are last.
 
-When four or more files only repeat the same edit, such as a renamed import, they fold into one row at the end of the list. The row is named after the edit, `index → program` or `+ timeout: null`, and never holds a file that changes anything else. If some of its files share a second or third edit, the name lists those too. Hover to read every edit in full. Moving files counts as an edit to their paths. Click to list the files, or use the check at the end of the row to mark them all reviewed. With one of them open, **Mark all** or **Ctrl+Shift+Enter** does the same and continues with the next file or commit. If a file later changes in another way, it returns to its folder and loses its mark.
+When four or more files only repeat the same edit, such as a renamed import, they fold into one row at the end of the list. The row is named after the edit, `index → program` or `+ timeout: null`, and never holds a file that changes anything else. If some of its files share a second or third edit, the name lists those too. Moving files counts as an edit to their paths. Click to list the files, or use the check at the end of the row to mark them all reviewed. With one of them open, **Ctrl+Shift+Enter** does the same and continues with the next file or commit. If a file later changes in another way, it returns to its folder and loses its mark.
 
 - **Alt+Down** reads on, so pressing it again and again shows every changed line. It goes to the next change and turns the pages of one that is longer than the window, then continues with the next file in Changes order. New and deleted files are read from top to bottom, except for binary ones. Reviewed files and those with nothing to read, because they are empty or only moved, are passed over. Filters apply and collapsed folders are included. From a file without changes it goes to the first one. **Alt+Up** goes the same way back, reaching a long change at its end. **Alt+Page Down / Alt+Page Up** skip the rest of a file and follow the active file list, which includes the files passed over.
 - A comparison opens at the first file in the list that you haven't reviewed. **Ctrl+Enter** marks it reviewed and advances. Files with nothing to read come last. **Ctrl+Shift+M** toggles the mark without moving. The check at the end of a folder's row marks every file listed under it. While a filter is on, the menu beside it marks everything it lists. Click the reviewed count to hide completed files. A conflict or a file that has left Changes advances without a mark.
@@ -257,7 +257,7 @@ Tercet requests offline, locked Cargo metadata with build scripts, procedural ma
 
 To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
 
-A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as in your working copy. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches.
+A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as on disk. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches.
 
 ## File viewers
 

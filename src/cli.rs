@@ -29,12 +29,12 @@ inside or outside Git.
   --folder          Browse this directory, even inside a Git worktree
   --snapshot REF    Browse the files at a branch, tag or commit
   --commit REF      Compare one commit with its first parent
-  --working         Compare HEAD with the working tree, including untracked files
-  --staged          Compare HEAD (or --base REF) with the staging area
-  --unstaged        Compare the staging area with the working tree
+  --working         Compare HEAD with the files on disk, including untracked ones
+  --staged          Compare HEAD (or --base REF) with what is staged
+  --unstaged        Compare what is staged with the files on disk
 
   --base REF        Start at this revision or the fork with this branch
-  --target REF      End at this revision instead of the working tree
+  --target REF      End at this revision instead of the files on disk
   --direct          Start at the branch tip instead of its fork
 
 Omit --base to use the default branch. For example, --target feature shows

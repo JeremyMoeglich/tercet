@@ -4,7 +4,7 @@
 use crate::{
     document::Comparison,
     format,
-    git::{COMPARED, Change, Counts, GITLINK, Objects, Snapshot, Stats},
+    git::{COMPARED, Change, Counts, Objects, Snapshot, Stats},
     moves::{self, Links},
     pages::Source,
     repeats::{self, Repeats},
@@ -152,7 +152,7 @@ fn read<'a, T: Send>(
     let changes: Vec<_> = s
         .changes
         .iter()
-        .filter(|(_, c)| !c.deferred && c.conflict.is_none() && !c.modes.contains(&GITLINK))
+        .filter(|(_, c)| !c.deferred && c.conflict.is_none() && !c.repository())
         .collect();
     if changes.len() > COMPARED {
         return Ok(vec![]);

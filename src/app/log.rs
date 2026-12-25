@@ -1164,7 +1164,7 @@ impl List<'_> {
             }
             let end = n.map_or(r.right(), |n| counts(ui, r, n));
             let label = r.with_min_x(r.left() - 8.).with_max_x(end - 8.);
-            let clipped = chooser::path_label(ui, self.icons, label, path, &ink, false);
+            let clipped = chooser::path_label(ui, self.icons, label, path, None, &ink, false);
             if hit.clicked() {
                 clicked = Some(path.clone());
             }

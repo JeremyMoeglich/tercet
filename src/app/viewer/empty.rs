@@ -13,7 +13,7 @@ impl App {
         {
             ui.label("There is no single staged version until the conflict is resolved.");
             ui.add_space(6.);
-            if button(ui, "Compare HEAD to disk", true).clicked() {
+            if button(ui, "Uncommitted changes", true).clicked() {
                 let path = hit.path.clone();
                 self.review_layer(ui.ctx(), Local::All, &path);
             }
@@ -82,7 +82,7 @@ impl App {
     pub(super) fn missing_file(&mut self, ui: &mut Ui) {
         let r = &self.session;
         let title = match r.s.as_ref().and_then(|s| s.right.as_deref()) {
-            Some(crate::git::INDEX) => "File missing from staging area",
+            Some(crate::git::INDEX) => "No staged version of this file",
             Some(_) => "File not in this revision",
             None => "File not on disk",
         };

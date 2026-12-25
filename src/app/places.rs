@@ -252,7 +252,7 @@ impl App {
             !self
                 .session
                 .change()
-                .is_some_and(|c| c.modes.contains(&crate::git::GITLINK))
+                .is_some_and(crate::git::Change::repository)
         });
         let from = match &self.session.doc {
             Some(Document::Text(t)) => self.session.view.capture_reading(t),

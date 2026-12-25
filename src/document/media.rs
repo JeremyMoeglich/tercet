@@ -90,7 +90,7 @@ pub enum Pixels {
 }
 
 // What was shown last or may come next. The exact bytes are the key across
-// revisions and working tree edits.
+// revisions and edits on disk.
 #[derive(Default)]
 struct Cache(VecDeque<(Arc<[u8]>, Arc<Picture>)>);
 

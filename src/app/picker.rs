@@ -224,7 +224,7 @@ impl Picker {
                 "Only the selected commit · compare it with its first parent, or an empty tree for the first commit"
             }
             Pick::Range | Pick::After if row.is_some_and(|r| r.kind == Kind::Index) => {
-                "Only unstaged changes · compare the staged snapshot with the working tree"
+                "Only unstaged changes · compare what is staged with what is on disk"
             }
             Pick::After | Pick::Through if let Some(start) = row.and_then(|r| r.split) => {
                 let at = &self.history.rows[start];
