@@ -717,6 +717,16 @@ impl eframe::App for App {
             if raw.events.iter().any(|e| keys::matches(e, keys::ESCAPE)) {
                 self.queued_changes = 0;
             }
+            // What is still being looked up belongs to the place the reader
+            // now leaves. Esc is told what it cancels and F4 counts its steps.
+            let kept = [keys::ESCAPE, keys::NEXT_RESULT, keys::PREVIOUS_RESULT];
+            let keeps = |e: &_| kept.iter().any(|key| keys::matches(e, *key));
+            if let Some((_, Lookup::Definition(_) | Lookup::Link(..) | Lookup::Step(_))) =
+                self.lookup
+                && !raw.events.iter().any(keeps)
+            {
+                self.interrupt();
+            }
             // Text waiting for a jump to land belongs together. Turning to
             // something else drops all of it and places no caret.
             if let Some(arrival) = &self.session.pending

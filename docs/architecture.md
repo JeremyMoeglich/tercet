@@ -184,9 +184,11 @@ request belongs either to the open picker or to a lookup, never to both, and
 is cancelled together with it. [Picker](../src/app.rs) holds everything a
 picker needs, so closing one is a single assignment. Only the reader's own
 choices call `close`. Opening a file or changing its mode calls `interrupt`,
-which leaves pickers and messages alone. [Messages](../src/app/status.rs) go
-away with time, Esc or the next command. Rows stay on screen until the reply
-that replaces them. The [text search and the uses of a name](../src/app/results.rs)
+which leaves pickers and messages alone. So does any key or click while a
+definition, a link or the next result is on its way.
+[Messages](../src/app/status.rs) go away with time, Esc or the next command.
+Rows stay on screen until the reply that replaces them. The
+[text search and the uses of a name](../src/app/results.rs)
 are the only lists kept after their picker closes. The session owns both, and
 the dialog and F4 work on the one shown last.
 
