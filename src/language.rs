@@ -2,9 +2,12 @@
 use crate::theme;
 use eframe::egui::Color32;
 use std::{collections::HashMap, sync::LazyLock};
-use two_face::re_exports::syntect::{
+use syntect::{
     highlighting::{HighlightState, Highlighter as Stylist, RangedHighlightIterator, Theme},
-    parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
+    parsing::{
+        ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxDefinition, SyntaxReference, SyntaxSet,
+        SyntaxSetBuilder,
+    },
 };
 
 static STYLES: LazyLock<Stylist<'static>> = LazyLock::new(|| {
@@ -12,7 +15,19 @@ static STYLES: LazyLock<Stylist<'static>> = LazyLock::new(|| {
     Stylist::new(&THEME)
 });
 
-pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+// Kept apart, because adding to the bundled set means linking all of it again.
+static IBM_I: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let mut set = SyntaxSetBuilder::new();
+    for grammar in [
+        include_str!("../assets/rpg.sublime-syntax"),
+        include_str!("../assets/cl.sublime-syntax"),
+    ] {
+        set.add(SyntaxDefinition::load_from_str(grammar, true, None).expect("valid grammar"));
+    }
+    set.build()
+});
 
 // By extension or whole name in lower case. Lists of files ask for every one
 // of them. The later definition wins, as in the set itself.
@@ -60,7 +75,7 @@ impl Highlighter {
     }
 
     pub fn line(&mut self, text: &str, mut emit: impl FnMut(&str, Color32)) {
-        let Ok(mut ops) = self.lexer.parse_line(text, &SYNTAX) else {
+        let Ok(mut ops) = self.lexer.parse_line(text, self.language.grammars()) else {
             return emit(text, theme::CODE);
         };
         if self.language == Language::MARKDOWN {
@@ -242,6 +257,9 @@ const JSON_EXTENSIONS: &[&str] = &[
     "webmanifest",
 ];
 
+const RPG_EXTENSIONS: &[&str] = &["rpgle", "sqlrpgle", "rpgleinc", "rpg", "sqlrpg", "rpginc"];
+const CL_EXTENSIONS: &[&str] = &["clle", "clp"];
+
 impl Language {
     pub const PLAIN: Self = Self("Plain Text");
     /// Plain text with the colors that a program printed.
@@ -249,6 +267,8 @@ impl Language {
     pub const XML: Self = Self("XML");
     pub const JSON: Self = Self("JSON");
     pub const MARKDOWN: Self = Self("Markdown");
+    pub const RPG: Self = Self("RPG");
+    pub const CL: Self = Self("CL");
 
     pub fn detect(path: &str, head: &str) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -270,6 +290,11 @@ impl Language {
             "tsx" => return Self("TSX"),
             ext if JSON_EXTENSIONS.contains(&ext) => return Self::JSON,
             "svg" => return Self::XML,
+            ext if RPG_EXTENSIONS.contains(&ext) => return Self::RPG,
+            ext if CL_EXTENSIONS.contains(&ext) => return Self::CL,
+            // The grammar for COBOL claims these descriptions of screens and
+            // tables, which have nothing in common with it.
+            "dds" => return Self::PLAIN,
             _ => {}
         }
         let ends = lower.match_indices('.').map(|(i, _)| &lower[i + 1..]);
@@ -353,6 +378,7 @@ impl Language {
             || c == '_'
             || match self.0 {
                 "Nix" => matches!(c, '-' | '\''),
+                "RPG" | "CL" => matches!(c, '#' | '@' | '$' | '£' | '§'),
                 _ => c == '$',
             }
     }
@@ -377,8 +403,15 @@ impl Language {
         ))
     }
 
+    pub fn grammars(self) -> &'static SyntaxSet {
+        match self {
+            Self::RPG | Self::CL => &IBM_I,
+            _ => &SYNTAX,
+        }
+    }
+
     pub fn syntax(self) -> &'static SyntaxReference {
-        SYNTAX
+        self.grammars()
             .find_syntax_by_name(match self.0 {
                 "TSX" | "JSX" => "TypeScriptReact",
                 "Shell Script" => "Bourne Again Shell (bash)",
@@ -395,8 +428,12 @@ impl Language {
                 .filter(|s| !s.hidden && !s.file_extensions.is_empty())
                 .map(Language::from_syntax)
                 .collect::<Vec<_>>();
-            list.push(Language("JSX"));
-            list.push(Language::TERMINAL);
+            list.extend([
+                Language::RPG,
+                Language::CL,
+                Language("JSX"),
+                Language::TERMINAL,
+            ]);
             list.sort_by_key(|l| l.0.to_lowercase());
             list.dedup();
             list
@@ -411,10 +448,16 @@ impl Language {
             "Terminal output" => &["ansi"],
             "Shell Script" => &[".envrc"],
             "JSON" => JSON_EXTENSIONS,
+            "RPG" => RPG_EXTENSIONS,
+            "CL" => CL_EXTENSIONS,
             _ => &[],
         };
-        self.syntax()
-            .file_extensions
+        // Don't read the grammars only to list languages.
+        let bundled: &[String] = match self {
+            Self::RPG | Self::CL => &[],
+            _ => &self.syntax().file_extensions,
+        };
+        bundled
             .iter()
             .map(String::as_str)
             .filter(move |&ext| self.0 != "JSX" && ext != ".envrc")
@@ -472,6 +515,73 @@ mod tests {
     }
 
     #[test]
+    fn rpg_is_read_by_its_columns_until_a_line_says_it_is_free() {
+        let columns = "\
+0001 C                   EVAL      TOTAL = 'It''s' + *BLANKS                    note
+     C                   Z-ADD     DATE          TOTAL
+     C           TOTAL     DOWEQ'0'
+     D LONG            C                   CONST('one +
+     D                                     *two')
+     D WHEN            S               D   INZ(*SYS)
+      * WHEN
+       WHEN = %date('http://x');
+";
+        let colors = token_colors("RPG", columns);
+        for word in ["C", "D", "EVAL", "Z-ADD", "DOWEQ"] {
+            assert!(colors(word).contains(&theme::KEYWORD), "{word}");
+        }
+        assert_eq!(colors("0001 "), [theme::COMMENT]);
+        assert_eq!(colors("note"), [theme::COMMENT]);
+        assert_eq!(colors("''"), [theme::KEYWORD]);
+        assert_eq!(colors("*BLANKS"), [theme::CONSTANT]);
+        assert_eq!(colors("INZ"), [theme::MODIFIER]);
+        assert_eq!(colors("%date"), [theme::FUNCTION]);
+        assert_eq!(colors("http://x'"), [theme::STRING]);
+
+        let free = "\
+**FREE
+     c = order.total(3);
+dcl-s in char(5) inz('a');
+for in = 1 to 5;
+  exec sql select total into :total
+    from orders;
+  ship(in);
+";
+        let colors = token_colors("RPG", free);
+        assert_eq!(colors("dcl-s"), [theme::KEYWORD]);
+        assert_eq!(colors("char"), [theme::TYPE]);
+        assert_eq!(colors("to"), [theme::KEYWORD]);
+        assert_eq!(colors("select"), [theme::KEYWORD]);
+        assert_eq!(colors(":total"), [theme::PARAMETER]);
+        assert_eq!(colors("ship"), [theme::FUNCTION]);
+        assert!(
+            [colors("c"), colors("in")]
+                .concat()
+                .iter()
+                .all(|c| *c == theme::CODE)
+        );
+    }
+
+    #[test]
+    fn a_cl_command_ends_with_its_line() {
+        let colors = token_colors(
+            "CL",
+            "PGM /* DCL\n DCL */ PARM(&A)\n  MONMSG CPF0000 EXEC(DSPJOB +\n    JOB(&A))\n  CHGVAR &A ('x' *BCAT ' ')\nENDPGM\n",
+        );
+        for word in ["PGM", "MONMSG", "ENDPGM"] {
+            assert_eq!(colors(word), [theme::KEYWORD], "{word}");
+        }
+        for word in ["DSPJOB", "CHGVAR"] {
+            assert_eq!(colors(word), [theme::FUNCTION], "{word}");
+        }
+        for word in ["EXEC", "JOB"] {
+            assert_eq!(colors(word), [theme::PARAMETER], "{word}");
+        }
+        assert_eq!(colors("&A"), [theme::MEMBER; 3]);
+        assert_eq!(colors("*BCAT"), [theme::MODIFIER]);
+    }
+
+    #[test]
     fn patches_tell_added_from_removed_lines() {
         let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
         for (language, text) in [
@@ -517,6 +627,9 @@ mod tests {
             (".env", "DotENV"),
             (".env.preview", "DotENV"),
             (".envrc", "Shell Script"),
+            ("QRPGLESRC/ORDERS.SQLRPGLE", "RPG"),
+            ("start.clle", "CL"),
+            ("screen.dds", "Plain Text"),
             ("unknown.zzz", "Plain Text"),
         ] {
             let lang = Language::detect(path, "");

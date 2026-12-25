@@ -1,0 +1,98 @@
+%YAML 1.2
+---
+# The control language of IBM i. A command ends with its line, unless the line
+# ends in + or -.
+name: CL
+scope: source.cl
+
+variables:
+  ident: '[\p{L}_#@$£§][\p{L}\d_#@$£§]*'
+  end: '(?![\p{L}\d_#@$£§])'
+  # A command can name its library.
+  command: '(?:{{ident}}/)?{{ident}}'
+  control: 'CALLSUBR|DO|DOFOR|DOUNTIL|DOWHILE|ELSE|ENDDO|ENDPGM|ENDSELECT|ENDSUBR|GOTO|IF|INCLUDE|ITERATE|LEAVE|MONMSG|OTHERWISE|PGM|RETURN|RTNSUBR|SELECT|WHEN'
+
+contexts:
+  main:
+    - include: comments
+    - match: '({{ident}})(:)'
+      captures:
+        1: entity.name.label.cl
+        2: punctuation.separator.cl
+    - match: '(?i)(SUBR)\s+(?:(SUBR)(\())?({{ident}})'
+      captures:
+        1: keyword.control.cl
+        2: variable.parameter.cl
+        3: punctuation.section.cl
+        4: entity.name.function.cl
+      push: parameters
+    # Another command follows, by itself or as the parameter CMD.
+    - match: '(?i)ELSE{{end}}'
+      scope: keyword.control.cl
+    - match: '(?i)(?=CMD\s*\()'
+      push: parameters
+    - match: '(?i)(?:{{control}}){{end}}'
+      scope: keyword.control.cl
+      push: parameters
+    - match: '(?i)DCL[A-Z]*{{end}}'
+      scope: storage.type.cl
+      push: parameters
+    - match: '{{command}}'
+      scope: support.function.cl
+      push: parameters
+
+  parameters:
+    - match: '([-+])\s*(/\*.*\*/)?\s*$\n?'
+      captures:
+        1: keyword.operator.cl
+        2: comment.block.cl
+    - match: '(?=\n)'
+      pop: true
+    - include: comments
+    - match: '(?i)(THEN|EXEC|CMD)\s*(\()\s*(?:((?:{{control}}){{end}})|({{command}}))?'
+      captures:
+        1: variable.parameter.cl
+        2: punctuation.section.cl
+        3: keyword.control.cl
+        4: support.function.cl
+    - match: '(?i)(?:{{control}}){{end}}(?!\()'
+      scope: keyword.control.cl
+    - match: '{{ident}}(?=\()'
+      scope: variable.parameter.cl
+    - match: '&{{ident}}'
+      scope: variable.other.member.cl
+    - match: '%{{ident}}'
+      scope: support.function.cl
+    - match: '(?i)\*(?:AND|OR|NOT|CAT|BCAT|TCAT|EQ|NE|GT|LT|GE|LE|NG|NL){{end}}'
+      scope: keyword.operator.cl
+    - match: '\*{{ident}}'
+      scope: constant.language.cl
+    - match: '(?i)X?'''
+      scope: string.quoted.cl
+      push: string
+    - match: '{{ident}}'
+    - match: '\d+(?:[.,]\d+)?'
+      scope: constant.numeric.cl
+    - match: '[-+*/=<>|]+'
+      scope: keyword.operator.cl
+    - match: '[(),.]'
+      scope: punctuation.separator.cl
+
+  comments:
+    - match: '/\*'
+      scope: comment.block.cl
+      push:
+        - meta_scope: comment.block.cl
+        - match: '\*/'
+          pop: true
+
+  string:
+    - meta_scope: string.quoted.cl
+    - match: ''''''
+      scope: constant.character.escape.cl
+    - match: ''''
+      pop: true
+    - match: '[-+]\s*$\n?'
+      scope: keyword.operator.cl
+    - match: '(?=\n)'
+      pop: true

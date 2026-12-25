@@ -3,14 +3,13 @@ use super::{Language, Question, Session};
 use crate::{
     document::Text,
     files::{self, Files},
-    language::SYNTAX,
     symbols::{self, Symbol},
 };
 use anyhow::{Result, ensure};
 use nucleo_matcher::{Config, pattern::CaseMatching};
 use serde_json::{Value, json};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
-use two_face::re_exports::syntect::{
+use syntect::{
     easy::ScopeRangeIterator,
     parsing::{ParseState, Scope, ScopeStack},
 };
@@ -232,7 +231,7 @@ fn declarations<'a>(
         line.clear();
         line.push_str(raw);
         line.push('\n');
-        let ops = parse.parse_line(&line, &SYNTAX)?;
+        let ops = parse.parse_line(&line, language.grammars())?;
         for (r, op) in ScopeRangeIterator::new(&ops, &line) {
             stack.apply(op)?;
             if r.is_empty() || stack.scopes.iter().any(|&s| call.is_prefix_of(s)) {
@@ -417,6 +416,12 @@ fn snapshot_symbols_are_declarations_with_whole_names() -> Result<()> {
             "[target.\"cfg(unix)\".dependencies] # x",
             "target.\"cfg(unix)\".dependencies 0:1",
         ),
+        (
+            "RPG",
+            "      * D DECOY         DS\n     D ORDER           DS\n     PTOTAL_OF_ALL...\n     P                 B\n     C     TAXES         BEGSR\n     PTOTAL_OF_ALL...\n     P                 E\n       dcl-proc ship;",
+            "ORDER 1:7, TOTAL_OF_ALL 2:6, TAXES 4:11, ship 7:16",
+        ),
+        ("CL", "PGM PARM(&A)\n  SUBR SUBR(LOG)", "LOG 1:12"),
         (
             "Diff",
             "diff --git a/a b.rs b/a b.rs\n@@ -1 +1 @@ fn quoted() {\n--- lua\n+++ i\ndiff --git a/o \"b/\\303\\266\"\nrename from o",

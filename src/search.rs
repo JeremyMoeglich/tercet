@@ -148,7 +148,7 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
 // "def f()" or "n" in "fn n()". Both readers verify the same syntax.
 fn declaration(word: &str) -> String {
     let w = regex::escape(word);
-    let keyword = r"fn|def|func|function\*?|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define";
+    let keyword = r"fn|def|func|function\*?|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define|(?i:dcl-\w+|begsr)";
     let named = format!(
         r"(?:^|[\]\s;){{}}/])(?:{keyword}|func\s*\([^)]*\))\s+(?:mut\s+)?({w})(?:[^\w$]|$)"
     );
@@ -198,6 +198,13 @@ fn line_match(
         if !matches!(kind, "def" | "class" | "type" | "") {
             return None;
         }
+    } else if matches!(language, Language::RPG | Language::CL) {
+        // Neither has the types and bindings of other languages. What looks
+        // like one is an assignment or a command.
+        let kind = prefix.split_whitespace().next_back()?.to_ascii_lowercase();
+        if !kind.starts_with("dcl-") && kind != "begsr" {
+            return None;
+        }
     } else {
         let prefix = prefix.rsplit("*/").next()?.trim_start();
         let lead = prefix.split_whitespace().next().unwrap_or_default();
@@ -218,7 +225,8 @@ fn line_match(
     let first = prefix.split_whitespace().next().unwrap_or_default();
     if source.is_none()
         && line[0].is_ascii_whitespace()
-        && (matches!(first, "" | "let" | "var") || first == "const" && language.0 != "Rust")
+        && (matches!(first, "" | "let" | "var" | "dcl-s")
+            || first == "const" && language.0 != "Rust")
     {
         let rest = std::str::from_utf8(&line[name.end()..]).ok()?.trim();
         let value = rest.split_once('=').map_or("", |(_, value)| value.trim());

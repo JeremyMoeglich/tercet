@@ -439,6 +439,13 @@ impl Styles {
                 outer.push(&line.raw);
             }
         }
+        // The first line of an RPG or PHP file can decide what the others are.
+        if let Some(first) = lines[..row].first().map(|l| &l.raw)
+            && (first.starts_with("**") || first.starts_with("<?"))
+            && !outer.last().is_some_and(|&l| std::ptr::eq(l, first))
+        {
+            outer.push(first);
+        }
         let mut lexer = Highlighter::new(self.language);
         for raw in outer.into_iter().rev() {
             lexer.spans(raw, buf);
@@ -656,5 +663,25 @@ mod tests {
         }
         text.colorize(RUST, || false, || {});
         assert_exact(&text);
+    }
+
+    #[test]
+    fn the_first_line_decides_how_rows_on_screen_are_read() {
+        // Without the first line, the F of the second is in a column of its own.
+        let source = format!("**FREE\n{}", "dcl-s x int(3);\n    if x = 1;\n".repeat(900));
+        let text = Text::new(&source, &source, "rpgle");
+        text.start_coloring(Language::RPG);
+        let early = text.styles(Language::RPG).unwrap();
+        assert!(early.show(1, 1502).is_none());
+        let steps = Cell::new(0);
+        let stop = || {
+            steps.set(steps.get() + 1);
+            steps.get() > 10
+        };
+        text.colorize(Language::RPG, stop, || {});
+        let seen = early.get(1, 1502).unwrap().clone();
+        text.colorize(Language::RPG, || false, || {});
+        let exact = text.styles(Language::RPG).unwrap();
+        assert_eq!(Some(&seen), exact.get(1, 1502));
     }
 }

@@ -158,6 +158,10 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
             "src/pages.rs",
             "    pub(super) fn load(&self) {\n        let load = 1;\n    const SIZE: usize = 1;\n",
         ),
+        (
+            "src/orders.rpgle",
+            "**free\ntotal = 1;\nDCL-PROC total;\n  total = total(2);\n",
+        ),
         ("vendor/load.ts", "export function load() {}\n"),
     ] {
         fs::write(root.join(path), text)?;
@@ -183,6 +187,7 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         assert_eq!(find("save")?, ["src/page.ts:9:16"]);
         assert_eq!(find("walk")?, ["src/page.ts:11:11"]);
         assert_eq!(find("SIZE")?, ["src/pages.rs:3:11"]);
+        assert_eq!(find("total")?, ["src/orders.rpgle:3:10"]);
         assert!(find("page.ts")?.is_empty());
         assert!(find("loa")?.is_empty());
     }

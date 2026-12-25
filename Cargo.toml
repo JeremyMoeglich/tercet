@@ -67,6 +67,8 @@ percent-encoding.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+# Reads the grammars in assets.
+syntect = { version = "5.3", default-features = false, features = ["yaml-load"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 rfd = "0.18"
 encoding_rs = "0.8.44"

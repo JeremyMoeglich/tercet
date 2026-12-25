@@ -1,0 +1,311 @@
+%YAML 1.2
+---
+# RPG III and RPG IV. Lines are divided into columns until one says **FREE.
+# The manuals count columns from 1, so column 26 has 25 characters before it.
+name: RPG
+scope: source.rpg
+
+variables:
+  ident: '[\p{L}_#@$£§][\p{L}\d_#@$£§]*'
+  name: '(?:{{ident}}(?:\.\.\.)?|\*N(?!\w))'
+  end: '(?![\p{L}\d_#@$£§])'
+  # A statement can't start with a variable of one of these names.
+  operations: 'ACQ|CALLP|CHAIN|CLEAR|CLOSE|COMMIT|DATA-GEN|DATA-INTO|DEALLOC|DELETE|DOU|DOW|DSPLY|DUMP|ELSE|ELSEIF|ENDDO|ENDFOR|ENDIF|ENDMON|ENDSL|ENDSR|EVAL|EVALR|EVAL-CORR|EXCEPT|EXFMT|EXSR|FEOD|FOR|FOR-EACH|FORCE|IF|IN|ITER|LEAVE|LEAVESR|MONITOR|NEXT|ON-ERROR|ON-EXCP|ON-EXIT|OPEN|OTHER|OUT|POST|READ|READC|READE|READP|READPE|REL|RESET|RETURN|ROLBK|SELECT|SETGT|SETLL|SND-MSG|SORTA|TEST|UNLOCK|UPDATE|WHEN|WHEN-IN|WHEN-IS|WRITE|XML-INTO|XML-SAX'
+  types: 'BINDEC|CHAR|DATE|FLOAT|GRAPH|IND|INT|LIKE|LIKEDS|LIKEFILE|LIKEREC|OBJECT|PACKED|POINTER|SQLTYPE|TIME|TIMESTAMP|UCS2|UNS|VARCHAR|VARGRAPH|VARUCS2|ZONED'
+  sql: 'ALL|ALLOCATE|ALTER|AND|AS|ASC|BEGIN|BETWEEN|BY|CALL|CASE|CLOSE|COMMIT|CONNECT|CREATE|CROSS|CURRENT|CURSOR|DECLARE|DEFAULT|DELETE|DESC|DESCRIBE|DISTINCT|DROP|ELSE|END|EXCEPT|EXECUTE|EXISTS|FETCH|FIRST|FOR|FROM|FULL|GET|GROUP|HAVING|HOLD|IMMEDIATE|IN|INCLUDE|INDEX|INNER|INSERT|INTO|IS|ISOLATION|JOIN|KEY|LAST|LEFT|LIKE|LOCK|MERGE|NEXT|NOT|NULL|OF|ON|ONLY|OPEN|OPTION|OR|ORDER|OUTER|PREPARE|PRIMARY|PRIOR|READ|RIGHT|ROLLBACK|ROW|ROWS|SCROLL|SELECT|SET|TABLE|THEN|TO|UNION|UPDATE|USING|VALUES|VIEW|WHEN|WHENEVER|WHERE|WITH'
+
+contexts:
+  # A P line without an E in column 24 begins a procedure. One without a B ends
+  # it. A long name fills its line and leaves the letter to the next.
+  main:
+    - match: '(?i)^(.{5})(P)(?!.{17}E) {0,14}({{ident}})'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: entity.name.function.rpg
+      set: [procedure, definition]
+    - include: lines
+
+  procedure:
+    - match: '(?i)^(.{5})(P)(?!.{17}B) {0,14}({{ident}})?'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: support.function.rpg
+      set: [main, definition]
+    - include: lines
+
+  lines:
+    - match: '(?i)^\*\*FREE{{end}}'
+      scope: keyword.control.rpg
+      set: free
+    - include: data-start
+    - match: '(?i)^.{5}[C ]/EXEC\s+SQL{{end}}'
+      scope: keyword.control.rpg
+      push: sql-lines
+    - include: remarks
+    - include: comments
+    - match: '(?i)^(.{5})(C)(?:SR|..)? +({{ident}}) +(BEGSR){{end}}'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: entity.name.function.rpg
+        4: keyword.control.rpg
+      push: calculation
+    - match: '(?i)^(.{5})(C)'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+      push: calculation
+    - match: '(?i)^(.{5})(D)(?=.{17}DS) {0,14}({{ident}})'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: entity.name.struct.rpg
+      push: definition
+    - match: '(?i)^(.{5})(I)(?=.{12}DS) {0,11}({{ident}})? +E? *(DS)'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: entity.name.struct.rpg
+        4: storage.type.rpg
+      push: values
+    - match: '(?i)^(.{5})([DFP])(?: {0,14}{{name}})?'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+      push: definition
+    - match: '(?i)^(.{5})(H)'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+      push: definition
+    - match: '(?i)^(.{5})([EILO])'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+      push: values
+    # Free-form statements between the lines with columns.
+    - match: '(?=\S)'
+      push: statements
+      with_prototype:
+        - match: '(?i)^(?=.{5}[CDEFHILOP]|\*\*)'
+          pop: true
+        - include: margin
+        - include: remarks
+
+  margin:
+    - match: '(?<=^.{80}).+'
+      scope: comment.line.rpg
+
+  remarks:
+    - match: '^.{6}\*.*'
+      scope: comment.line.rpg
+
+  comments:
+    - match: '//.*'
+      scope: comment.line.rpg
+    - match: '(?i)^(?:.{6}|\s*)(/(?:COPY|INCLUDE|API))\s+(\S+)'
+      captures:
+        1: keyword.control.rpg
+        2: string.unquoted.rpg
+      push: values
+    - match: '(?i)^(?:.{6}|\s*)(/(?:IF|ELSEIF|ELSE|ENDIF|DEFINE|UNDEFINE|EOF|SET|RESTORE|OVERLOAD|CHARCOUNT|FREE|END-FREE|TITLE|EJECT|SPACE)){{end}}'
+      captures:
+        1: keyword.control.rpg
+      push: values
+
+  calculation:
+    # RPG IV has the operation in columns 26 to 35 and RPG III in 28 to 32,
+    # where the next entry can follow without a space.
+    - match: '(?i)(?<=^.{25})[A-Z][A-Z\d-]*|(?<=^.{25}  )[A-Z][A-Z-]{1,4}'
+      scope: keyword.control.rpg
+    - include: values
+
+  definition:
+    - include: line-end
+    - match: '(?i)(?<=^.{23})(?:DS|PR|PI|S|C)(?!\S)'
+      scope: storage.type.rpg
+    - match: '(?i)(?<=^.{39})[A-Z](?=[ \d]{2})'
+      scope: support.type.rpg
+    - match: '\('
+      scope: punctuation.section.rpg
+      push: values
+    - include: attributes
+
+  values:
+    - include: line-end
+    - match: '\('
+      scope: punctuation.section.rpg
+      push: values
+    - match: '\)'
+      scope: punctuation.section.rpg
+      pop: true
+    - include: operands
+
+  line-end:
+    - include: margin
+    - match: '(?=\n)'
+      pop: true
+
+  free:
+    - include: data-start
+    - include: statements
+
+  statements:
+    - include: comments
+    - match: '(?i)(DCL-PROC)\s+({{ident}})'
+      captures:
+        1: storage.type.rpg
+        2: entity.name.function.rpg
+      push: declaration
+    - match: '(?i)(DCL-DS)\s+({{ident}})'
+      captures:
+        1: storage.type.rpg
+        2: entity.name.struct.rpg
+      push: declaration
+    - match: '(?i)(DCL-ENUM)\s+({{ident}})'
+      captures:
+        1: storage.type.rpg
+        2: entity.name.enum.rpg
+      push: declaration
+    - match: '(?i)CTL-OPT{{end}}'
+      scope: storage.type.rpg
+      push: declaration
+    - match: '(?i)((?:DCL|END)-[A-Z]+)(?:\s+{{name}})?'
+      captures:
+        1: storage.type.rpg
+      push: declaration
+    - match: '(?i)(BEGSR)\s+({{ident}})'
+      captures:
+        1: keyword.control.rpg
+        2: entity.name.function.rpg
+      push: expression
+    - match: '(?i)EXEC\s+SQL{{end}}'
+      scope: keyword.control.rpg
+      push: sql
+    - match: '(?i)(?:{{operations}})(?![\p{L}\d_#@$£§-])'
+      scope: keyword.control.rpg
+      push: expression
+    # Not an element of an array that something is assigned to.
+    - match: '{{ident}}(?=\s*\()(?!.*\)[\w.]*\s*[-+*/]{0,2}=)'
+      scope: variable.function.rpg
+      push: expression
+    # A field of a data structure or a parameter, which has a type.
+    - match: '{{name}}(?=\s+{{ident}})'
+      push: declaration
+    - match: '(?=\S)'
+      push: expression
+
+  expression:
+    - match: ';'
+      scope: punctuation.terminator.rpg
+      pop: true
+    - match: '(?i)(?:TO|BY|DOWNTO|IN)(?=\s+[\w%*(#@$£§])'
+      scope: keyword.control.rpg
+    - include: comments
+    - include: operands
+
+  declaration:
+    - match: ';'
+      scope: punctuation.terminator.rpg
+      pop: true
+    - match: '\('
+      scope: punctuation.section.rpg
+      push: arguments
+    # A short declaration can end in the statement that begins it.
+    - match: '(?i)END-[A-Z]+'
+      scope: storage.type.rpg
+    - include: comments
+    - include: attributes
+
+  arguments:
+    - match: '\('
+      scope: punctuation.section.rpg
+      push: arguments
+    - match: '\)'
+      scope: punctuation.section.rpg
+      pop: true
+    - include: comments
+    - include: operands
+
+  attributes:
+    - match: '(?i)(?:{{types}}){{end}}'
+      scope: support.type.rpg
+    - match: '{{ident}}'
+      scope: storage.modifier.rpg
+    - include: operands
+
+  operands:
+    - match: '(?i)[DGTUXZ]?'''
+      scope: string.quoted.rpg
+      push: string
+    - match: '%{{ident}}'
+      scope: support.function.rpg
+    - match: '(?i)(?<![\p{L}\d_#@$£§)])\*[A-Z]\w*'
+      scope: constant.language.rpg
+    - match: '(?i)(?:AND|OR|NOT){{end}}'
+      scope: keyword.operator.rpg
+    - match: '{{ident}}'
+    - match: '\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?'
+      scope: constant.numeric.rpg
+    - match: '[-+/=<>]+|\*+'
+      scope: keyword.operator.rpg
+    - match: '[:.,()]'
+      scope: punctuation.separator.rpg
+
+  # Text that ends in + or - goes on in the next line, after its columns.
+  string:
+    - meta_scope: string.quoted.rpg
+    - match: ''''''
+      scope: constant.character.escape.rpg
+    - match: ''''
+      pop: true
+    - match: '[-+]\s*$\n?'
+      scope: keyword.operator.rpg
+    - match: '(?i)^.{5}([CDFHP])(?= {3})'
+      captures:
+        1: storage.type.rpg
+    - match: '(?=\n)'
+      pop: true
+
+  data-start:
+    - match: '^\*\*.*'
+      scope: keyword.control.rpg
+      set: data
+
+  data:
+    - match: '^\*\*.*'
+      scope: keyword.control.rpg
+
+  sql-lines:
+    - match: '(?i)^.{5}[C ]/END-EXEC'
+      scope: keyword.control.rpg
+      pop: true
+    - match: '(?i)^(?=.{5}[DFHIOP])'
+      pop: true
+    - match: '(?i)^.{5}[C ]\+'
+      scope: punctuation.separator.rpg
+    - include: remarks
+    - include: margin
+    - include: sql-words
+
+  sql:
+    - match: ';'
+      scope: punctuation.terminator.rpg
+      pop: true
+    - include: comments
+    - include: sql-words
+
+  sql-words:
+    - match: '--.*'
+      scope: comment.line.rpg
+    - match: '''(?:[^'']|'''')*(?:''|$)|"[^"]*(?:"|$)'
+      scope: string.quoted.rpg
+    - match: ':\s*{{ident}}'
+      scope: variable.parameter.rpg
+    - match: '(?i)(?:{{sql}}){{end}}'
+      scope: keyword.other.rpg
+    - match: '{{ident}}(?=\()'
+      scope: support.function.rpg
+    - include: operands
