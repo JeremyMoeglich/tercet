@@ -457,6 +457,11 @@ impl App {
             self.session.view.hover = None;
             self.jobs.cancel_hover();
         }
+        if let (None, Document::Table(new), Some(Document::Table(old))) =
+            (jump, &mut doc, &mut self.session.doc)
+        {
+            new.keep_draft(old);
+        }
         self.session.doc = Some(doc);
         if let Some(text) = above {
             self.neighbor(text);

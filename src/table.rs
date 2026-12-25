@@ -780,6 +780,17 @@ impl Table {
         }
     }
 
+    /// The table was read again while a condition is being typed.
+    pub fn keep_draft(&mut self, old: &mut Self) {
+        let sheet = self.selection.sheet;
+        if old.draft.typing && self.sheets[sheet].name == old.sheets[old.selection.sheet].name {
+            self.draft = Draft {
+                sheet,
+                ..std::mem::take(&mut old.draft)
+            };
+        }
+    }
+
     /// Go where an action of this table leads.
     pub fn open(&mut self, action: &Action) {
         match *action {

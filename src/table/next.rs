@@ -393,10 +393,19 @@ impl Table {
             self.sheets = sheets.into();
             self.finder.refresh();
         }
-        if !matches!(next.goal, Goal::Sort) {
+        let filter = next.filter.unwrap_or_default();
+        let kept = match next.goal {
+            Goal::Sort => true,
+            // The reader can be typing the next condition already.
+            Goal::Filter if self.draft.sheet == sheet => {
+                filter.is_empty() || self.draft.condition() != filter
+            }
+            _ => false,
+        };
+        if !kept {
             self.draft = super::Draft {
                 sheet,
-                text: next.filter.unwrap_or_default(),
+                text: filter,
                 focus: Some(false),
                 ..Default::default()
             };

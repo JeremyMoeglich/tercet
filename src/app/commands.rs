@@ -913,6 +913,7 @@ impl App {
             MarkListed => self.mark_listed(),
             StepFile(back) => {
                 if self.step_entry(back) {
+                    // The table around the value had another row.
                 } else if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);
                 } else {

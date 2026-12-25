@@ -320,6 +320,7 @@ impl Draft {
             clear |= button.clicked();
         }
         if clear {
+            self.text.clear();
             return Some(String::new());
         }
         let enter = KeyboardShortcut::new(Modifiers::NONE, Key::Enter);
@@ -336,9 +337,17 @@ impl Draft {
             return None;
         }
         self.suggestion = None;
+        if self.condition().is_empty() {
+            self.text.clear();
+            self.focus = Some(false);
+        }
+        Some(self.condition().to_owned())
+    }
+
+    pub(super) fn condition(&self) -> &str {
         let text = self.text.trim().trim_end_matches(';').trim_end();
         let start = text.get(..6).filter(|s| s.eq_ignore_ascii_case("where "));
-        Some(text[start.map_or(0, str::len)..].trim().to_owned())
+        text[start.map_or(0, str::len)..].trim()
     }
 }
 
@@ -486,8 +495,11 @@ impl Table {
                 && let (Some(row), Some(col)) = (self.current(), s.columns.get(p.col))
             {
                 ui.separator();
+                let whole = self.whole_row();
                 let mut address = if !sheeted {
                     format!("Line {}", row.line())
+                } else if whole {
+                    format!("Row {}", row.number)
                 } else if let Some(field) = s.fields.get(usize::from(col.index)) {
                     field.name.to_string()
                 } else {
@@ -510,7 +522,7 @@ impl Table {
                 Frame::new()
                     .inner_margin(lower)
                     .show(ui, |ui| ui.label(address));
-                if self.whole_row() {
+                if whole {
                     ui.add(Label::new(label("Enter opens the row", DIM)).truncate());
                 } else if let Some(c) = row.cell(col.index) {
                     let null = c.value.kind == Kind::Null;

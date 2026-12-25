@@ -171,6 +171,10 @@ impl Table {
     /// The condition that the selected cell meets.
     pub(super) fn condition(&self) -> Option<String> {
         let s = &self.sheets[self.selection.sheet];
+        if self.selection.row < s.pinned.end {
+            // No row has the value of its heading.
+            return None;
+        }
         let col = s.columns.get(self.selection.col)?.index;
         let row = self.current()?;
         let cell = row.cell(col);
