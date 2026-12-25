@@ -26,7 +26,7 @@ pub(super) struct Next {
     pub sheet: usize,
     filter: Option<String>,
     pub order: Option<Order>,
-    view: Work<Arc<Sheet>>,
+    view: Work<anyhow::Result<Arc<Sheet>>>,
     goal: Goal,
 }
 
@@ -58,6 +58,10 @@ impl Goal {
 }
 
 impl Next {
+    fn ready(&self) -> Option<&Arc<Sheet>> {
+        self.view.get()?.as_ref().ok()
+    }
+
     /// Going to a place that the history already has.
     pub fn returns(&self) -> bool {
         matches!(self.goal, Goal::Place { .. })
@@ -83,7 +87,7 @@ impl Sheet {
     pub(super) fn ordered(&self, location: &Location) -> Option<Order> {
         let (spot, descending) = location.order.as_ref()?;
         let col = self.columns[self.column(spot, 1)?].index;
-        let same = self.heading(1, col) == spot.field.as_deref();
+        let same = self.heading(1, col) == spot.field;
         same.then_some(Order {
             col,
             descending: *descending,
@@ -106,33 +110,31 @@ impl Table {
         let s = &self.sheets[sheet];
         let whole = s.whole.as_ref().unwrap_or(s).clone();
         let view = if s.rows.filter() == filter && s.order == order {
-            Work::Ready(s.clone())
+            Work::Ready(Ok(s.clone()))
         } else if filter.is_none() && order.is_none() {
-            Work::Ready(whole)
+            Work::Ready(Ok(whole))
         } else if let Some(pager) = whole.rows.pager() {
             let pager = pager.view(&whole.fields, filter, order);
-            Work::Ready(whole.view(Rows::Paged(pager.into()), order))
-        } else if let Some(order) = order {
-            let sort = move || whole.view(Rows::Loaded(whole.sorted(order)), Some(order));
-            match ctx {
-                Some(ctx) => Work::background(ctx, move |_| sort()),
-                None => Work::Ready(sort()),
-            }
+            Work::Ready(Ok(whole.view(Rows::Paged(pager.into()), order)))
+        } else if order.is_some() {
+            // Whoever waits for the rows sorts them.
+            Work::Empty
         } else {
             // Only a query can filter.
-            Work::Ready(whole)
+            Work::Ready(Ok(whole))
         };
-        if let Some(pager) = view.get().and_then(|view| view.rows.pager()) {
-            pager.seek(seek.or_else(|| self.selected(&goal, order)));
-        }
-        self.next = Some(Next {
+        let next = Next {
             start: Instant::now(),
             sheet,
             filter: filter.map(Into::into),
             order,
             view,
             goal,
-        });
+        };
+        if let Some(pager) = next.ready().and_then(|view| view.rows.pager()) {
+            pager.seek(seek.or_else(|| self.selected(&next.goal, order)));
+        }
+        self.next = Some(next);
         if let Some(ctx) = ctx {
             ctx.request_repaint();
         }
@@ -182,7 +184,7 @@ impl Table {
     }
 
     fn first(&self) -> bool {
-        self.selection.row <= self.sheets[self.selection.sheet].frozen
+        self.selection.row <= self.sheets[self.selection.sheet].pinned.end
     }
 
     /// What it takes to find the selected record in the next rows.
@@ -207,7 +209,7 @@ impl Table {
     /// The selected record, if its row isn't known yet.
     pub(super) fn sought(&self) -> Option<Arc<Seek>> {
         let s = &self.sheets[self.selection.sheet];
-        let next = self.next.as_ref().and_then(|next| next.view.get());
+        let next = self.next.as_ref().and_then(|next| next.ready());
         // The next row can be in the same table. This one is still selected.
         let here = next.is_none_or(|next| !Arc::ptr_eq(next, s));
         s.rows.pager().filter(|_| here)?.sought()
@@ -222,7 +224,7 @@ impl Table {
         let same = |next: &mut Next| next.goal.stays() && next.sheet == sheet;
         let next = self.next.take_if(same);
         if let Some(next) = &next
-            && let Some(pager) = next.view.get().and_then(|view| view.rows.pager())
+            && let Some(pager) = next.ready().and_then(|view| view.rows.pager())
         {
             pager.seek(self.selected(&next.goal, next.order));
         }
@@ -232,31 +234,46 @@ impl Table {
     /// Show the next rows if they are ready. Leaving a place needs a word
     /// with whoever keeps the history.
     pub(super) fn advance(&mut self, ctx: &Context) -> Option<Action> {
-        let Some(next) = &self.next else {
+        let Some(next) = &mut self.next else {
             self.settle();
             return None;
         };
-        if let Some(error) = next.view.error() {
-            let error = error.to_owned();
+        if let (Work::Empty, Some(order)) = (&next.view, next.order) {
+            let s = &self.sheets[next.sheet];
+            let whole = s.whole.as_ref().unwrap_or(s).clone();
+            next.view = Work::thread(ctx, move |cancel| whole.sorted(order, cancel));
+        }
+        let failed = next.view.get().and_then(|view| view.as_ref().err());
+        let failed = failed.map(|error| format!("{error:#}"));
+        if let Some(error) = failed.or(next.view.error().map(Into::into)) {
             self.next = None;
             return Some(Action::Missing(error));
         }
-        let view = next.view.get();
+        let view = next.ready();
         let pager = view.and_then(|view| view.rows.pager());
         if let (Some(pager), Some(reader)) = (pager, &mut self.reader) {
             reader.wake(pager, ctx);
         }
-        let ready = pager.is_none_or(|pager| {
-            let record = matches!(next.goal, Goal::Record { .. });
-            pager.ready() || !record && next.slow() && pager.opened()
-        });
-        if view.is_none() || !ready {
+        let ready = match (view.map(|view| &view.rows), &next.goal) {
+            (Some(Rows::Paged(pager)), goal) => {
+                let record = matches!(goal, Goal::Record { .. });
+                pager.ready() || !record && next.slow() && pager.opened()
+            }
+            (Some(Rows::Records(records)), Goal::Place { at, .. }) => records.reaches(at.row),
+            (view, _) => view.is_some(),
+        };
+        if !ready {
             if let Some(wait) = SOON.checked_sub(next.start.elapsed()) {
                 ctx.request_repaint_after(wait + Duration::from_millis(10));
             }
             return None;
         }
         if next.goal.stays() || next.returns() {
+            if let (Some(view), Goal::Place { at, .. }) = (view.cloned(), &mut next.goal)
+                && view.rows.pager().is_none()
+            {
+                at.row = view.position(at.row as u32 + 1);
+            }
             self.arrive();
             return None;
         }
@@ -296,7 +313,7 @@ impl Table {
         let Some(next) = self.next.take() else {
             return;
         };
-        let Some(view) = next.view.get().cloned() else {
+        let Some(view) = next.ready().cloned() else {
             return;
         };
         let sheet = next.sheet;
@@ -328,8 +345,7 @@ impl Table {
                     old.row
                 } else {
                     let row = self.sheets[sheet].rows.get(old.row);
-                    let same = |r: &Arc<Row>| row.as_ref().is_some_and(|row| Arc::ptr_eq(r, row));
-                    view.rows.loaded().iter().position(same).unwrap_or_default()
+                    row.map_or(0, |row| view.position(row.number))
                 };
                 Point { row, ..old }
             }
@@ -348,9 +364,9 @@ impl Table {
                 moved,
             } => {
                 (offset, reveal) = (place, moved);
-                let at = match pager {
-                    Some(_) => Point { row, ..at },
-                    None => at,
+                let at = match &view.rows {
+                    Rows::Paged(_) => Point { row, ..at },
+                    _ => at,
                 };
                 // The first rows stay in view for those who watch them.
                 if let Some(line) = line.filter(|_| offset.1 > 0.)
@@ -390,18 +406,18 @@ impl Table {
         let pager = s.rows.pager();
         let sorts = pager.is_some() || !self.compare;
         let order = s.ordered(location).filter(|_| sorts);
-        let seek = pager.map(|pager| Seek {
-            tests: pager.record(&location.id),
-            near: (location.row as usize).saturating_sub(1),
-            reveal: location.seen,
-        });
         let filter = location.filter.as_deref().filter(|_| pager.is_some());
         let col = s.column(&location.spot, location.side);
         let at = Point {
             sheet,
-            row: 0,
+            row: (location.row as usize).saturating_sub(1),
             col: col.unwrap_or_default(),
         };
+        let seek = pager.map(|pager| Seek {
+            tests: pager.record(&location.id),
+            near: at.row,
+            reveal: location.seen,
+        });
         let same = s
             .columns
             .get(at.col)
@@ -416,7 +432,14 @@ impl Table {
         };
         self.request(None, sheet, filter, order, goal, seek);
         let Some(next) = &mut self.next else { return };
-        let Some(view) = next.view.get() else { return };
+        if let (Work::Empty, Some(order), Some(stale)) = (&next.view, next.order, &stale) {
+            let s = &self.sheets[sheet];
+            let whole = s.whole.as_ref().unwrap_or(s);
+            next.view = Work::Ready(whole.sorted(order, &|| stale()));
+        }
+        let Some(view) = next.ready().cloned() else {
+            return;
+        };
         if let Some(pager) = view.rows.pager() {
             if let Some(stale) = stale {
                 let end = Instant::now() + RELOAD;
@@ -428,7 +451,14 @@ impl Table {
                 return;
             }
         } else if let Goal::Place { at, .. } = &mut next.goal {
-            at.row = view.locate(location);
+            let stop = || stale.as_ref().is_none_or(|stale| stale());
+            if let Rows::Records(records) = &view.rows {
+                records.wait_for(at.row, &stop);
+                if stale.is_none() && !records.reaches(at.row) {
+                    return;
+                }
+            }
+            at.row = view.locate(location, &stop);
         }
         self.arrive();
     }
@@ -483,7 +513,7 @@ mod tests {
                 let next = table
                     .next
                     .as_ref()
-                    .and_then(|next| next.view.get()?.rows.pager());
+                    .and_then(|next| next.ready()?.rows.pager());
                 next.unwrap().seek(Some(Seek {
                     tests: vec![],
                     near: 400,

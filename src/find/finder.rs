@@ -16,6 +16,8 @@ pub struct Found<T> {
     pub first: usize,
     /// The reader isn't on that one, and the viewer doesn't point it out.
     pub ahead: bool,
+    /// There are too many to list.
+    pub more: bool,
     pub error: Option<String>,
 }
 
@@ -57,9 +59,11 @@ impl<T: Copy + Default + Send + Sync + 'static> Finder<T> {
         }
         let hit = self.update(ui.ctx(), find, input.changed, here, scan);
         if !find.pattern.query.is_empty() {
-            let error = self.found.get().and_then(|f| f.error.as_deref());
+            let found = self.found.get();
+            let error = found.and_then(|f| f.error.as_deref());
             let error = error.or(self.found.error());
-            input.status(ui, self.position(), error);
+            let more = found.is_some_and(|f| f.more);
+            input.status(ui, self.position(), more, error);
         }
         hit
     }
@@ -179,7 +183,7 @@ fn finder_starts_at_the_reader_and_moves_only_on_request() {
                 ahead: hits.get(first) != Some(&from),
                 hits,
                 first,
-                error: None,
+                ..Default::default()
             })
         })
     };

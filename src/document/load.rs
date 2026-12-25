@@ -191,7 +191,9 @@ pub fn open(
                     && matches!(kind, crate::table::Input::Csv | crate::table::Input::Tsv)
                     && !e.is::<std::io::Error>() =>
             {
-                format = Format::Text;
+                // Reading a single version has consumed it.
+                request.options.format = Format::Text;
+                return open(request, media, cancelled);
             }
             Err(e) => return Err(e.context("Cannot show table")),
         }

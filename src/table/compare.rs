@@ -1,5 +1,5 @@
 //! Keep physical coordinates and pair only comparable cells across versions.
-use super::{CHAR, Cell, Change, Field, Kind, Point, Row, Sheet, Value, pager::Rows};
+use super::{CHAR, Cell, Change, Field, Kind, Point, Row, Sheet, Value, pager::Rows, shape};
 use crate::diff;
 use imara_diff::InternedInput;
 use indexmap::IndexSet;
@@ -209,7 +209,13 @@ impl Sheet {
             rows = records.into_iter().flatten().collect();
         }
         let rows = Rows::from(rows);
-        let (mut columns, frozen) = Self::layout(rows.loaded(), &[], workbook);
+        let (usual, pinned) = if workbook {
+            let first = rows.loaded().iter().take_while(|r| r.number == 1);
+            (None, 0..first.count())
+        } else {
+            shape(rows.loaded())
+        };
+        let mut columns = Self::layout(rows.loaded(), &[], pinned.clone(), workbook);
         // The name of an added or removed column has a sign.
         if let Some(h) = headers.as_ref().filter(|_| !workbook) {
             for c in columns.iter_mut().filter(|c| h.extra(c.index)) {
@@ -221,14 +227,14 @@ impl Sheet {
             name: name.into(),
             rows,
             columns,
+            pinned,
+            usual: usual.filter(|_| headers.is_none()),
             headers,
             change,
-            frozen,
             fields: vec![],
             note: None,
             stored: None,
             stop: change.is_some(),
-            typed: workbook,
             order: None,
             whole: None,
         }

@@ -193,7 +193,9 @@ A decoder can panic on a file that nobody has tried before. A worker runs
 such code through [caught](../src/work.rs), which turns the panic into an error
 for whatever waits, so it costs that one result.
 
-Keep blocking I/O off the UI thread. A view that waits for one result holds
+Keep blocking I/O off the UI thread. Only the block of a
+[delimited file](../src/table/delimited.rs) that comes into view is read in
+place, which takes less than drawing it. A view that waits for one result holds
 it as [Work](../src/work.rs), which is done in the current frame, in a small
 pool or on its own thread. Keep caches in memory, scoped to the source that
 makes them valid. New viewer state needs no entry in the recent places file.

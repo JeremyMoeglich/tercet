@@ -1,5 +1,5 @@
 use super::{
-    Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Sheet, Table, between,
+    Action, CHAR, Cell, Cells, Draft, Field, Input, Kind, Point, Row, Rows, Sheet, Table, between,
 };
 use crate::{
     find::{Find, Pattern},
@@ -82,6 +82,29 @@ impl Places {
         match self.held(offset) {
             Some(key) if x < self.columns[key].span() => key,
             _ => self.columns.partition_point(|c| c.max <= x + offset),
+        }
+    }
+}
+
+/// Where the rows of a heading are. They scroll up to the edge and stay there.
+struct Heading {
+    y: Rangef,
+}
+
+impl Heading {
+    fn new(s: &Sheet, scroll: f64) -> Self {
+        let top = (s.pinned.start as f64 * f64::from(LINE) - scroll).max(0.) as f32;
+        let height = s.pinned.len() as f32 * LINE;
+        Self {
+            y: Rangef::new(top, top + height),
+        }
+    }
+
+    fn row(&self, s: &Sheet, y: f32, scroll: f64) -> usize {
+        if y >= self.y.min && y < self.y.max {
+            s.pinned.start + ((y - self.y.min) / LINE) as usize
+        } else {
+            ((f64::from(y) + scroll) / f64::from(LINE)) as usize
         }
     }
 }
@@ -200,13 +223,17 @@ impl Field {
 
 /// Shows which way a column is sorted, in the margin across from its text.
 /// That stays where it is and keeps its room.
-fn arrow(painter: &Painter, rect: Rect, numeric: bool, descending: bool) {
+fn arrow(painter: &Painter, rect: Rect, numeric: bool, descending: bool, waiting: bool) {
     let center = if numeric {
         rect.left_center() + vec2(6.5, 0.)
     } else {
         rect.right_center() - vec2(6.5, 0.)
     };
-    let text = if descending { "↓" } else { "↑" };
+    let text = match (waiting, descending) {
+        (true, _) => "…",
+        (_, true) => "↓",
+        (_, false) => "↑",
+    };
     let font = FontId::monospace(13.);
     painter.text(center, Align2::CENTER_CENTER, text, font, ACCENT);
 }
@@ -321,8 +348,8 @@ impl Table {
     fn search(&mut self, ui: &mut Ui, icons: &Icons, find: &mut Find) {
         let scan = |ctx: &Context, pattern: &Pattern, from| {
             let sheets = self.sheets.clone();
-            if self.kind == Input::Database {
-                super::search_database(ctx, sheets, pattern, from)
+            if self.kind == Input::Database || self.kind.delimited() && !self.compare {
+                super::search_stored(ctx, sheets, pattern, from)
             } else {
                 super::search(ctx, sheets, pattern, from)
             }
@@ -337,7 +364,11 @@ impl Table {
         let sheeted = !self.kind.delimited();
         let p = self.selection;
         let s = &self.sheets[p.sheet];
-        if !self.compare && !sheeted && s.note.is_none() {
+        let cut = match &s.rows {
+            Rows::Records(records) => records.error(),
+            _ => None,
+        };
+        if !self.compare && !sheeted && cut.is_none() {
             return;
         }
         let mut current = p.sheet;
@@ -385,7 +416,7 @@ impl Table {
                     ui.separator();
                 }
             }
-            let mut error = None;
+            let mut error = cut.map(|error| format!("Cannot read all of it · {error}"));
             if let Some(pager) = s.rows.pager() {
                 filter = draft.show(ui, icons, active);
                 // Reading rows can still fail after the first of them.
@@ -453,9 +484,6 @@ impl Table {
                         "Cells and saved formulas only. See Archive for other workbook changes."
                     }
                     Input::Database => "Tables open read-only, in the order of their keys.",
-                    _ if s.note.is_some() => {
-                        "Tables stop at 500,000 cells or 32 MiB. See Source for the rest."
-                    }
                     _ => "Cells only. See Source for delimiters, quoting and line endings.",
                 });
             }
@@ -517,8 +545,8 @@ impl Table {
             self.updated = true;
             return;
         }
-        let page =
-            ((ui.available_height() - self.header()) / LINE - s.frozen as f32).max(1.) as usize;
+        let page = ((ui.available_height() - self.header()) / LINE - s.pinned.len() as f32).max(1.)
+            as usize;
         let mut pos = self.selection;
         let mut extend = false;
         ui.input(|i| {
@@ -713,13 +741,16 @@ impl Table {
             return false;
         };
         let left = cells.rect.left() + GUTTER_WIDTH;
-        let top = cells.rect.top() + s.frozen as f32 * LINE;
+        let scroll = self.offset.1.max(0.);
+        let heading = Heading::new(s, scroll);
+        let top = cells.rect.top() + heading.y.max;
         let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
         let whole = start.x < left;
         let drag = cells.dragged();
         // The rows of a heading sort when clicked, like the headings of a
         // database. Dragging still selects.
-        if s.frozen > 0 && start.y < top && !whole && !drag && self.can_sort() {
+        let pinned = heading.y.contains(start.y - cells.rect.top());
+        if pinned && !s.pinned.is_empty() && !whole && !drag && self.can_sort() {
             let col = places.at(pos.x - left, self.offset.0);
             if cells.clicked()
                 && let Some(column) = s.columns.get(col)
@@ -741,7 +772,8 @@ impl Table {
             // The pointer can't leave a window at the edge of the screen.
             room.max -= Vec2::splat(BAR);
             // The heading is out of reach until the rows before are in view.
-            room.min.y = if self.offset.1 > 0. { top } else { room.min.y };
+            let covered = self.offset.1 > 0. && heading.y.min <= 0.;
+            room.min.y = if covered { top } else { room.min.y };
             let limit = Vec2::splat(LINE * 3.);
             let delta = (pos - room.clamp(pos)).clamp(-limit, limit);
             self.offset.0 += if whole { 0. } else { delta.x };
@@ -749,12 +781,7 @@ impl Table {
             pos = room.clamp(pos);
         }
         let y = pos.y - cells.rect.top();
-        let scroll = if pos.y < top {
-            0.
-        } else {
-            self.offset.1.max(0.)
-        };
-        let mut row = ((f64::from(y) + scroll) / f64::from(LINE)) as usize;
+        let mut row = heading.row(s, y, scroll);
         let mut col = places.at(pos.x - left, self.offset.0);
         if whole {
             col = 0;
@@ -819,10 +846,15 @@ impl Table {
                 off.0 = col.min - before.max(covered(col.min));
             }
             let y = p.row as f64 * line;
-            let frozen = s.frozen as f64 * line;
+            let covered = if p.row < s.pinned.end {
+                0.
+            } else {
+                s.pinned.len() as f64 * line
+            };
             let room = f64::from(room.y);
-            if p.row >= s.frozen && (y < off.1 + frozen || y + line > off.1 + room) {
-                off.1 = y - (room * 0.38).max(frozen);
+            let stays = s.pinned.contains(&p.row) && y < off.1 + room;
+            if !stays && (y < off.1 + covered || y + line > off.1 + room) {
+                off.1 = y - (room * 0.38).max(covered);
             }
         }
         // ScrollArea clamps after painting. Bound the first frame too.
@@ -846,7 +878,12 @@ impl Table {
             off.1 = y;
         }
         let y = p.row as f64 * line - off.1;
-        let seen = p.row < s.frozen || y > -line && y < f64::from(viewport.y - self.header());
+        let y = if s.pinned.contains(&p.row) {
+            y.max((p.row - s.pinned.start) as f64 * line)
+        } else {
+            y
+        };
+        let seen = y > -line && y < f64::from(viewport.y - self.header());
         self.updated |= self.offset != off || self.seen != seen;
         self.offset = off;
         self.seen = seen;
@@ -857,6 +894,12 @@ impl Table {
             if self.next.is_none() {
                 reader.wake(pager, ui.ctx());
             }
+        }
+        if let Rows::Records(records) = &s.rows
+            && !records.complete()
+        {
+            // There will be more to scroll through.
+            ui.ctx().request_repaint_after_secs(0.1);
         }
         if let Some(col) = heading {
             self.sort(ui.ctx(), col);
@@ -870,7 +913,9 @@ impl Table {
     }
 
     fn header(&self) -> f32 {
-        if self.kind.delimited() { 0. } else { LINE }
+        let s = &self.sheets[self.selection.sheet];
+        let named = self.kind.delimited() && !s.pinned.is_empty();
+        if named { 0. } else { LINE }
     }
 
     /// Returns the column whose heading was clicked.
@@ -888,6 +933,10 @@ impl Table {
         let seeking = self.sought().is_some();
         let sorts = self.can_sort();
         let order = self.wanted(pos.sheet).1;
+        let waiting = self
+            .next
+            .as_ref()
+            .is_some_and(|next| next.status().is_some());
         let order = |c: u16| order.filter(|o| o.col == c).map(|o| o.descending);
         let origin = ui.max_rect().min;
         let clip = view.translate(origin.to_vec2());
@@ -916,7 +965,7 @@ impl Table {
             let start = if Some(col) == held { left } else { edge };
             painter.with_clip_rect(clip.with_min_x(start))
         };
-        if !self.kind.delimited() {
+        if self.header() > 0. {
             for col in cols.clone() {
                 let c = &s.columns[col];
                 let cells = within(col);
@@ -944,7 +993,13 @@ impl Table {
                     cells.rect_filled(rect, 0, HOVER);
                 }
                 if let Some(descending) = order(c.index) {
-                    arrow(&cells, rect, c.numeric && field.is_some(), descending);
+                    arrow(
+                        &cells,
+                        rect,
+                        c.numeric && field.is_some(),
+                        descending,
+                        waiting,
+                    );
                 }
                 if let Some(field) = field {
                     let room = rect.shrink2(vec2(9., 0.));
@@ -961,13 +1016,14 @@ impl Table {
                 cells.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
             }
         }
-        let top = header.bottom() + s.frozen as f32 * LINE;
+        let heading = Heading::new(s, scroll);
         let line = f64::from(LINE);
-        let start = (scroll / line) as usize + s.frozen;
+        let start = (scroll / line) as usize;
         let end = scroll + f64::from(view.height());
         let stop = ((end / line).ceil() as usize).min(s.rows.len());
         let jump = ui.input(|i| i.modifiers.command);
-        for row in (0..s.frozen).chain(start..stop) {
+        let rows = (start..stop).filter(|row| !s.pinned.contains(row));
+        for row in rows.chain(s.pinned.clone()) {
             // A blank row stands in until its page has been read.
             let blank;
             let shown = s.rows.get(row);
@@ -977,13 +1033,18 @@ impl Table {
                 blank = Row::new(row as u32 + 1);
                 &blank
             };
-            let frozen = row < s.frozen;
-            let scroll = if frozen { 0. } else { scroll };
-            let y = header.bottom() + (row as f64 * line - scroll) as f32;
+            let frozen = s.pinned.contains(&row);
+            let y = if frozen {
+                heading.y.min + (row - s.pinned.start) as f32 * LINE
+            } else {
+                (row as f64 * line - scroll) as f32
+            };
+            let y = header.bottom() + y;
             let bounds = Rect::from_min_size(pos2(clip.left(), y), vec2(clip.width(), LINE));
             let mut visible = bounds.intersect(clip);
-            if !frozen {
-                visible.min.y = visible.min.y.max(top);
+            visible.min.y = visible.min.y.max(header.bottom());
+            if row >= s.pinned.end {
+                visible.min.y = visible.min.y.max(header.bottom() + heading.y.max);
             }
             if !visible.is_positive() {
                 continue;
@@ -1037,7 +1098,11 @@ impl Table {
                     ink.sign,
                 );
             }
-            if self.kind.delimited() && s.headers.is_none() && r.cells.len() != rows[0].cells.len()
+            if let Some(usual) = s.usual
+                && shown.is_some()
+                && r.cells.len() != usual
+                && !r.comment()
+                && (row >= s.pinned.start || r.cells.len() > 1)
             {
                 let center = pos2(left - 53., bounds.center().y);
                 paint.text(
@@ -1052,12 +1117,17 @@ impl Table {
                     .is_some_and(|p| p.x < left && visible.contains(p))
                 {
                     input.clone().on_hover_text_at_pointer(format!(
-                        "{} fields · First row has {}",
-                        r.cells.len(),
-                        rows[0].cells.len()
+                        "{} · Most rows have {usual}",
+                        if r.cells.len() == 1 {
+                            "1 field".into()
+                        } else {
+                            format!("{} fields", r.cells.len())
+                        },
                     ));
                 }
             }
+            // A comment or title runs across the empty columns.
+            let alone = self.kind.delimited() && r.cells.len() == 1 && s.columns.len() > 1;
             for col in cols.clone() {
                 let c = &s.columns[col];
                 let body = within(col).with_clip_rect(visible);
@@ -1089,7 +1159,9 @@ impl Table {
                 } else if self.finder.marks().binary_search(&at).is_ok() {
                     body.rect_filled(rect, 0, MATCH);
                 }
-                body.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
+                if !alone || cell.is_some() {
+                    body.vline(rect.left(), rect.y_range(), Stroke::new(1., BORDER));
+                }
                 if let Some(cell) = cell {
                     let color = if cell.change.is_some() {
                         ink.sign
@@ -1104,17 +1176,22 @@ impl Table {
                     } else {
                         CODE
                     };
-                    let space = rect.shrink2(vec2(9., 0.));
-                    if row == 0
+                    let space = if alone {
+                        rect.with_max_x(origin.x + view.right() - BAR)
+                    } else {
+                        rect
+                    };
+                    let space = space.shrink2(vec2(9., 0.));
+                    if frozen
                         && self.kind.delimited()
                         && let Some(descending) = order(c.index)
                     {
-                        arrow(&body, rect, c.numeric, descending);
+                        arrow(&body, rect, c.numeric, descending, waiting);
                     }
                     let room = space.width().max(4.);
                     let mut text = cell.preview((room / CHAR) as usize);
                     if self.kind.delimited()
-                        && row == 0
+                        && frozen
                         && s.headers.as_ref().is_some_and(|h| h.extra(c.index))
                     {
                         text.insert_str(0, ["− ", "+ "][r.side]);
@@ -1131,7 +1208,7 @@ impl Table {
                     job.wrap = text::TextWrapping::truncate_at_width(room);
                     let galley = body.layout_job(job);
                     let clipped = galley.elided || cell.display().len() > 320;
-                    let pad = if c.numeric || cell.value.kind == Kind::Number {
+                    let pad = if c.numeric && !alone || cell.value.kind == Kind::Number {
                         space.right() - galley.size().x
                     } else {
                         space.left()

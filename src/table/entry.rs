@@ -162,12 +162,10 @@ impl Table {
         let side = location.side;
         let col = s.column(&location.spot, side).map(|i| s.columns[i].index);
         // A database names its columns. Otherwise the heading is a guess.
-        let same = |col: &u16| {
-            s.fields.is_empty() || s.heading(side, *col) == location.spot.field.as_deref()
-        };
+        let same = |col: &u16| s.fields.is_empty() || s.heading(side, *col) == location.spot.field;
         let col = col.filter(same).context("This column no longer exists")?;
         let Some(pager) = s.rows.pager() else {
-            let row = s.locate(location);
+            let row = s.locate(location, &|| true);
             let found = s.rows.get(row).context("This row no longer exists")?;
             ensure!(
                 s.fields.is_empty() || s.holds(&found, location),

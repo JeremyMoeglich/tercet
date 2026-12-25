@@ -2,6 +2,7 @@
 //! even across embedded newlines or large gaps in a sparse worksheet.
 mod compare;
 mod database;
+mod delimited;
 mod entry;
 mod links;
 mod next;
@@ -20,6 +21,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use compare::Headers;
 use database::Cut;
+use delimited::Records;
 use eframe::egui::Rangef;
 use indexmap::IndexMap;
 use links::{Link, Uses};
@@ -27,7 +29,7 @@ use next::Next;
 use order::Order;
 use pager::{Pager, Reader, Rows};
 use rusqlite::types::Value as Sql;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
 pub use database::{MAGIC, Stop};
@@ -149,6 +151,11 @@ impl Row {
         let start = self.source[self.side].first();
         start.map_or(self.number, |(line, _)| line + 1)
     }
+    fn comment(&self) -> bool {
+        let first = self.cells.first();
+        first.is_some_and(|c| c.value.text.starts_with('#'))
+    }
+
     // Short, literal identifiers only. Long cell contents and formulas
     // never need to be retained in navigation history.
     fn label(&self, col: u16) -> Option<&str> {
@@ -265,7 +272,10 @@ struct Sheet {
     name: Arc<str>,
     rows: Rows,
     columns: Vec<Column>,
-    frozen: usize,
+    /// The rows of the heading, which stay in view.
+    pinned: Range<usize>,
+    /// How many fields most records of delimited text have.
+    usual: Option<usize>,
     headers: Option<Headers>,
     /// The only version with this sheet.
     change: Option<usize>,
@@ -275,8 +285,6 @@ struct Sheet {
     stored: Option<[Arc<Pager>; 2]>,
     /// The whole sheet counts as one change.
     stop: bool,
-    /// Text is never meant as a number.
-    typed: bool,
     order: Option<Order>,
     /// The same table with all rows in their own order.
     whole: Option<Arc<Sheet>>,
@@ -286,7 +294,7 @@ impl Sheet {
     fn plain(name: String, rows: Rows, fields: Vec<Field>) -> Self {
         let first = rows.pager().map(|pager| pager.first());
         let shown = first.as_deref().unwrap_or(rows.loaded());
-        let (mut columns, frozen) = Self::layout(shown, &fields, true);
+        let mut columns = Self::layout(shown, &fields, 0..0, true);
         // The values of a slow view are not known yet. They can use spare room.
         if shown.is_empty() && rows.pager().is_some_and(|pager| pager.total().is_none()) {
             for c in &mut columns {
@@ -297,17 +305,30 @@ impl Sheet {
             name: name.into(),
             rows,
             columns,
-            frozen,
+            pinned: 0..0,
+            usual: None,
             headers: None,
             change: None,
             fields,
             note: None,
             stored: None,
             stop: false,
-            typed: true,
             order: None,
             whole: None,
         }
+    }
+
+    /// A delimited file on its own.
+    fn delimited(records: Records) -> Result<Self> {
+        let sample = records.sample()?;
+        let (usual, pinned) = shape(&sample);
+        let columns = Self::layout(&sample, &[], pinned.clone(), false);
+        Ok(Self {
+            columns,
+            pinned,
+            usual,
+            ..Self::plain(String::new(), Rows::Records(records), vec![])
+        })
     }
 
     /// Other rows of the same table.
@@ -316,14 +337,14 @@ impl Sheet {
             name: self.name.clone(),
             rows,
             columns: self.columns.clone(),
-            frozen: self.frozen,
+            pinned: self.pinned.clone(),
+            usual: self.usual,
             headers: None,
             change: self.change,
             fields: self.fields.clone(),
             note: self.note.clone(),
             stored: None,
             stop: self.stop,
-            typed: self.typed,
             order,
             whole: Some(self.clone()),
         })
@@ -335,16 +356,43 @@ impl Sheet {
             .max(self.headers.as_ref().map_or(0, |h| h.slots[0]))
     }
 
-    fn heading(&self, side: usize, col: u16) -> Option<&str> {
+    fn heading(&self, side: usize, col: u16) -> Option<Box<str>> {
         if let Some(field) = self.fields.get(usize::from(col)) {
-            return Some(&field.name);
+            return Some((&*field.name).into());
         }
-        let mut rows = self.rows.loaded()[..self.frozen].iter();
-        rows.find(|r| !r.paired || r.side == side)?.label(col)
+        let mut rows = self.pinned.clone().filter_map(|i| self.rows.get(i));
+        let row = rows.find(|r| !r.paired || r.side == side)?;
+        row.label(col).map(Into::into)
+    }
+
+    /// Where a row is that is known by its number.
+    fn position(&self, number: u32) -> usize {
+        if let Rows::Records(records) = &self.rows {
+            return records.row_of((number as usize).saturating_sub(1));
+        }
+        let mut rows = self.rows.loaded().iter();
+        rows.position(|r| r.number == number).unwrap_or_default()
     }
 
     /// The row at the old address, unless its record has moved.
-    fn locate(&self, location: &Location) -> usize {
+    fn locate(&self, location: &Location, stop: &dyn Fn() -> bool) -> usize {
+        if let Rows::Records(records) = &self.rows {
+            let row = self.position(location.row);
+            let Some(name) = location.record.as_deref() else {
+                return row;
+            };
+            if self.rows.get(row).is_some_and(|r| self.holds(&r, location)) {
+                return row;
+            }
+            let mut found = vec![];
+            let _ = records.cells(None, stop, &mut |field| {
+                if field.col == 0 && field.text == name.as_bytes() {
+                    found.push(field.place.record);
+                }
+                Ok(())
+            });
+            return unique(found.into_iter()).map_or(row, |record| records.row_of(record));
+        }
         let rows = self.rows.loaded();
         let row = rows
             .iter()
@@ -361,9 +409,8 @@ impl Sheet {
 
     fn column(&self, spot: &Spot, side: usize) -> Option<usize> {
         let place = self.columns.iter().position(|c| c.index == spot.col);
-        let field = spot.field.as_deref();
-        let same = |c: &Column| self.heading(side, c.index) == field;
-        if field.is_none() || place.is_some_and(|i| same(&self.columns[i])) {
+        let same = |c: &Column| self.heading(side, c.index) == spot.field;
+        if spot.field.is_none() || place.is_some_and(|i| same(&self.columns[i])) {
             return place;
         }
         let columns = self.columns.iter().enumerate();
@@ -371,7 +418,12 @@ impl Sheet {
     }
 
     /// Text of a typed sheet is text even if it looks like a number.
-    fn layout(rows: &[Arc<Row>], fields: &[Field], typed: bool) -> (Vec<Column>, usize) {
+    fn layout(
+        rows: &[Arc<Row>],
+        fields: &[Field],
+        pinned: Range<usize>,
+        typed: bool,
+    ) -> Vec<Column> {
         #[derive(Default)]
         struct Extent {
             width: usize,
@@ -389,11 +441,6 @@ impl Sheet {
             };
             extents.insert(i as u16, extent);
         }
-        let frozen = if fields.is_empty() {
-            rows.iter().take_while(|r| r.number == 1).count()
-        } else {
-            0
-        };
         for (i, row) in rows.iter().enumerate() {
             for c in &row.cells {
                 let text = c.display();
@@ -402,10 +449,14 @@ impl Sheet {
                     width += 10;
                 }
                 let extent = extents.entry(c.col).or_default();
+                // A comment runs past its column anyway.
+                if i < pinned.start || !typed && row.comment() {
+                    continue;
+                }
                 extent.width = extent.width.max(width);
-                if i >= frozen && extent.numeric != Some(false) && !c.value.text.is_empty() {
+                if i >= pinned.end && extent.numeric != Some(false) && !c.value.text.is_empty() {
                     let kind = c.value.kind;
-                    let text = || kind == Kind::Text && !typed && read::numeric(&c.value.text);
+                    let text = || kind == Kind::Text && !typed && order::numeric(&c.value.text);
                     extent.numeric = Some(kind == Kind::Number || text());
                 }
             }
@@ -422,7 +473,7 @@ impl Sheet {
                 numeric: extent.numeric == Some(true),
             }
         });
-        (columns.collect(), frozen)
+        columns.collect()
     }
 
     /// Where each column goes. Spare room is for those that are cut short.
@@ -438,6 +489,35 @@ impl Sheet {
         });
         places.collect()
     }
+}
+
+/// How many fields most records have, and the rows that name them. A title and
+/// comments can come before those. Data on the first line is no heading.
+fn shape(rows: &[Arc<Row>]) -> (Option<usize>, Range<usize>) {
+    let mut counts = BTreeMap::<usize, usize>::new();
+    for row in rows.iter().filter(|r| !r.comment()) {
+        *counts.entry(row.cells.len()).or_default() += 1;
+    }
+    let usual = counts.iter().max_by_key(|(_, count)| **count);
+    let usual = usual.map(|(width, _)| *width);
+    let width = |r: &Arc<Row>| Some(r.cells.len());
+    let above = |r: &&Arc<Row>| width(r) != usual && (r.cells.len() == 1 || r.comment());
+    let above = rows.iter().take_while(above).count();
+    let start = if rows.get(above).map(width) == Some(usual) {
+        above
+    } else {
+        0
+    };
+    let first = rows.get(start).map(|r| r.number);
+    let names = rows[start..].iter().take_while(|r| Some(r.number) == first);
+    // Years are numbers too, and name columns.
+    let data = |c: &Cell| {
+        let text = c.value.text.trim();
+        order::numeric(text) && !text.bytes().all(|b| b.is_ascii_digit())
+    };
+    let named = !names.clone().any(|r| r.cells.iter().any(data));
+    let end = start + if named { names.count() } else { 0 };
+    (usual, start..end)
 }
 
 fn unique(mut positions: impl Iterator<Item = usize>) -> Option<usize> {
@@ -514,9 +594,19 @@ impl Table {
         let kind = Input::of(info);
         let workbook = kind == Input::Workbook;
         let compare = inputs.iter().all(Option::is_some);
+        if kind.delimited() && !compare {
+            let side = usize::from(inputs[1].is_some());
+            let source = inputs[side].take().context("No versions to show")?;
+            let encoding = source.encoding(encoding);
+            let tab = kind == Input::Tsv;
+            let records = Records::open(source, encoding, tab, side, cancel)?;
+            return Ok(Self {
+                encoding: encoding.name(),
+                ..Self::new(info, kind, compare, vec![Sheet::delimited(records)?])
+            });
+        }
         let mut encoding_name = "";
         let mut sheets = IndexMap::<String, [Option<Vec<Row>>; 2]>::new();
-        let mut whole = true;
         let mut parts = read::Parts::default();
         if kind == Input::Database {
             let contents = database::load(inputs, cancel)?;
@@ -528,16 +618,14 @@ impl Table {
         }
         for side in [1, 0] {
             let Some(s) = &mut inputs[side] else { continue };
-            // Differences and formulas need everything. Records can be cut off.
-            let part = !compare && !workbook;
-            ensure!(part || s.size <= read::SIZE, "Input exceeds 32 MiB");
+            // Differences and formulas need everything.
+            ensure!(s.size <= read::SIZE, "Input exceeds 32 MiB");
             let enc = s.encoding(encoding);
             // A stream has no known end. Read one byte past the table
             // budget at most, leaving the rest available to the pager.
             s.buffer_up_to(read::SIZE)?;
-            let bytes = &s.prefix[..s.prefix.len().min(read::SIZE as usize)];
-            let cut = bytes.len() < s.prefix.len();
-            ensure!(part || !cut, "Input exceeds 32 MiB");
+            let bytes = &s.prefix;
+            ensure!(bytes.len() as u64 <= read::SIZE, "Input exceeds 32 MiB");
             let data = if workbook {
                 if bytes.is_empty() && compare {
                     continue;
@@ -545,11 +633,7 @@ impl Table {
                 read::workbook(bytes, cancel, &mut parts, side).context(Side(side))?
             } else {
                 encoding_name = enc.name();
-                let text = read::decode(enc, bytes, !cut)
-                    .with_context(|| format!("Not delimited text in {encoding_name}"))?;
-                let mut limit = read::Limit { part, cut };
-                let rows = read::delimited(&text, kind == Input::Tsv, side, &mut limit, cancel);
-                whole &= !limit.cut;
+                let rows = delimited::all(bytes, enc, kind == Input::Tsv, side, cancel);
                 IndexMap::from([(String::new(), rows.context(Side(side))?)])
             };
             for (name, rows) in data {
@@ -557,12 +641,8 @@ impl Table {
             }
         }
         ensure!(!sheets.is_empty(), "No worksheets found");
-        let sheets = sheets.into_iter().map(|(name, data)| {
-            let mut sheet = Sheet::new(name, data, compare, workbook);
-            sheet.note =
-                (!whole).then(|| format!("First {} rows", view::grouped(sheet.rows.len())));
-            sheet
-        });
+        let sheets = sheets.into_iter();
+        let sheets = sheets.map(|(name, data)| Sheet::new(name, data, compare, workbook));
         let sheets = sheets.collect();
         parts.retain(|_, [a, b]| a != b);
         Ok(Self {
@@ -696,7 +776,9 @@ impl Table {
 
     pub fn take_location(&mut self) -> Option<Location> {
         let returning = self.next.as_ref().is_some_and(|next| next.returns());
-        (!returning && std::mem::take(&mut self.updated)).then(|| self.location())
+        // A file can be empty while it is written again.
+        let empty = self.sheets[self.selection.sheet].columns.is_empty();
+        (!returning && !empty && std::mem::take(&mut self.updated)).then(|| self.location())
     }
 
     fn location(&self) -> Location {
@@ -704,7 +786,7 @@ impl Table {
         let s = &self.sheets[p.sheet];
         let spot = |side: usize, col: u16| Spot {
             col,
-            field: s.heading(side, col).map(Into::into),
+            field: s.heading(side, col),
         };
         let sought = self.sought();
         let r = self.current();
@@ -731,7 +813,7 @@ impl Table {
         if !self.kind.delimited() {
             return None;
         }
-        let row = self.sheets[0].rows.loaded().get(self.selection.row)?;
+        let row = self.sheets[0].rows.get(self.selection.row)?;
         let at = row
             .cells
             .partition_point(|c| usize::from(c.col) < self.selection.col);
@@ -755,7 +837,13 @@ impl Table {
                 },
             ) if self.kind.delimited() => {
                 let at = (line as u32, column as u32);
-                if let Some((row, r)) = self.sheets[0]
+                if let Rows::Records(records) = &self.sheets[0].rows {
+                    let found = records.at(at, &|| stale.as_ref().is_none_or(|stale| stale()));
+                    if let Some((row, col)) = found {
+                        let col = col.min(self.sheets[0].columns.len() - 1);
+                        self.select(Point { sheet: 0, row, col }, false);
+                    }
+                } else if let Some((row, r)) = self.sheets[0]
                     .rows
                     .loaded()
                     .iter()
@@ -840,7 +928,7 @@ fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
 }
 
 // Any more are not worth stepping through.
-const HITS: usize = 100_000;
+const HITS: usize = 1_000_000;
 
 fn search(
     ctx: &eframe::egui::Context,
@@ -877,8 +965,8 @@ fn search(
     })
 }
 
-// A database is read from disk as it is searched.
-fn search_database(
+// Rows that aren't in memory are read as they are searched.
+fn search_stored(
     ctx: &eframe::egui::Context,
     sheets: Arc<[Arc<Sheet>]>,
     pattern: &Pattern,
@@ -896,22 +984,45 @@ fn search_database(
         };
         let hits = &mut found.hits;
         for (sheet, s) in sheets.iter().enumerate() {
-            let mut visit = |row: usize, r: &Row| {
-                for cell in r.cells.iter().filter(|c| re.is_match(&c.value.text)) {
-                    let col = s.columns.partition_point(|c| c.index < cell.col);
+            let mut look = |row: usize, col: usize, text: &str| {
+                if re.is_match(text) {
                     ensure!(hits.len() < HITS, "Too many matches");
+                    let col = s.columns.partition_point(|c| usize::from(c.index) < col);
+                    // Later rows can have more fields than there are columns.
+                    let col = col.min(s.columns.len() - 1);
                     hits.push(Point { sheet, row, col });
                 }
                 Ok(())
             };
-            // A table that can't be read says so in place.
-            let _ = match s.rows.pager() {
-                Some(pager) => pager.all(Cut::Text, cancel, &mut visit),
-                None => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
+            let mut visit = |row: usize, r: &Row| {
+                let mut cells = r.cells.iter();
+                cells.try_for_each(|c| look(row, c.col.into(), &c.value.text))
+            };
+            let result = match &s.rows {
+                Rows::Paged(pager) => pager.all(Cut::Text, cancel, &mut visit),
+                Rows::Loaded(_) => (s.rows).each(0..=usize::MAX, Cut::Text, cancel, &mut visit),
+                Rows::Records(records) => {
+                    let places = records.places();
+                    // Only quotes read differently in the file.
+                    let near = !pattern.regex && !pattern.query.contains('"');
+                    let near = near.then_some(&re);
+                    records.cells(near, cancel, &mut |field| {
+                        let record = field.place.record;
+                        let row = places.as_ref().map_or(record, |p| p[record] as usize);
+                        look(row, field.col, &String::from_utf8_lossy(field.text))
+                    })
+                }
             };
             hits.sort_unstable();
-            if hits.len() == HITS || cancel() {
+            hits.dedup();
+            found.more = hits.len() == HITS;
+            if found.more || cancel() {
                 break;
+            }
+            // A table that can't be read says so in place.
+            if let (Rows::Records(_), Err(error)) = (&s.rows, result) {
+                found.more = !hits.is_empty();
+                found.error = hits.is_empty().then(|| format!("{error:#}"));
             }
         }
         found.first = hits.partition_point(|hit| *hit < from);
@@ -948,23 +1059,5 @@ fn inserted_column_and_cell_edit_keep_their_source_positions() -> Result<()> {
     assert!(!grid.step_change(false, false));
     assert!(grid.step_change(true, false));
     assert_eq!(grid.source(), Some((1, 1, 3)));
-    Ok(())
-}
-
-#[test]
-fn large_file_shows_the_records_that_fit_but_compares_only_as_a_whole() -> Result<()> {
-    let load = |old: Option<&str>, new: &str| {
-        let source = |s: &str| Source::bytes(s.as_bytes().to_vec());
-        let mut inputs = [old.map(source), Some(source(new))];
-        let info = FileInfo::detect("data.csv", &inputs, 0);
-        Table::load(&mut inputs, info, 0, &|| false)
-    };
-    let large = "a,b,c\n".repeat(200_000);
-    let table = load(None, &large)?;
-    let sheet = &table.sheets[0];
-    assert_eq!(sheet.rows.len(), 166_666);
-    assert_eq!(sheet.note.as_deref(), Some("First 166,666 rows"));
-    assert!(sheet.rows.loaded().iter().all(|r| r.cells.len() == 3));
-    assert!(load(Some("a,b,c\n"), &large).is_err());
     Ok(())
 }

@@ -875,7 +875,7 @@ impl Find {
             self.step(back, false);
         }
         if !self.pattern.query.is_empty() {
-            input.status(ui, self.position(), self.error.as_deref());
+            input.status(ui, self.position(), false, self.error.as_deref());
         }
     }
 }
@@ -925,12 +925,18 @@ struct Input {
 
 impl Input {
     // The match under the cursor and the count must refer to the same keystroke.
-    fn status(&self, ui: &mut Ui, position: Option<(usize, usize)>, error: Option<&str>) {
+    fn status(
+        &self,
+        ui: &mut Ui,
+        position: Option<(usize, usize)>,
+        more: bool,
+        error: Option<&str>,
+    ) {
         let status = match position {
             _ if error.is_some() => "Search failed".into(),
             None => "Searching…".into(),
             Some((_, 0)) => "No results".into(),
-            Some((i, count)) => format!("{} of {count}", i + 1),
+            Some((i, count)) => format!("{} of {count}{}", i + 1, if more { "+" } else { "" }),
         };
         let info = ui.place(
             self.counter,

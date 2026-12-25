@@ -13,8 +13,7 @@ use crate::{
 use anyhow::{Result, ensure};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
-use spool::Store;
-pub use spool::{Spool, unnamed};
+pub use spool::{Spool, Store, unnamed};
 use std::{
     fmt::Write as _,
     fs::{self, File},
@@ -348,7 +347,7 @@ pub fn utf16_units(bytes: &[u8]) -> usize {
         .sum()
 }
 
-fn tail_column(previous: usize, bytes: &[u8]) -> usize {
+pub fn tail_column(previous: usize, bytes: &[u8]) -> usize {
     let tail = bytes.rsplit(|&b| b == b'\n').next().unwrap();
     let start = if tail.len() == bytes.len() {
         previous

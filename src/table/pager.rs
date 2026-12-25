@@ -3,6 +3,7 @@
 use super::{
     Field, Row,
     database::{Cut, Database, Limit, MEMORY, Stop, Stopped, quote, value},
+    delimited::Records,
     order::{self, Order},
 };
 use crate::work::caught;
@@ -37,6 +38,7 @@ const SORTED: usize = 512 << 20;
 pub(super) enum Rows {
     Loaded(Vec<Arc<Row>>),
     Paged(Arc<Pager>),
+    Records(Records),
 }
 
 impl From<Vec<Row>> for Rows {
@@ -50,6 +52,7 @@ impl Rows {
         match self {
             Self::Loaded(rows) => rows.len(),
             Self::Paged(pager) => pager.state.lock().unwrap().len,
+            Self::Records(records) => records.len(),
         }
     }
 
@@ -58,6 +61,7 @@ impl Rows {
         match self {
             Self::Loaded(rows) => rows.get(row).cloned(),
             Self::Paged(pager) => pager.get(row),
+            Self::Records(records) => records.get(row),
         }
     }
 
@@ -65,7 +69,7 @@ impl Rows {
     pub fn loaded(&self) -> &[Arc<Row>] {
         match self {
             Self::Loaded(rows) => rows,
-            Self::Paged(_) => &[],
+            Self::Paged(_) | Self::Records(_) => &[],
         }
     }
 
@@ -75,8 +79,8 @@ impl Rows {
 
     pub fn pager(&self) -> Option<&Arc<Pager>> {
         match self {
-            Self::Loaded(_) => None,
             Self::Paged(pager) => Some(pager),
+            Self::Loaded(_) | Self::Records(_) => None,
         }
     }
 
@@ -98,6 +102,7 @@ impl Rows {
                 Ok(())
             }
             Self::Paged(pager) => pager.each(range, cut, cancel, visit),
+            Self::Records(records) => records.each(range, cancel, visit),
         }
     }
 }

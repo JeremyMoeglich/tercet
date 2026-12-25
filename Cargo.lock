@@ -3893,6 +3893,7 @@ dependencies = [
  "libm",
  "lucide-static-svg",
  "lzma-rust2",
+ "memchr",
  "nucleo-matcher",
  "percent-encoding",
  "pulldown-cmark",
