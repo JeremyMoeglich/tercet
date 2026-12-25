@@ -177,6 +177,11 @@ impl Bitmap {
         vec2(self.texture.width() as f32, self.texture.height() as f32)
     }
 
+    /// Whether it has shown anything yet.
+    pub fn written(&self) -> bool {
+        self.version.load(Ordering::Relaxed) > 0
+    }
+
     pub(super) fn pixels(&self, gpu: &RenderState, cancel: Cancel) -> Result<Vec<u8>> {
         let row = 4 * self.texture.width() as usize;
         let mut pixels = Vec::with_capacity(row * self.texture.height() as usize);

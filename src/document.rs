@@ -197,6 +197,8 @@ pub struct Request {
     pub options: Options,
     pub page: Option<Page>,
     pub reading: Option<crate::track::Reading>,
+    /// The video or sound on screen, in case this reads the same file again.
+    pub clips: media::video::Clips,
     /// Filled in by the reader, also for a file it then fails to show.
     pub detected: Option<FileInfo>,
     /// Known from an earlier read of the same file, or filled in by the reader.
@@ -224,6 +226,7 @@ impl Request {
             options: Options::default(),
             page: None,
             reading: None,
+            clips: Default::default(),
             detected: None,
             link: None,
             largest_image: 512 << 20,

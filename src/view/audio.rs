@@ -1,6 +1,9 @@
 //! The shape of a sound file. Two versions share a time axis, with the
 //! stretches that differ in color.
-use super::{images::media_bar, *};
+use super::{
+    images::{CONTROLS, media_bar},
+    *,
+};
 use crate::{
     document::media::{
         audio::{Bucket, Wave, difference},
@@ -19,15 +22,15 @@ pub(super) fn show(
     volume: &mut u8,
     names: [&str; 2],
     active: bool,
-) -> anyhow::Result<()> {
+) {
     let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-    let (bar, area) = area.split_top_bottom_at_y(area.top() + 40.);
-    media_bar(ui, icons, player, volume, bar, names, active)?;
+    let (bar, area) = area.split_top_bottom_at_y(area.top() + CONTROLS);
+    media_bar(ui, icons, player, volume, bar, names, active);
     let body = area.shrink2(vec2(24., 12.));
     let sides: Vec<_> = (0..2).filter(|&i| player.waves()[i].is_some()).collect();
     let height = (body.height() / sides.len() as f32).min(HEAD + 220.);
     if body.width() < 40. || height < HEAD + 20. {
-        return Ok(());
+        return;
     }
     let top = body.center().y - height * sides.len() as f32 / 2.;
     let lane = |row: usize| {
@@ -136,7 +139,6 @@ pub(super) fn show(
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text_at_pointer(clock(time(at)));
     }
-    Ok(())
 }
 
 fn wave_in(lane: Rect) -> Rect {

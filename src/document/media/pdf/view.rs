@@ -8,7 +8,10 @@ use crate::{
     theme::{DIFF, DIM, MINUS, PLUS, label},
     view::{
         HEIGHT,
-        images::{MARGIN, Panes, caption, copy_requested, frame, outline, paint_picture, problem},
+        images::{
+            CONTROLS, MARGIN, Panes, caption, copy_requested, frame, outline, paint_picture,
+            problem,
+        },
     },
 };
 use eframe::egui::*;
@@ -29,7 +32,7 @@ impl Preview {
         pointer: Option<Pos2>,
     ) -> Option<Arc<Picture>> {
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
+        let (bar, r) = area.split_top_bottom_at_y(area.top() + CONTROLS);
         if r.width() < 1. || r.height() < 1. {
             return None;
         }

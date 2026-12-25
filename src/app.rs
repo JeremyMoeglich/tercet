@@ -5,6 +5,7 @@ mod commands;
 mod edit;
 mod events;
 mod file_list;
+mod fullscreen;
 mod list;
 mod loading;
 mod location;
@@ -214,6 +215,7 @@ pub struct App {
     jobs: Jobs,
     focus_filter: bool,
     sidebar_hidden: bool,
+    fullscreen: Option<fullscreen::Fullscreen>,
     busy: bool,
     notice: Option<(Instant, status::Notice)>,
     transfer: crate::transfer::Transfer,
@@ -277,6 +279,7 @@ impl App {
             foil,
             focus_filter: false,
             sidebar_hidden: false,
+            fullscreen: None,
             busy: false,
             notice: None,
             transfer: Default::default(),
@@ -623,6 +626,8 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.check_server(&ctx);
         self.settle(&ctx);
+        self.follow_fullscreen(&ctx);
+        let full = self.fullscreen.is_some();
         // The modal supplies its own backdrop. Keep a tooltip that was
         // open before a keyboard shortcut from floating over the dialog.
         if self.transfer.modal()
@@ -634,7 +639,9 @@ impl eframe::App for App {
             ui.disable();
             ui.set_opacity(1.);
         }
-        self.warnings(ui);
+        if !full {
+            self.warnings(ui);
+        }
         let mut corner = ui.available_rect_before_wrap();
         let mut edge = None;
         let welcome = self.session.location.empty();
@@ -642,7 +649,7 @@ impl eframe::App for App {
             if self.dialog.is_none() {
                 self.dialog(Dialog::Places);
             }
-        } else {
+        } else if !full {
             Panel::top("bar")
                 .exact_size(48.)
                 .frame(
@@ -667,9 +674,11 @@ impl eframe::App for App {
             }
         }
         CentralPanel::no_frame()
-            .frame(Frame::new().fill(BG))
+            .frame(Frame::new().fill(if full { Color32::BLACK } else { BG }))
             .show(ui, |ui| {
-                if !welcome {
+                if full {
+                    self.draw_fullscreen(ui)
+                } else if !welcome {
                     self.viewer(ui)
                 }
             });

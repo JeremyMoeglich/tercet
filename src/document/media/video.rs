@@ -6,13 +6,14 @@ use super::{
 };
 use crate::{
     format::FileInfo,
-    pages::Source,
+    pages::{Input, Source},
     process::{self, command},
     work::caught,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
+    hash::{DefaultHasher, Hasher},
     io::{Read, Seek},
     path::PathBuf,
     process::Command,
@@ -21,7 +22,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub fn detect(b: &[u8]) -> bool {
@@ -358,7 +359,40 @@ impl Decode {
     }
 }
 
-struct Clip {
+/// What tells after a refresh whether a file is still the one that is open. One
+/// on disk can be too large to read again for that.
+#[derive(PartialEq)]
+enum Content {
+    Disk(PathBuf, u64, SystemTime),
+    Hash(u64),
+}
+
+impl Content {
+    fn of(file: &File, path: Option<PathBuf>, cancel: &dyn Fn() -> bool) -> Result<Self> {
+        if let Some(path) = path {
+            let info = file.metadata()?;
+            return Ok(Self::Disk(path, info.len(), info.modified()?));
+        }
+        let mut hash = DefaultHasher::new();
+        let mut file = Input::File(file.try_clone()?, 0);
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            ensure!(!cancel(), "Cancelled");
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                return Ok(Self::Hash(hash.finish()));
+            }
+            hash.write(&buffer[..n]);
+        }
+    }
+}
+
+/// The two versions that a player has open. A refresh hands them to the reader,
+/// so that whatever is still the same plays on.
+pub type Clips = [Option<Arc<Clip>>; 2];
+
+pub struct Clip {
+    content: Content,
     film: Option<Film>,
     sound: Option<Sound>,
     /// Only drawn when there is no picture.
@@ -371,6 +405,7 @@ struct Film {
     commands: Option<mpsc::Sender<Decode>>,
     worker: Option<std::thread::JoinHandle<()>>,
     bitmap: Arc<Bitmap>,
+    picture: Arc<Picture>,
     info: Info,
 }
 
@@ -389,10 +424,15 @@ impl Clip {
         source: Source,
         program: PathBuf,
         ffprobe: &std::path::Path,
+        known: Option<&Arc<Self>>,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<(Self, Option<Arc<Picture>>)> {
+    ) -> Result<Arc<Self>> {
         let path = source.path.clone();
         let mut file = source.into_file(cancel)?;
+        let content = Content::of(&file, path.clone(), cancel)?;
+        if let Some(known) = known.filter(|known| known.content == content) {
+            return Ok(known.clone());
+        }
         let probe = probe(&mut file, ffprobe, cancel)?;
         let track = |program| {
             let file = audio::reopen(&file, path.as_deref())?;
@@ -407,25 +447,19 @@ impl Clip {
         let film = probe
             .video
             .map(|info| Film::open(textures, file, program, info));
-        let (film, picture) = film.unzip();
-        let clip = Self {
+        Ok(Arc::new(Self {
+            content,
             film,
             sound,
             wave,
             duration: probe.duration,
             track: probe.track,
-        };
-        Ok((clip, picture))
+        }))
     }
 }
 
 impl Film {
-    fn open(
-        textures: &Textures,
-        mut file: File,
-        program: PathBuf,
-        info: Info,
-    ) -> (Self, Arc<Picture>) {
+    fn open(textures: &Textures, mut file: File, program: PathBuf, info: Info) -> Self {
         let bitmap = Arc::new(textures.blank(info.width, info.height, !info.animation));
         let picture = Arc::new(Picture {
             // Match the framing when a revision only changes resolution.
@@ -447,13 +481,13 @@ impl Film {
                 }
             }
         });
-        let film = Self {
+        Self {
             commands: Some(tx),
             worker: Some(worker),
             bitmap,
+            picture,
             info,
-        };
-        (film, picture)
+        }
     }
 }
 
@@ -488,7 +522,7 @@ impl Session {
 pub struct Player {
     // Drop the receivers before joining the workers, including on exit.
     session: Option<Session>,
-    clips: [Option<Clip>; 2],
+    clips: Clips,
     textures: Textures,
     frame: usize,
     fps: f64,
@@ -509,22 +543,22 @@ impl Player {
         sources: [Option<Source>; 2],
         file_info: FileInfo,
         ms: usize,
+        known: &Clips,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Pictures> {
         let (ffmpeg, ffprobe) = (program("ffmpeg")?, program("ffprobe")?);
-        let mut pics = [None, None];
-        let mut clips = [None, None];
+        let mut clips = Clips::default();
         let (mut duration, mut fps) = (0f64, 0f64);
         for (i, src) in sources.into_iter().enumerate() {
             let Some(src) = src.filter(|s| s.size > 0) else {
                 continue;
             };
-            let (clip, picture) =
-                Clip::open(textures, src, ffmpeg.clone(), &ffprobe, cancel).context(Side(i))?;
+            let known = known[i].as_ref();
+            let clip = Clip::open(textures, src, ffmpeg.clone(), &ffprobe, known, cancel)
+                .context(Side(i))?;
             duration = duration.max(clip.duration);
             fps = fps.max(clip.film.as_ref().map_or(0., |film| film.info.fps));
             clips[i] = Some(clip);
-            pics[i] = picture;
         }
         ensure!(duration > 0., "Empty file");
         let visual = fps > 0.;
@@ -532,8 +566,8 @@ impl Player {
             // Without a picture, steps only need to look smooth.
             fps = 100.;
         }
-        let audible = |i: usize| clips[i].as_ref().is_some_and(|c: &Clip| c.sound.is_some());
-        let side = usize::from(audible(1));
+        let audible = clips[1].as_ref().is_some_and(|clip| clip.sound.is_some());
+        let side = usize::from(audible);
         let last = ((duration * fps).round() as usize).saturating_sub(1);
         let mut films = clips.iter().flatten().filter_map(|c| c.film.as_ref());
         let animation = last > 0 && films.any(|film| film.info.animation);
@@ -551,10 +585,41 @@ impl Player {
             problem: None,
         };
         player.seek((ms as f64 * fps / 1000.).round() as usize, false);
+        let film = |clip: &Option<Arc<Clip>>| Some(clip.as_ref()?.film.as_ref()?.picture.clone());
         Ok(Pictures {
-            pics,
+            pics: player.clips.each_ref().map(film),
             file_info,
             media: Media::Video(Box::new(player)),
+        })
+    }
+
+    pub fn clips(&self) -> Clips {
+        self.clips.clone()
+    }
+
+    /// Take over from the player that was open before a refresh.
+    pub fn follow(&mut self, old: &mut Self) {
+        let same = |(a, b): (&Option<Arc<Clip>>, &Option<Arc<Clip>>)| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if self.clips.iter().zip(&old.clips).all(same) {
+            std::mem::swap(self, old);
+            return;
+        }
+        let side = old.side.load(Ordering::Relaxed);
+        if self.clips[side].as_ref().is_some_and(|c| c.sound.is_some()) {
+            self.side.store(side, Ordering::Relaxed);
+        }
+        let play = old.session.as_ref().is_some_and(|s| s.play);
+        self.seek((old.time() * self.fps).round() as usize, play);
+    }
+
+    /// The versions that have something to show by now.
+    pub fn pictures(&self) -> [Option<&Arc<Picture>>; 2] {
+        self.clips.each_ref().map(|clip| {
+            let film = clip.as_ref()?.film.as_ref()?;
+            film.bitmap.written().then_some(&film.picture)
         })
     }
 
@@ -683,6 +748,14 @@ impl Player {
         self.clips[side]
             .as_ref()
             .is_some_and(|clip| self.frame as f64 / self.fps >= clip.duration)
+    }
+
+    /// Go on to the frame that is due.
+    pub fn advance(&mut self, ctx: &eframe::egui::Context) -> Result<()> {
+        if let Some(delay) = self.tick().context(Problem)? {
+            ctx.request_repaint_after(delay);
+        }
+        Ok(())
     }
 
     fn tick(&mut self) -> Result<Option<Duration>> {
@@ -821,15 +894,12 @@ impl Player {
         icons: &crate::icons::Icons,
         settled: &mut u8,
         active: bool,
-    ) -> Result<()> {
+    ) {
         use crate::{
             icons::Icon,
             theme::{ACCENT, BORDER, DIM, label},
         };
         use eframe::egui::*;
-        if let Some(delay) = self.tick().context(Problem)? {
-            ui.ctx().request_repaint_after(delay);
-        }
         let playing = self.session.as_ref().is_some_and(|s| s.play);
         let mut toggle = false;
         let mut target = self.target();
@@ -942,6 +1012,29 @@ impl Player {
             }
             ui.ctx().request_repaint();
         }
-        Ok(())
     }
+}
+
+#[test]
+fn a_refresh_only_replaces_a_file_that_was_written_to() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("clip.mp4");
+    let on_disk = || Content::of(&File::open(&path)?, Some(path.clone()), &|| false);
+    std::fs::write(&path, "first")?;
+    let open = on_disk()?;
+    assert!(open == on_disk()?);
+    // As long as before, and maybe within the same tick of the clock.
+    std::fs::write(&path, "other")?;
+    let later = SystemTime::now() + Duration::from_secs(1);
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(later)?;
+    assert!(open != on_disk()?);
+
+    // What Git has stored is copied again for every refresh.
+    let stored = |data: &[u8]| Content::of(&crate::pages::unnamed(data)?, None, &|| false);
+    assert!(stored(b"first")? == stored(b"first")?);
+    assert!(stored(b"first")? != stored(b"other")?);
+    Ok(())
 }

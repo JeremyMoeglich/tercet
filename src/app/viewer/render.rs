@@ -1,7 +1,10 @@
 //! Paint the active document and dispatch its actions. Each viewer owns
 //! its local interactions. Crossing files and scheduling I/O belong here.
 use super::*;
-use crate::document::{Text, media::Picture};
+use crate::{
+    document::{Text, media::Picture},
+    view::images::ImageAction,
+};
 
 impl App {
     pub(in crate::app) fn viewer(&mut self, ui: &mut Ui) {
@@ -20,8 +23,8 @@ impl App {
             }
             self.run(ui.ctx(), action);
         }
-        let active = self.dialog.is_none() && !self.transfer.modal();
-        let pointer = self.parked.or(ui.input(|i| i.pointer.hover_pos()));
+        let active = self.active();
+        let pointer = self.pointer(ui);
         if !matches!(
             self.session.doc,
             Some(Document::Images(_) | Document::Pdf(_) | Document::Markdown(_))
@@ -107,39 +110,7 @@ impl App {
                     self.request_schema(&hit, request);
                 }
             }
-            Some(Document::Images(pics)) => {
-                let result = ImageView {
-                    images: pics,
-                    names: session::file_labels(
-                        &self.session.location,
-                        Some(&hit),
-                        self.session.s.as_deref(),
-                    ),
-                    active,
-                    pointer,
-                }
-                .show(
-                    ui,
-                    &mut self.session.view,
-                    &mut self.preferences,
-                    &self.jobs.pictures,
-                    &mut self.frames,
-                    &self.icons,
-                );
-                match result {
-                    Ok(copy) => {
-                        self.session.block = pics.position();
-                        self.copy_picture(ui.ctx(), copy);
-                    }
-                    Err(error) => {
-                        self.session.doc = Some(Document::Error {
-                            info: Some(pics.file_info),
-                            error,
-                        });
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
+            Some(Document::Images(_)) => self.draw_picture(ui, &hit, None),
             Some(Document::Pdf(pages)) => {
                 let copy = pages.show(
                     ui,
@@ -171,6 +142,60 @@ impl App {
                         spinner(ui, 18.);
                     });
                 }
+            }
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.dialog.is_none() && !self.transfer.modal()
+    }
+
+    fn pointer(&self, ui: &Ui) -> Option<Pos2> {
+        self.parked.or(ui.input(|i| i.pointer.hover_pos()))
+    }
+
+    /// In full screen, with how much there is to see of its controls.
+    pub(in crate::app) fn draw_picture(&mut self, ui: &mut Ui, hit: &Hit, full: Option<f32>) {
+        let (active, pointer) = (self.active(), self.pointer(ui));
+        let Some(Document::Images(pics)) = &mut self.session.doc else {
+            return;
+        };
+        let result = ImageView {
+            images: pics,
+            names: session::file_labels(
+                &self.session.location,
+                Some(hit),
+                self.session.s.as_deref(),
+            ),
+            active,
+            pointer,
+            full,
+        }
+        .show(
+            ui,
+            &mut self.session.view,
+            &mut self.preferences,
+            &self.jobs.pictures,
+            &mut self.frames,
+            &self.icons,
+        );
+        match result {
+            Ok(action) => {
+                self.session.block = pics.position();
+                match action {
+                    Some(ImageAction::Copy(picture)) => self.copy_picture(ui.ctx(), Some(picture)),
+                    Some(ImageAction::FullScreen) => {
+                        self.run(ui.ctx(), commands::Action::FullScreen)
+                    }
+                    None => (),
+                }
+            }
+            Err(error) => {
+                self.session.doc = Some(Document::Error {
+                    info: Some(pics.file_info),
+                    error,
+                });
+                ui.ctx().request_repaint();
             }
         }
     }

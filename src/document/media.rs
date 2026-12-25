@@ -34,6 +34,37 @@ pub enum Media {
     Video(Box<video::Player>),
 }
 impl Pictures {
+    /// What a refresh can go on with.
+    pub fn clips(&self) -> video::Clips {
+        match &self.media {
+            Media::Image(_) => Default::default(),
+            Media::Video(player) => player.clips(),
+        }
+    }
+    /// Replace what was open before a refresh without a visible break.
+    pub fn follow(&mut self, old: &mut Self) {
+        if let (Media::Video(new), Media::Video(player)) = (&mut self.media, &mut old.media) {
+            new.follow(player);
+            // The first frame of a new file takes a moment.
+            for (new, old) in self.pics.iter_mut().zip(&old.pics) {
+                if new.is_some() && old.is_some() {
+                    new.clone_from(old);
+                }
+            }
+        }
+    }
+    /// Let a video go on to the frame that is due.
+    pub fn advance(&mut self, ctx: &egui::Context) -> Result<()> {
+        if let Media::Video(player) = &mut self.media {
+            player.advance(ctx)?;
+            for (shown, picture) in self.pics.iter_mut().zip(player.pictures()) {
+                if let Some(picture) = picture {
+                    *shown = Some(picture.clone());
+                }
+            }
+        }
+        Ok(())
+    }
     /// The larger of both in each direction.
     pub fn size(&self) -> egui::Vec2 {
         let sizes = self.pics.iter().flatten().map(|pic| pic.size);
@@ -283,9 +314,10 @@ impl Decoder {
         sources: [Option<Source>; 2],
         info: FileInfo,
         block: usize,
+        known: &video::Clips,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Document> {
-        video::Player::open(&self.textures, sources, info, block, cancel)
+        video::Player::open(&self.textures, sources, info, block, known, cancel)
             .map(Document::Images)
             .context(video::Problem)
     }

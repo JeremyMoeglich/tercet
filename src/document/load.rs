@@ -302,7 +302,8 @@ pub fn open(
         "A value in a table can't be opened this way"
     );
     if matches!(format, Format::Video | Format::Audio) {
-        return media.video(sources, file_info, request.block, &cancelled);
+        let known = &request.clips;
+        return media.video(sources, file_info, request.block, known, &cancelled);
     }
     if format == Format::Markdown {
         let mut images = Images::default();
@@ -377,7 +378,8 @@ pub fn open(
         // An animated image plays like a video. Without FFmpeg, or when asked
         // for as an image, it shows its first frame.
         if options.format == Format::Auto && media::raster::playable(&mut sources)? {
-            let player = media.video(sources, file_info, request.block, &cancelled);
+            let known = &request.clips;
+            let player = media.video(sources, file_info, request.block, known, &cancelled);
             if player.is_ok() || cancelled() {
                 return player;
             }

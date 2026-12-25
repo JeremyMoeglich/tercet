@@ -248,6 +248,10 @@ impl App {
                 }
                 _ => r.pending.as_ref().and_then(|a| a.from.clone()),
             },
+            clips: match &r.doc {
+                Some(Document::Images(pics)) => pics.clips(),
+                _ => Default::default(),
+            },
             page,
             ..request
         };
@@ -336,6 +340,11 @@ impl App {
         // A live refresh may have started before the last move.
         if bookmark != self.session.bookmark {
             doc.restore(jump, self.session.bookmark.as_deref(), None);
+        }
+        if let (Document::Images(new), Some(Document::Images(old))) =
+            (&mut doc, &mut self.session.doc)
+        {
+            new.follow(old);
         }
         self.session.archive.follow(&archives);
         self.session.archives = archives;

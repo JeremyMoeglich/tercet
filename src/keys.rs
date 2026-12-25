@@ -164,6 +164,12 @@ pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Ar
 pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
 pub const SWITCH_VIEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::P);
 pub const SPLIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::S);
+// F11 shows the desktop on macOS.
+pub const FULL_SCREEN: KeyboardShortcut = if cfg!(target_os = "macos") {
+    KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::MAC_CMD), Key::F)
+} else {
+    KeyboardShortcut::new(Modifiers::NONE, Key::F11)
+};
 pub const NEXT_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
 pub const PREVIOUS_CHANGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
 pub const ESCAPE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);

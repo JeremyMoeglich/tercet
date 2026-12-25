@@ -7,6 +7,7 @@ use crate::{
         worker::Worker,
     },
     icons::{Icon, Icons},
+    keys,
 };
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -22,6 +23,9 @@ pub enum Background {
 
 /// Around a picture that fits.
 pub const MARGIN: f32 = 24.;
+
+/// The height of the controls of a picture.
+pub const CONTROLS: f32 = 40.;
 
 impl Background {
     fn paint(self, painter: &Painter, icons: &Icons, rect: Rect, step: f32) {
@@ -212,6 +216,7 @@ pub struct Panes {
     line: f32,
     split: bool,
     wipe: bool,
+    margin: f32,
 }
 
 impl Panes {
@@ -226,6 +231,7 @@ impl Panes {
             },
             split: both && !wipe,
             wipe,
+            margin: MARGIN,
         }
     }
 
@@ -257,7 +263,7 @@ impl Panes {
 
     /// The scale at which all of a picture can be seen.
     pub fn fit(&self, size: Vec2, ppp: f32) -> f32 {
-        let room = (self.size() - Vec2::splat(2. * MARGIN)).max(Vec2::splat(1.));
+        let room = (self.size() - Vec2::splat(2. * self.margin)).max(Vec2::splat(1.));
         (room / size).min_elem() * ppp
     }
 
@@ -405,6 +411,15 @@ pub struct ImageView<'a> {
     pub active: bool,
     /// Also while the window ignores it because of a key.
     pub pointer: Option<Pos2>,
+    /// In full screen, the controls lie over the picture. This is their opacity.
+    pub full: Option<f32>,
+}
+
+pub enum ImageAction {
+    /// A version to use somewhere else.
+    Copy(Arc<Picture>),
+    /// Turn it on or off.
+    FullScreen,
 }
 
 impl ImageView<'_> {
@@ -488,7 +503,6 @@ impl ImageView<'_> {
         }
     }
 
-    /// Returns a version that the reader wants to copy.
     pub fn show(
         self,
         ui: &mut Ui,
@@ -497,8 +511,9 @@ impl ImageView<'_> {
         worker: &Worker,
         frames: &mut Frames,
         icons: &Icons,
-    ) -> anyhow::Result<Option<Arc<Picture>>> {
+    ) -> anyhow::Result<Option<ImageAction>> {
         use emath::GuiRounding;
+        self.images.advance(ui.ctx())?;
         if let Media::Video(player) = &mut self.images.media
             && !player.visual
         {
@@ -509,18 +524,22 @@ impl ImageView<'_> {
                 &mut prefs.volume,
                 self.names,
                 self.active,
-            )?;
+            );
             return Ok(None);
         }
         let pics = &self.images.pics;
         let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let (bar, r) = area.split_top_bottom_at_y(area.top() + 40.);
+        let (bar, below) = area.split_top_bottom_at_y(area.top() + CONTROLS);
+        let r = if self.full.is_some() { area } else { below };
         if r.width() < 1. || r.height() < 1. {
             return Ok(None);
         }
         let ppp = ui.pixels_per_point();
         let both = pics.iter().all(Option::is_some);
-        let panes = Panes::new(r, both, prefs);
+        let mut panes = Panes::new(r, both, prefs);
+        if self.full.is_some() {
+            panes.margin = 0.;
+        }
         let size = self.images.size();
         if size.x <= 0. || size.y <= 0. {
             return Ok(None);
@@ -556,33 +575,21 @@ impl ImageView<'_> {
                 zoom.at.change(fit, factor, pos - pane.center());
             }
         }
+        let mut action = None;
         if response.double_clicked() {
+            if zoom.at == Zoom::default() {
+                action = Some(ImageAction::FullScreen);
+            }
             zoom.at.fit();
         } else if response.dragged() {
             zoom.at.pan += response.drag_delta();
         }
-        if let Media::Video(player) = &mut self.images.media {
-            media_bar(
-                ui,
-                icons,
-                player,
-                &mut prefs.volume,
-                bar,
-                self.names,
-                self.active,
-            )?;
-        } else {
-            self.bar(ui, icons, view, prefs, bar, fit);
-        }
-        let images = self.images;
-        let zoom = &mut view.zoom;
-        let mut copy = None;
         if copy_requested(ui, self.active) {
             let pointer = self.pointer.filter(|at| both && r.contains(*at));
-            let last = usize::from(images.pics[1].is_some());
+            let last = usize::from(pics[1].is_some());
             let side = pointer.map_or(last, |pos| panes.side(pos.x));
             zoom.copied.start(side);
-            copy = images.pics[side].clone();
+            action = pics[side].clone().map(ImageAction::Copy);
         }
         let scale = zoom.at.scale.unwrap_or(fit) / ppp;
         zoom.at.hold(panes.size(), size * scale);
@@ -591,6 +598,7 @@ impl ImageView<'_> {
         } else {
             CursorIcon::Grab
         });
+        let images = &*self.images;
         let shown = images.pics.iter().flatten();
         worker.request(
             shown
@@ -618,7 +626,42 @@ impl ImageView<'_> {
             zoom.copied.paint(&layer, i, image);
         }
         panes.controls(ui, prefs);
-        Ok(copy)
+
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(bar));
+        match self.full {
+            Some(0.) => ui.set_invisible(),
+            Some(opacity) => {
+                ui.set_opacity(opacity);
+                ui.painter().rect_filled(bar, 0, PANEL);
+                // What misses a button must not reach the picture behind it.
+                ui.interact(bar, ui.scope_id().with("bar"), Sense::click_and_drag());
+            }
+            None => (),
+        }
+        let (bar, corner) = bar.split_left_right_at_x(bar.right() - 38.);
+        if let Media::Video(player) = &mut self.images.media {
+            let volume = &mut prefs.volume;
+            media_bar(&mut ui, icons, player, volume, bar, self.names, self.active);
+        } else {
+            self.bar(&mut ui, icons, view, prefs, bar, fit);
+        }
+        let (icon, name, key) = if self.full.is_some() {
+            (Icon::Minimize, "Leave full screen", keys::ESCAPE)
+        } else {
+            (Icon::Maximize, "Full screen", keys::FULL_SCREEN)
+        };
+        let corner = UiBuilder::new()
+            .max_rect(corner)
+            .layout(Layout::left_to_right(Align::Center));
+        let pressed = ui.scope_builder(corner, |ui| {
+            let key = ui.ctx().format_shortcut(&key);
+            let button = icons.button(ui, icon, "", false);
+            button.on_hover_text(format!("{name}   {key}")).clicked()
+        });
+        if pressed.inner {
+            action = Some(ImageAction::FullScreen);
+        }
+        Ok(action)
     }
 }
 
@@ -630,7 +673,7 @@ pub(super) fn media_bar(
     bar: Rect,
     names: [&str; 2],
     active: bool,
-) -> anyhow::Result<()> {
+) {
     let both = player.tracks().iter().all(Option::is_some);
     let mut bar = bar;
     if (0..2).any(|i| player.sound(i).is_some()) && bar.width() > 520. {
@@ -646,7 +689,7 @@ pub(super) fn media_bar(
     };
     let (left, rest) = bar.split_left_right_at_x(bar.left() + if both { width } else { 0. });
     let (center, right) = rest.split_left_right_at_x(bar.right() - width);
-    player.controls(ui, center, icons, volume, active)?;
+    player.controls(ui, center, icons, volume, active);
     for (i, track) in player.tracks().into_iter().enumerate() {
         let Some(track) = track else {
             continue;
@@ -701,7 +744,6 @@ pub(super) fn media_bar(
         };
         caption(ui, area, end, DIM, &variants, &track.detail);
     }
-    Ok(())
 }
 
 fn volume_slider(ui: &mut Ui, area: Rect, settled: &mut u8) {

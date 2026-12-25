@@ -2,7 +2,7 @@
 
 [Comparisons](#choose-a-comparison) · [Reading](#read-a-change) · [Search](#find-files-and-text) · [Editing](#edit-a-working-file) · [Files](#open-a-file) · [Worktrees](#folders-and-worktrees) · [Hosted reviews](#hosted-reviews) · [Languages](#language-servers) · [File viewers](#file-viewers) · [Storage](#storage-and-network-access) · [Servers](#run-on-a-server) · [Build](#build-from-source)
 
-Press **F1** to find any command by what it does, by its shortcut or by an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab.
+Press **F1** to find any command by what it does, by its shortcut or by an alias such as `blame`. On macOS, use Command for Ctrl and Option for Alt, except for Ctrl+Tab. Full screen is Ctrl+Command+F there.
 
 ## Choose a comparison
 
@@ -293,6 +293,8 @@ A comparison of CSV files starts in the source, where quotes and separators coun
 ### Images and PDFs
 
 Scroll to zoom, drag to move and double-click to fit. **Ctrl+C** copies the picture, in a comparison the version under the pointer. On Wayland this needs `wl-clipboard`, as large selections of text do.
+
+**F11** shows an image or a video in full screen. So does double-clicking one that already fits. Both versions of a comparison stay next to each other, and the keys for the next change or file go on working. The controls go away when nothing moves and come back with the pointer. Esc leaves.
 
 Compare versions **Side by side** or drag the **Wipe** divider. Outlines show **where two images differ**, however small the place, and **Alt+Down** zooms in on one after the other. If one version was cropped or extended, both are aligned first. Resized and SVG images aren't compared. Gray outlines are faint differences, which saving a JPEG again can cause. They aren't shown next to clearer ones.
 

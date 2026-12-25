@@ -70,6 +70,8 @@ controls! {
     VolumeX,
     Volume2,
     Image,
+    Maximize,
+    Minimize,
     Binary,
     Braces,
     Brackets,

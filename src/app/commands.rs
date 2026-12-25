@@ -58,6 +58,7 @@ pub(super) enum Action {
     ZoomOut,
     ResetZoom,
     Split,
+    FullScreen,
     Collapse,
     SetMode(Mode),
     CopyPath(bool),
@@ -130,6 +131,11 @@ const COMMANDS: &[Command] = &[
     ("Redo edit", Some(keys::REDO), Undo(true)),
     ("Revert this change", None, Revert),
     ("Use split diff", Some(keys::SPLIT), Split),
+    (
+        "Show picture or video in full screen",
+        Some(keys::FULL_SCREEN),
+        FullScreen,
+    ),
     ("Collapse unchanged lines", Some(keys::CONTEXT), Collapse),
     ("Wrap long lines", Some(keys::WRAP), Wrap),
     ("Show whitespace", None, Whitespace),
@@ -518,6 +524,7 @@ impl App {
                     && r.can_ignore_space()
                     && matches!(&r.doc, Some(Document::Text(t)) if t.book.is_none())
             }
+            FullScreen => r.fills_screen(),
             Split => {
                 r.view.mode == Mode::Compare
                     && (matches!(&r.doc, Some(Document::Text(_))) || r.pictures())
@@ -629,6 +636,7 @@ impl App {
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",
             Sidebar if self.sidebar_hidden => "Show sidebar",
+            FullScreen if self.fullscreen.is_some() => "Leave full screen",
             Wrap if p.wrap => "Stop wrapping long lines",
             Whitespace if p.whitespace => "Hide whitespace",
             IgnoreSpace if p.ignore_space => "Include whitespace in diff",
@@ -841,6 +849,7 @@ impl App {
                     Collapse => "show collapse",
                     SetMode(Mode::Compare) => "unified split compare file",
                     Split => "split unified side by side wipe",
+                    FullScreen => "fullscreen image maximize present",
                     _ => "",
                 };
                 if title.split_whitespace().any(|term| term == query) {
@@ -877,6 +886,9 @@ impl App {
     pub(super) fn run(&mut self, ctx: &Context, action: Action) {
         Popup::close_all(ctx);
         self.notice = None;
+        if Self::needs_window(action) {
+            self.leave_fullscreen(ctx);
+        }
         match action {
             Undo(redo) => self.undo(ctx, redo),
             Revert => {
@@ -1055,6 +1067,7 @@ impl App {
                 self.load(None);
             }
             Minimap => self.preferences.minimap ^= true,
+            FullScreen => self.toggle_fullscreen(ctx),
             Split if self.session.pictures() => self.preferences.wipe ^= true,
             Split => self.preferences.split ^= true,
             Wrap => {
@@ -1167,6 +1180,8 @@ impl App {
             if !self.session.list.filter().query.is_empty() {
                 self.refilter(|f| f.query.clear());
             }
+        } else if self.fullscreen.is_some() && self.lookup.is_none() && pressed(keys::ESCAPE) {
+            self.leave_fullscreen(ctx);
         } else if (self.lookup.is_some() || self.notice.is_some()) && pressed(keys::ESCAPE) {
             self.interrupt();
             self.notice = None;
@@ -1221,8 +1236,10 @@ impl App {
                         }
                     }
                     if repeat
-                        && (matches!(action, Mark(_) | MarkRepeats | ResumeReview | ShowUpdate)
-                            || matches!(action, StepChange(_)) && !self.can_step_now())
+                        && (matches!(
+                            action,
+                            Mark(_) | MarkRepeats | ResumeReview | ShowUpdate | FullScreen
+                        ) || matches!(action, StepChange(_)) && !self.can_step_now())
                     {
                         return false;
                     }

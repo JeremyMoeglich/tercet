@@ -281,7 +281,9 @@ impl App {
     /// caret and off what the reader points at.
     pub(super) fn activity(&mut self, ui: &Ui, corner: Rect) {
         let caret = self.session.view.caret.take();
-        let Some(passing) = self.passing(ui.ctx()) else {
+        let full = self.fullscreen.is_some();
+        let passing = self.passing(ui.ctx());
+        let Some(passing) = passing.filter(|passing| !full || !passing.lasting) else {
             return;
         };
         let taken = [
