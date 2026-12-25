@@ -166,7 +166,7 @@ impl Cache {
     }
 }
 
-fn rows(text: &Text, split: bool) -> &[Row] {
+pub fn rows(text: &Text, split: bool) -> &[Row] {
     if split { &text.split } else { &text.unified }
 }
 

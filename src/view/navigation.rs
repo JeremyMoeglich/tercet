@@ -8,8 +8,6 @@ use crate::{
 };
 use std::{ops::Range, sync::Arc};
 
-// A rendered block, its rows and wrapping, and its vertical origin.
-type Layout<'a> = (&'a Text, &'a [Row], &'a Flow, f32);
 impl View {
     pub fn active_side(&self, t: &Text) -> Option<usize> {
         self.source_cell(t, false).map(|(_, side, _, _)| side)
@@ -634,14 +632,13 @@ impl View {
     pub(super) fn remember_position(
         &mut self,
         height: f32,
-        pages: [Option<Layout<'_>>; 3],
+        pages: &Pages,
         visible: Option<Selection>,
         wrap: bool,
     ) {
         // Follow a visible selection or hunk before falling back to the
         // middle of the viewport. The point can be in an adjacent page.
-        let current_page = pages[1].unwrap();
-        let current = current_page.0.page;
+        let current = pages.current().text.page;
         let point = self
             .selection
             .filter(|s| s.head_page != current || self.focus.is_some() || !s.empty())
@@ -654,40 +651,34 @@ impl View {
             if s.whole.is_some() {
                 return None;
             }
-            let (_, lines, layout, origin) = pages
-                .into_iter()
-                .flatten()
-                .find(|(t, ..)| t.page == s.head_page)?;
+            let page = pages.at(s.head_page)?;
             let (row, column) = s.head;
-            let r = lines.get(row)?;
+            let r = page.rows().get(row)?;
             let side = s.pane.unwrap_or(r.side());
-            let top = self.scroll - vec2(0., origin);
-            let point = layout.caret_anchor(top, height, row, side, column)?;
+            let top = self.scroll - vec2(0., page.origin);
+            let point = page.flow.caret_anchor(top, height, row, side, column)?;
             Some((s.head_page, point))
         });
         (self.reading_page, self.reading) = caret.unwrap_or_else(|| {
             let middle = self.scroll.y + height * 0.5;
-            let (page, lines, layout, origin) = pages
-                .into_iter()
-                .flatten()
-                .find(|(_, lines, layout, origin)| {
-                    middle >= *origin
-                        && middle < *origin + layout.start(lines.len()) as f32 * HEIGHT
-                })
-                .unwrap_or(current_page);
-            let top = self.scroll - vec2(0., origin);
-            let mut center = layout.center_anchor(top, height, lines);
+            let page = pages
+                .iter()
+                .find(|page| (page.origin..page.origin + page.height()).contains(&middle))
+                .unwrap_or(pages.current());
+            let (number, layout) = (page.text.page, &page.flow);
+            let top = self.scroll - vec2(0., page.origin);
+            let mut center = layout.center_anchor(top, height, page.rows());
             // Toggling wrap after a horizontal pan should keep the exact
             // column, even when it falls in the middle of a wrapped row.
             if wrap
-                && page.page == self.reading_page
+                && number == self.reading_page
                 && (center.row, center.side) == (self.reading.row, self.reading.side)
                 && layout.visual(center.row, center.side, self.reading.column)
                     == layout.visual(center.row, center.side, center.column)
             {
                 center.column = self.reading.column;
             }
-            (page.page, center)
+            (number, center)
         });
     }
 
@@ -797,15 +788,16 @@ impl View {
             })
     }
 
-    pub(super) fn move_cursor<'a>(
+    pub(super) fn move_cursor(
         &mut self,
         ui: &Ui,
         keys: bool,
         extent: Extent,
         last_page: usize,
-        page_at: impl Fn(usize) -> Option<Layout<'a>>,
+        pages: &Pages,
     ) -> bool {
-        let (t, rows, flow, _) = page_at(extent.page).unwrap();
+        let Page { text: t, flow, .. } = pages.current();
+        let rows = pages.current().rows();
         let count = extent.count;
         let split = self.split && self.mode == Mode::Compare;
         let visible = ((extent.visible / HEIGHT) as usize)
@@ -846,17 +838,17 @@ impl View {
             ) && let Some((key, modifiers)) = self.paging.motions.pop_front()
             {
                 let edge = modifiers.command && matches!(key, Key::Home | Key::End);
-                if page_at(cursor.head_page).is_none() || (cursor.head_page != t.page && edge) {
+                if pages.at(cursor.head_page).is_none() || (cursor.head_page != t.page && edge) {
                     cursor.enter(t, flow, PageMove::edge(false, modifiers.shift));
                 }
-                let Some((text, _, map, _)) = page_at(cursor.head_page) else {
+                let Some(Page { text, flow, .. }) = pages.at(cursor.head_page) else {
                     continue;
                 };
                 let movement = cursor.move_key(
                     text,
                     key,
                     modifiers,
-                    (visible, map),
+                    (visible, flow),
                     &mut self.preferred_column,
                 );
                 if edge && t.book.is_some() {
@@ -871,21 +863,21 @@ impl View {
                 } else if let Some(movement) = movement
                     && let Some(target) = PageTarget::adjacent(text.page, count, movement)
                 {
-                    self.paging.target = if let Some((dest, _, layout, _)) = page_at(target.page) {
+                    self.paging.target = if let Some(dest) = pages.at(target.page) {
                         cursor
-                            .enter(dest, layout, movement)
-                            .and_then(|next| PageTarget::adjacent(dest.page, count, next))
+                            .enter(&dest.text, &dest.flow, movement)
+                            .and_then(|next| PageTarget::adjacent(target.page, count, next))
                     } else {
                         Some(target)
                     };
                 }
                 moved = true;
             }
-            if moved && let Some((_, lines, map, origin)) = page_at(cursor.head_page) {
+            if moved && let Some(page) = pages.at(cursor.head_page) {
                 let row = cursor.head.0;
                 self.focus = (cursor.head_page == t.page).then_some(row);
-                let side = cursor.pane.unwrap_or(lines[row].side());
-                let y = origin + map.visual(row, side, cursor.head.1) as f32 * HEIGHT;
+                let side = cursor.pane.unwrap_or(page.rows()[row].side());
+                let y = page.origin + page.flow.visual(row, side, cursor.head.1) as f32 * HEIGHT;
                 let top = self.scroll.y.clamp(y - (visible - 1) as f32 * HEIGHT, y);
                 if top != self.scroll.y {
                     self.offset = Some(vec2(self.scroll.x, top));

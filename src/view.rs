@@ -1,4 +1,6 @@
 mod audio;
+mod frame;
+use frame::{Frame, Grid, Page, Pages};
 pub mod images;
 mod line;
 mod menu;
@@ -115,11 +117,7 @@ impl View {
         self.anchor.row
     }
     pub fn rows<'a>(&self, t: &'a Text) -> &'a [crate::document::Row] {
-        if self.split && self.mode == Mode::Compare {
-            &t.split
-        } else {
-            &t.unified
-        }
+        crate::wrap::rows(t, self.split && self.mode == Mode::Compare)
     }
     pub fn release_cursor(&mut self) {
         if let Some(s) = &mut self.selection
@@ -278,10 +276,6 @@ impl View {
         input: TextInput,
         prefs: &mut Preferences,
     ) -> Option<TextAction> {
-        let active = !matches!(input, TextInput::Blocked);
-        let mut action = None;
-        let popup_open = Popup::is_any_open(ui.ctx());
-        let mut pointed = None;
         let rows = self.rows(t);
         if rows.is_empty() {
             self.hover = None;
@@ -292,237 +286,48 @@ impl View {
             ui.centered_and_justified(|ui| ui.label("Empty file"));
             return None;
         }
-        let split = self.split && self.mode == Mode::Compare;
-        let unified = !split && self.mode == Mode::Compare;
-        let language = self.options.language_of(t.file_info);
+        let active = !matches!(input, TextInput::Blocked);
+        let frame = self.prepare(ui, t, (hit, snapshot, &leads), active, prefs);
+        let Frame {
+            hit,
+            snapshot,
+            active,
+            overlap,
+            names,
+            language,
+            ref pages,
+            grid:
+                Grid {
+                    viewport,
+                    track,
+                    numbers,
+                    gutter,
+                    advance,
+                    wrap,
+                    ..
+                },
+            extent,
+            width,
+            found,
+            ref change,
+            popup_open,
+            keys,
+            moved: cursor_moved,
+            spaces,
+            ends: file_text,
+            ..
+        } = frame;
+        let split = frame.grid.middle.is_some();
+        let flow = &pages.current().flow;
         let hex = t.is_hex();
-        let wrap = prefs.wrap && !hex;
-        let (count, tail_rows, last_page) = t
-            .book
-            .as_ref()
-            .and_then(|b| {
-                let (count, done) = b.count().ok()?;
-                Some((
-                    count,
-                    if done && count > 1 {
-                        b.tail_rows(count)
-                    } else {
-                        crate::pages::ROWS
-                    },
-                    if done {
-                        count.saturating_sub(1)
-                    } else {
-                        usize::MAX
-                    },
-                ))
-            })
-            .unwrap_or((1, 0, 0));
-        let outer = ui.available_rect_before_wrap();
-        let rail = if prefs.minimap {
-            (outer.width() * 0.095).clamp(46., 112.)
-        } else {
-            14.
-        };
-        let (viewport, track) =
-            outer.split_left_right_at_x((outer.right() - rail).max(outer.left()));
-        let w = viewport.width();
-        let left = viewport.left();
-        let split_at = divider_position(viewport, prefs.divider);
-        let [prev, next] = self.paging.neighbors.clone();
-        let texts = [prev.as_ref(), Some(t), next.as_ref()]
-            .into_iter()
-            .flatten();
-        let max_width = texts.clone().map(|t| t.max_width).max().unwrap_or_default();
-        let digits = texts
-            .flat_map(|t| {
-                (0..2).map(move |s| {
-                    t.positions[s]
-                        .last()
-                        .map_or(t.lines[s].len(), |(n, _)| n + 1)
-                })
-            })
-            .max()
-            .unwrap_or(1)
-            .max(1)
-            .ilog10()
-            + 1;
-        let column = 11. + 7. * digits.max(3) as f32;
-        let numbers = !hex && self.options.format != crate::format::Format::JsonFormatted;
-        let gutter = if !numbers {
-            20.
-        } else if unified {
-            column * 2. + 19.
-        } else {
-            column + 19.
-        };
-        let advance = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.), 'M'));
-        let widths = if wrap {
-            let columns = |width: f32| ((width - gutter - 12.) / advance).floor().max(4.) as usize;
-            if split {
-                [
-                    columns(split_at - left),
-                    columns(viewport.right() - split_at),
-                ]
-            } else {
-                [columns(w), 0]
-            }
-        } else {
-            [0, usize::from(split)]
-        };
-        let collapsed = prefs.collapse && self.mode == Mode::Compare && t.book.is_none();
-        let mut flow = self.layouts.get(t, widths, collapsed);
-        let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths, false));
-        let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths, false));
-        let found = self.find.reveal(t, rows);
-        if collapsed
-            && let Some(row) = found.map(|p| p.0).or(self.focus)
-            && flow.hidden(row).is_some()
-        {
-            flow = self.layouts.reveal(t, row);
-        }
-        // A fold may have swallowed the caret or either end of a selection.
-        // Keep intentional selections across a gap, but never leave a hidden
-        // typing target in an autosaving file.
-        if collapsed
-            && let Some(s) = self.selection
-            && s.whole.is_none()
-            && (flow.hidden(s.head.0).is_some() || flow.hidden(s.anchor.0).is_some())
-        {
-            // Path and line references follow the visible edge of the
-            // fold, including one that reaches the end of the file.
-            self.focus = match flow.hidden(s.head.0).map(|fold| &fold.rows) {
-                Some(gap) if gap.end == rows.len() => gap.start.checked_sub(1),
-                Some(gap) => Some(gap.end),
-                None => Some(s.head.0),
-            };
-            self.selection = None;
-            self.preferred_column = None;
-        }
-        if self.anchor.above {
-            self.arrive_above(t, &flow, viewport.height());
-        }
-        let change = self.focused_change(t, viewport.height());
-        // Something above the text came or went. It covers lines rather than
-        // pushing them down.
-        let edge = self.edge.replace(viewport.top());
-        let shift = edge.map_or(0., |edge| viewport.top() - edge);
-        // Preserve the line under review when the sidebar reflows the
-        // text or Find takes the last rows of the viewport.
-        let anchor = if !self.anchor.jumping()
-            && self.reading_page == t.page
-            && self.focus == Some(self.reading.row)
-            && flow.hidden(self.reading.row).is_none()
-        {
-            self.reading.visible(viewport.height() + shift)
-        } else {
-            self.anchor
-        };
-        let was = self.scroll.y;
-        self.scroll = flow.position(anchor, &change, was, viewport.height());
-        // Text that Find lifted comes down with it, unless the reader has
-        // scrolled since.
-        let grown = viewport.height() + shift - self.height;
-        let lifted = self.lifted.take();
-        let lifted = lifted.filter(|[at, _]| (at - was).abs() < 1.);
-        let mut home = lifted.map(|[_, home]| home);
-        if let Some(home) = home.filter(|_| grown > 0.) {
-            self.scroll.y = home.max(self.scroll.y - grown);
-        } else if grown < 0. && !anchor.jumping() {
-            home = home.or(Some(was));
-        }
-        self.lifted = home
-            .filter(|home| self.scroll.y > *home)
-            .map(|home| [self.scroll.y, home]);
-        self.scroll.y = (self.scroll.y + shift).max(0.);
-        if wrap {
-            self.scroll.x = 0.;
-        }
-        if let Some((row, side, column)) = found {
-            // Moving to a match must not leave the previous typing target
-            // active behind it. A click in the document sets a new one.
-            self.selection = None;
-            self.focus = Some(row);
-            let y = flow.visual(row, side, column) as f32 * HEIGHT;
-            if y < self.scroll.y || y + HEIGHT > self.scroll.y + viewport.height() {
-                self.offset = Some(vec2(self.scroll.x, (y - 6. * HEIGHT).max(0.)));
-            }
-        }
-        let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
-        let height = |text: &Text, flow: &crate::wrap::Flow| {
-            flow.start(self.rows(text).len()) as f32 * HEIGHT
-        };
-        let extent = crate::scroll::Extent {
-            page: t.page,
-            count,
-            tail_rows,
-            height: height(t, &flow),
-            visible: viewport.height(),
-            previous: prev
-                .as_deref()
-                .zip(prev_flow.as_deref())
-                .map(|(t, f)| height(t, f)),
-        };
-        // Opening a change near EOF should still use the available space
-        // for context. Enter the extra space only through manual scrolling.
-        if self.anchor.jumping() && extent.page + 1 == extent.count {
-            self.scroll.y = self.scroll.y.min((extent.height - extent.visible).max(0.));
-        }
-        let page_rows = [
-            prev.as_deref()
-                .zip(prev_flow.as_deref())
-                .map(|(t, f)| (t, self.rows(t), f, -extent.previous.unwrap_or(0.))),
-            Some((t.as_ref(), rows, flow.as_ref(), 0.)),
-            next.as_deref()
-                .zip(next_flow.as_deref())
-                .map(|(t, f)| (t, self.rows(t), f, extent.height)),
-        ];
-        let page_at = |page| {
-            page_rows
-                .into_iter()
-                .flatten()
-                .find(|(text, _, _, _)| text.page == page)
-        };
-        let cursor_moved = self.move_cursor(ui, keys, extent, last_page, page_at);
-        let mut offset = self.offset.take().unwrap_or(self.scroll);
-        if let Some(position) = self.paging.landing.take() {
-            offset.y = extent.offset(position);
-        }
-        if ui.rect_contains_pointer(outer) {
-            offset.y -= ui.input(|i| i.smooth_scroll_delta.y);
-        }
-        let y = self.paging.scroll(extent, self.scroll.y, offset.y);
+        let mut action = None;
+        let mut pointed = None;
         let scroll = ScrollArea::new([!wrap, false])
             .auto_shrink([false, false])
-            .max_width(w)
-            .horizontal_scroll_offset(if wrap { 0. } else { offset.x })
+            .max_width(viewport.width())
+            .horizontal_scroll_offset(self.scroll.x)
             .id_salt(("code", &hit.path, self.mode, wrap));
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let pane_width = if split {
-            (split_at - left).min(viewport.right() - split_at)
-        } else {
-            w
-        };
-        let spaces = prefs.whitespace && !hex;
-        let overlap = leads.overlap.map(Arc::as_ref);
-        let file_text = numbers
-            && !hit
-                .change(snapshot)
-                .is_some_and(|c| c.modes.contains(&crate::git::SYMLINK));
-        let width = if wrap {
-            w
-        } else {
-            let margin = if spaces {
-                40.
-            } else if file_text
-                && self.mode == Mode::Compare
-                && (0..2).any(|s| t.missing_newline(s))
-            {
-                20.
-            } else {
-                8.
-            };
-            w + (gutter + margin + max_width as f32 * advance - pane_width).max(0.)
-        };
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressing = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
@@ -530,42 +335,31 @@ impl View {
         let cmd = ui.input(|s| s.modifiers.command);
         let current = t.page;
         let mut expand = None::<&crate::wrap::Fold>;
-        let styles = page_rows.map(|page| page.and_then(|(text, ..)| text.styles(language)));
         let mut visible_mark = None;
         let mut horizontal = None::<(f32, Selection)>;
         let out = scroll.show_viewport(ui, |ui, area| {
             // Vertical scrolling is ours, so egui clips only horizontally.
             ui.shrink_clip_rect(viewport);
             ui.set_min_size(vec2(width, viewport.height()));
-            let top = y;
-            let visible = page_rows
-                .into_iter()
-                .zip(&styles)
-                .filter_map(|(page, styles)| Some((page?, styles)))
-                .flat_map(|((page, rows, map, origin), styles)| {
-                    let first = ((top - origin) / HEIGHT).floor() as usize;
-                    let end = ((top + area.height() - origin) / HEIGHT).ceil() as usize;
-                    (first..end.min(map.start(rows.len()))).map(move |visual| {
-                        let i = map.row(visual);
-                        (
-                            page,
-                            styles,
-                            rows[i],
-                            i,
-                            origin + visual as f32 * HEIGHT,
-                            map,
-                            visual - map.start(i),
-                        )
-                    })
-                });
+            let top = self.scroll.y;
+            let visible = pages.iter().flat_map(|page| {
+                let first = ((top - page.origin) / HEIGHT).floor() as usize;
+                let end = ((top + area.height() - page.origin) / HEIGHT).ceil() as usize;
+                let last = page.flow.start(page.rows().len());
+                (first..end.min(last)).map(move |visual| (page, visual))
+            });
             let mut occurrences = [Vec::new(), Vec::new()];
             let mut marks = [Vec::new(), Vec::new()];
             let mut marked = [None, None];
             let mut folds = vec![];
-            for (t, styles, row, i, start, map, part) in visible {
+            for (page, visual) in visible {
+                let (t, map) = (&page.text, &page.flow);
+                let i = map.row(visual);
+                let row = page.rows()[i];
+                let part = visual - map.start(i);
                 let painter = ui.painter();
-                let rect =
-                    Rect::from_min_size(pos2(left, viewport.top() + start - top), vec2(w, HEIGHT));
+                let y = viewport.top() + page.origin + visual as f32 * HEIGHT - top;
+                let rect = Rect::from_x_y_ranges(viewport.x_range(), y..=y + HEIGHT);
                 if let Some(fold) = map.hidden(i) {
                     folds.push((rect, fold));
                     continue;
@@ -581,11 +375,7 @@ impl View {
                     let parts = map.pieces(i, side);
                     let n = row.line(side).filter(|_| part < parts);
                     let dx = area.left();
-                    let r = if split {
-                        pane(rect, split_at, side)
-                    } else {
-                        rect
-                    };
+                    let r = frame.grid.pane(rect, side);
                     // What was read elsewhere is calm, so that the rest stands out.
                     let (mark, link) = n.map_or((Mark::Same, None), |n| {
                         let line = t.number(side, n);
@@ -629,12 +419,12 @@ impl View {
                     }
                     let at = |x: f32| pos2(r.left() + x, r.center().y);
                     for (j, m) in [row.a, row.b].into_iter().enumerate() {
-                        if part != 0 || !numbers || (split && j != side) {
+                        if part != 0 || (split && j != side) {
                             continue;
                         }
-                        if let Some(m) = m {
+                        if let (Some(m), Some(numbers)) = (m, numbers) {
                             painter.text(
-                                at(column - 2. + if unified { column * j as f32 } else { 0. }),
+                                at(numbers[j]),
                                 Align2::RIGHT_CENTER,
                                 (t.number(j, m) + 1).to_string(),
                                 FontId::monospace(11.5),
@@ -658,7 +448,7 @@ impl View {
                     }
                     let line = &t.lines[side][n];
                     let piece = map.piece(i, side, part, line.raw.len());
-                    let spans = styles.as_ref().and_then(|s| s.show(side, n));
+                    let spans = page.styles.as_ref().and_then(|s| s.show(side, n));
                     let mut clip = r;
                     clip.min.x = (clip.left() + gutter).min(clip.right());
                     let code = painter.with_clip_rect(clip);
@@ -690,7 +480,8 @@ impl View {
                             } else {
                                 4.
                             };
-                            self.offset = Some(vec2((dx + at - clip.left() - context).max(0.), y));
+                            self.offset =
+                                Some(vec2((dx + at - clip.left() - context).max(0.), top));
                             ui.ctx().request_discard("Reveal reading position");
                         }
                     }
@@ -872,7 +663,7 @@ impl View {
                                     }
                                     pointed = Some(field);
                                 }
-                            } else if leads.names {
+                            } else if names {
                                 symbol = self.symbol_at(t, hit, snapshot, side, n, idx);
                             }
                             if cmd && response.clicked() && symbol.is_some() {
@@ -980,7 +771,7 @@ impl View {
                             t,
                             side,
                             n,
-                            |p| page_at(p).map(|v| v.0),
+                            |p| pages.at(p).map(|page| &*page.text),
                             &mut occurrences[side],
                         );
                         if let Some(s) = &self.selection
@@ -1151,8 +942,8 @@ impl View {
                 }
             }
             // A fold reads as one bar across both sides of the divider.
-            if split {
-                split_divider(ui, viewport, split_at, &mut prefs.divider);
+            if let Some(x) = frame.grid.middle {
+                split_divider(ui, viewport, x, &mut prefs.divider);
             }
             for (rect, fold) in folds {
                 let row = fold.rows.start;
@@ -1170,7 +961,7 @@ impl View {
                 }
             }
         });
-        self.scroll = vec2(out.state.clamped_offset().x, y);
+        self.scroll.x = out.state.clamped_offset().x;
         self.height = viewport.height();
         self.anchor = flow.anchor(self.scroll);
         let in_sight = |row: usize| {
@@ -1204,7 +995,7 @@ impl View {
             });
         }
         let visible = visible_mark.or_else(|| horizontal.map(|(_, point)| point));
-        self.remember_position(viewport.height(), page_rows, visible, prefs.wrap);
+        self.remember_position(viewport.height(), pages, visible, prefs.wrap);
         let (rail, content) = extent.overview(track, prefs.minimap);
         if prefs.minimap {
             ui.painter().rect_filled(track, 0, HEADER);
@@ -1217,20 +1008,22 @@ impl View {
             } else if self.mode == Mode::Compare {
                 crate::minimap::Ink::Changes
             } else {
-                crate::minimap::Ink::Source(styles[1].as_deref())
+                crate::minimap::Ink::Source(pages.current().styles.as_deref())
             };
             self.overview
-                .paint(ui, content, (t, rows, leads.overlap), ink, &flow, extent);
+                .paint(ui, content, (t, rows, leads.overlap), ink, flow, extent);
         }
-        self.paging
-            .bar(ui, track, prefs.minimap.then_some(rail), extent, y);
+        self.paging.bar(
+            ui,
+            track,
+            prefs.minimap.then_some(rail),
+            extent,
+            self.scroll.y,
+        );
         if t.book.is_none()
             && let Some(target) = self.paging.target.take()
         {
             self.paging.landing = Some(target.position);
-        }
-        if let Some(offset) = &mut self.offset {
-            offset.y = self.scroll.y;
         }
         if let Some(sel) = &mut self.selection
             && sel.kind == SelectionKind::Dragging
@@ -1242,7 +1035,7 @@ impl View {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
                 let bounds = sel
                     .pane
-                    .map_or(viewport, |side| pane(viewport, split_at, side));
+                    .map_or(viewport, |side| frame.grid.pane(viewport, side));
                 let mut delta = ptr - bounds.clamp(ptr);
                 if wrap || !ui.input(|s| s.pointer.is_decidedly_dragging()) {
                     delta.x = 0.;
@@ -1257,10 +1050,9 @@ impl View {
         if keys && ui.input(text_menu::select_all) {
             self.select_all(ui.ctx());
         }
-        if self
-            .occurrences
-            .update(self.selection, language, |p| page_at(p).map(|(t, ..)| t))
-        {
+        if self.occurrences.update(self.selection, language, |p| {
+            pages.at(p).map(|page| &*page.text)
+        }) {
             ui.ctx().request_repaint();
         }
         if keys && ui.input(|i| i.events.contains(&Event::Copy)) {
