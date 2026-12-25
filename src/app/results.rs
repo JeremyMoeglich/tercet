@@ -247,11 +247,6 @@ impl Session {
     }
 
     pub(super) fn step_match(&mut self, back: bool) {
-        if let Some(viewer) = self.navigation() {
-            let found = viewer.has_matches();
-            self.view.find.step(back, found);
-            return;
-        }
         let result = self.current_result();
         let v = &mut self.view;
         let search = &self.search;
@@ -268,13 +263,18 @@ impl Session {
                     }
                     _ => &search.list.query,
                 };
-                v.find
-                    .follow_result(query, &search.options, v.selection.take());
+                let from = v.origin(t);
+                v.selection = None;
+                v.find.follow_result(query, &search.options, from);
             } else {
                 v.open_find(t);
             }
         }
-        v.find.step(back, false);
+        if self.view.find.has_query() {
+            self.view.find.step(back);
+        } else {
+            self.find();
+        }
     }
 
     // Each picker validates these paths against its own source.

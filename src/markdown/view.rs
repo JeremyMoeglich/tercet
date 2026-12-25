@@ -241,11 +241,12 @@ impl Preview {
                 byte: 0,
             },
         };
+        let marked = self.here;
         let pages = &self.pages;
         let scan = |ctx: &egui::Context, pattern: &Pattern, from| {
             let pages = pages.clone();
             let mut piece = 0;
-            find::scan(ctx, pattern, move |found, re, slice| {
+            find::scan::<Vec<_>>(ctx, pattern, move |found, re, slice| {
                 while let Some(p) = pages.pieces.get(piece) {
                     if slice.checkpoint(piece, || p.text.len() > 4096) {
                         return false;
@@ -257,6 +258,9 @@ impl Preview {
                     piece += 1;
                 }
                 found.first = found.hits.partition_point(|hit| *hit < from);
+                // Only the paragraph of the last match is remembered.
+                let first = found.hits.get(found.first);
+                found.ahead = first.is_none_or(|(at, _)| Some(at.piece) != marked);
                 true
             })
         };
@@ -606,7 +610,7 @@ impl Preview {
         let word = DIFF[p.side.unwrap_or(1)].word;
         let mut marks: Vec<_> = p.words.iter().map(|r| (r.clone(), word)).collect();
         let hits = self.finder.marks();
-        let current = self.finder.position().map(|(n, _)| n);
+        let current = self.finder.current();
         let first = hits.partition_point(|(at, _)| at.piece < i);
         for (n, (at, end)) in hits.iter().enumerate().skip(first) {
             if at.piece != i {

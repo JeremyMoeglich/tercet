@@ -8,6 +8,7 @@ pub use images::{Background, Flash, ImageView, ImageZoom, Zoom};
 
 use crate::{
     document::{Mode, Text},
+    find::Place,
     links::Candidates,
     lsp::{Position, Target},
     moves::{self, Link, Mark},
@@ -164,9 +165,11 @@ impl View {
         self.anchor.row = remap(self.anchor.row, Some(self.anchor.side))
             .or_else(|| remap(self.anchor.row, None))
             .unwrap_or_default();
-        self.focus = self
-            .focus
-            .and_then(|i| remap(i, self.selection.and_then(|s| s.pane)));
+        let found = self.find.active(t, before);
+        self.focus = self.focus.and_then(|i| {
+            let found = found.filter(|&(row, ..)| row == i).map(|(_, side, _)| side);
+            remap(i, self.selection.map_or(found, |s| s.pane))
+        });
         self.selection = self.selection.and_then(|mut s| {
             if s.head_page != t.page || s.anchor_page != t.page {
                 return None;
@@ -189,7 +192,7 @@ impl View {
             s.pane = split.then_some(side);
             Some(s)
         });
-        self.find.invalidate();
+        self.find.refresh();
         self.preferred_column = None;
         self.split = split;
     }
@@ -207,12 +210,49 @@ impl View {
     }
 
     pub fn open_find(&mut self, t: &Text) {
-        let origin = self.selection.take().filter(|s| s.whole.is_none());
-        let seed = origin
+        let selected = self.selection.filter(|s| s.whole.is_none());
+        let mut from = self.origin(t);
+        if selected.is_none() {
+            // A line is marked as a whole, unless for a match in it.
+            let found = self.find.active(t, self.rows(t));
+            let found = found.filter(|&(row, ..)| row == from.row);
+            (from.side, from.column) = found.map_or((from.side, 0), |f| (f.1, f.2));
+        }
+        let from = (selected.is_some() || !self.find.open).then_some(from);
+        let seed = selected
             .filter(|s| s.single_line() && s.head_page == t.page)
             .and_then(|s| self.sought(t, &s));
-        self.find.show(seed, origin);
+        self.selection = None;
+        self.find.show(seed, from);
     }
+
+    /// Where Find starts, which is the caret, the marked line or the top.
+    pub fn origin(&self, t: &Text) -> Place {
+        if let Some(s) = self.selection.filter(|s| s.whole.is_none()) {
+            let ends = [(s.anchor_page, s.anchor), (s.head_page, s.head)];
+            let (page, (row, column)) = ends.into_iter().min().unwrap();
+            let shown = self.rows(t).get(row).map_or(0, |r| r.side());
+            return Place {
+                page,
+                row,
+                side: s.pane.unwrap_or(shown),
+                column,
+            };
+        }
+        // The position from the last frame, or the one that a change of the
+        // text or its layout leads to.
+        let marked = [self.reading, self.anchor];
+        let marked = marked.into_iter().find(|at| self.focus == Some(at.row));
+        let (row, side, column) =
+            marked.map_or((self.top(), 0, 0), |at| (at.row, at.side, at.column));
+        Place {
+            page: t.page,
+            row,
+            side,
+            column,
+        }
+    }
+
     fn sought(&self, t: &Text, s: &Selection) -> Option<String> {
         if !t.is_hex() {
             return Some(s.text(t));
@@ -332,8 +372,7 @@ impl View {
         let mut flow = self.layouts.get(t, widths, collapsed);
         let prev_flow = prev.as_ref().map(|t| self.layouts.get(t, widths, false));
         let next_flow = next.as_ref().map(|t| self.layouts.get(t, widths, false));
-        let reveal = self.find.reveal();
-        let found = reveal.then(|| self.find.active(t, rows)).flatten();
+        let found = self.find.reveal(t, rows);
         if collapsed
             && let Some(row) = found.map(|p| p.0).or(self.focus)
             && flow.hidden(row).is_some()
@@ -1001,9 +1040,19 @@ impl View {
                             );
                             // A match in hex can have several marks. Go to the first.
                             let first = marks[side].iter().find(|mark| mark.2);
+                            let first = first.is_some_and(|mark| mark.0 == start);
+                            if first
+                                && start >= piece.start
+                                && self.focus == Some(i)
+                                && t.page == current
+                                && clip.x_range().contains(a)
+                            {
+                                let at = Selection::reading(current, Some(side), (i, start));
+                                visible_mark = Some(at);
+                            }
                             let jump = found.is_some_and(|(row, ..)| row == i);
                             if !wrap
-                                && first.is_some_and(|mark| mark.0 == start)
+                                && first
                                 && (jump || self.anchor.jumping() && self.focus == Some(i))
                                 && (a < clip.left() || b > clip.right())
                             {

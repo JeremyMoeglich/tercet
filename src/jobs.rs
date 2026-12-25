@@ -12,7 +12,6 @@ use crate::{
         media::{Decoder, worker::Worker},
     },
     files::Files,
-    find::{Matches, Pattern},
     git::{self, Compare, Snapshot, Stats},
     history,
     json::schema,
@@ -74,7 +73,6 @@ pub enum Event {
     Folder(Result<Option<Opened>, String>),
     // There is no system dialog to choose with. Start in this folder.
     Browse(PathBuf),
-    Found(Result<Matches, String>),
     Snapshot {
         snapshot: Arc<Snapshot>,
         changes: Changes,
@@ -163,8 +161,6 @@ pub struct Jobs {
     pub pictures: Worker,
     filter: Sender<browser::Task>,
     filters: Generation,
-    find: Sender<(Ticket, Arc<Text>, bool, Pattern)>,
-    finds: Generation,
     scan: scan::Scanner,
     load: Option<Sender<reader::Job>>,
     ahead: Vec<(String, Generation)>,
@@ -205,21 +201,6 @@ impl Jobs {
         let textures = loader.textures();
         let emit = send.clone();
         let loader = thread::spawn(move || reader::run(loader, rx, emit));
-        let (find, rx) = mpsc::channel::<(Ticket, Arc<Text>, bool, Pattern)>();
-        let finds = Generation::default();
-        let emit = send.clone();
-        thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
-                let (id, t, split, pattern) = rx.try_iter().last().unwrap_or(job);
-                let cancel = || id.stale();
-                if cancel() {
-                    continue;
-                }
-                let result = caught(|| pattern.scan(&t, split, cancel));
-                let result = result.unwrap_or_else(|e| Err(e.to_string()));
-                emit(Some(&id), Event::Found(result));
-            }
-        });
         let (search, rx) = mpsc::channel::<(Ticket, Files, Query)>();
         let emit = send.clone();
         let query = Generation::default();
@@ -269,8 +250,6 @@ impl Jobs {
             events,
             filter,
             filters,
-            find,
-            finds,
             scan,
             load: Some(load),
             ahead: vec![],
@@ -295,15 +274,6 @@ impl Jobs {
         self.events.next_before(until)
     }
 
-    pub fn cancel_find(&self) {
-        self.finds.cancel();
-    }
-    pub fn find(&self, t: Arc<Text>, split: bool, pattern: Pattern) {
-        let id = self.finds.start();
-        if !pattern.query.is_empty() {
-            let _ = self.find.send((id, t, split, pattern));
-        }
-    }
     pub fn filter(&self, listing: Listing) {
         let id = self.filters.start();
         let task = browser::Task::List(id, Instant::now(), listing);
@@ -430,7 +400,6 @@ impl Jobs {
     pub fn invalidate_file(&mut self) {
         self.cancel_ahead(None);
         self.read(None, vec![]);
-        self.cancel_find();
         self.cancel_hover();
     }
     pub fn reset_review(&mut self, changed_project: bool) {

@@ -109,7 +109,8 @@ searches those and never the dump.
 Use the small [Navigation](../src/document.rs) interface for a viewer that owns
 its matches and change positions. JSON, tables and Markdown implement it. What
 Find looks for and whether it is open belong to the window, which also shows the
-bar. Such a viewer adds a [Finder](../src/find/finder.rs) with its own scan. A format
+bar. Such a viewer adds a [Finder](../src/find/finder.rs) with its own scan. That of
+[text](../src/find/text.rs) only lists the matches of one page. A format
 with a meaningful position can carry a typed bookmark through Back and reload.
 Finding it again can take long, so do that on the reader, which can tell when
 nobody waits any more. On the window's thread, leave it for later.

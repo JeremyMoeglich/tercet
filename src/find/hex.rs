@@ -1,6 +1,9 @@
 //! Find in a hex view reads the bytes of the file. The dump on screen puts
 //! gaps and line breaks into them, and only matters for where to draw a match.
-use super::{Index, Matches, Pattern, Resume, Shown};
+use super::{
+    Pattern,
+    text::{Index, Matches, Resume, Shown},
+};
 use crate::{
     document::{Row, Text},
     pages::{Book, HEX_BYTES, hex_columns},
@@ -171,16 +174,17 @@ pub(super) fn scan(
     t: &Text,
     book: &Book,
     split: bool,
-    cancel: impl Fn() -> bool,
+    index: Option<Arc<Index>>,
+    cancel: &impl Fn() -> bool,
 ) -> anyhow::Result<Matches> {
     let mut scanner = Scanner {
         book,
         expression: expression(pattern)?,
         windows: Default::default(),
     };
-    let index = match &pattern.index {
-        Some(index) => index.clone(),
-        None => Arc::new(scanner.index(&cancel)?),
+    let index = match index {
+        Some(index) => index,
+        None => Arc::new(scanner.index(cancel)?),
     };
     scanner.windows = Default::default();
     let mut hits = Hits {
@@ -190,7 +194,7 @@ pub(super) fn scan(
         split,
     };
     for page in t.page.saturating_sub(1)..=t.page + 1 {
-        book.available_page(page + 1, &cancel)?;
+        book.available_page(page + 1, cancel)?;
         let mut resume = index.continued.get(&page).copied().unwrap_or_default();
         let found = scanner.page(page, &mut resume)?;
         if page == t.page {
@@ -202,7 +206,6 @@ pub(super) fn scan(
         }
     }
     Ok(Matches {
-        count: index.starts.last().copied().unwrap_or(0),
         shown: Shown::Bytes(hits),
         index,
         page: t.page,
@@ -272,7 +275,7 @@ impl Hits {
         row: usize,
         side: usize,
         n: usize,
-        current: usize,
+        current: Option<usize>,
         spans: &mut Vec<(usize, usize, bool)>,
     ) {
         let start = offset(t, side, n);
@@ -294,7 +297,7 @@ impl Hits {
             for hit in &shown {
                 let first = hex_columns(hit.range.start.max(bytes.start))[column];
                 let last = hex_columns(hit.range.end.min(bytes.end) - 1)[column];
-                let active = hit.id == Some(current);
+                let active = hit.id.is_some() && hit.id == current;
                 spans.push((first, last + 2 - column, active));
             }
         }
@@ -387,6 +390,13 @@ mod tests {
         }
     }
 
+    fn list(pattern: &Pattern, t: &Text, index: Option<Arc<Index>>) -> Matches {
+        Matches::list(pattern, t, t.book.as_ref().unwrap(), false, index, &|| {
+            false
+        })
+        .unwrap()
+    }
+
     // The marked parts of a row, as they read on screen.
     fn marked(m: &Matches, t: &Text, side: usize, n: usize, current: usize) -> Vec<(String, bool)> {
         let Shown::Bytes(hits) = &m.shown else {
@@ -394,7 +404,7 @@ mod tests {
         };
         let mut spans = vec![];
         let row = t.unified.iter().position(|r| r.line(side) == Some(n));
-        hits.ranges(t, row.unwrap(), side, n, current, &mut spans);
+        hits.ranges(t, row.unwrap(), side, n, Some(current), &mut spans);
         let raw = &t.lines[side][n].raw;
         spans
             .into_iter()
@@ -411,7 +421,7 @@ mod tests {
         data[HEX_BYTES * 2 + 1..].copy_from_slice(b"\x7fELF");
         let book = open(None, &data)?;
         let t = book.page(0, || false)?;
-        let count = |p: &Pattern| p.scan(&t, false, || false).map(|m| m.count);
+        let count = |p: &Pattern| list(p, &t, None).index.count();
         for (text, expected) in [
             ("elf", 4),
             ("7f 45 4C46", 3),
@@ -420,7 +430,7 @@ mod tests {
             ("7f4", 0),
             ("00000000  00", 6550),
         ] {
-            assert_eq!(count(&query(text)), Ok(expected), "{text}");
+            assert_eq!(count(&query(text)), expected, "{text}");
         }
         for (text, expected) in [(r"\x7f[A-Z]{3}", 3), (r"\x7fE..\x00", 2), (r"^\x00+", 1)] {
             let pattern = Pattern {
@@ -428,11 +438,11 @@ mod tests {
                 case: true,
                 ..query(text)
             };
-            assert_eq!(count(&pattern), Ok(expected), "{text}");
+            assert_eq!(count(&pattern), expected, "{text}");
         }
 
-        let mut pattern = query("elf");
-        let m = pattern.scan(&t, false, || false).unwrap();
+        let pattern = query("elf");
+        let m = list(&pattern, &t, None);
         let both =
             |hex: &str, text: &str, active| vec![(hex.into(), active), (text.into(), active)];
         assert_eq!(marked(&m, &t, 1, 0, 0), both("45  4C 46", "ELF", true));
@@ -442,10 +452,12 @@ mod tests {
         let next = book.page(1, || false)?;
         assert_eq!(marked(&m, &next, 1, 0, 2), both("4C 46", "LF", true));
         // The same match, after the next block has been turned to.
-        pattern.index = Some(m.index.clone());
-        let m = pattern.scan(&next, false, || false).unwrap();
+        let m = list(&pattern, &next, Some(m.index));
         assert_eq!(marked(&m, &next, 1, 0, 3), both("4C 46", "LF", false));
-        assert_eq!((m.count, m.page_for(2), m.page_for(3)), (4, 0, 2));
+        assert_eq!(
+            (m.index.count(), m.index.page_for(2), m.index.page_for(3)),
+            (4, 0, 2)
+        );
         Ok(())
     }
 
@@ -456,11 +468,11 @@ mod tests {
         data[17] = b'x';
         let book = open(Some(&old), &data)?;
         let t = book.page(0, || false)?;
-        let m = query("abc").scan(&t, false, || false).unwrap();
-        assert_eq!(m.count, 2);
+        let m = list(&query("abc"), &t, None);
+        assert_eq!(m.index.count(), 2);
         // It starts on a row that is shown once, and only the old one matches.
-        let m = query("abcd").scan(&t, false, || false).unwrap();
-        assert_eq!(m.count, 2);
+        let m = list(&query("abcd"), &t, None);
+        assert_eq!(m.index.count(), 2);
         let text = |side, n| marked(&m, &t, side, n, 0).pop();
         assert_eq!(text(1, 0), Some(("ab".into(), true)));
         assert_eq!(text(0, 1), Some(("cd".into(), true)));

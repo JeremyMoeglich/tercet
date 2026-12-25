@@ -12,7 +12,7 @@ pub(super) fn search(
     pattern: &Pattern,
     changes_only: bool,
     from: usize,
-) -> Work<Found<usize>> {
+) -> Work<Found<Vec<usize>>> {
     let query = pattern.query.as_str();
     let regex = pattern.regex;
     let mut pointer = query.starts_with('/').then(|| query.to_owned());
@@ -20,7 +20,7 @@ pub(super) fn search(
     let numeric = regex || query.bytes().all(|b| b.is_ascii_digit());
     let mut path = [String::new(), String::new()];
     let mut levels = vec![(0..1, [0; 2])];
-    scan(ctx, pattern, move |found, pattern, slice| {
+    scan::<Vec<_>>(ctx, pattern, move |found, pattern, slice| {
         // A pointer names a place, wherever the reader is. It can designate
         // different records on either side of an insertion. Prefer the
         // current version and make both reachable.

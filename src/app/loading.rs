@@ -212,12 +212,9 @@ impl App {
             r.view.mode = mode;
             r.view.preferred_column = None;
         }
-        if page.is_none() {
-            if r.doc.is_none() {
-                r.view.gutter = None;
-                r.view.paging = Default::default();
-            }
-            self.jobs.cancel_find();
+        if page.is_none() && r.doc.is_none() {
+            r.view.gutter = None;
+            r.view.paging = Default::default();
         }
         r.view.hover = None;
         self.jobs.cancel_hover();

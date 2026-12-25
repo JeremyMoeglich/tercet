@@ -199,11 +199,9 @@ impl App {
     fn draw_text(&mut self, ui: &mut Ui, t: &Arc<Text>, hit: &Hit, detected: Format, active: bool) {
         let view = &mut self.session.view;
         view.follow_split(t, self.preferences.split);
-        if view.find.open {
-            let split = view.split && view.mode == Mode::Compare;
-            view.find
-                .bar(ui, &self.icons, &self.jobs, t, split, view.top());
-        }
+        let split = view.split && view.mode == Mode::Compare;
+        let here = view.origin(t);
+        view.find.bar(ui, &self.icons, t, split, here);
         if let Some(page) = self.session.view.find.destination() {
             if let Some(book) = &t.book
                 && match self.loading {

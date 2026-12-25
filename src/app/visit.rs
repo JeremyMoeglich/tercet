@@ -203,9 +203,7 @@ impl Session {
     }
 
     pub fn remember_find(&mut self) {
-        let v = &mut self.view;
-        if let Some(Document::Text(t)) = &self.doc
-            && v.find.first_jump(t, v.rows(t), v.focus)
+        if self.view.find.first_move(true)
             && let Some(previous) = self.visit()
         {
             self.remember(previous);

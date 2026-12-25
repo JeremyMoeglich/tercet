@@ -26,12 +26,6 @@ impl App {
 
     fn apply(&mut self, ctx: &Context, event: Event) {
         match event {
-            Event::Found(result) => {
-                if let Some(Document::Text(t)) = &self.session.doc {
-                    let view = &mut self.session.view;
-                    view.find.receive(result, t, view.rows(t), view.top());
-                }
-            }
             Event::Folder(result) => {
                 self.picker.searching = false;
                 self.lookup = None;

@@ -1004,9 +1004,9 @@ fn search(
     sheets: Arc<[Arc<Sheet>]>,
     pattern: &Pattern,
     from: Point,
-) -> Work<Found<Point>> {
+) -> Work<Found<Vec<Point>>> {
     let (mut sheet, mut row, mut index) = (0, 0, 0);
-    find::scan(ctx, pattern, move |found, re, slice| {
+    find::scan::<Vec<_>>(ctx, pattern, move |found, re, slice| {
         while let Some(s) = sheets.get(sheet) {
             while let Some(r) = s.rows.loaded().get(row) {
                 while let Some(cell) = r.cells.get(index) {
@@ -1040,10 +1040,10 @@ fn search_stored(
     sheets: Arc<[Arc<Sheet>]>,
     pattern: &Pattern,
     from: Point,
-) -> Work<Found<Point>> {
+) -> Work<Found<Vec<Point>>> {
     let pattern = pattern.clone();
     Work::thread(ctx, move |cancel| {
-        let mut found = Found::default();
+        let mut found = Found::<Vec<_>>::default();
         let re = match pattern.compile() {
             Ok(re) => re,
             Err(error) => {

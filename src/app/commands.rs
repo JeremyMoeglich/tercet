@@ -1096,7 +1096,6 @@ impl App {
         } else if pressed(keys::ESCAPE) {
             if self.session.view.find.open {
                 self.session.view.find.hide();
-                self.jobs.cancel_find();
             } else if !ctx.egui_wants_keyboard_input() && self.session.view.selection.is_some() {
                 self.session.view.clear_selection();
             }
