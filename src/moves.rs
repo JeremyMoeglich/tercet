@@ -250,34 +250,69 @@ fn line_diff(a: &[Line], b: &[Line]) -> Diff {
     crate::diff::compute(&input)
 }
 
+// The line that each one is nested in, unless that is above all of them.
+fn parents(lines: &[Line]) -> Vec<Option<usize>> {
+    let mut open: Vec<usize> = vec![];
+    let nest = |(i, line): (usize, &Line)| {
+        while open
+            .pop_if(|&mut p| lines[p].indent >= line.indent)
+            .is_some()
+        {}
+        let parent = open.last().copied();
+        open.push(i);
+        parent
+    };
+    lines.iter().enumerate().map(nest).collect()
+}
+
 // Diff the linked fragments against one another. Keep a bidirectional map
 // back to physical line numbers, including after insertions and blank lines.
 fn correspondence(a: &[Line], b: &[Line]) -> ([Counterparts; 2], bool) {
+    let diff = line_diff(a, b);
+    let pairs: Vec<_> = (0..a.len())
+        .filter(|&i| !diff.is_removed(i as u32))
+        .zip((0..b.len()).filter(|&j| !diff.is_added(j as u32)))
+        .collect();
+    let mut to = vec![None; a.len()];
+    let mut kept = vec![None; b.len()];
+    for &(i, j) in &pairs {
+        to[i] = Some(j);
+        kept[j] = Some(j);
+    }
+    let above = [parents(a), parents(b)];
     let mut before: Vec<_> = a.iter().map(|l| (l.number, None)).collect();
     let mut after: Vec<_> = b.iter().map(|l| (l.number, None)).collect();
-    let diff = line_diff(a, b);
     let mut reindented = false;
-    // Where the next lines are when they directly follow a pair.
-    let mut joined = None;
-    let mut j = 0;
-    for (i, r) in before.iter_mut().enumerate() {
-        if diff.is_removed(i as u32) {
+    let mut regrouped = None;
+    // The last line that isn't nested, up to the next edit.
+    let mut outer = None;
+    let mut next = (0, 0);
+    for (i, j) in pairs {
+        let indents = (a[i].indent, b[j].indent);
+        reindented |= indents.0 != indents.1;
+        if std::mem::replace(&mut next, (i + 1, j + 1)) != (i, j) {
+            outer = None;
+        }
+        // A line that entered or left a loop is an edit where indentation has
+        // meaning. A new width of the indentation is not, and a line that was
+        // edited speaks for those nested in it.
+        let parents = (above[0][i], above[1][j]);
+        let same = if parents == (None, None) {
+            let (x, y) = outer.unwrap_or(indents);
+            let same = (x == indents.0) == (y == indents.1);
+            outer = same.then_some(indents);
+            same
+        } else {
+            let old = parents.0.map(|p| to[p]);
+            let new = parents.1.map(|p| kept[p]);
+            old == new || old == Some(None) || new == Some(None)
+        };
+        // One mark is enough for all that went along.
+        if !same && regrouped.replace(parents) != Some(parents) {
             continue;
         }
-        while diff.is_added(j as u32) {
-            j += 1
-        }
-        reindented |= a[i].indent != b[j].indent;
-        // A line that left the loop above it is an edit where indentation has
-        // meaning. A new width of the indentation is not.
-        let step = |lines: &[Line], n: usize| lines[n].indent.cmp(&lines[n - 1].indent);
-        let regrouped = joined == Some((i, j)) && step(a, i) != step(b, j);
-        joined = (!regrouped).then_some((i + 1, j + 1));
-        if !regrouped {
-            r.1 = Some(after[j].0);
-            after[j].1 = Some(r.0);
-        }
-        j += 1;
+        before[i].1 = Some(after[j].0);
+        after[j].1 = Some(before[i].0);
     }
     ([before, after], reindented)
 }
@@ -338,6 +373,7 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         .map(|f| f.lines.each_ref().map(|lines| vec![false; lines.len()]))
         .collect();
     let mut result = HashMap::<_, Vec<_>>::new();
+    let mut placed = HashMap::<_, Vec<[usize; 2]>>::new();
     for c in candidates {
         if (0..2).any(|s| used[c.files[s]][s][c.ranges[s].clone()].contains(&true)) {
             continue;
@@ -359,7 +395,16 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         let edited = rows.iter().flatten().any(|r| r.1.is_none());
         let within = c.files[0] == c.files[1];
         let [old, new] = [0, 1].map(|s| files[c.files[s]].lines[s][c.ranges[s].start].hunk);
-        let in_place = within && reindented && old == new;
+        let mut in_place = within && reindented && old == new;
+        if in_place {
+            // Of two blocks that traded places, the smaller one moved.
+            let others = placed.entry((c.files[0], old)).or_default();
+            let at = ranges.each_ref().map(|r| r.start);
+            in_place = others.iter().all(|o| (o[0] < at[0]) == (o[1] < at[1]));
+            if in_place {
+                others.push(at);
+            }
+        }
         for (side, map) in rows.into_iter().enumerate() {
             let other = &files[c.files[1 - side]];
             result

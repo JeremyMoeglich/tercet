@@ -1343,22 +1343,68 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     // Listed for the whole file, only the move counts, and only once.
     assert_eq!(crate::moves::listed(links).count(), 1);
 
-    // Widening the indentation is no edit. Leaving the loop is.
-    let old = "for item in items:\n  prepare(item)\n  deliver(item)\n  summarize(items)\n  finish(items)\n";
-    let new = old
-        .replace("  ", "    ")
-        .replace("    summarize", "summarize")
-        .replace("    finish", "finish");
-    fs::write(root.join("a.py"), old)?;
-    commit(root);
-    fs::remove_file(root.join("a.py"))?;
-    fs::write(root.join("b.py"), new)?;
-    let s = git::index(root, &Compare::branch())?;
-    let links = crate::overlap::find(&s, || false, |_| {});
-    for file in ["a.py", "b.py"] {
-        let edited: Vec<_> = (0..5).filter(|&n| links[file][0].edited_at(n)).collect();
-        assert_eq!(edited, [3]);
+    // Widening the indentation is no edit. Entering or leaving a loop is, but
+    // it is marked once, and not for the lines after it.
+    let nested = "def report(rows):\n  for row in rows:\n    for cell in row:\n      collect(cell)\n  summarize(rows)\n  finish(rows)\n";
+    let wide = nested.replace("  ", "    ");
+    let check = "    finish(rows)\n    if rows:\n        archive(rows)\n    forget(rows)\n";
+    let left = "for item in items:\n  prepare(item)\n  deliver(item)\n  summarize(items)\n  finish(items)\n";
+    for (old, new, edits) in [
+        (
+            nested.to_owned(),
+            wide.replace("    summarize", "        summarize"),
+            [vec![4], vec![4]],
+        ),
+        (
+            nested.to_owned() + "  archive(rows)\n  forget(rows)\n",
+            wide.replace("    finish(rows)\n", check),
+            [vec![], vec![6]],
+        ),
+        (
+            left.to_owned(),
+            left.replace("  ", "    ")
+                .replace("    summarize", "summarize")
+                .replace("    finish", "finish"),
+            [vec![3], vec![3]],
+        ),
+        // The loop itself didn't move along.
+        (
+            "    prepare(item)\n    deliver(item)\nsummarize(items)\nfinish(items)\n".into(),
+            "  prepare(item)\n  deliver(item)\n  summarize(items)\nfinish(items)\n".into(),
+            [vec![2], vec![2]],
+        ),
+    ] {
+        fs::write(root.join("a.py"), old)?;
+        fs::write(root.join("b.py"), "")?;
+        commit(root);
+        fs::write(root.join("a.py"), "")?;
+        fs::write(root.join("b.py"), new)?;
+        let s = git::index(root, &Compare::branch())?;
+        let links = crate::overlap::find(&s, || false, |_| {});
+        let marked = ["a.py", "b.py"].map(|file| {
+            let link = &links[file][0];
+            let lines = link.here.clone();
+            lines.filter(|&n| link.edited_at(n)).collect::<Vec<_>>()
+        });
+        assert_eq!(marked, edits);
     }
+
+    // Within one change, code that traded places with other code did move.
+    let calls = ["open", "load", "apply", "start", "register", "announce"]
+        .map(|name| format!("{name}_server(port);\n"));
+    fs::write(root.join("b.rs"), calls.concat())?;
+    commit(root);
+    let calls = calls.map(|line| format!("    {line}"));
+    let new = format!(
+        "if port {{\n{}{}}}\n",
+        calls[3..].concat(),
+        calls[..3].concat()
+    );
+    fs::write(root.join("b.rs"), new)?;
+    let s = git::index(root, &Compare::branch())?;
+    let links = &crate::overlap::find(&s, || false, |_| {})["b.rs"];
+    let moved: Vec<_> = links.iter().map(|l| (l.side, l.in_place)).collect();
+    assert_eq!(moved, [(0, false), (0, true), (1, true), (1, false)]);
     Ok(())
 }
 
