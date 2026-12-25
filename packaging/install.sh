@@ -19,9 +19,23 @@ touch "$theme"
 
 # A type without a chosen default opens in whichever app is listed first, and
 # that could now be this one. Settle those types on the app they already use.
+# KDE goes by the names of the apps and leaves it at that one unless all others
+# come after this. It doesn't tell its choice, and xdg-mime only guesses it.
+kept() {
+    case ${XDG_CURRENT_DESKTOP:-} in *KDE*) ;; *) return 1 ;; esac
+    others=$(
+        IFS=:
+        for dir in $data ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+            sed -n "s|^$1=||p" "$dir/applications/mimeinfo.cache" 2>/dev/null
+        done | tr ';' '\n' | grep -vx -e tercet.desktop -e '' | LC_ALL=C sort
+    )
+    [ -z "$others" ] || expr "X${others%%
+*}" '<' Xtercet.desktop >/dev/null
+}
 before=
 if command -v xdg-mime >/dev/null; then
     for type in $(sed -n 's/^MimeType=//p' tercet.desktop | tr ';' ' '); do
+        kept "$type" && continue
         app=$(xdg-mime query default "$type" 2>/dev/null || true)
         before="$before $type=${app%%;*}"
     done
