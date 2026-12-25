@@ -73,6 +73,9 @@ impl Scanner {
                         send(None, Event::Repeats(id.clone(), repeats));
                     }
                 });
+                // Nobody receives this. It returns once the snapshot is out,
+                // since the window drops moves of one that it doesn't show yet.
+                let _ = early.send(Repeats::default());
                 if !stale() {
                     send(None, Event::Moves(id, links));
                 }
@@ -412,6 +415,30 @@ fn returning_does_not_wait_for_previous_work_or_skip_anything() {
     // However many scans were replaced, the last one is analyzed.
     let latest = Arc::downgrade(&latest);
     while !analyzed.recv_timeout(timeout).unwrap().ptr_eq(&latest) {}
+}
+
+#[test]
+fn moves_follow_the_snapshot_they_belong_to() {
+    let dir = tercet_repo::fixtures::init();
+    std::fs::write(dir.path().join("file"), "first").unwrap();
+    let (events, rx) = mpsc::channel();
+    let mut scanner = Scanner::new(Arc::new(move |_, event| {
+        match event {
+            // The first snapshot waits for the line counts.
+            Event::Stats(_) => thread::sleep(Duration::from_millis(100)),
+            Event::Snapshot { .. } => events.send("snapshot").unwrap(),
+            Event::Moves(..) => events.send("moves").unwrap(),
+            _ => {}
+        }
+    }));
+    let cmp = Compare {
+        base: "HEAD".into(),
+        target: String::new(),
+    };
+    let location = Location::local(dir.path().into(), Some(cmp));
+    scanner.submit(location, None, Preview::default());
+    let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!([next(), next()], ["snapshot", "moves"]);
 }
 
 #[test]
