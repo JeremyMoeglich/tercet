@@ -307,11 +307,12 @@ impl Outside {
             .map_or(old.len(), |(i, _)| target.end + i + 1);
         // Between two changes nothing else tells apart lines that occur twice.
         let lines = &old[left..right];
+        let unique = |text: &str| text.find(lines) == text.rfind(lines);
         let between = self.0.first().is_some_and(|t| t.last < left)
             && self.0.last().is_some_and(|t| t.first > right);
         let offset = self
             .offset(left..right)
-            .filter(|_| !between || old.find(lines) == old.rfind(lines))
+            .filter(|_| !between || unique(old) && unique(latest))
             .context("File changed on disk")?;
         let start = target
             .start

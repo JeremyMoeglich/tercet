@@ -271,7 +271,8 @@ pub fn edit_metadata(file: &fs::File) -> anyhow::Result<fs::Metadata> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        ensure!(meta.nlink() == 1, "Hard-linked files are read-only");
+        // None are left once another program puts a new file in its place.
+        ensure!(meta.nlink() <= 1, "Hard-linked files are read-only");
         ensure!(
             meta.mode() & 0o6000 == 0,
             "Files with set-ID bits are read-only"

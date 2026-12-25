@@ -41,8 +41,8 @@ pub struct Styles {
 
 struct Draft {
     source: Source,
-    // Colors for rows on screen that the worker can't reach yet. They
-    // are never used for parsing.
+    // Colors for rows the worker hasn't reached yet, where the source has
+    // none or the reader already saw newer ones. Never used for parsing.
     guess: Blocks,
     wanted: AtomicUsize,
 }
@@ -302,9 +302,8 @@ impl Styles {
                 }
                 let source = &mut draft.source;
                 source.rows[n] = finished.map_or(Some(from - 1), |s| s.rows[from - 1]);
-                if source.spans(n).is_none()
-                    && let Some(spans) = self.get(side, from - 1)
-                {
+                let shown = self.get(side, from - 1);
+                if let Some(spans) = shown.filter(|_| shown != source.spans(n)) {
                     store(&draft.guess, n, spans.clone());
                 }
             }
@@ -331,7 +330,7 @@ impl Styles {
     pub fn get(&self, side: usize, n: usize) -> Option<&Spans> {
         spans(&self.sides[side], n).or_else(|| {
             let draft = &self.draft.as_ref()?[side];
-            draft.source.spans(n).or_else(|| spans(&draft.guess, n))
+            spans(&draft.guess, n).or_else(|| draft.source.spans(n))
         })
     }
 
@@ -445,7 +444,10 @@ impl Styles {
             lexer.spans(raw, buf);
         }
         for (n, line) in lines.iter().enumerate().take(end).skip(row) {
-            store(&draft[side].guess, n, lexer.spans(&line.raw, buf));
+            let spans = lexer.spans(&line.raw, buf);
+            if self.get(side, n).is_none() {
+                store(&draft[side].guess, n, spans);
+            }
         }
     }
 
@@ -633,5 +635,26 @@ mod tests {
             seen,
             [0, 1].map(|side| exact.get(side, 1502).unwrap().clone())
         );
+    }
+
+    #[test]
+    fn the_next_key_keeps_the_colors_on_screen() {
+        let base = code(0..2000);
+        let mut text = Arc::new(colored(&base, &base));
+        let mut seen = None;
+        // The second key arrives while the worker is still busy with what
+        // the first one turned into a comment.
+        for start in ["/*", "/* x"] {
+            let data = base.replacen("fn f9()", &format!("{start} fn f9()"), 1);
+            text = Arc::new(text.edited(&data, Mode::Compare, false, 1));
+            let color = |text: &Text| text.styles(RUST).unwrap().get(1, 60).cloned();
+            assert!(seen.is_none() || seen == color(&text));
+            let steps = Cell::new(0);
+            let cancel = || steps.replace(steps.get() + 1) > 500;
+            text.colorize(RUST, cancel, || {});
+            seen = color(&text);
+        }
+        text.colorize(RUST, || false, || {});
+        assert_exact(&text);
     }
 }
