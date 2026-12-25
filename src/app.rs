@@ -545,7 +545,7 @@ impl eframe::App for App {
         // modifier report would make egui schedule two more frames per notch.
         let notch = ctx.options(|o| o.input_options.line_scroll_speed);
         let mut held = ctx.input(|i| i.modifiers);
-        raw.events.retain(|e| {
+        raw.events.retain_mut(|e| {
             match e {
                 ModifiersChanged(m) => return std::mem::replace(&mut held, *m) != *m,
                 WindowFocused(false) => held = Modifiers::default(),
@@ -565,6 +565,11 @@ impl eframe::App for App {
             else {
                 return true;
             };
+            // Wayland counts a notch of the wheel as 15 units and the way of
+            // two fingers in the same ones. They would crawl as points.
+            if cfg!(target_os = "linux") && *unit == MouseWheelUnit::Point {
+                *delta *= notch / 15. * ctx.zoom_factor();
+            }
             if modifiers.command {
                 return true;
             }
