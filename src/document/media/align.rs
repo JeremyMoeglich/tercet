@@ -20,7 +20,16 @@ struct Edge {
     at: [usize; 2],
     next: [usize; 2],
     colors: [[u8; 4]; 2],
-    tolerance: u8,
+    contrast: u8,
+}
+
+impl Edge {
+    // How far these two pixels are off, if they could be the same edge.
+    fn compare(&self, a: [u8; 4], b: [u8; 4]) -> Option<u8> {
+        let off = distance(a, self.colors[0]).max(distance(b, self.colors[1]));
+        let fits = off <= 16 + self.contrast / 4 && distance(a, b) > self.contrast / 2;
+        fits.then_some(off)
+    }
 }
 
 impl Image<'_> {
@@ -42,13 +51,12 @@ impl Image<'_> {
                         continue;
                     };
                     let contrast = distance(color, other);
-                    let tolerance = 16 + contrast / 4;
-                    if contrast >= 32 && best.as_ref().is_none_or(|e| tolerance > e.tolerance) {
+                    if contrast >= 12 && best.as_ref().is_none_or(|e| contrast > e.contrast) {
                         *best = Some(Edge {
                             at: [x, y],
                             next,
                             colors: [color, other],
-                            tolerance,
+                            contrast,
                         });
                     }
                 }
@@ -78,7 +86,8 @@ pub fn align(pixels: [&[[u8; 4]]; 2], widths: [usize; 2], cancel: Cancel) -> Opt
     }
     let within: [bool; 2] = [0, 1].map(|axis| whole.size[axis] >= part.size[axis]);
     let room: [usize; 2] = [0, 1].map(|axis| whole.size[axis].abs_diff(part.size[axis]));
-    let misses = |offset: [usize; 2], most: usize| {
+    // How far all edges are off there, if that is less than the best so far.
+    let rate = |offset: [usize; 2], best: u32| {
         let place = |at: [usize; 2]| {
             let [x, y] = [0, 1].map(|axis| match within[axis] {
                 true => Some(at[axis] + offset[axis]),
@@ -86,28 +95,28 @@ pub fn align(pixels: [&[[u8; 4]]; 2], widths: [usize; 2], cancel: Cancel) -> Opt
             });
             Some([x?, y?])
         };
-        let mut missed = 0;
+        let (mut missing, mut off) = (0, 0);
         for seen in 0..edges.len() {
             // From all over the picture, so that most offsets fail early.
             let edge = &edges[seen * STRIDE % edges.len()];
-            let fits = [edge.at, edge.next].into_iter().zip(edge.colors);
-            let fits = fits.map(|(at, color)| Some((whole.pixel(place(at)?)?, color)));
-            let close = |pair| matches!(pair, Some((a, b)) if distance(a, b) <= edge.tolerance);
-            missed += usize::from(!{ fits }.all(close));
-            if missed >= most || missed > 6 + seen / 2 {
-                return most;
+            let color = |at| whole.pixel(place(at)?);
+            let pair = color(edge.at).zip(color(edge.next));
+            let by = pair.and_then(|(a, b)| edge.compare(a, b));
+            missing += usize::from(by.is_none());
+            off += u32::from(by.unwrap_or(u8::MAX));
+            if off >= best || missing > (6 + seen / 2).min(edges.len() / 3) {
+                return None;
             }
         }
-        missed
+        Some(off)
     };
-    let search = |offsets: &mut dyn Iterator<Item = [usize; 2]>, most: usize| {
+    let search = |offsets: &mut dyn Iterator<Item = [usize; 2]>, most: u32| {
         let mut best = (most, None);
         for offset in offsets {
-            let missed = misses(offset, best.0);
-            if missed < best.0 {
-                best = (missed, Some(offset));
+            if let Some(off) = rate(offset, best.0) {
+                best = (off, Some(offset));
             }
-            if missed == 0 {
+            if best.0 == 0 {
                 break;
             }
         }
@@ -116,7 +125,7 @@ pub fn align(pixels: [&[[u8; 4]]; 2], widths: [usize; 2], cancel: Cancel) -> Opt
     // Most often something was added at the end, or on both sides.
     let likely = room.map(|room| [0, room, room / 2]);
     let mut likely = likely[1].iter().flat_map(|&y| likely[0].map(|x| [x, y]));
-    let mut best = search(&mut likely, edges.len() / 3 + 1);
+    let mut best = search(&mut likely, u32::MAX);
     if best.0 > 0 && (room[0] + 1) * (room[1] + 1) <= OFFSETS {
         let threads = thread::available_parallelism().map_or(1, usize::from);
         let (search, most) = (&search, best.0);
@@ -130,9 +139,11 @@ pub fn align(pixels: [&[[u8; 4]]; 2], widths: [usize; 2], cancel: Cancel) -> Opt
                 })
             });
             let started: Vec<_> = started.collect();
-            started.into_iter().map(|part| part.join().unwrap()).min()
+            let found = started.into_iter().map(|part| part.join().unwrap());
+            found.filter(|(_, offset)| offset.is_some()).min()
         });
-        best = best.min(found?);
+        // Anything found there is better.
+        best = found.unwrap_or(best);
     }
     let offset = best.1?;
     let mut corners = [Vec2::ZERO; 2];
@@ -167,6 +178,14 @@ fn a_part_is_found_where_it_was() {
     other[..200 * 48].fill([90; 4]);
     let at = Vec2::new(37., 0.);
     assert_eq!(find(&whole, &other, [300, 200]), Some([Vec2::ZERO, at]));
+
+    // Extended below and changed in one place.
+    let mut other = cut([0, 0], [300, 240]);
+    for row in other.chunks_mut(300).take(40) {
+        row[100..200].fill([90; 4]);
+    }
+    let found = find(&whole, &other, [300, 300]);
+    assert_eq!(found, Some([Vec2::ZERO; 2]));
 
     // Drawn twice as large.
     let large: Vec<_> = (0..400 * 600)

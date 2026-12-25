@@ -80,7 +80,11 @@ pub fn tga(b: &[u8]) -> bool {
 pub fn lossy(data: &[u8]) -> bool {
     match native(data) {
         Some(ImageFormat::Jpeg) => true,
-        Some(ImageFormat::WebP) => !data.windows(4).take(64).any(|chunk| chunk == b"VP8L"),
+        Some(ImageFormat::WebP) => {
+            let mut names = data.windows(4);
+            // Whichever comes first holds the picture.
+            names.find(|name| matches!(name, [b'V', b'P', b'8', b' ' | b'L'])) != Some(b"VP8L")
+        }
         _ => foreign(data).is_some(),
     }
 }

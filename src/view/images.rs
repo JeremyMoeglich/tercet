@@ -161,8 +161,9 @@ pub struct ImageZoom {
     place: Option<Rect>,
     // Go there once the size of the pane is known.
     approach: bool,
-    // The middle of the space for both versions, within each of them.
-    middles: [Option<Vec2>; 2],
+    // The space that both versions share, and where each starts in it.
+    size: Vec2,
+    corners: [Option<Vec2>; 2],
     copied: Flash,
 }
 
@@ -527,17 +528,14 @@ impl ImageView<'_> {
         let fit = panes.fit(size, ppp);
         let zoom = &mut view.zoom;
         // A version of another size leaves the rest where it is.
-        let middle = |i: usize| {
-            pics[i]
-                .is_some()
-                .then(|| size * 0.5 - self.images.corner(i))
-        };
-        let middles = [0, 1].map(middle);
-        let moved = (0..2).find_map(|i| Some(middles[i]? - zoom.middles[i]?));
-        zoom.middles = middles;
-        if let (Some(scale), Some(moved)) = (zoom.at.scale, moved) {
-            zoom.at.pan += moved * scale / ppp;
+        let corner = |i: usize| pics[i].is_some().then(|| self.images.corner(i));
+        let corners = [0, 1].map(corner);
+        if let Some(moved) = (0..2).find_map(|i| Some(corners[i]? - zoom.corners[i]?)) {
+            let scale = zoom.at.scale.unwrap_or_default() / ppp;
+            zoom.at.pan += ((size - zoom.size) / 2. - moved) * scale;
+            zoom.place = zoom.place.map(|place| place.translate(moved));
         }
+        (zoom.size, zoom.corners) = (size, corners);
         if std::mem::take(&mut zoom.approach)
             && let Some(place) = zoom.place
         {
@@ -603,8 +601,9 @@ impl ImageView<'_> {
             let Some(pic) = pic else { continue };
             let room = panes.place(i, size, scale, zoom.at.pan, ppp);
             let start = room.min + images.corner(i) * scale;
-            let extent = (pic.size * scale).max(Vec2::splat(1. / ppp));
-            let image = Rect::from_min_size(start, extent).round_to_pixels(ppp);
+            let extent = (pic.size * scale).round_to_pixels(ppp);
+            let extent = extent.max(Vec2::splat(1. / ppp));
+            let image = Rect::from_min_size(start.round_to_pixels(ppp), extent);
             let (cell, layer) = (panes.cell(i), ui.painter().with_clip_rect(panes.clip(i)));
             if images.transparent() {
                 let area = image.intersect(cell);
