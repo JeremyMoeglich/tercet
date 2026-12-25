@@ -1121,7 +1121,9 @@ impl List<'_> {
             }
             let end = n.map_or(r.right(), |n| counts(ui, r, n));
             let label = r.with_min_x(r.left() - 8.).with_max_x(end - 8.);
-            let clipped = chooser::path_label(ui, self.icons, label, path, None, &row.ink, false);
+            let icon = label.left_center() + vec2(19., 0.);
+            self.icons.file(ui.painter(), path, icon, row.ink.dim);
+            let clipped = chooser::path_label(ui, label, path, row.ink.fg, row.ink.dim);
             if row.response.clicked() {
                 clicked = Some(path.clone());
             }

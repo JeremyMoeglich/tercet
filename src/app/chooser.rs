@@ -185,7 +185,15 @@ impl App {
                 - 12.;
         }
         let label = r.with_max_x(end);
-        let clipped = path_label(ui, &self.icons, label, &path, change, &row.ink, hit.ignored);
+        let mut icon = p.clone();
+        if hit.ignored {
+            icon.set_opacity(0.55);
+        }
+        let center = r.left_center() + vec2(19., 0.);
+        self.icons
+            .entry(&icon, &hit.path, change, center, row.ink.dim);
+        let color = if hit.ignored { row.ink.dim } else { row.ink.fg };
+        let clipped = path_label(ui, label, &path, color, row.ink.dim);
         if let Some(old) = change.and_then(|c| c.old.as_deref()) {
             row.tooltip(format!("{old}  →  {path}"));
         } else if clipped {
@@ -533,27 +541,8 @@ fn code_line(ui: &Ui, painter: &Painter, rect: Rect, hit: &Hit, color: Color32) 
 
 // A file's name with its folder as far as there is room. Returns whether
 // something is missing.
-pub(super) fn path_label(
-    ui: &Ui,
-    icons: &Icons,
-    r: Rect,
-    path: &str,
-    change: Option<&crate::git::Change>,
-    ink: &RowInk,
-    ignored: bool,
-) -> bool {
+pub(super) fn path_label(ui: &Ui, r: Rect, path: &str, color: Color32, dim: Color32) -> bool {
     let p = ui.painter().with_clip_rect(r.with_min_x(r.left() + 8.));
-    let mut icon = p.clone();
-    if ignored {
-        icon.set_opacity(0.55);
-    }
-    icons.entry(
-        &icon,
-        path,
-        change,
-        r.left_center() + vec2(19., 0.),
-        ink.dim,
-    );
     let path = &*one_line(path);
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let start = r.left_center() + vec2(36., 0.);
@@ -562,7 +551,7 @@ pub(super) fn path_label(
         Align2::LEFT_CENTER,
         fit(ui, name, r.right() - start.x),
         FontId::proportional(13.),
-        if ignored { ink.dim } else { ink.fg },
+        color,
     );
     let room = r.right() - name.right() - 12.;
     if !dir.is_empty() && room > 16. {
@@ -571,7 +560,7 @@ pub(super) fn path_label(
             Align2::LEFT_CENTER,
             fit(ui, dir, room),
             FontId::proportional(13.),
-            ink.dim,
+            dim,
         );
     }
     measure(ui, path) + 10. > r.right() - start.x
