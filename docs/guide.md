@@ -106,7 +106,7 @@ The field above the list searches messages, authors, dates and the start of comm
 
 **Shift+F12** lists every use of the name at the cursor, sorted by what the code does with it. Uses in tests come last. Type to narrow the list by function, path or code, such as `!test` to leave the tests out. **F4** steps through what is left.
 
-- On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code. On a method of a trait, interface or base class, **Implemented** leads to each version of it.
+- On a function, the list starts with its **Calls**. **As a value** covers places that hand the function to other code. On a method of a trait, interface or base class, **Implemented** leads to each version of it. In Rust, the calls of one version include those through the trait, if the trait is in your project.
 - On a type, the list starts where it is **Constructed**. This includes object literals that never name the type. **Changed** and **Read** cover its fields. Choose a field or an enum variant from the menu to see only that one. A trait has no values of its own and starts with where it is **Implemented**. Types that extend another are listed there too.
 - On a field or enum variant, the list covers its type with that one chosen in the menu.
 - On a variable, the list shows where it is set, changed and read.

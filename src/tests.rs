@@ -854,7 +854,12 @@ fn rust_definition_across_modules() -> Result<()> {
     )?;
     fs::write(
         root.join("src/math.rs"),
-        "pub fn sum(a:i32,b:i32)->i32 { a+b }\n",
+        "pub fn sum(a:i32,b:i32)->i32 { a+b }
+pub trait Go { fn go(&self); }
+impl Go for i32 { fn go(&self) {} }
+impl Go for u32 { fn go(&self) {} }
+pub fn both(a: &dyn Go) { a.go(); 1i32.go(); 2u32.go(); }
+",
     )?;
     commit(root);
     let files = Files::Folder(root.into());
@@ -884,6 +889,17 @@ fn rust_definition_across_modules() -> Result<()> {
     };
     let hint = client.hover(&files, &var, || false)?.text;
     assert!(hint.contains("i32"), "{hint}");
+    // Calls through the trait can reach this version, those of another can't.
+    let go = lsp::Position {
+        path: "src/math.rs".into(),
+        line: 2,
+        column: 21,
+        word: "go".into(),
+        ..var
+    };
+    let uses = client.uses(&files, &go, || false)?.items;
+    let found: Vec<_> = uses.iter().map(|u| (u.hit.line, u.hit.column)).collect();
+    assert_eq!(found, [(Some(4), 28), (Some(4), 39)]);
     assert!(!root.join("Cargo.lock").exists());
     Ok(())
 }
@@ -896,7 +912,7 @@ fn ts_definition_across_modules() -> Result<()> {
     fs::write(root.join("tsconfig.json"), "{}")?;
     fs::write(
         root.join("main.ts"),
-        "import {sum} from './math';\nconst n = sum(3, 5); console.log(n);\n",
+        "import {sum} from './math';\nconst n = sum(3, 5); console.log(n);\nconst m: Math = { n, sum };\ntype Math = { n: number, sum: unknown };\n",
     )?;
     fs::write(
         root.join("math.ts"),
@@ -923,6 +939,17 @@ fn ts_definition_across_modules() -> Result<()> {
     let start = std::time::Instant::now();
     assert_eq!(client.lookup(&files, &pos, || false)?.remove(0), jump);
     eprintln!("ts warm definition {:?}", start.elapsed());
+    // A shorthand means the variable rather than the field, even an imported one.
+    for (column, path, line) in [(18, "main.ts", 1), (21, "math.ts", 0)] {
+        let short = lsp::Position {
+            line: 2,
+            column,
+            ..pos.clone()
+        };
+        let found = client.lookup(&files, &short, || false)?;
+        let found: Vec<_> = found.iter().map(|h| (&*h.path, h.line)).collect();
+        assert_eq!(found, [(path, Some(line))]);
+    }
     let var = lsp::Position {
         word: "n".into(),
         column: 6,

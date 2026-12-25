@@ -49,10 +49,11 @@ impl Session {
         ensure!(!server.failed, FAILED);
         let declared = self.definitions(root, pos, &cancel)?;
         let server = self.document(root, &pos.path, pos.language, false, &cancel)?;
-        let direct = server.query("textDocument/references", pos.line, pos.column, &cancel)?;
+        let mut direct = server.references(root, pos.line, pos.column, &cancel)?;
 
         let several = declared.len() > 1;
-        let declared = declared.first().filter(|h| !h.external).and_then(|at| {
+        let own = declared.first().filter(|h| !h.external);
+        let declared = own.and_then(|at| {
             let path = at.relative().into_owned();
             let language = Language::detect(&at.path, "");
             let text = read(root, &path, &mut BYTES.clone())?;
@@ -81,8 +82,8 @@ impl Session {
             if !members.is_empty() {
                 let server = self.document(root, &path, language, false, &cancel)?;
                 let mut references = |line, column, member| -> Result<()> {
-                    let reply = server.query("textDocument/references", line, column, &cancel)?;
-                    collect(root, &reply, member, &mut found);
+                    let hits = server.references(root, line, column, &cancel)?;
+                    found.extend(hits.into_iter().map(|hit| (hit, member)));
                     Ok(())
                 };
                 if owner.is_some() {
@@ -92,9 +93,16 @@ impl Session {
                     references(m.line, m.column, Some(i))?;
                 }
             }
+            if kind == Kind::Function
+                && language.0 == "Rust"
+                && let Some(own) = own
+                && let Some(calls) = self.through_trait(root, pos, own, &cancel)?
+            {
+                direct = calls;
+            }
         }
         if owner.is_none() {
-            collect(root, &direct, None, &mut found);
+            found.extend(direct.into_iter().map(|hit| (hit, None)));
         }
         found.sort_by(|(a, i), (b, j)| {
             (&a.path, a.line, a.column, i).cmp(&(&b.path, b.line, b.column, j))
@@ -196,6 +204,50 @@ impl Session {
         })
     }
 
+    // A call through a trait can reach any version of a method, but the server
+    // lists it only for the trait. Of what it lists there, leave out the calls
+    // that name another version. None if this is no version of a trait's method
+    // or the trait comes from a library, whose methods are called everywhere.
+    fn through_trait(
+        &mut self,
+        root: &Path,
+        pos: &Position,
+        own: &Hit,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Option<Vec<Hit>>> {
+        const REFERENCES: &str = "textDocument/references";
+        let mut ask = |path: &Path, (line, column), question| -> Result<Vec<Hit>> {
+            let server = self.document(root, path, pos.language, false, cancel)?;
+            Ok(places(root, &server.query(question, line, column, cancel)?))
+        };
+        let place = |h: &Hit| (h.line.unwrap_or(0), h.column);
+        let same = |h: &Hit| h.path == own.path && place(h) == place(own);
+        let declared = ask(
+            &pos.path,
+            (pos.line, pos.column),
+            "textDocument/declaration",
+        )?;
+        let Some(method) = declared.first().filter(|h| !same(h)) else {
+            return Ok(None);
+        };
+        let versions = ask(
+            &method.relative(),
+            place(method),
+            "textDocument/implementation",
+        )?;
+        let mut found = ask(&method.relative(), place(method), REFERENCES)?;
+        let mut others = HashSet::new();
+        for version in versions.into_iter().take(MEMBERS) {
+            if !same(&version) {
+                let calls = ask(&version.relative(), place(&version), REFERENCES)?;
+                others.extend(calls.into_iter().map(|h| (place(&h), h.path)));
+            }
+            others.insert((place(&version), version.path));
+        }
+        found.retain(|h| !others.contains(&(place(h), h.path.clone())));
+        Ok(Some(found))
+    }
+
     fn changing_methods(
         &mut self,
         root: &Path,
@@ -238,15 +290,23 @@ impl Session {
     }
 }
 
-fn collect(root: &Path, reply: &Value, member: Option<usize>, out: &mut Vec<(Hit, Option<usize>)>) {
-    out.extend(
-        reply
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|loc| navigation::location(root, loc, Target::References))
-            .map(|hit| (hit, member)),
-    );
+fn places(root: &Path, reply: &Value) -> Vec<Hit> {
+    let list = reply.as_array().into_iter().flatten();
+    list.filter_map(|loc| navigation::location(root, loc, Target::References))
+        .collect()
+}
+
+impl Server {
+    fn references(
+        &mut self,
+        root: &Path,
+        line: usize,
+        column: usize,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<Vec<Hit>> {
+        let reply = self.query("textDocument/references", line, column, cancel)?;
+        Ok(places(root, &reply))
+    }
 }
 
 pub(super) fn read(root: &Path, path: &Path, budget: &mut u64) -> Option<String> {

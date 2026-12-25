@@ -321,6 +321,14 @@ impl<'a> Source<'a> {
         self.tree.root_node().descendant_for_byte_range(at, at + 1)
     }
 
+    /// Whether this both reads a variable and sets a field, as in `{ size }`.
+    pub fn shorthand(&self, at: (usize, usize)) -> bool {
+        self.node(at).is_some_and(|n| {
+            n.kind() == "shorthand_property_identifier"
+                || (n.parent()).is_some_and(|p| p.kind() == "shorthand_field_initializer")
+        })
+    }
+
     /// The function or declaration around a position.
     pub fn around(&self, at: (usize, usize)) -> Option<String> {
         self.node(at).map(|n| self.within(n))
@@ -837,6 +845,22 @@ type X = Point[\"‹x›\"]; seen[p.‹x›] = 1;";
                 Read, Read, Call, Mention, Read
             ]
         );
+    }
+
+    #[test]
+    fn a_shorthand_in_a_literal_is_no_pattern() {
+        for (language, text) in [
+            ("TypeScript", "f({ size }); const { size } = { size: 1 };"),
+            (
+                "Rust",
+                "fn f() { P { size }; let P { size } = P { size: 1 }; }",
+            ),
+        ] {
+            let source = Source::parse(Language(language), text).unwrap();
+            let names = text.match_indices("size").map(|(at, _)| (0, at));
+            let found: Vec<_> = names.map(|at| source.shorthand(at)).collect();
+            assert_eq!(found, [true, false, false], "{language}");
+        }
     }
 
     #[test]

@@ -95,6 +95,14 @@ impl Session {
     ) -> Result<Vec<Hit>> {
         let server = self.document(root, &pos.path, pos.language, false, cancel)?;
         let mut found = server.definitions(root, pos.line, pos.column, cancel)?;
+        // They name the variable before the field that has its name.
+        if found.len() > 1
+            && let Some(file) = &server.file
+            && let Some(source) = Source::parse(pos.language, &file.text)
+            && source.shorthand((pos.line, pos.column))
+        {
+            found.truncate(1);
+        }
         // Some TS servers resolve to the import first. Follow it once.
         if server.name == TS {
             let text = &server.file.as_ref().unwrap().text;
@@ -121,8 +129,8 @@ impl Session {
     }
 }
 
-// The fields of a union belong to several types, and `{ size }` names both a
-// variable and a field. Overloads are one answer, as are a constructor and its
+// The fields of a union belong to several types, and the pattern `{ size }`
+// names both a variable and a field. Overloads are one answer, as are a constructor and its
 // class. Where one of the names is the place asked about, the others are meant,
 // unless they are in the same file and no grammar tells them from overloads.
 fn distinguish(root: &Path, mut found: Vec<Hit>, pos: &Position) -> Vec<Hit> {
