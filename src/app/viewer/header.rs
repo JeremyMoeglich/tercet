@@ -700,11 +700,7 @@ impl App {
 fn move_list(ui: &mut Ui, links: &[&crate::moves::Link]) -> Option<crate::moves::Link> {
     let mut follow = None;
     let width = links.iter().map(|l| l.path.len()).max().unwrap_or(0) as f32 * 7. + 280.;
-    ui.set_width(
-        width
-            .clamp(290., 620.)
-            .min(ui.ctx().content_rect().width() - 24.),
-    );
+    ui.set_width(picker_width(ui.ctx(), width.clamp(290., 620.)));
     ScrollArea::vertical()
         .max_height(420.)
         .show_rows(ui, 25., links.len(), |ui, range| {

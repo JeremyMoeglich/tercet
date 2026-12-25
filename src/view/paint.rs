@@ -49,9 +49,10 @@ impl Piece<'_> {
         Some(Rangef::new(a, b))
     }
 
-    // How far a column of an unwrapped line is from the left edge of the text.
-    fn reach(&self, column: usize) -> f32 {
-        self.strip.target(&self.code, &self.line.raw, column) - self.left()
+    // How far a column of an unwrapped line, which can be the one that this is
+    // compared with, is from the left edge of the text.
+    fn reach(&self, line: &Line, column: usize) -> f32 {
+        self.strip.target(&self.code, &line.raw, column) - self.left()
     }
 
     fn signed(&self) -> bool {
@@ -118,8 +119,8 @@ pub(super) struct Drawn<'a> {
     pub folds: Vec<(Rect, &'a Fold)>,
     /// The first marked word or match of the row being read.
     pub mark: Option<Selection>,
-    /// The first column in view after panning sideways, taken from the line
-    /// nearest to the middle, and how far away that is.
+    /// The first column in view after panning sideways, taken from the marked
+    /// line or else the one nearest to the middle, and how far away that is.
     pub middle: Option<(f32, Selection)>,
     pub action: Option<TextAction>,
     pub pointed: Option<HoverTarget>,
@@ -332,12 +333,17 @@ impl View {
             && (t.page, i, side) == (frame.extent.page, self.anchor.row, self.anchor.side)
             && self.anchor.column > 0
         {
-            let x = piece.reach(self.anchor.column);
+            let x = piece.reach(piece.line, self.anchor.column);
             if x < 0. || x > clip.width() - 24. && !frame.edit_beside(piece) {
                 let margin = if self.focus.is_some() {
-                    // No further than it takes to show the whole edit.
-                    let marks = piece.line.highlights.last();
-                    let end = marks.map_or(x, |mark| piece.reach(mark.end).max(x));
+                    // No further than it takes to show the whole edit in
+                    // both versions.
+                    let pair = t.split.iter().find(|row| row.line(side) == Some(n));
+                    let ends = (0..2).filter_map(|side| {
+                        let line = &t.lines[side][pair?.line(side)?];
+                        Some(piece.reach(line, line.highlights.last()?.end))
+                    });
+                    let end = ends.fold(x, f32::max);
                     (clip.width() - 24. - (end - x)).max(clip.width() / 3.)
                 } else {
                     4.
@@ -346,9 +352,12 @@ impl View {
                 ui.ctx().request_discard("Reveal reading position");
             }
         }
-        // If the reader panned sideways, carry the first visible
-        // column of the nearest actual line into the wrapped view.
-        if self.scroll.x > 0. && piece.strip.contains(clip.left() + 4.) {
+        // If the reader panned sideways, carry the first visible column of
+        // the marked line or else the nearest one into the wrapped view.
+        if self.scroll.x > 0.
+            && (self.focus.is_none() || self.reading(frame, piece))
+            && piece.strip.contains(clip.left() + 4.)
+        {
             let distance = (piece.rect.center().y - viewport.center().y).abs();
             if drawn.middle.is_none_or(|(best, _)| distance < best) {
                 let column = piece.strip.hit(clip.left() + 4.).0;
@@ -480,7 +489,7 @@ impl View {
                 && (found || self.anchor.jumping() && self.focus == Some(i))
                 && (x.min < clip.left() || x.max > clip.right())
             {
-                self.pan(piece.reach(start), 24.);
+                self.pan(piece.reach(piece.line, start), 24.);
                 ui.ctx().request_repaint();
             }
         }
@@ -528,7 +537,7 @@ impl View {
             && (frame.moved || self.anchor.jumping() || released)
             && (before || x > clip.right() - 8.)
         {
-            let x = piece.reach(column);
+            let x = piece.reach(piece.line, column);
             // Back to the start of the line if that shows it.
             let margin = if self.scroll.x + x <= clip.width() - 8. {
                 f32::INFINITY

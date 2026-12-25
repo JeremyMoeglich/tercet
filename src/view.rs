@@ -199,8 +199,7 @@ impl View {
         self.split = split;
     }
     pub fn show_context(&mut self, t: &Text, all: bool) {
-        self.offset = None;
-        self.anchor.restore();
+        self.restore_reading(t);
         self.layouts = Default::default();
         if !all {
             // Keep the active hunk. A caret left in unchanged text should

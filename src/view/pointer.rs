@@ -199,6 +199,8 @@ impl View {
             && s.kind == SelectionKind::Dragging
             && s.pane.is_none_or(|s| s == side)
             && let Some(p) = frame.mouse.at
+            // A tiny window has no room for any text.
+            && piece.code.clip_rect().is_positive()
         {
             let (r, viewport) = (piece.rect, frame.grid.viewport);
             let x = piece.code.clip_rect().x_range().clamp(p.x);

@@ -679,7 +679,7 @@ impl App {
         let mut steps = button.clicked().then_some(1);
         if !visits.is_empty() || comparison.is_some() {
             button.context_menu(|ui| {
-                ui.set_width((ui.ctx().content_rect().width() - 24.).min(450.));
+                ui.set_width(picker_width(ui.ctx(), 450.));
                 if let Some(c) = comparison {
                     let name = self.subjects.name(&c.location);
                     let button = Button::new(name.text).truncate().shortcut_text(name.id);

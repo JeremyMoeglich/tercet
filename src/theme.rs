@@ -210,7 +210,7 @@ pub fn measure_font(ui: &Ui, text: &str, font: FontId) -> f32 {
 /// The width of a picker or dialog. Leaves room for its frame and for some of
 /// the window around it.
 pub fn picker_width(ctx: &Context, most: f32) -> f32 {
-    (ctx.content_rect().width() - 56.).min(most)
+    (ctx.content_rect().width() - 56.).clamp(0., most)
 }
 
 /// A file can have a line break in its name, which must not spill into the

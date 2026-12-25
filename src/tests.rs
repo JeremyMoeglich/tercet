@@ -552,6 +552,66 @@ fn an_edit_scrolls_sideways_only_if_the_newer_version_does_not_show_it() {
 }
 
 #[test]
+fn a_marked_change_stays_the_place_being_read_when_the_text_moves() {
+    use crate::{document::Mode, view::View};
+    use eframe::egui::{Context, RawInput, Rect, pos2, vec2};
+    let list = "first, second, third, fourth, fifth, sixth, seventh, ".repeat(3);
+    let lines = |word: &str| -> String {
+        (0..90)
+            .map(|i| format!("{i} [{list}{}]\n", if i % 20 == 9 { word } else { "same" }))
+            .collect()
+    };
+    let longer = "replacement(with, more)";
+    let t = std::sync::Arc::new(Text::new(&lines("old"), &lines(longer), "txt"));
+    let ctx = Context::default();
+    let show = |view: &mut View, collapse| {
+        let mut preferences = crate::preferences::Preferences {
+            wrap: false,
+            collapse,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 500.))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let hit = search::Hit::file("a.txt");
+                let input = crate::view::TextInput::Hover;
+                view.show(ui, &t, &hit, None, NAMES, input, &mut preferences);
+            })
+            .drop_without_applying_deltas();
+        }
+        let row = view.focus.expect("a marked change");
+        view.layouts.shown(&t).unwrap().start(row) as f32 * crate::view::HEIGHT - view.scroll.y
+    };
+    for split in [false, true] {
+        let mut view = View {
+            mode: Mode::Compare,
+            split,
+            ..Default::default()
+        };
+        view.jump(&t, None, false, 0);
+        show(&mut view, false);
+        assert!(view.step(&t, false));
+        show(&mut view, false);
+        assert!(view.step(&t, false));
+        let y = show(&mut view, false);
+        // All of the longer version is in view.
+        let end = crate::selection::columns(&t.lines[1][49].raw) as f32 * 8.4;
+        let pane = if split { 450. } else { 900. };
+        assert!(end - view.scroll.x < pane - 80., "{split}");
+        for collapse in [true, false] {
+            view.show_context(&t, !collapse);
+            assert_eq!(show(&mut view, collapse), y, "{split} {collapse}");
+        }
+        view.offset = Some(vec2(20., view.scroll.y));
+        show(&mut view, false);
+        assert_eq!(view.here(&t).unwrap().1, 49);
+    }
+}
+
+#[test]
 fn stepping_shows_every_changed_line_in_both_directions() {
     use crate::{
         document::{Jump, Mode},
