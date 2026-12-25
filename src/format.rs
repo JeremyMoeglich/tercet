@@ -99,6 +99,8 @@ impl Format {
             Self::Archive
         } else if b.starts_with(b"%PDF-") {
             Self::Pdf
+        } else if crate::document::media::raster::pnm(b) {
+            Self::Image
         } else if is_text(b) {
             if is_svg(b) { Self::Image } else { Self::Text }
         } else if crate::document::media::video::detect(b) {
@@ -399,6 +401,8 @@ mod tests {
                 Format::Text,
             ),
             ("P1: fix the login\nP2: docs\n".into(), Format::Text),
+            ("P5 rename 3 files\n".into(), Format::Text),
+            ("P6\n# Gray\n2 1\n255\n<<<<<<".into(), Format::Image),
             ("BMI calculator".into(), Format::Text),
             ("ID3 tag notes".into(), Format::Text),
             ("\x1b[1m\x1b[31merror\x1b(B\x1b[m\n".into(), Format::Text),

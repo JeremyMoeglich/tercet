@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{Vec2, vec2};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits,
-    codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
+    codecs::{gif::GifDecoder, png::PngDecoder, pnm::PnmDecoder, webp::WebPDecoder},
 };
 use std::{
     io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
@@ -68,6 +68,11 @@ fn native(b: &[u8]) -> Option<ImageFormat> {
 
 pub fn detect(b: &[u8]) -> bool {
     native(b).is_some() || foreign(b).is_some()
+}
+
+/// The pixels of a binary PPM can all be letters. Its header can't be text.
+pub fn pnm(b: &[u8]) -> bool {
+    matches!(b, [b'P', b'5'..=b'7', ..]) && PnmDecoder::new(b).is_ok()
 }
 
 /// TGA has no signature. This only tells whether a file named so can be one.
