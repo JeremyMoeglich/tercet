@@ -56,6 +56,8 @@ pub(super) struct Session {
     pub rows: Vec<tree::Row>,
 
     pub stats: Arc<Stats>,
+    // Or counting failed.
+    pub counted: bool,
     pub moves: Option<crate::moves::Links>,
     pub repeats: Arc<crate::repeats::Repeats>,
     pub current: Option<Hit>,
@@ -168,6 +170,7 @@ impl Session {
             rows: vec![],
 
             stats: Default::default(),
+            counted: false,
             moves: Default::default(),
             repeats: Default::default(),
             current: None,

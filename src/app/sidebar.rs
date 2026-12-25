@@ -298,17 +298,30 @@ impl Session {
             rows.iter().position(same)
         };
         if !self.reset_scroll {
-            let mut view = self.rows.iter().enumerate().skip(self.top_row).take(50);
-            let moved = view.find_map(|(i, old)| Some(place(old)? as isize - i as isize));
-            self.top_moved = moved.unwrap_or(0);
+            let view = self.rows.iter().enumerate().skip(self.top_row).take(50);
+            let mut moves = view.filter_map(|(i, old)| Some(place(old)? as isize - i as isize));
+            let moved = if self.tree.order == Order::Size {
+                // A file that grows leaves the ones around it.
+                let mut moves: Vec<_> = moves.collect();
+                moves.sort_unstable();
+                moves.get(moves.len() / 2).copied()
+            } else {
+                moves.next()
+            };
+            let moved = moved.unwrap_or(0);
+            // Another listing can arrive before this one is drawn.
+            self.top_row = self.top_row.saturating_add_signed(moved);
+            self.top_moved += moved;
         }
         self.rows = rows;
     }
 
-    // The largest changes are at the top, wherever the open file is.
-    pub(super) fn list_from_top(&mut self) {
-        self.reveal = false;
-        self.reset_scroll = true;
+    /// Whether every change a filter lists is reviewed. None without a
+    /// filter, or if nothing can be marked.
+    pub(super) fn listed_reviewed(&self) -> Option<bool> {
+        let listed = self.filter.active() && !self.filter.all && !self.filtering;
+        let s = self.s.as_ref().filter(|_| listed)?;
+        self.marks.reviewed(s, &self.tree.files)
     }
 
     pub(super) fn change_tree(&self) -> Option<&Tree> {
@@ -484,9 +497,8 @@ impl App {
     pub(super) fn sort(&mut self, order: Order) {
         self.preferences.order = order;
         self.refilter();
-        if order == Order::Size {
-            self.session.list_from_top();
-        }
+        // The largest changes are at the top, wherever the open file is.
+        self.session.reveal &= order != Order::Size;
     }
 
     fn filter_folder(&mut self, path: &str) {
@@ -619,6 +631,10 @@ impl App {
     }
 
     pub(super) fn step_file(&mut self, back: bool, next: Next) -> bool {
+        // The first file opens in a moment, as soon as the list has its order.
+        if self.session.current.is_none() && self.beginning() {
+            return true;
+        }
         let Some((hit, mode)) = self.next_file(back, next) else {
             return false;
         };
@@ -676,11 +692,40 @@ impl App {
         }
     }
 
+    pub(super) fn mark_listed(&mut self) {
+        if let Some(done) = self.session.listed_reviewed() {
+            let files = self.session.tree.files.clone();
+            self.mark(&files, !done);
+        }
+    }
+
     pub(super) fn mark_repeats(&mut self) {
         if let Some((_, files)) = self.session.repeated() {
             let files = files.to_vec();
             self.mark(&files, true);
             self.advance();
+        }
+    }
+
+    /// What decides where a review begins is still on its way.
+    pub(super) fn beginning(&self) -> bool {
+        let r = &self.session;
+        let unsorted = !r.counted && self.preferences.order == Order::Size;
+        !r.filter.all && r.s.is_some() && (r.filtering || r.marks.checking() || unsorted)
+    }
+
+    // A review begins at the top of the list, or where it was left.
+    pub(super) fn begin(&mut self) {
+        let r = &self.session;
+        if r.current.is_some() || r.filter.all || self.beginning() {
+            return;
+        }
+        let first = r.neighbor(false, Next::Unreviewed);
+        if let Some(path) = first.or_else(|| r.neighbor(false, Next::Listed)) {
+            // The reader may be waiting for another place.
+            let lookup = self.lookup.take();
+            self.open(Hit::file(path), Mode::Compare);
+            self.lookup = lookup;
         }
     }
 
@@ -759,6 +804,10 @@ impl App {
         }
         if self.session.current.is_some() && ui.button("Reveal current file").clicked() {
             self.reveal_current();
+            ui.close();
+        }
+        if self.command_item(ui, commands::Action::MarkListed, None) {
+            self.mark_listed();
             ui.close();
         }
         if !self.session.tree.files.is_empty()
@@ -1213,23 +1262,27 @@ impl App {
             self.session.filter.active(),
         );
         let mut area = ScrollArea::vertical().id_salt(salt);
+        let top = scroll_top(ui, salt);
+        let moved = std::mem::take(&mut self.session.top_moved) as f32 * ROW;
         let reset = self.session.reset_scroll && !self.session.filtering;
-        if reset {
-            area = area.vertical_scroll_offset(0.);
-            self.session.reset_scroll = false;
-        }
-        let moved = std::mem::take(&mut self.session.top_moved);
-        if moved != 0 {
-            let offset = scroll_top(ui, salt) + moved as f32 * ROW;
-            area = area.vertical_scroll_offset(offset.max(0.));
-        }
+        self.session.reset_scroll &= !reset;
+        // New files appear at the top of a list that is there, unless the
+        // pointer is about to click one of the others.
+        let still = top > 0. || ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        let mut offset = if !reset && still {
+            (top + moved).max(0.)
+        } else {
+            0.
+        };
         if let Some(i) = self.session.scroll_to.take() {
-            let offset = scroll_top(ui, salt);
             let y = i as f32 * ROW;
             let height = ui.available_height().max(ROW);
-            if reset || y < offset || y + ROW > offset + height {
-                area = area.vertical_scroll_offset((y - height * 0.4).max(0.));
+            if y < offset || y + ROW > offset + height {
+                offset = (y - height * 0.4).max(0.);
             }
+        }
+        if offset != top {
+            area = area.vertical_scroll_offset(offset);
         }
         let mut selected = None;
         area.auto_shrink([false, false]).show_rows(
@@ -1688,4 +1741,53 @@ impl Session {
         }
         info
     }
+}
+
+#[test]
+fn a_review_goes_down_the_list_and_the_list_stays_while_a_file_grows() {
+    let mut r = Session::new(Location::worktree("shop".into()));
+    r.filter.all = false;
+    let mut s = Snapshot::default();
+    let mut stats = crate::git::Stats::default();
+    for (path, plus) in [
+        ("a.rs", 3),
+        ("b.rs", 9),
+        ("c.rs", 0),
+        ("d.rs", 5),
+        ("e.rs", 2),
+        ("f.rs", 1),
+    ] {
+        let change = crate::git::Change {
+            kind: 'A',
+            ..Default::default()
+        };
+        s.changes.insert(path.into(), change);
+        stats.insert(path.into(), Counts { plus, minus: 0 });
+    }
+    let s = Arc::new(s);
+    r.s = Some(s.clone());
+    let list = |r: &mut Session, stats: &crate::git::Stats| {
+        let reviewed = &r.marks.active;
+        r.tree = (r.filter).build(&s, reviewed, stats, &r.repeats, Order::Size);
+        r.stats = Arc::new(stats.clone());
+        r.replace_rows(r.tree.rows(&r.expansions[0], false));
+    };
+    list(&mut r, &stats);
+    let mut read = vec![];
+    while let Some(path) = r.neighbor(false, Next::Unreviewed) {
+        r.marks.active.insert(path.clone());
+        read.push(path);
+    }
+    assert_eq!(read, ["b.rs", "d.rs", "a.rs", "e.rs", "f.rs", "c.rs"]);
+
+    // The first row in view leaves for the top, before anything is drawn.
+    (r.reset_scroll, r.top_row) = (false, 1);
+    stats.get_mut("d.rs").unwrap().plus = 20;
+    list(&mut r, &stats);
+    list(&mut r, &stats);
+    assert_eq!((r.top_moved, r.top_row), (0, 1));
+    stats.get_mut("f.rs").unwrap().plus = 30;
+    list(&mut r, &stats);
+    list(&mut r, &stats);
+    assert_eq!((r.top_moved, r.top_row), (1, 2));
 }

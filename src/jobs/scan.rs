@@ -27,8 +27,9 @@ pub(super) struct Scanner {
     session: Arc<remote::Session>,
 }
 
-// Comparing the files takes about as long as listing them. The first list
-// waits a moment for it, since files that move while you read are worse.
+// Comparing the files and counting their lines takes about as long as listing
+// them. The first list waits a moment for both, since files that move while
+// you read are worse.
 const PATIENCE: Duration = Duration::from_millis(400);
 
 struct Analysis {
@@ -241,42 +242,43 @@ impl Worker {
                         });
                         rx
                     };
-                    let repeats = previous
-                        .is_none()
-                        .then(|| early.recv_timeout(PATIENCE).ok())
-                        .flatten();
-                    emit(Event::Snapshot {
-                        snapshot: s.snapshot.clone(),
-                        changes: if missed_edits { Changes::All } else { changes },
-                        tree_changed,
-                        repeats,
-                    });
-                    drop(early);
-                    previous = Some(s.snapshot.clone());
-                    missed_edits = false;
-                    let head = Compare::snapshot("HEAD".into());
-                    let watched = if let Location::Checkout { comparison, .. } = &location {
-                        emit(Event::CheckoutMatches(
-                            git::detached_head(&s.root).as_ref() == Some(&comparison.target),
-                        ));
-                        Some(&head)
-                    } else {
-                        location.comparison()
-                    };
-                    // Line counts and watcher setup are independent. In
-                    // particular, slow ignore rules must not stall the diff.
                     let mut count = || match &mut pair {
                         Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
                         None => git::scan_stats(&s, &stale),
                     };
+                    let head = Compare::snapshot("HEAD".into());
+                    // Line counts and watcher setup are independent. In
+                    // particular, slow ignore rules must not stall the diff.
                     thread::scope(|scope| {
-                        scope.spawn(|| match count() {
-                            Ok(stats) => emit(Event::Stats(stats)),
-                            Err(e) => {
-                                emit(Event::Stats(Default::default()));
-                                emit(Event::Error(format!("Line counts unavailable · {e:#}")))
-                            }
+                        let (done, counted) = mpsc::channel();
+                        scope.spawn(move || {
+                            emit(Event::Stats(count().map_err(|e| format!("{e:#}"))));
+                            let _ = done.send(());
                         });
+                        let mut repeats = None;
+                        if previous.is_none() {
+                            let until = Instant::now() + PATIENCE;
+                            repeats = early.recv_timeout(PATIENCE).ok();
+                            let left = until.saturating_duration_since(Instant::now());
+                            let _ = counted.recv_timeout(left);
+                        }
+                        emit(Event::Snapshot {
+                            snapshot: s.snapshot.clone(),
+                            changes: if missed_edits { Changes::All } else { changes },
+                            tree_changed,
+                            repeats,
+                        });
+                        drop(early);
+                        previous = Some(s.snapshot.clone());
+                        missed_edits = false;
+                        let watched = if let Location::Checkout { comparison, .. } = &location {
+                            emit(Event::CheckoutMatches(
+                                git::detached_head(&s.root).as_ref() == Some(&comparison.target),
+                            ));
+                            Some(&head)
+                        } else {
+                            location.comparison()
+                        };
                         if let Some(cmp) = watched
                             && let Err(e) = Watch::sync(&mut watch, &s, cmp, &stale)
                         {

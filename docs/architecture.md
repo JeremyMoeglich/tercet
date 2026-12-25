@@ -68,10 +68,11 @@ them over before drawing if the preference has changed since.
 Nothing on screen moves unless the reader moved it. What comes and goes on its
 own either lies over a corner, as messages and progress do, or takes its room
 at the bottom, as warnings, the bar of Find and the notes under the file list
-do. The notes above a file are the exception. Text scrolls by their height, so
-they cover lines instead of pushing them down. Tooltips of a list open
-[beside](../src/theme.rs) the row, not over the next ones, and say only what
-the row doesn't.
+do. The rows in view of a file list keep their place, but a list at its top
+shows new files there unless the pointer is over it. The notes above a file
+are the exception. Text scrolls by their height, so they cover lines instead
+of pushing them down. Tooltips of a list open [beside](../src/theme.rs) the
+row, not over the next ones, and say only what the row doesn't.
 
 ## Adding a viewer
 
@@ -151,9 +152,9 @@ what it has so far, and goes on from there for the next query.
 after each scan, and hands them to [moves](../src/moves.rs) and
 [repeats](../src/repeats.rs). Anything else that needs all the files at once
 belongs there. The first list of a comparison waits briefly for the repeated
-edits so that it doesn't rearrange itself. Later results replace the previous
-ones, which stay in use until then. A repeated edit is a promise that a file
-holds nothing else, so when in doubt a file is left out.
+edits and the line counts so that it doesn't rearrange itself. Later results
+replace the previous ones, which stay in use until then. A repeated edit is a
+promise that a file holds nothing else, so when in doubt a file is left out.
 
 ## Adding background work
 

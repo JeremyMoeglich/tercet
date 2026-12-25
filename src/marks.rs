@@ -90,6 +90,8 @@ pub struct Marks {
     // stay as they are and new marks last as long as the window.
     file: Option<PathBuf>,
     unsaved: bool,
+    // The files being compared with their marks again.
+    checking: Option<u64>,
 }
 
 pub struct Check {
@@ -184,6 +186,11 @@ impl Marks {
     pub fn release(&mut self) {
         self.file = None;
         self.read = false;
+    }
+
+    /// Whether some marks may still turn out to hold.
+    pub fn checking(&self) -> bool {
+        self.checking.is_some()
     }
 
     pub fn complete(&self) -> bool {
@@ -292,10 +299,15 @@ impl Marks {
             }
             true
         });
-        (!files.is_empty()).then_some(Check {
+        let check = (!files.is_empty()).then_some(Check {
             id: self.serial,
             files,
-        })
+        });
+        // A few more edits don't end the check of everything else.
+        if check.is_some() || matches!(changes, Changes::All) {
+            self.checking = check.as_ref().map(|c| c.id);
+        }
+        check
     }
 
     // Our own saves are known before the filesystem notification.
@@ -316,6 +328,7 @@ impl Marks {
     }
 
     pub fn checked(&mut self, check: Check) -> bool {
+        self.checking.take_if(|id| *id == check.id);
         let mut changed = false;
         for (path, digest) in check.files {
             if let Some(m) = self.saved.get_mut(&path)
@@ -448,7 +461,9 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     // A refresh cancels that check. Only the next one learns about b.
     let quiet = || Changes::Paths(Default::default());
     let check = marks.refresh(&s, &quiet()).unwrap();
+    assert!(marks.checking());
     marks.checked(check.run(&s, &|| false));
+    assert!(!marks.checking());
     assert!(marks.refresh(&s, &quiet()).is_none());
     fs::write(root.join("b"), "other")?;
     let check = marks.refresh(&s, &Changes::All).unwrap();

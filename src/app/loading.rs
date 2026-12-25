@@ -4,7 +4,6 @@ use super::*;
 use crate::{
     document::{Request, Text},
     jobs::Loaded,
-    language::Purpose,
     repeats::Repeats,
     watch::Changes,
 };
@@ -131,17 +130,11 @@ impl App {
             };
             self.open_at(*hit, mode, jump);
             self.session.leave_text();
-        } else if self.session.current.is_none() && !self.session.filter.all {
-            let r = &self.session;
-            let first = s.changes.iter().min_by_key(|(p, c)| {
-                let dull = c.deferred || r.nothing_to_read(p) || r.repeats.group(p).is_some();
-                (dull, c.kind == 'D', Purpose::of(p), c.kind != 'M')
-            });
-            if let Some((p, _)) = first {
-                self.open(Hit::file(p), Mode::Compare);
-            } else if s.changes.is_empty() && self.session.location.single_file().is_some() {
-                self.open_pair(Default::default());
-            }
+        } else if self.session.current.is_none()
+            && s.changes.is_empty()
+            && self.session.location.single_file().is_some()
+        {
+            self.open_pair(Default::default());
         } else if reload {
             let r = &mut self.session;
             if !r.disk() {

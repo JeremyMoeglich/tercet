@@ -119,6 +119,7 @@ impl App {
                 self.session.replace_rows(rows);
                 self.session.filtering = false;
                 self.session.reveal_file();
+                self.begin();
                 if let Some(cursor) = self.tree_nav.row {
                     self.session.scroll_to = Some(cursor);
                 }
@@ -155,18 +156,24 @@ impl App {
                 if self.session.marks.checked(check) && self.session.filter.hides_reviewed() {
                     self.filter();
                 }
+                self.begin();
             }
             Event::Stats(stats) => {
-                let reorder =
-                    self.preferences.order == tree::Order::Size && *self.session.stats != stats;
-                let first = self.session.stats.is_empty();
-                self.session.stats = Arc::new(stats);
-                if reorder {
-                    if first && !self.session.filter.all {
-                        self.session.list_from_top();
+                let first = !std::mem::replace(&mut self.session.counted, true);
+                match stats {
+                    Ok(stats) => {
+                        let sort = self.preferences.order == tree::Order::Size
+                            && *self.session.stats != stats;
+                        self.session.stats = Arc::new(stats);
+                        if sort {
+                            self.session.reset_scroll |= first && !self.session.filter.all;
+                            self.relist();
+                        }
                     }
-                    self.relist();
+                    // The last ones are better than none.
+                    Err(e) => self.warn(format!("Line counts unavailable · {e}")),
                 }
+                self.begin();
             }
             Event::Error(msg) => self.warn(msg),
             Event::Message(msg) => self.message(msg),

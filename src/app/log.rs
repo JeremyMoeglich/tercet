@@ -26,7 +26,7 @@ pub(super) struct Log {
     snapshot: Option<Arc<Snapshot>>,
     // Whether this list still belongs to the comparison a commit returns to.
     continues: bool,
-    // Reopened on the commit being read, until the reader moves.
+    // Until the reader moves.
     select: Option<Start>,
     page: Page,
     usual_author: Option<String>,
@@ -91,11 +91,13 @@ impl Review {
     }
 }
 
+// Which commit a list opens on.
 #[derive(Clone)]
-struct Start {
-    id: String,
-    // It has been reviewed, so go on to the next.
-    next: bool,
+enum Start {
+    At(String),
+    // This one has been reviewed.
+    After(String),
+    Oldest,
 }
 
 struct Changed {
@@ -159,12 +161,7 @@ impl Log {
     }
 
     fn selected(&self, chosen: usize) -> Option<Start> {
-        let row = || {
-            (chosen < self.matches.len()).then(|| Start {
-                id: self.row(chosen).id.clone(),
-                next: false,
-            })
-        };
+        let row = || (chosen < self.matches.len()).then(|| Start::At(self.row(chosen).id.clone()));
         self.select.clone().or_else(row)
     }
 
@@ -186,24 +183,28 @@ impl Log {
         matches.extend(more);
         self.matches = matches;
         let count = self.matches.len();
-        let found = start.and_then(|start| {
-            let at = (0..count).find(|&i| self.row(i).id == start.id)?;
-            Some((at, start.next))
-        });
-        let Some((at, next)) = found else {
-            return 0;
-        };
-        self.select = None;
-        if !next {
-            return at;
-        }
-        // Read on in the order the commits were made, then go back to
-        // whatever was skipped.
+        let find = |id: &str| (0..count).find(|&i| self.row(i).id == id);
         let left = |i: &usize| {
             let id = &self.row(*i).id;
             !id.is_empty() && !self.reviewed.contains(id)
         };
-        (0..at).rev().chain(at + 1..count).find(left).unwrap_or(at)
+        // Read in the order the commits were made, then go back to whatever
+        // was skipped.
+        let found = match start {
+            None => None,
+            Some(Start::At(id)) => find(&id),
+            Some(Start::After(id)) => {
+                find(&id).map(|at| (0..at).rev().chain(at + 1..count).find(left).unwrap_or(at))
+            }
+            Some(Start::Oldest) => (0..count)
+                .rfind(left)
+                .filter(|_| !self.page.more)
+                .or(Some(0)),
+        };
+        if found.is_some() {
+            self.select = None;
+        }
+        found.unwrap_or(0)
     }
 
     // Look for the text in the changes themselves, once typing pauses. This
@@ -387,10 +388,8 @@ impl App {
             source = original.s.clone();
             limit = series.limit;
             query.clone_from(&series.query);
-            select = self.session.single_commit().map(|id| Start {
-                id: id.to_owned(),
-                next,
-            });
+            let start = if next { Start::After } else { Start::At };
+            select = self.session.single_commit().map(|id| start(id.into()));
             if let Some((file, _)) = &series.file {
                 request = file.clone();
             }
@@ -413,8 +412,11 @@ impl App {
                 server: remote.project.provider.name(),
                 label: remote.label(),
             });
-        self.picker.log.review = review;
         self.picker.log.continues = self.session.inspection.is_none() || select.is_some();
+        if matches!(request, Request::Range) && review.is_none() {
+            select = select.or(Some(Start::Oldest));
+        }
+        self.picker.log.review = review;
         self.picker.log.select = select;
         self.picker.list.query = query;
         self.picker.log.title = match &request {
@@ -1126,7 +1128,7 @@ impl List<'_> {
 }
 
 #[test]
-fn after_a_review_the_list_goes_on_to_newer_commits_and_then_to_skipped_ones() {
+fn a_list_starts_at_the_oldest_commit_and_goes_on_to_newer_commits_and_then_to_skipped_ones() {
     let commit = |id: &str| Commit {
         id: id.into(),
         subject: format!("Commit {id}"),
@@ -1141,13 +1143,14 @@ fn after_a_review_the_list_goes_on_to_newer_commits_and_then_to_skipped_ones() {
     };
     let mut after = |id: &str, reviewed: &[&str]| {
         log.reviewed = reviewed.iter().map(|&id| id.into()).collect();
-        let start = Start {
-            id: id.into(),
-            next: true,
+        let start = match id {
+            "" => Start::Oldest,
+            id => Start::After(id.into()),
         };
         let i = log.list("commit", Some(start));
         log.row(i).id.clone()
     };
+    assert_eq!(after("", &["a", "d"]), "b");
     assert_eq!(after("b", &["b"]), "c");
     assert_eq!(after("b", &["b", "c"]), "d");
     assert_eq!(after("e", &["b", "c", "d", "e"]), "a");

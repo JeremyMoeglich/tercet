@@ -35,6 +35,7 @@ pub(super) enum Action {
     ShowUpdate,
     Mark(bool),
     MarkRepeats,
+    MarkListed,
     StepFile(bool),
     StepChange(bool),
     ExploreJson,
@@ -115,6 +116,7 @@ const COMMANDS: &[Command] = &[
         MarkRepeats,
     ),
     ("Mark file reviewed", Some(keys::REVIEWED), Mark(false)),
+    ("Mark listed files reviewed", None, MarkListed),
     ("Next file in list", Some(keys::NEXT_FILE), StepFile(false)),
     (
         "Previous file in list",
@@ -345,6 +347,7 @@ impl App {
             | Fold(_)
             | StepFile(_)
             | Mark(_)
+            | MarkListed
             | ShowUpdate
                 if single =>
             {
@@ -444,6 +447,7 @@ impl App {
             MarkRepeats => {
                 self.available(Mark(true)) && !r.skip_mark() && r.unreviewed_repeats() > 1
             }
+            MarkListed => r.listed_reviewed().is_some(),
             StepFile(_) => !r.filtering && !r.tree.files.is_empty(),
             ShowMatches => r.tree.hidden.count > 0,
             Unreviewed => r.filter.unreviewed || !r.marks.active.is_empty(),
@@ -586,6 +590,16 @@ impl App {
             {
                 "Mark file unreviewed"
             }
+            MarkListed => {
+                let count = r.tree.files.len();
+                let files = if count == 1 { "file" } else { "files" };
+                let done = if r.listed_reviewed() == Some(true) {
+                    "unreviewed"
+                } else {
+                    "reviewed"
+                };
+                return format!("Mark {count} {files} {done}").into();
+            }
             Unreviewed if r.filter.unreviewed => "Show reviewed files",
             ExploreJson if r.formatted_return() => "Show field in formatted JSON",
             ExploreJson if matches!(&r.doc, Some(Document::Json(_))) => "Show field in JSON source",
@@ -663,6 +677,7 @@ impl App {
                     Symbol(Target::References) => "references usages callers",
                     StepChange(_) => "hunk diff",
                     Mark(_) => "viewed done",
+                    MarkListed => "viewed done all listed filtered",
                     Open(Trees) => "checkout",
                     Refresh => "reload",
                     Open(Server) => "pr mr remote github gitlab forgejo",
@@ -857,6 +872,7 @@ impl App {
             }
             Mark(advance) => self.mark_current(advance),
             MarkRepeats => self.mark_repeats(),
+            MarkListed => self.mark_listed(),
             StepFile(back) => {
                 if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);

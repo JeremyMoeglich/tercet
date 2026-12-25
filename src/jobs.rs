@@ -85,7 +85,7 @@ pub enum Event {
     DiskWatch(Option<String>),
     Filtered(Tree, Vec<crate::tree::Row>),
     Ignored(Vec<(usize, Arc<str>)>),
-    Stats(Stats),
+    Stats(Result<Stats, String>),
     Marks(marks::Check),
     Done(Option<(Issue, String)>),
     Current,

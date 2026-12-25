@@ -131,6 +131,7 @@ impl App {
             }
         } else if (self.busy && !r.disk_list() && r.s.is_none())
             || (r.rows.is_empty() && r.filtering)
+            || self.beginning()
         {
             spinner(ui, 18.);
             ui.label(label(

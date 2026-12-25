@@ -1648,7 +1648,14 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         };
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
-        for (path, counts) in numstat(&run(&mut c, cancel)?)? {
+        let mut out = run(&mut c, cancel);
+        // Git gives up on every file if one goes away while it is looking.
+        let mut retries = if s.right.is_none() { 3 } else { 0 };
+        while out.is_err() && retries > 0 && !cancel() {
+            retries -= 1;
+            out = run(&mut c, cancel);
+        }
+        for (path, counts) in numstat(&out?)? {
             // The checkout might have gained new changes since the scan.
             if let Some(counts) = counts
                 && paths.binary_search(&path.as_str()).is_ok()
