@@ -10,7 +10,7 @@ use crate::{
     format::{self, ENCODINGS},
     git,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use std::{
     fs::{self, File},
@@ -49,7 +49,8 @@ pub fn fits_in_memory(text: &str) -> bool {
 
 pub struct Source {
     pub input: Input,
-    // A lower bound while a decompression stream is still open.
+    // Only tells that it is no small file while a decompression stream is
+    // still open or incomplete.
     pub size: u64,
     pub packed: Option<(Compression, u64)>,
     pub prefix: Vec<u8>,
@@ -72,7 +73,12 @@ impl Source {
             file.rewind()?;
             return Ok(file);
         }
-        spool(&mut Limited::new(self.reader()), cancel)
+        let packed = self.packed;
+        let file = spool(&mut Limited::new(self.reader()), cancel);
+        match packed {
+            Some((method, _)) => file.context(method),
+            None => file,
+        }
     }
 
     fn reader(self) -> impl Read {

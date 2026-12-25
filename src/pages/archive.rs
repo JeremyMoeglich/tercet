@@ -346,7 +346,8 @@ impl Directory {
 // the reader. A large member goes straight into an anonymous file.
 fn collect(reader: impl Read, cancel: &dyn Fn() -> bool) -> Result<Source> {
     let mut reader = Limited::new(reader);
-    let prefix = super::compressed::sample(&mut reader, cancel)?;
+    let mut prefix = vec![];
+    super::compressed::sample(&mut reader, &mut prefix, cancel)?;
     if prefix.len() as u64 <= SMALL_FILE {
         return Ok(Source::bytes(prefix));
     }

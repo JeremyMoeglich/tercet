@@ -62,6 +62,8 @@ impl Compression {
 pub struct Limited<R> {
     inner: R,
     left: u64,
+    // Whoever reads on after an error gets it again.
+    failed: Option<(io::ErrorKind, String)>,
 }
 
 pub const LIMIT: u64 = 1 << 30;
@@ -70,12 +72,14 @@ const WINDOW: u32 = 27;
 
 impl<R: Read> Limited<R> {
     pub fn new(inner: R) -> Self {
-        Self { inner, left: LIMIT }
+        Self {
+            inner,
+            left: LIMIT,
+            failed: None,
+        }
     }
-}
 
-impl<R: Read> Read for Limited<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn next(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.by_ref().take(self.left + 1).read(buf);
         // Every decoder has its own words for these.
         let n = read.map_err(|e| match e.kind() {
@@ -91,15 +95,34 @@ impl<R: Read> Read for Limited<R> {
     }
 }
 
-pub(super) fn sample(reader: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-    let mut prefix = Vec::new();
+impl<R: Read> Read for Limited<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some((kind, text)) = &self.failed {
+            return Err(io::Error::new(*kind, text.as_str()));
+        }
+        let read = self.next(buf);
+        if let Err(e) = &read
+            && e.kind() != io::ErrorKind::Interrupted
+        {
+            self.failed = Some((e.kind(), e.to_string()));
+        }
+        read
+    }
+}
+
+/// An error leaves what was read before it.
+pub(super) fn sample(
+    reader: &mut impl Read,
+    prefix: &mut Vec<u8>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<()> {
     while prefix.len() as u64 <= SMALL_FILE {
         ensure!(!cancel(), "Cancelled");
-        if reader.by_ref().take(65536).read_to_end(&mut prefix)? < 65536 {
+        if reader.by_ref().take(65536).read_to_end(prefix)? < 65536 {
             break;
         }
     }
-    Ok(prefix)
+    Ok(())
 }
 
 impl Source {
@@ -131,13 +154,16 @@ impl Source {
 
     // Only buffer enough to decide whether to use the ordinary text viewer.
     // Once over the threshold, the pager continues directly from the stream.
+    // It also shows what there is of an incomplete one, however short.
     fn decoded(reader: impl Read + Send + 'static, cancel: impl Fn() -> bool) -> Result<Self> {
         let mut reader = Limited::new(reader);
-        let prefix = sample(&mut reader, &cancel)?;
-        if prefix.len() as u64 <= SMALL_FILE {
-            return Ok(Self::bytes(prefix));
+        let mut prefix = vec![];
+        match sample(&mut reader, &mut prefix, &cancel) {
+            Ok(()) if prefix.len() as u64 <= SMALL_FILE => return Ok(Self::bytes(prefix)),
+            Err(error) if prefix.is_empty() || !error.is::<io::Error>() => return Err(error),
+            _ => (),
         }
-        let size = prefix.len() as u64;
+        let size = (prefix.len() as u64).max(SMALL_FILE + 1);
         Ok(Self::new(Input::Expanded(Box::new(reader)), prefix, size))
     }
 
@@ -216,14 +242,50 @@ fn concatenated_streams_are_read_only_and_limit_is_checked_at_eof() -> Result<()
         assert!(!source.writable("abcdef"));
     }
     let mut over = Limited {
-        inner: &b"abc"[..],
         left: 2,
+        ..Limited::new(&b"abc"[..])
     };
     assert!(over.read_to_end(&mut vec![]).is_err());
     let mut exact = Limited {
-        inner: &b"abc"[..],
         left: 3,
+        ..Limited::new(&b"abc"[..])
     };
     assert_eq!(exact.read_to_end(&mut vec![])?, 3);
+    Ok(())
+}
+
+#[test]
+fn a_short_incomplete_stream_keeps_what_was_read() -> Result<()> {
+    use super::{Book, ROWS};
+    use crate::document::Mode;
+    use std::io::Write;
+    let text: String = (0..3 * ROWS).map(|i| format!("line {i}\n")).collect();
+    let mut writer = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    writer.write_all(text.as_bytes())?;
+    let gzip = writer.finish()?;
+    let cut = Source::bytes(gzip[..gzip.len() * 9 / 10].to_vec()).decompress(|| false)?;
+    // The complete version goes on where the other one breaks off.
+    let whole = Source::bytes(gzip).decompress(|| false)?;
+    let info = Default::default();
+    let sources = [Some(whole), Some(cut)];
+    let book = Book::new(sources, Mode::Compare, Default::default(), false, 0, info)?;
+    let mut read = [String::new(), String::new()];
+    let last = book.available_page(usize::MAX, || false)?;
+    for page in 0..=last {
+        let page = book.page(page, || false)?;
+        for (read, lines) in read.iter_mut().zip(&page.lines) {
+            read.extend(lines.iter().map(|line| line.raw.clone() + "\n"));
+        }
+    }
+    let [old, new] = read;
+    assert_eq!(old, text);
+    assert!(new.len() > text.len() / 2 && new.len() < text.len());
+    assert!(text.starts_with(new.trim_end()));
+    assert_eq!(book.error().as_deref(), Some("the end is missing"));
+    assert!(
+        Source::bytes(b"\x1f\x8b\x08\0".to_vec())
+            .decompress(|| false)
+            .is_err()
+    );
     Ok(())
 }

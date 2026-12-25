@@ -7,7 +7,7 @@ use crate::{
     document::{Comparison, Text},
     work::caught,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use encoding_rs::Encoding;
 use std::ops::Range;
 
@@ -249,10 +249,15 @@ fn publish_aligned(input: &[Side; 2], outputs: &[Output; 2], comparison: Compari
     let mut at_boundary = false;
     loop {
         for (window, side) in windows.iter_mut().zip(input) {
-            window.fill(side, &|| !outputs[0].wanted())?;
+            let filled = window.fill(side, &|| !outputs[0].wanted());
+            // An incomplete version ends where it breaks off.
+            if window.next == 0 || side.error().is_none() {
+                filled?;
+            }
         }
         if windows.iter().all(|w| w.data.is_empty()) {
-            return Ok(());
+            let error = input.iter().find_map(Side::error);
+            return error.map_or(Ok(()), |e| Err(anyhow!(e)));
         }
         let mut last_end = None;
         let mut continued = false;

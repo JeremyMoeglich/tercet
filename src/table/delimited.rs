@@ -17,7 +17,7 @@ use encoding_rs::{Decoder, Encoding, UTF_8};
 use rusqlite::types::ValueRef;
 use std::{
     collections::VecDeque,
-    io::{Cursor, Read, Write},
+    io::{self, Cursor, Read, Write},
     num::NonZeroU32,
     ops::RangeInclusive,
     sync::{Arc, Mutex},
@@ -358,8 +358,12 @@ struct Indexer {
 impl Indexer {
     fn read(&mut self) -> Result<(Vec<u8>, bool)> {
         let mut raw = vec![];
-        self.input.by_ref().take(CHUNK).read_to_end(&mut raw)?;
+        let read = self.input.by_ref().take(CHUNK).read_to_end(&mut raw);
         let end = raw.is_empty();
+        if end {
+            // After anything that was read, the error comes again.
+            read?;
+        }
         let Some((decoder, output)) = &mut self.output else {
             return Ok((raw, end));
         };
@@ -425,6 +429,12 @@ impl Indexer {
             index.end = Some(self.here);
         }
         Ok(end)
+    }
+
+    fn stop(&self, file: &File, error: anyhow::Error) {
+        let mut index = file.index.lock().unwrap();
+        index.end = Some(self.record.unwrap_or(self.here));
+        index.error = Some(format!("{error:#}"));
     }
 }
 
@@ -494,7 +504,14 @@ impl Records {
         };
         while !done && !enough() {
             ensure!(!cancel(), "Cancelled");
-            done = indexer.step(&file)?;
+            done = match indexer.step(&file) {
+                // The rows before it can still be shown.
+                Err(error) if error.is::<io::Error>() => {
+                    indexer.stop(&file, error);
+                    true
+                }
+                done => done?,
+            };
         }
         if !done {
             let file = Arc::downgrade(&file);
@@ -504,9 +521,7 @@ impl Records {
                         Ok(false) => (),
                         Ok(true) => break,
                         Err(error) => {
-                            let mut index = file.index.lock().unwrap();
-                            index.end = Some(indexer.record.unwrap_or(indexer.here));
-                            index.error = Some(format!("{error:#}"));
+                            indexer.stop(&file, error);
                             break;
                         }
                     }

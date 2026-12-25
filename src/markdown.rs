@@ -182,6 +182,7 @@ impl Preview {
         let mut sides = [None, None];
         for (i, source) in inputs.iter_mut().enumerate() {
             let Some(source) = source else { continue };
+            source.buffer_up_to(SMALL_FILE).context(Side(i))?;
             ensure!(source.size <= SMALL_FILE, "Preview is limited to 2 MiB");
             let encoding = source.encoding(encoding);
             name = encoding.name();
