@@ -226,17 +226,29 @@ impl Preview {
             let middle = place.center().y - row.size.y / 2.;
             middle * self.scale + self.zoom.pan.y
         };
-        let mut places = found.places.iter().map(from_middle);
+        let mut places = found.places.iter();
         let next = if back {
-            places.rfind(|y| *y < -half)
+            places.rfind(|place| from_middle(place) < -half)
         } else {
-            places.find(|y| *y > half)
+            places.find(|place| from_middle(place) > half)
         };
-        if let Some(y) = next {
-            self.zoom.pan.y -= y;
+        if let Some(place) = next {
+            self.zoom.pan.y -= from_middle(place);
+            self.reveal_sideways(place);
             self.moved = true;
         }
         next.is_some()
+    }
+
+    // Prefer where a line starts if not all of it can be seen.
+    fn reveal_sideways(&mut self, place: &Rect) {
+        let middle = self.rows[self.row].size.x / 2.;
+        let [left, right] = [place.left(), place.right()].map(|x| (x - middle) * self.scale);
+        let half = self.window.x / 2. - MARGIN;
+        let pan = &mut self.zoom.pan.x;
+        if left + *pan < -half || right + *pan > half {
+            *pan = (-(left + right) / 2.).max(-half - left);
+        }
     }
 
     // Show the page from the top, and as far down as its first difference.
@@ -260,14 +272,11 @@ impl Preview {
             return;
         };
         if let Some(place) = found.as_ref().and_then(|found| found.places.first()) {
-            let at = (place.center().to_vec2() - row.size / 2.) * scale;
-            let end = window / 2. - Vec2::splat(MARGIN);
-            if size.y > window.y && at.y + pan.y > end.y {
-                pan.y = -at.y;
+            let y = (place.center().y - row.size.y / 2.) * scale;
+            if size.y > window.y && y + pan.y > window.y / 2. - MARGIN {
+                pan.y = -y;
             }
-            if size.x > window.x {
-                pan.x = -at.x;
-            }
+            self.reveal_sideways(place);
         }
     }
 

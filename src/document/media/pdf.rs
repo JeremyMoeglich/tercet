@@ -47,6 +47,11 @@ struct Drawings {
     differences: Mutex<HashMap<[usize; 2], Option<Arc<Difference>>>>,
 }
 
+// The libraries can give up on a damaged page by panicking.
+fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
 impl Files {
     fn count(&self, side: usize) -> usize {
         self.0[side].as_ref().map_or(0, |f| f.pages().len())
@@ -57,12 +62,10 @@ impl Files {
         page.map_or(Vec2::ZERO, |page| page.render_dimensions().into())
     }
 
-    // The library can give up on a damaged page by panicking.
     fn svg<'a>(&'a self, side: usize, page: usize, cache: &RenderCache<'a>) -> Option<String> {
         let page = self.0[side].as_ref()?.pages().get(page)?;
         let settings = SvgRenderSettings { bg_color: [255; 4] };
-        let convert = || hayro_svg::convert(page, cache, &Default::default(), &settings);
-        catch_unwind(AssertUnwindSafe(convert)).ok()
+        attempt(|| hayro_svg::convert(page, cache, &Default::default(), &settings))
     }
 }
 
@@ -77,8 +80,9 @@ impl Drawings {
         }
         let svg = self.files.svg(side, page, &RenderCache::new());
         let picture = svg
+            .and_then(|svg| attempt(|| svg::open(textures, &svg.into_bytes().into(), EDGE)))
             .context("Cannot draw this page")
-            .and_then(|svg| svg::open(textures, &svg.into_bytes().into(), EDGE))
+            .flatten()
             .map(Arc::new)
             .map_err(|e| format!("{e:#}"));
         self.drawn.lock().unwrap().insert((side, page), picture);

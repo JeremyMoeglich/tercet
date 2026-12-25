@@ -529,11 +529,9 @@ impl ImageView<'_> {
         }
         let response = ui.interact(r, ui.scope_id().with("image-pan"), Sense::click_and_drag());
         if let Some(pos) = response.hover_pos() {
-            let factor = ui.input(|i| {
-                let scroll = i.smooth_scroll_delta.y;
-                let steps = (scroll / (3. * HEIGHT)).clamp(-5., 5.);
-                1.125_f32.powf(steps) * i.zoom_delta()
-            });
+            // The wheel zooms with and without Ctrl.
+            let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+            let factor = ui.input(|i| (i.smooth_scroll_delta.y * speed).exp() * i.zoom_delta());
             if factor != 1. {
                 let pane = panes.cell(panes.side(pos.x));
                 zoom.at.change(fit, factor, pos - pane.center());

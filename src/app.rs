@@ -714,6 +714,7 @@ impl eframe::App for App {
         }
         // Feed wheel movement directly to the reader. A repeated X11
         // modifier report would make egui schedule two more frames per notch.
+        let notch = ctx.options(|o| o.input_options.line_scroll_speed);
         let mut held = ctx.input(|i| i.modifiers);
         raw.events.retain(|e| {
             match e {
@@ -741,7 +742,7 @@ impl eframe::App for App {
             let delta = *delta
                 * match unit {
                     MouseWheelUnit::Point => 1.,
-                    MouseWheelUnit::Line => 3. * HEIGHT,
+                    MouseWheelUnit::Line => notch,
                     MouseWheelUnit::Page => ctx.content_rect().height(),
                 };
             self.wheel += if modifiers.shift {

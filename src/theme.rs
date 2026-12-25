@@ -434,6 +434,12 @@ pub fn install(ctx: &Context) {
     defs.families.insert(FontFamily::Name(BOLD.into()), bold);
     ctx.set_fonts(defs);
     ctx.set_theme(Theme::Dark);
+    ctx.options_mut(|o| {
+        // A notch of the wheel moves three rows or zooms by an eighth.
+        let notch = 3. * crate::view::HEIGHT;
+        o.input_options.line_scroll_speed = notch;
+        o.input_options.scroll_zoom_speed = 1.125_f32.ln() / notch;
+    });
     ctx.global_style_mut(|s| {
         s.animation_time = 0.;
         let v = &mut s.visuals;
