@@ -223,6 +223,49 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
 }
 
 #[test]
+fn a_program_prefers_procedures_and_the_files_it_opens() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let table = "     A            CITY          20A\n";
+    for (path, text) in [
+        ("AAA.pf", table),
+        (
+            "use/orders.rpgle",
+            "     FTOWNS     IF   E           K DISK\n",
+        ),
+        ("use/proto.rpgle", "     D ship            PR\n"),
+        ("use/STREETS.pf", table),
+        (
+            "ship.rpgle",
+            "     Pship...\n     P                 B\n     D ship...\n     D                 PI\n     Pship...\n     P                 E\n",
+        ),
+        ("TOWNS.pf", table),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, text)?;
+    }
+    let find = |word: &str| -> Result<Vec<_>> {
+        let at = crate::lsp::Position {
+            language: crate::language::Language::RPG,
+            path: "use/orders.rpgle".into(),
+            line: 0,
+            column: 0,
+            word: word.into(),
+            base: false,
+            prose: false,
+        };
+        let source = crate::files::Files::Folder(root.into());
+        let hits = search::declarations(&source, &at, || false)?;
+        Ok(hits.into_iter().map(|h| h.path).collect())
+    };
+    // The prototype and the line where the procedure ends are no news.
+    assert_eq!(find("SHIP")?, ["ship.rpgle"]);
+    assert_eq!(find("City")?, ["TOWNS.pf", "use/STREETS.pf", "AAA.pf"]);
+    Ok(())
+}
+
+#[test]
 fn comparison_and_search_do_not_switch_checkout() -> Result<()> {
     let t = sample();
     let root = t.path();

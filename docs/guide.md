@@ -257,7 +257,7 @@ Tercet requests offline, locked Cargo metadata with build scripts, procedural ma
 
 To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
 
-A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as on disk. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches. In RPG, CL and DDS, F12 looks in the same procedure and program first.
+A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as on disk. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches. In RPG, CL and DDS, F12 looks in the same procedure, then the program, then the files it opens.
 
 ## File viewers
 

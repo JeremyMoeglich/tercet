@@ -705,6 +705,7 @@ for in = 1 to 5;
             ("     PNAME             B", 8),
             ("     C                     MOVELNAME      SAVED", 33),
             ("     C                     MOVELNAME      SAVED", 32),
+            ("     C                     MOVELNAME      SAVED  20", 33),
         ] {
             let (_, name) = Language::RPG.identifier(line, at).unwrap();
             assert_eq!(name, "NAME");

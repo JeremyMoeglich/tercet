@@ -131,15 +131,28 @@ pub fn resolve(language: Language, text: &str, name: &str, line: usize) -> Vec<S
     found
 }
 
-/// The names of the files that an RPG program copies in, without folder and
-/// extension.
-pub fn included(text: &str) -> Vec<String> {
-    static COPY: LazyLock<Regex> = LazyLock::new(|| {
-        let pattern = r#"(?im)^.{0,6}\s*/(?:copy|include)\s+['"]?(?:[^\s'"]*[/,])?([^\s'"./,]+)"#;
-        Regex::new(pattern).unwrap()
+/// The files that a program copies in and those it opens, by their names
+/// without folder and extension.
+pub fn files(text: &str) -> [Vec<String>; 2] {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        let name = r#"['"]?(?:[^\s'"()]*[/,])?([^\s*'"()./,;]+)"#;
+        let pattern = format!(
+            r"(?im)^.{{0,6}} */(?:copy|include) +{name}|^(?:.{{5}}F|.{{0,6}} *dcl-f +| *DCLF +(?:FILE *\( *)?){name}"
+        );
+        Regex::new(&pattern).unwrap()
     });
-    let names = COPY.captures_iter(text).map(|c| c[1].to_owned());
-    names.collect()
+    [1, 2].map(|group| {
+        let names = NAMES.captures_iter(text).filter_map(|c| c.get(group));
+        names.map(|name| name.as_str().to_owned()).collect()
+    })
+}
+
+/// Whether a path has one of these names. A test can have its own copy of a
+/// file, as in `orders.SCREEN.dds`.
+pub fn is_named(path: &str, names: &[String]) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let mut parts = file.split('.');
+    parts.any(|part| names.iter().any(|name| same(name, part)))
 }
 
 pub fn same(a: &str, b: &str) -> bool {
@@ -149,11 +162,6 @@ pub fn same(a: &str, b: &str) -> bool {
 /// What shares its columns with this byte, as they can follow each other
 /// without a space: `PgetCust` or, in RPG III, `MOVELTOTAL`.
 pub fn cell(language: Language, line: &str, byte: usize) -> Range<usize> {
-    if let Some((_, name)) = declared(language, line)
-        && (name.start..=name.end).contains(&byte)
-    {
-        return name;
-    }
     let at = Columns(line);
     if language == Language::RPG && at.old_calculation() {
         let cells = [(18, 27), (28, 32), (33, 42), (43, 48)].map(|(a, b)| at.range(a, b));
@@ -161,7 +169,12 @@ pub fn cell(language: Language, line: &str, byte: usize) -> Range<usize> {
             return cell;
         }
     }
-    0..line.len()
+    match declared(language, line) {
+        Some((_, name)) if byte < name.start => 0..name.start,
+        Some((_, name)) if byte > name.end => name.end..line.len(),
+        Some((_, name)) => name,
+        None => 0..line.len(),
+    }
 }
 
 /// Columns count from 1, as in the manuals.
@@ -534,6 +547,11 @@ fn a_program_resolves_the_names_it_declares() {
     assert_eq!(find("CITY", 12), [0; 0]);
     assert_eq!(find("OTHER", 1), [9]);
     assert_eq!(find("LATE", 0), [0; 0]);
-    let text = "      /COPY QILEGEN,£PDS\n/include 'src/ship.rpgleinc' // x\n// no /copy";
-    assert_eq!(included(text), ["£PDS", "ship"]);
+    let text = "      /COPY QILEGEN,£PDS\n/include 'src/ship.rpgleinc' // x\n// no /copy
+     FORDERS    IF   E           K DISK\n     F                                     USROPN
+     F* old\n  dcl-f SCREEN workstn;\n  DCLF FILE(LIB/PAPER) RCDFMT(ONE)";
+    let [copied, opened] = files(text);
+    assert_eq!(copied, ["£PDS", "ship"]);
+    assert_eq!(opened, ["ORDERS", "SCREEN", "PAPER"]);
+    assert!(is_named("a/test.Screen.dds", &opened) && !is_named("screen/a.dds", &opened));
 }

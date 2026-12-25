@@ -18,7 +18,7 @@ use nucleo_matcher::{
 use paths::{DiskPaths, Project};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::FileType,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -604,11 +604,8 @@ impl Options {
             Some(source) => crate::lsp::compatible(source, language),
             None => language.code(),
         };
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let name = name.split('.').next().unwrap_or(name);
-        let included = || self.included.iter().any(|i| ibm_i::same(i, name));
-        let programs = language.ibm_i() && language != Language::DDS;
-        let locals = source.is_some() && (!programs || included());
+        let program = language.ibm_i() && language != Language::DDS;
+        let locals = source.is_some() && (!program || ibm_i::is_named(path, &self.included));
         relevant.then_some(Reading { language, locals })
     }
 
@@ -687,6 +684,7 @@ pub fn declarations(
     cancel: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Hit>> {
     let mut options = Options::definition(at.language);
+    let mut opened = vec![];
     // A program hides what others declare.
     if at.language.ibm_i()
         && let Some(path) = files::display(&at.path)
@@ -708,16 +706,25 @@ pub fn declarations(
             };
             return Ok(own.into_iter().map(hit).collect());
         }
-        options.included = ibm_i::included(&text);
+        [options.included, opened] = ibm_i::files(&text);
     }
     let disk = Default::default();
     if at.prose {
         return definitions(source, &at.word, at.base, &disk, cancel);
     }
     let mut hits = content(source, &at.word, at.base, &options, &disk, |_| {}, cancel)?;
-    // From a prototype, go on to the procedure.
     if at.language.ibm_i() && hits.len() > 1 {
+        // From a prototype, go on to the procedure.
         hits.retain(|hit| !at.at(hit));
+        // Many tables have a field of the same name. Begin with those of this
+        // program, then with what is near.
+        let from = at.path.to_string_lossy();
+        hits.sort_by_cached_key(|hit| {
+            let shared = hit.path.bytes().zip(from.bytes());
+            let near = shared.take_while(|(a, b)| a == b).count();
+            let used = ibm_i::is_named(&hit.path, &opened);
+            (!used, std::cmp::Reverse(near))
+        });
     }
     Ok(hits)
 }
@@ -940,6 +947,13 @@ pub fn grep(
     Ok(finish(found.into_inner().unwrap().rows))
 }
 
+// The preview leaves out the spaces that a line begins with.
+fn declares(hit: &Hit) -> Option<ibm_i::Kind> {
+    let spaces = hit.column.saturating_sub(hit.mark.as_ref()?.start);
+    let line = " ".repeat(spaces) + &hit.preview;
+    Some(ibm_i::declared(Language::detect(&hit.path, ""), &line)?.0)
+}
+
 fn finish(
     mut results: Vec<Hit>,
     query: &str,
@@ -953,12 +967,17 @@ fn finish(
         // Like a sorted list of files, whichever way the folder was read.
         let place = |hit: &Hit| (hit.ignored, Purpose::of(&hit.path), hit.path.clone());
         results.sort_by_cached_key(place);
-        // The line of a long RPG name is the same where the procedure ends.
         if matches!(options.kind, Kind::Declaration(_)) {
-            results.dedup_by(|end, start| {
-                end.path == start.path
-                    && end.preview == start.preview
-                    && end.preview.ends_with("...")
+            use ibm_i::Kind::{Procedure, Prototype};
+            let procedures = results.iter().filter(|h| declares(h) == Some(Procedure));
+            let mut procedures: HashSet<_> = procedures.map(|h| h.path.clone()).collect();
+            // Prototypes only repeat a procedure. The line of a long name is
+            // the same where the procedure ends.
+            let found = !procedures.is_empty();
+            results.retain(|hit| match declares(hit) {
+                Some(Prototype) => !found,
+                Some(Procedure) => procedures.remove(&hit.path),
+                _ => true,
             });
         }
     } else {
@@ -973,7 +992,7 @@ fn finish(
             // Keep the highest-scoring line from each file ahead of
             // repeats. A popular spelling in one fixture can otherwise
             // crowd out even exact matches in the rest of the project.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let rest: Vec<_> = results
                 .extract_if(.., |h| !seen.insert(h.path.clone()))
                 .collect();
