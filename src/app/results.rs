@@ -80,10 +80,15 @@ impl Search {
         self.stale = true;
     }
 
-    pub(super) fn place(&mut self, places: Vec<String>) {
+    // The list can be narrowed to some of the places, in the same order.
+    pub(super) fn place(&mut self, places: Vec<Hit>) {
         self.placed = true;
-        for (hit, within) in self.list.hits.iter_mut().zip(places) {
-            hit.within = within;
+        let mut places = places.into_iter();
+        for hit in self.list.hits.iter_mut().filter(|h| h.lines == 0) {
+            let at = |h: &Hit| h.path == hit.path && (h.line, h.column) == (hit.line, hit.column);
+            if let Some(place) = places.find(at) {
+                hit.within = place.within;
+            }
         }
     }
 
