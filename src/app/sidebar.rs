@@ -834,10 +834,14 @@ impl App {
                     self.icons.paint(paint, icon, mark.center(), 15., color);
                 }
             }
-            let limit = at(x + 18.).x + measure(ui, name).min(146.) + 6.;
+            // A shortened name can still be told apart. Nobody sees that counts
+            // are missing.
+            let limit = at(x + 18.).x + measure(ui, name).min(80.) + 6.;
+            let mut unread = false;
             if let Some(counts) = self.session.stats.get(row.path.as_ref()) {
                 let left = line_counts(paint, pos2(end, r.center().y), limit, *counts, &ink);
                 counted = left < end;
+                unread = !counted && *counts != Counts::default();
                 end = left;
             } else if ch.deferred && end > limit + 22. {
                 self.icons.paint(
@@ -849,7 +853,9 @@ impl App {
                 );
                 end -= 22.;
             }
+            // On its own, the icon says that code only moved.
             if end > limit + 20.
+                && !unread
                 && self
                     .session
                     .overlaps
