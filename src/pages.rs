@@ -12,7 +12,7 @@ use crate::{
     document::{Comparison, Mode, Text},
     format::FileInfo,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use changes::align;
 pub use changes::{ChangedLines, current_changes};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
@@ -103,35 +103,30 @@ impl Book {
             removed: Default::default(),
         }))
     }
-    // Keep already published pages readable after an interrupted stream.
-    // The full-file copy and diff workers still require a complete input.
+    /// How many pages can be read, and whether that is all of them. Those
+    /// before an error count, but a copy of the whole file fails.
     pub fn count(&self) -> Result<(usize, bool)> {
-        self.extent(true)
-    }
-
-    pub fn status(&self) -> Result<(usize, bool)> {
-        self.extent(false)
-    }
-
-    fn extent(&self, partial: bool) -> Result<(usize, bool)> {
         let mut ready = usize::MAX;
         let mut total = 0;
         for side in self.sides.iter().flatten() {
-            let (n, done) = side.count().or_else(|e| {
-                let n = side.index.lock().unwrap().blocks.len();
-                if partial && n != 0 {
-                    Ok((n, true))
-                } else {
-                    Err(e)
-                }
-            })?;
+            let (n, done) = side.count();
             if !done {
                 ready = ready.min(n);
+            } else if n == 0
+                && let Some(error) = side.error()
+            {
+                bail!("{error}");
             }
             total = total.max(n);
         }
         Ok((total.min(ready), ready == usize::MAX))
     }
+
+    /// Why the rest is missing.
+    pub fn error(&self) -> Option<String> {
+        self.sides.iter().flatten().find_map(Side::error)
+    }
+
     fn input(&self, side: usize) -> Option<&Side> {
         if self.comparison == Comparison::Same && self.mode == Mode::Compare {
             self.sides[1].as_ref()
@@ -144,8 +139,9 @@ impl Book {
         let Some(side) = self.input(side) else {
             return true;
         };
-        let idx = side.index.lock().unwrap();
-        idx.done && idx.blocks.get(page).map(Block::end) == idx.blocks.last().map(Block::end)
+        let (count, done) = side.count();
+        let end = |page| side.block(page).as_ref().map(Block::end);
+        done && end(page) == count.checked_sub(1).and_then(end)
     }
     // The text of one version if no line of it goes on in another block.
     fn whole_lines<'a>(
@@ -243,21 +239,10 @@ impl Book {
         let Some(block) = side.block(page) else {
             return Ok(String::new());
         };
-        let len = loop {
-            let idx = side.index.lock().unwrap();
-            if idx.blocks.is_empty()
-                && let Some(error) = &idx.error
-            {
-                anyhow::bail!("{error}")
-            }
-            let available = idx.blocks.last().unwrap().end() - block.end();
-            if idx.done || available >= OVERLAP {
-                break available.min(OVERLAP) as usize;
-            }
-            drop(idx);
-            ensure!(!cancel(), "Cancelled");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        };
+        let len = side.wait(cancel, |index| {
+            let available = index.blocks.last()?.end() - block.end();
+            (index.end.is_some() || available >= OVERLAP).then(|| available.min(OVERLAP) as usize)
+        })?;
         let mut bytes = vec![0; len];
         side.store.read(&mut bytes, block.end())?;
         let first = bytes
@@ -287,7 +272,7 @@ impl Book {
                         .saturating_sub((count - 1) as u64 * ROWS as u64)
                         as usize;
                 }
-                let idx = side.index.lock().unwrap();
+                let idx = side.index();
                 if idx.blocks.len() != count {
                     return 0;
                 }
@@ -346,15 +331,8 @@ impl Book {
         if self.hex {
             return self.hex_change(start, back, cancel);
         }
-        loop {
-            ensure!(!cancel(), "Cancelled");
-            let idx = target.index.lock().unwrap();
-            if idx.blocks.is_empty()
-                && let Some(error) = &idx.error
-            {
-                anyhow::bail!("{error}");
-            }
-            let pages = &idx.changes;
+        target.wait(&cancel, |index| {
+            let pages = &index.changes;
             let next = if back {
                 let i = pages.partition_point(|m| m.page < start);
                 pages[..i].last()
@@ -362,16 +340,14 @@ impl Book {
                 let i = pages.partition_point(|m| m.page <= start);
                 pages[i..].iter().find(|m| m.starts)
             };
-            if let Some(m) = next {
-                return Ok(m.page);
-            }
-            if idx.done {
-                let wrap = if back { pages.last() } else { pages.first() };
-                return Ok(wrap.map_or(start, |m| m.page));
-            }
-            drop(idx);
-            std::thread::sleep(std::time::Duration::from_millis(3));
-        }
+            let next = match next {
+                None if index.end.is_none() => return None,
+                None if back => pages.last(),
+                None => pages.first(),
+                next => next,
+            };
+            Some(next.map_or(start, |m| m.page))
+        })
     }
 
     // What is behind a page of a hex view. All but the last are HEX_BYTES long.
@@ -388,22 +364,19 @@ impl Book {
 
     // Hex has no alignment index. Reuse two raw buffers across the scan.
     fn hex_change(&self, start: usize, back: bool, cancel: impl Fn() -> bool) -> Result<usize> {
+        // The file can have become shorter.
+        let start = self.available_page(start, &cancel)?;
         let mut page = start;
         let mut buffers = [vec![], vec![]];
         loop {
             ensure!(!cancel(), "Cancelled");
-            let (count, done) = self.count()?;
-            page = if back && page > 0 {
+            page = if !back {
+                let next = self.available_page(page + 1, &cancel)?;
+                if next == page { 0 } else { next }
+            } else if page > 0 {
                 page - 1
-            } else if !back && page + 1 < count {
-                page + 1
-            } else if !done {
-                std::thread::sleep(std::time::Duration::from_millis(3));
-                continue;
-            } else if back {
-                count.saturating_sub(1)
             } else {
-                0
+                self.available_page(usize::MAX, &cancel)?
             };
             if page == start {
                 return Ok(start);
@@ -422,7 +395,7 @@ impl Book {
         let Some(target) = &self.sides[1] else {
             return false;
         };
-        let idx = target.index.lock().unwrap();
+        let idx = target.index();
         idx.changes
             .binary_search_by_key(&page, |m| m.page)
             .is_ok_and(|i| idx.changes[i].continued)
@@ -432,7 +405,7 @@ impl Book {
         let Some(target) = &self.sides[1] else {
             return false;
         };
-        let idx = target.index.lock().unwrap();
+        let idx = target.index();
         let start = idx.changes.partition_point(|m| m.page < first / 64);
         for m in &idx.changes[start..] {
             let page = m.page;
@@ -461,41 +434,28 @@ impl Book {
             return Ok(());
         };
         let mut buf = vec![];
-        let mut i = 0;
-        loop {
+        let mut page = 0;
+        while let Some(block) = input.next(page, cancel)? {
             ensure!(!cancel(), "Cancelled");
-            let (n, done) = input.count()?;
-            if i >= n {
-                if done {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                continue;
-            }
+            block.read(&input.store, &mut buf)?;
             if self.hex {
-                out.write_all(input.read(i, true, &mut vec![])?.0.as_bytes())?;
+                out.write_all(hex_dump(&buf, block.offset).as_bytes())?;
             } else {
-                let block = input.index.lock().unwrap().blocks[i];
-                block.read(&input.store, &mut buf)?;
                 out.write_all(String::from_utf8_lossy(&buf).as_bytes())?;
             }
-            i += 1;
+            page += 1;
         }
         Ok(())
     }
 
     pub fn bytes(&self, side: usize) -> Option<u64> {
         let input = self.input(side)?;
-        let index = input.index.lock().unwrap();
-        let size = if let Some(size) = input.direct {
-            size
-        } else {
-            if !index.done || index.error.is_some() {
-                return None;
-            }
-            index.blocks.last()?.end() - index.blocks[0].offset
-        };
-        Some(size)
+        if input.direct.is_some() {
+            return input.direct;
+        }
+        let index = input.index();
+        let complete = index.end == Some(Ok(()));
+        complete.then_some(index.blocks.last()?.end() - index.blocks[0].offset)
     }
 
     pub fn output_size(&self, side: usize) -> Option<u64> {
@@ -523,35 +483,22 @@ impl Book {
         if self.hex {
             return Ok(at.0 / ROWS);
         }
-        loop {
-            let idx = side.index.lock().unwrap();
-            if idx.blocks.is_empty()
-                && let Some(error) = &idx.error
-            {
-                anyhow::bail!("{error}");
-            }
-            let end = idx.blocks.partition_point(|b| b.at <= at);
+        side.wait(&cancel, |index| {
+            let blocks = &index.blocks;
+            let end = blocks.partition_point(|b| b.at <= at);
             // Aligned insertions and deletions can have zero length on this side.
-            let page = idx.blocks[..end].iter().rposition(|b| b.len != 0);
-            if idx.done || end < idx.blocks.len() || page.is_some_and(|p| idx.blocks[p].at == at) {
-                return Ok(page.unwrap_or(0));
-            }
-            drop(idx);
-            ensure!(!cancel(), "Cancelled");
-            std::thread::sleep(std::time::Duration::from_millis(3));
-        }
+            let page = blocks[..end].iter().rposition(|b| b.len != 0);
+            (index.end.is_some() || end < blocks.len() || page.is_some_and(|p| blocks[p].at == at))
+                .then_some(page.unwrap_or(0))
+        })
     }
     // A saved position can point past EOF after a file shrinks. Wait only
     // until the requested block exists or the index reaches the new end.
-    pub fn available_page(&self, page: usize, cancelled: impl Fn() -> bool) -> Result<usize> {
-        loop {
-            let (n, done) = self.count()?;
-            if done || n > page {
-                return Ok(page.min(n.saturating_sub(1)));
-            }
-            ensure!(!cancelled(), "Cancelled");
-            std::thread::sleep(std::time::Duration::from_millis(2));
+    pub fn available_page(&self, page: usize, cancel: impl Fn() -> bool) -> Result<usize> {
+        for side in self.sides.iter().flatten() {
+            side.reach(page, &cancel)?;
         }
+        Ok(page.min(self.count()?.0.saturating_sub(1)))
     }
 
     pub fn page(self: &Arc<Self>, page: usize, cancelled: impl Fn() -> bool) -> Result<Text> {
@@ -638,12 +585,51 @@ mod tests {
         let data = "line\n".repeat(4 * ROWS).into_bytes();
         for (hex, expected) in [(true, "00004000  "), (false, "line")] {
             let side = Side::new(Source::bytes(data.clone()), hex, UTF_8)?;
-            while !side.count()?.1 {
-                std::thread::yield_now();
-            }
+            side.reach(usize::MAX, &|| false)?;
             let (text, _) = side.read(usize::from(hex), hex, &mut vec![])?;
             assert!(text.starts_with(expected));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_leaves_what_was_read_before_it() -> Result<()> {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("the end is missing"))
+            }
+        }
+        let broken = |pages| {
+            let input = Input::Expanded(Box::new(Broken));
+            Source::new(input, "line\n".repeat(pages * ROWS).into_bytes(), 0)
+        };
+        let open = |sources, mode| {
+            let info = Default::default();
+            Book::new(sources, mode, Default::default(), false, 0, info)
+        };
+        let book = open([None, Some(broken(3))], Mode::Current)?;
+        assert_eq!(book.available_page(usize::MAX, || false)?, 2);
+        assert_eq!(book.error().as_deref(), Some("the end is missing"));
+        assert!(book.write_side(1, &mut vec![], &|| false).is_err());
+        let book = open([None, Some(broken(0))], Mode::Current)?;
+        assert!(book.page(0, || false).is_err());
+        let book = open([Some(broken(5)), Some(broken(5))], Mode::Compare)?;
+        assert_eq!(book.change_page(1, false, || false)?, 1);
+        assert!(book.error().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_in_a_file_that_became_shorter_comes_to_an_end() -> Result<()> {
+        let (_a, old) = live(&[0; 2 * HEX_BYTES])?;
+        let (_b, new) = live(&[0; 2 * HEX_BYTES])?;
+        let info = Default::default();
+        let sources = [Some(old), Some(new)];
+        let book = Book::new(sources, Mode::Compare, Default::default(), true, 0, info)?;
+        assert_eq!(book.change_page(9, false, || false)?, 1);
+        assert_eq!(book.change_page(9, true, || false)?, 1);
+        assert_eq!([0, 1].map(|page| book.at_end(1, page)), [false, true]);
         Ok(())
     }
 

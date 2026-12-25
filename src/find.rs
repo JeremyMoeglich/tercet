@@ -223,13 +223,9 @@ impl Pattern {
                 if cancel() {
                     return Err("Cancelled".into());
                 }
-                let (n, done) = book.count().map_err(|e| e.to_string())?;
-                if page >= n {
-                    if done {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    continue;
+                let available = book.available_page(page, &cancel);
+                if available.map_err(|e| e.to_string())? < page {
+                    break;
                 }
                 index.starts.push(total);
                 if resume.iter().any(|r| r.previous.is_some()) {
@@ -241,7 +237,8 @@ impl Pattern {
                     };
                     let mut found = tally()?;
                     if found.is_none() && page >= learned {
-                        learned = n.min(page + 8);
+                        let ready = book.count().map_err(|e| e.to_string())?.0;
+                        learned = ready.min(page + 8);
                         book.learn(page..learned, split, |t| older(t, split), &cancel);
                         found = tally()?;
                     }

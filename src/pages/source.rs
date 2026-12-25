@@ -166,7 +166,10 @@ impl Source {
     pub(super) fn from_input(mut input: Input, size: u64) -> Result<Self> {
         let mut prefix = vec![];
         input.by_ref().take(16384).read_to_end(&mut prefix)?;
-        Ok(Self {
+        Ok(Self::new(input, prefix, size))
+    }
+    pub(super) fn new(input: Input, prefix: Vec<u8>, size: u64) -> Self {
+        Self {
             input,
             size,
             prefix,
@@ -176,21 +179,12 @@ impl Source {
             packed: None,
             inks: None,
             known: vec![],
-        })
+        }
     }
     // Already buffered inputs don't need a second copy of the same bytes.
     pub fn bytes(data: Vec<u8>) -> Self {
-        Self {
-            size: data.len() as u64,
-            prefix: data,
-            input: Input::Empty,
-            original_encoding: None,
-            path: None,
-            link: false,
-            packed: None,
-            inks: None,
-            known: vec![],
-        }
+        let size = data.len() as u64;
+        Self::new(Input::Empty, data, size)
     }
 
     // Following a large log shouldn't read all of it again for each line.
@@ -205,10 +199,8 @@ impl Source {
             && book.at_end(1, last.page)
         {
             let now = Side {
-                store: file.try_clone()?.into(),
-                direct: None,
-                index: side.index.clone(),
-                inks: None,
+                shared: side.shared.clone(),
+                ..Side::over(file.try_clone()?.into(), None)
             };
             // The file may be shorter than before.
             let same = now
@@ -220,7 +212,7 @@ impl Source {
                         .eq(lines)
                 });
             if same {
-                self.known = side.index.lock().unwrap().blocks[..=last.page].to_vec();
+                self.known = side.index().blocks[..=last.page].to_vec();
             }
         }
         Ok(())

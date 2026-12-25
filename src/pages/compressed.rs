@@ -137,17 +137,8 @@ impl Source {
         if prefix.len() as u64 <= SMALL_FILE {
             return Ok(Self::bytes(prefix));
         }
-        Ok(Self {
-            known: vec![],
-            input: Input::Expanded(Box::new(reader)),
-            size: prefix.len() as u64,
-            prefix,
-            original_encoding: None,
-            path: None,
-            link: false,
-            packed: None,
-            inks: None,
-        })
+        let size = prefix.len() as u64;
+        Ok(Self::new(Input::Expanded(Box::new(reader)), prefix, size))
     }
 
     pub fn buffer_up_to(&mut self, max: u64) -> Result<()> {

@@ -2,12 +2,13 @@
 //! can be shown without the rest.
 use super::{HEX_BYTES, Input, ROWS, Source, Spool, hex::hex_dump, spool::Store, terminal};
 use crate::work::caught;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use encoding_rs::{Encoding, UTF_8};
 use std::{
     fs::File,
     io::{self, Cursor, Read, Write},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
+    time::Duration,
 };
 
 const SEGMENT: usize = 4096;
@@ -63,24 +64,53 @@ pub struct Index {
     pub blocks: Vec<Block>,
     pub changes: Vec<Marks>, // Both sides use the aligned target index.
     pub tail_rows: usize,
-    pub done: bool,
-    pub error: Option<String>,
+    /// Set once no more blocks follow. An error leaves those before it.
+    pub end: Option<Result<(), String>>,
 }
+
+#[derive(Default)]
+pub struct Shared {
+    index: Mutex<Index>,
+    grown: Condvar,
+}
+
+/// Held by the thread that fills an index. It stops once nobody reads it.
+pub struct Output(Weak<Shared>);
+
+impl Output {
+    pub fn wanted(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut Index)) {
+        if let Some(shared) = self.0.upgrade() {
+            change(&mut shared.index.lock().unwrap());
+            shared.grown.notify_all();
+        }
+    }
+
+    pub fn end(&self, result: Result<(), String>) {
+        self.update(|index| index.end = Some(result));
+    }
+}
+
+/// One version, or a part of it that lines up with the other one.
 pub struct Side {
     pub store: Store,
+    /// The size of a file whose hex rows need no index.
     pub direct: Option<u64>,
-    pub index: Arc<Mutex<Index>>,
+    pub shared: Arc<Shared>,
     pub inks: Option<terminal::SharedInks>,
 }
 
 impl Side {
     pub fn new(mut source: Source, hex: bool, encoding: &'static Encoding) -> Result<Self> {
         if hex && let Input::File(f, _) = &source.input {
+            let side = Self::over(f.try_clone()?.into(), None);
+            side.index().end = Some(Ok(()));
             return Ok(Self {
-                store: f.try_clone()?.into(),
                 direct: Some(source.size),
-                index: Default::default(),
-                inks: None,
+                ..side
             });
         }
         let (store, mut output) = match &source.input {
@@ -94,67 +124,117 @@ impl Side {
                 (output.reader(), Some(output))
             }
         };
-        let inks = source.inks.clone();
         let mut start = Block::default();
-        let mut blocks = vec![];
+        let side = Self::over(store, source.inks);
         if output.is_none()
             && let Some(last) = source.known.pop()
         {
             start = Block { len: 0, ..last };
-            blocks = std::mem::take(&mut source.known);
+            side.index().blocks = source.known;
         } else if source.prefix.starts_with(b"\xef\xbb\xbf") {
             start.offset = 3;
         }
-        let index = Arc::new(Mutex::new(Index {
-            blocks,
-            ..Default::default()
-        }));
-        let weak = Arc::downgrade(&index);
+        let index = side.output();
         std::thread::spawn(move || {
             let result = caught(|| match (source.input, &mut output) {
-                (Input::File(live, _), None) => index_utf8(live, &weak, start),
+                (Input::File(live, _), None) => index_utf8(live, &index, start),
                 (input, Some(output)) => {
                     let reader = Cursor::new(source.prefix).chain(input);
-                    stream(reader, output, &weak, hex, encoding)
+                    stream(reader, output, &index, hex, encoding)
                 }
                 (_, None) => unreachable!("only files are read in place"),
-            })
-            .flatten();
-            if let Some(index) = weak.upgrade() {
-                let mut idx = index.lock().unwrap();
-                idx.done = true;
-                idx.error = result.err().map(|e| e.to_string());
-            }
+            });
+            index.end(result.flatten().map_err(|e| e.to_string()));
         });
-        Ok(Self {
+        Ok(side)
+    }
+
+    /// Has no blocks yet. Its `output` takes them.
+    pub fn over(store: Store, inks: Option<terminal::SharedInks>) -> Self {
+        Self {
             store,
             direct: None,
-            index,
+            shared: Default::default(),
             inks,
+        }
+    }
+
+    pub fn output(&self) -> Output {
+        Output(Arc::downgrade(&self.shared))
+    }
+
+    pub fn index(&self) -> MutexGuard<'_, Index> {
+        self.shared.index.lock().unwrap()
+    }
+
+    /// Returns what `find` answers as soon as it does. An incomplete version
+    /// has what was read before the error, unless that is nothing or `find`
+    /// has no answer without the rest. Never wait on the window's thread.
+    pub fn wait<T>(
+        &self,
+        cancel: &impl Fn() -> bool,
+        find: impl Fn(&Index) -> Option<T>,
+    ) -> Result<T> {
+        let mut index = self.index();
+        loop {
+            let found = find(&index);
+            if let Some(Err(error)) = &index.end
+                && (found.is_none() || index.blocks.is_empty())
+            {
+                bail!("{error}");
+            }
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            ensure!(!cancel(), "Cancelled");
+            // Nothing announces that the answer is no longer wanted.
+            let pause = Duration::from_millis(5);
+            index = self.shared.grown.wait_timeout(index, pause).unwrap().0;
+        }
+    }
+
+    /// Waits for this block, or for the end if there is none.
+    pub fn reach(&self, page: usize, cancel: &impl Fn() -> bool) -> Result<()> {
+        self.wait(cancel, |index| {
+            (index.blocks.len() > page || index.end.is_some()).then_some(())
         })
     }
-    pub fn count(&self) -> Result<(usize, bool)> {
-        if let Some(size) = self.direct {
-            return Ok((size.div_ceil(HEX_BYTES as u64) as usize, true));
+
+    /// For a reader who needs all of the blocks, one after the other.
+    pub fn next(&self, page: usize, cancel: &impl Fn() -> bool) -> Result<Option<Block>> {
+        if self.direct.is_some() {
+            return Ok(self.block(page));
         }
-        let index = self.index.lock().unwrap();
-        if let Some(e) = &index.error {
-            anyhow::bail!("{e}");
-        }
-        Ok((index.blocks.len(), index.done))
+        self.wait(cancel, |index| match index.blocks.get(page) {
+            None if index.end != Some(Ok(())) => None,
+            block => Some(block.copied()),
+        })
     }
+
+    pub fn count(&self) -> (usize, bool) {
+        if let Some(size) = self.direct {
+            return (size.div_ceil(HEX_BYTES as u64) as usize, true);
+        }
+        let index = self.index();
+        (index.blocks.len(), index.end.is_some())
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.index().end.clone()?.err()
+    }
+
     pub fn block(&self, page: usize) -> Option<Block> {
-        if let Some(size) = self.direct {
-            let offset = page as u64 * HEX_BYTES as u64;
-            Some(Block {
-                offset,
-                len: size.saturating_sub(offset).min(HEX_BYTES as u64) as usize,
-                at: (page * ROWS, 0),
-            })
-        } else {
-            self.index.lock().unwrap().blocks.get(page).copied()
-        }
+        let Some(size) = self.direct else {
+            return self.index().blocks.get(page).copied();
+        };
+        let offset = page as u64 * HEX_BYTES as u64;
+        (offset < size).then(|| Block {
+            offset,
+            len: (size - offset).min(HEX_BYTES as u64) as usize,
+            at: (page * ROWS, 0),
+        })
     }
+
     pub fn read(
         &self,
         page: usize,
@@ -198,23 +278,23 @@ impl Side {
 
 // A live UTF-8 worktree file is already seekable. Index offsets on the
 // original descriptor without writing a second copy, even for sparse files.
-fn index_utf8(file: File, weak: &Weak<Mutex<Index>>, mut block: Block) -> Result<()> {
+fn index_utf8(file: File, output: &Output, mut block: Block) -> Result<()> {
     let mut reader = Input::File(file, block.offset);
     let mut buffer = vec![0; 65536];
     let (mut line, mut column) = block.at;
-    while weak.strong_count() > 0 {
-        let n = reader.read(&mut buffer)?;
-        let Some(index) = weak.upgrade() else { break };
-        let publish = |block: &mut Block, at: (usize, usize)| {
-            let mut idx = index.lock().unwrap();
-            idx.tail_rows = at.0 - block.at.0 + usize::from(at.1 != 0);
-            idx.blocks.push(*block);
-            *block = Block {
-                offset: block.end(),
-                len: 0,
-                at,
-            };
+    let publish = |block: &mut Block, at: (usize, usize)| {
+        output.update(|index| {
+            index.tail_rows = at.0 - block.at.0 + usize::from(at.1 != 0);
+            index.blocks.push(*block);
+        });
+        *block = Block {
+            offset: block.end(),
+            len: 0,
+            at,
         };
+    };
+    while output.wanted() {
+        let n = reader.read(&mut buffer)?;
         if n == 0 {
             if block.len > 0 {
                 publish(&mut block, (line, column));
@@ -244,7 +324,7 @@ fn index_utf8(file: File, weak: &Weak<Mutex<Index>>, mut block: Block) -> Result
 fn stream(
     mut input: impl Read,
     output: &mut Spool,
-    weak: &Weak<Mutex<Index>>,
+    index: &Output,
     hex: bool,
     encoding: &'static Encoding,
 ) -> Result<()> {
@@ -256,24 +336,23 @@ fn stream(
     let mut block = Vec::new();
     let mut rows = 0;
     let mut flush = |block: &mut Vec<u8>, at: (usize, usize), rows: usize| -> Result<()> {
-        if !block.is_empty()
-            && let Some(index) = weak.upgrade()
-        {
+        if !block.is_empty() {
             output.write_all(block)?;
-            let mut index = index.lock().unwrap();
-            index.blocks.push(Block {
-                offset,
-                len: block.len(),
-                at,
+            index.update(|index| {
+                index.blocks.push(Block {
+                    offset,
+                    len: block.len(),
+                    at,
+                });
+                index.tail_rows = rows + usize::from(!block.ends_with(b"\n"));
             });
-            index.tail_rows = rows + usize::from(!block.ends_with(b"\n"));
             offset += block.len() as u64;
             block.clear();
         }
         Ok(())
     };
     let mut start = at;
-    while weak.strong_count() > 0 {
+    while index.wanted() {
         let n = match input.read(&mut raw) {
             Ok(n) => n,
             Err(error) => {

@@ -269,7 +269,7 @@ impl App {
         }
         match &self.session.doc {
             Some(Document::Text(t)) => {
-                let (_, done) = t.book.as_ref()?.status().ok()?;
+                let (_, done) = t.book.as_ref()?.count().ok()?;
                 (!done).then(|| working("Indexing file".into(), DIM))
             }
             _ => None,

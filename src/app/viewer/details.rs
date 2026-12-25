@@ -135,7 +135,7 @@ pub(super) fn file_notes(ui: &mut Ui, r: &Session, format: Format) -> Option<com
         notes.push(format!("Line endings{block}   {a} → {b}"));
     }
     let broken = match &r.doc {
-        Some(Document::Text(t)) => t.book.as_ref().and_then(|b| b.status().err()),
+        Some(Document::Text(t)) => t.book.as_ref().and_then(|b| b.error()),
         _ => None,
     };
     if let Some(e) = &broken {

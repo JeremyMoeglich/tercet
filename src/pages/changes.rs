@@ -1,15 +1,15 @@
 //! Compares two versions a few blocks at a time, however long they are.
 use super::{
     ROWS, Source,
-    index::{Block, Marks, Side, tail_column},
+    index::{Block, Marks, Output, Side, tail_column},
 };
 use crate::{
     document::{Comparison, Text},
     work::caught,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use encoding_rs::Encoding;
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 // Look ahead on both sides, then cut the next page at the same *diff row*.
 // An insertion consumes only target lines. Carry the unused source lines
@@ -23,21 +23,13 @@ struct Window {
     column: usize,
 }
 impl Window {
-    fn fill(&mut self, side: &Side, cancelled: &impl Fn() -> bool) -> Result<()> {
+    fn fill(&mut self, side: &Side, cancel: &impl Fn() -> bool) -> Result<()> {
+        ensure!(!cancel(), "Cancelled");
         let mut lines = self.data.iter().filter(|&&b| b == b'\n').count();
         while lines < 2 * ROWS && self.data.len() < 1024 * 1024 {
-            if cancelled() {
-                return Ok(());
-            }
-            let (n, done) = side.count()?;
-            if self.next >= n {
-                if done {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                continue;
-            }
-            let Block { offset, len, .. } = side.index.lock().unwrap().blocks[self.next];
+            let Some(Block { offset, len, .. }) = side.next(self.next, cancel)? else {
+                break;
+            };
             if self.next == 0 {
                 self.offset = offset;
             }
@@ -154,7 +146,7 @@ impl ChangedLines {
                 for (window, source) in windows.iter_mut().zip(inputs.iter()) {
                     window.fill(source, cancel)?;
                 }
-                if cancel() || windows.iter().all(|w| w.data.is_empty()) {
+                if windows.iter().all(|w| w.data.is_empty()) {
                     return Ok(false);
                 }
                 self.ranges.clear();
@@ -197,13 +189,13 @@ pub fn current_changes(
         ..Default::default()
     };
     let mut eof = 0;
-    while !cancel() {
+    loop {
         a.fill(&previous, &cancel)?;
         if let Some(side) = book.and_then(|book| book.sides[1].as_ref()) {
             b.fill(side, &cancel)?;
         }
-        if cancel() || (a.data.is_empty() && b.data.is_empty()) {
-            break;
+        if a.data.is_empty() && b.data.is_empty() {
+            return Ok(());
         }
         let mut batch = Vec::new();
         let ([left, right], _) = aligned_cut(
@@ -225,13 +217,12 @@ pub fn current_changes(
         if b.data.is_empty()
             && book
                 .and_then(|book| book.sides[1].as_ref())
-                .is_none_or(|side| side.count().is_ok_and(|(n, done)| done && b.next == n))
+                .is_none_or(|side| side.count() == (b.next, true))
         {
             eof = eof.max(block.at.0 + rows);
         }
         publish(batch);
     }
-    Ok(())
 }
 
 pub fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
@@ -239,74 +230,63 @@ pub fn align(sides: &mut [Option<Side>; 2], comparison: Comparison) {
         return;
     };
     let swap = |side: &mut Side| {
-        let output = Side {
-            store: side.store.clone(),
-            direct: None,
-            index: Default::default(),
-            inks: side.inks.clone(),
-        };
+        let output = Side::over(side.store.clone(), side.inks.clone());
         std::mem::replace(side, output)
     };
     let input = [swap(a), swap(b)];
-    let outputs = [Arc::downgrade(&a.index), Arc::downgrade(&b.index)];
+    let outputs = [a.output(), b.output()];
     std::thread::spawn(move || {
-        let cancel = || outputs[0].strong_count() == 0;
-        let result = caught(|| -> Result<()> {
-            let mut windows = [Window::default(), Window::default()];
-            let mut at_boundary = false;
-            while !cancel() {
-                for (window, side) in windows.iter_mut().zip(&input) {
-                    window.fill(side, &cancel)?;
-                }
-                if windows.iter().all(|w| w.data.is_empty()) || cancel() {
-                    break;
-                }
-                let mut last_end = None;
-                let mut continued = false;
-                let mut starts = false;
-                let (cut, masks) = aligned_cut(
-                    &windows[0].data,
-                    &windows[1].data,
-                    comparison,
-                    |[_, at], [_, added]| {
-                        if last_end.is_none() && at_boundary && at == 0 {
-                            continued = true;
-                        } else {
-                            starts = true;
-                        }
-                        last_end = Some(at + added);
-                    },
-                );
-                at_boundary = last_end == Some(cut[1]);
-                for i in 0..2 {
-                    let (block, rows) = windows[i].take(cut[i]);
-                    if let Some(idx) = outputs[i].upgrade() {
-                        let mut idx = idx.lock().unwrap();
-                        if i == 1 && last_end.is_some() {
-                            let page = idx.blocks.len();
-                            idx.changes.push(Marks {
-                                page,
-                                masks,
-                                continued,
-                                starts,
-                            });
-                        }
-                        idx.blocks.push(block);
-                        idx.tail_rows = rows;
-                    }
-                }
-            }
-            Ok(())
-        })
-        .flatten();
+        let result = caught(|| publish_aligned(&input, &outputs, comparison)).flatten();
+        let result = result.map_err(|e| e.to_string());
         for output in outputs {
-            if let Some(index) = output.upgrade() {
-                let mut idx = index.lock().unwrap();
-                idx.done = true;
-                idx.error = result.as_ref().err().map(|e| e.to_string());
-            }
+            output.end(result.clone());
         }
     });
+}
+
+fn publish_aligned(input: &[Side; 2], outputs: &[Output; 2], comparison: Comparison) -> Result<()> {
+    let mut windows = [Window::default(), Window::default()];
+    let mut at_boundary = false;
+    loop {
+        for (window, side) in windows.iter_mut().zip(input) {
+            window.fill(side, &|| !outputs[0].wanted())?;
+        }
+        if windows.iter().all(|w| w.data.is_empty()) {
+            return Ok(());
+        }
+        let mut last_end = None;
+        let mut continued = false;
+        let mut starts = false;
+        let (cut, masks) = aligned_cut(
+            &windows[0].data,
+            &windows[1].data,
+            comparison,
+            |[_, at], [_, added]| {
+                if last_end.is_none() && at_boundary && at == 0 {
+                    continued = true;
+                } else {
+                    starts = true;
+                }
+                last_end = Some(at + added);
+            },
+        );
+        at_boundary = last_end == Some(cut[1]);
+        for i in 0..2 {
+            let (block, rows) = windows[i].take(cut[i]);
+            outputs[i].update(|index| {
+                if i == 1 && last_end.is_some() {
+                    index.changes.push(Marks {
+                        page: index.blocks.len(),
+                        masks,
+                        continued,
+                        starts,
+                    });
+                }
+                index.blocks.push(block);
+                index.tail_rows = rows;
+            });
+        }
+    }
 }
 
 #[test]
