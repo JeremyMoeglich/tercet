@@ -173,7 +173,7 @@ impl View {
         let mouse = &frame.mouse;
         if mouse.pressed
             && (response.is_pointer_button_down_on() || response.clicked())
-            && !ui.input(|s| s.modifiers.command)
+            && !crate::keys::held(ui.ctx()).command
             && let Some(p) = ui.input(|s| s.pointer.press_origin()).or(mouse.at)
         {
             let at = (piece.i, piece.columns(p.x).0);
@@ -313,6 +313,7 @@ fn the_pointer_the_click_and_the_menu_agree() {
         // The text begins after three digits, and a letter is 8.4 wide.
         let pos = pos2(59. + column as f32 * 8.4, (line as f32 + 0.5) * HEIGHT);
         let mut frame = |events: Vec<Event>| {
+            crate::keys::note_press(&ctx, &events);
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 400.))),
                 events,
@@ -342,7 +343,7 @@ fn the_pointer_the_click_and_the_menu_agree() {
             pos,
             button,
             pressed,
-            modifiers: Default::default(),
+            modifiers: Modifiers::COMMAND,
         };
         frame(vec![]);
         frame(vec![Event::PointerMoved(pos)]);
@@ -352,8 +353,9 @@ fn the_pointer_the_click_and_the_menu_agree() {
         let (_, hand, _) = frame(vec![]);
         assert_eq!(hand, leads != "nothing", "{leads}");
         frame(vec![button(PointerButton::Primary, true)]);
-        let (action, ..) = frame(vec![button(PointerButton::Primary, false)]);
+        // The key can be let go first.
         frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        let (action, ..) = frame(vec![button(PointerButton::Primary, false)]);
         let name = |a: &TextAction| matches!(a, TextAction::Navigate(_, Target::Definition));
         let clicked = match action {
             Some(TextAction::Open(_, Some((_, a)))) if name(&a) => "a link or a name",

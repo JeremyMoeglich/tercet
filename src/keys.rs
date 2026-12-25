@@ -1,6 +1,6 @@
 //! Application shortcuts require the exact modifiers. Extra Alt or Shift
 //! can produce text or a different command on the same key.
-use eframe::egui::{Context, Event, InputState, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{Context, Event, Id, InputState, Key, KeyboardShortcut, Modifiers};
 
 // Keep arrows and Enter together when a filter or search hasn't returned
 // yet. Editing the query or leaving the picker drops the pending input.
@@ -42,6 +42,32 @@ pub fn press(e: &Event) -> Option<(Key, Modifiers, bool)> {
 
 pub fn presses(input: &InputState) -> impl Iterator<Item = (Key, Modifiers, bool)> + '_ {
     input.events.iter().filter_map(press)
+}
+
+/// Remember what is held when the mouse button goes down.
+pub fn note_press(ctx: &Context, events: &[Event]) {
+    use eframe::egui::PointerButton::Primary;
+    for event in events {
+        if let Event::PointerButton {
+            button: Primary,
+            pressed: true,
+            modifiers,
+            ..
+        } = *event
+        {
+            ctx.data_mut(|d| d.insert_temp(Id::unique("press"), modifiers));
+        }
+    }
+}
+
+/// What a click counts with. Fingers leave the key and the button together, so
+/// from the press until the release this is what was held at the press.
+pub fn held(ctx: &Context) -> Modifiers {
+    let press = ctx.data(|d| d.get_temp(Id::unique("press")));
+    ctx.input(|i| {
+        let clicking = i.pointer.primary_down() || i.pointer.primary_released();
+        press.filter(|_| clicking).unwrap_or(i.modifiers)
+    })
 }
 
 pub fn matches(event: &Event, shortcut: KeyboardShortcut) -> bool {

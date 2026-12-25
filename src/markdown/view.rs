@@ -762,9 +762,9 @@ impl Preview {
             response.hover_pos().filter(|_| !drag)
         };
         let link = at.and_then(|at| self.link(&cells, &images, at));
-        let command = ui.input(|i| i.modifiers.command);
+        let held = crate::keys::held(ui.ctx());
         let covered = at
-            .filter(|_| link.is_none() && (menu || command))
+            .filter(|_| link.is_none() && (menu || held.command))
             .and_then(|at| self.covered(&cells, at));
         let candidates = covered.and_then(|at| {
             let found = self.candidates(at)?;
@@ -796,7 +796,7 @@ impl Preview {
                 action = Some(Action::Follow);
             } else {
                 let at = pointer.and_then(|at| self.point(&cells, at));
-                self.select_unit(at, &response, ui.input(|i| i.modifiers.shift));
+                self.select_unit(at, &response, held.shift);
             }
             ui.ctx().request_repaint();
         }

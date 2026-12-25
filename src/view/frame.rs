@@ -132,12 +132,13 @@ impl View {
         let keys = active && !popup_open && !ui.ctx().egui_wants_keyboard_input();
         let language = self.options.language_of(t.file_info);
         let hover = matches!(input, TextInput::Hover) && !popup_open;
+        let command = crate::keys::held(ui.ctx()).command;
         let mouse = ui.input(|i| Mouse {
             at: i.pointer.interact_pos(),
             pressed: i.pointer.primary_pressed(),
             down: i.pointer.primary_down(),
             hover: hover && !i.pointer.primary_down(),
-            follow: active && !popup_open && i.modifiers.command,
+            follow: active && !popup_open && command,
         });
         let grid = self.grid(ui, t, prefs);
         let found = self.find.reveal(t, self.rows(t));

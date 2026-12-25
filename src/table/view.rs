@@ -827,19 +827,19 @@ impl Table {
         } else if row >= s.rows.len() || col >= s.columns.len() {
             return false;
         }
-        let (shift, jump) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        let held = crate::keys::held(ui.ctx());
         let at = Point {
             row,
             col,
             ..self.selection
         };
-        self.select(at, drag || shift);
+        self.select(at, drag || held.shift);
         if whole {
             self.anchor.col = s.columns.len() - 1;
         }
         self.reveal = false;
         ui.ctx().request_repaint();
-        cells.double_clicked() || !whole && cells.clicked() && jump && self.leads(at)
+        cells.double_clicked() || !whole && cells.clicked() && held.command && self.leads(at)
     }
 
     /// Whether a cell opens other rows.
@@ -1052,7 +1052,7 @@ impl Table {
         let start = (scroll / line) as usize;
         let end = scroll + f64::from(view.height());
         let stop = ((end / line).ceil() as usize).min(s.rows.len());
-        let jump = ui.input(|i| i.modifiers.command);
+        let jump = crate::keys::held(ui.ctx()).command;
         let rows = (start..stop).filter(|row| !s.pinned.contains(row));
         for row in rows.chain(s.pinned.clone()) {
             // A blank row stands in until its page has been read.

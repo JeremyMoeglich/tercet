@@ -98,7 +98,8 @@ impl Clicks {
         previous: Option<Selection>,
         mut start: Selection,
     ) -> Selection {
-        let (now, shift) = hit.ctx.input(|s| (s.time, s.modifiers.shift));
+        let now = hit.ctx.input(|s| s.time);
+        let shift = crate::keys::held(&hit.ctx).shift;
         if shift && let Some(sel) = previous.filter(|s| s.pane == start.pane) {
             start.anchor_page = sel.anchor_page;
             start.anchor = sel.anchor;
