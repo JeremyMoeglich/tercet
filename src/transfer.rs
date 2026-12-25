@@ -135,7 +135,7 @@ fn write_file(
     let Some(path) = path else {
         return Ok(Prepared::Saved);
     };
-    let mut temp = tempfile::Builder::new();
+    let temp = &mut tempfile::Builder::new();
     #[cfg(unix)]
     temp.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let mut temp = temp.tempfile_in(path.parent().context("No folder")?)?;
