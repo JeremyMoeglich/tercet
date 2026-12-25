@@ -674,7 +674,10 @@ impl Table {
         } else if self.opens(p) {
             Some(Action::Entry)
         } else if self.schema(p.sheet) {
-            self.listed().map(Action::Sheet)
+            // All there is to an index or trigger is its definition.
+            let col = self.sheets[p.sheet].columns.len() - 1;
+            let defined = self.opens(Point { col, ..p });
+            (self.listed().map(Action::Sheet)).or(defined.then_some(Action::Entry))
         } else {
             None
         }

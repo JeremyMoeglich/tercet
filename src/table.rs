@@ -375,6 +375,15 @@ impl Sheet {
             .max(self.headers.as_ref().map_or(0, |h| h.slots[0]))
     }
 
+    fn spot(&self, side: usize, col: u16) -> Spot {
+        let field = self.heading(side, col);
+        Spot { col, field }
+    }
+
+    fn order_spot(&self, order: Option<Order>) -> Option<(Spot, bool)> {
+        order.map(|order| (self.spot(1, order.col), order.descending))
+    }
+
     fn heading(&self, side: usize, col: u16) -> Option<Box<str>> {
         if let Some(field) = self.fields.get(usize::from(col)) {
             return Some((&*field.name).into());
@@ -783,7 +792,11 @@ impl Table {
     /// The table was read again while a condition is being typed.
     pub fn keep_draft(&mut self, old: &mut Self) {
         let sheet = self.selection.sheet;
-        if old.draft.typing && self.sheets[sheet].name == old.sheets[old.selection.sheet].name {
+        let before = &old.sheets[old.selection.sheet];
+        // The condition that the old one was still working on has been applied.
+        let applied = old.wanted(old.selection.sheet).0 != before.filter.as_deref()
+            && old.draft.condition() == self.draft.condition();
+        if old.draft.typing && !applied && self.sheets[sheet].name == before.name {
             self.draft = Draft {
                 sheet,
                 ..std::mem::take(&mut old.draft)
@@ -830,16 +843,24 @@ impl Table {
         let returning = self.next.as_ref().is_some_and(|next| next.returns());
         // A file can be empty while it is written again.
         let empty = self.sheets[self.selection.sheet].columns.is_empty();
-        (!returning && !empty && std::mem::take(&mut self.updated)).then(|| self.location())
+        if returning || empty || !std::mem::take(&mut self.updated) {
+            return None;
+        }
+        let mut location = self.location();
+        // Rows that are still being arranged count, but not those elsewhere.
+        if self.next.as_ref().is_some_and(|next| next.goal.stays()) {
+            let sheet = self.selection.sheet;
+            let (filter, order) = self.wanted(sheet);
+            location.filter = filter.map(Into::into);
+            location.order = self.sheets[sheet].order_spot(order);
+        }
+        Some(location)
     }
 
+    /// The selected place among the rows on screen.
     fn location(&self) -> Location {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
-        let spot = |side: usize, col: u16| Spot {
-            col,
-            field: s.heading(side, col),
-        };
         let sought = self.sought();
         let r = self.current();
         let side = r.as_ref().map_or(1, |r| r.side);
@@ -852,14 +873,14 @@ impl Table {
             place: near,
             record: r.as_ref().and_then(|r| r.label(s.key())).map(Into::into),
             id: r.as_ref().map_or_else(sought, |r| r.id.clone()),
-            spot: spot(side, s.columns.get(p.col).map_or(0, |c| c.index)),
+            spot: s.spot(side, s.columns.get(p.col).map_or(0, |c| c.index)),
             whole: self.whole_row(),
             side,
             compare: self.compare,
             offset: self.offset,
             seen: self.seen,
             filter: s.filter.clone(),
-            order: s.order.map(|order| (spot(1, order.col), order.descending)),
+            order: s.order_spot(s.order),
         }
     }
 

@@ -782,11 +782,14 @@ impl App {
             })
         {
             let text = match table.kind {
-                crate::table::Input::Workbook => "Workbook preview is read-only",
-                crate::table::Input::Database => "Databases are read-only",
-                _ => "Table is read-only · Enter opens this field in Source",
+                crate::table::Input::Workbook => "Workbook preview is read-only".into(),
+                crate::table::Input::Database => "Databases are read-only".into(),
+                _ => {
+                    let key = ctx.format_shortcut(&keys::SWITCH_VIEW);
+                    format!("Table is read-only · {key} shows the source")
+                }
             };
-            self.message(text.into());
+            self.message(text);
             return;
         }
         if matches!(r.doc, Some(Document::Markdown(_)))

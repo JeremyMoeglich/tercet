@@ -860,6 +860,12 @@ fn a_large_file_is_read_to_its_end() -> Result<()> {
         let row = if descending { 2 } else { 300_001 };
         assert_eq!((id(&table).as_str(), table.selection.row), ("300000", row));
     }
+    // What was in view is there too, far from the selected row.
+    let mut table = load("")?;
+    let mut place = table.take_location().unwrap();
+    place.offset.1 = 290_000. * f64::from(super::view::LINE);
+    table.restore(None, Some(&place), stale());
+    assert!(table.sheets[0].rows.len() > 290_100);
     Ok(())
 }
 

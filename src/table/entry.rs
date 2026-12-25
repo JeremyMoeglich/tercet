@@ -194,10 +194,16 @@ impl Table {
         })
     }
 
-    /// The column to open a value from, or none for the whole row.
+    /// The column to open a value from, or none for the whole row. All of a
+    /// row in the schema leads to its definition.
     fn opened(&self, p: Point) -> Option<Option<u16>> {
-        let col = self.sheets[p.sheet].columns.get(p.col)?.index;
-        Some((!self.whole_row()).then_some(col))
+        let columns = &self.sheets[p.sheet].columns;
+        let col = if self.schema(p.sheet) {
+            columns.last()
+        } else {
+            columns.get(p.col)
+        };
+        Some((!self.whole_row()).then_some(col?.index))
     }
 
     /// The values at a place, if that is what is selected.
@@ -211,14 +217,17 @@ impl Table {
 
     /// Look for the values in a table that has been read again.
     pub fn values(&self, location: &Location, stop: &dyn Fn() -> bool) -> Result<Values> {
-        let sheet = self.sheets.iter().find(|s| s.name == location.sheet);
-        let s = sheet.with_context(|| format!("{} no longer exists", location.sheet))?;
+        let sheet = self.sheets.iter().position(|s| s.name == location.sheet);
+        let sheet = sheet.with_context(|| format!("{} no longer exists", location.sheet))?;
+        let s = &self.sheets[sheet];
         let side = location.side;
         let col = s.column(&location.spot, side).map(|i| s.columns[i].index);
         // A database names its columns. Otherwise the heading is a guess.
         let same = |col: &u16| s.fields.is_empty() || s.heading(side, *col) == location.spot.field;
         let col = if location.whole {
             None
+        } else if self.schema(sheet) {
+            s.columns.last().map(|c| c.index)
         } else {
             Some(col.filter(same).context("This column no longer exists")?)
         };
@@ -418,6 +427,18 @@ mod tests {
         assert_eq!((&*record.name, value), ("a/k201/v", [None, text(201)]));
         let (place, value) = look(2, 200, 1);
         assert_eq!((&*place.name, value), ("b/row 201/v", [None, text(201)]));
+        // Any cell of the schema leads to the definition in its row.
+        table.select(Point::default(), false);
+        let entry = table.entry(Options::default()).unwrap();
+        let again = table.values(&entry.location, &|| false)?;
+        for values in [table.selected_values(&entry.location).unwrap(), again] {
+            assert!(
+                read(&values)[1]
+                    .as_ref()
+                    .unwrap()
+                    .starts_with(b"CREATE TABLE a")
+            );
+        }
 
         conn.execute_batch("DELETE FROM a WHERE n < 100; UPDATE a SET v = v || 'x' WHERE n = 201")?;
         let found = read(&open()?.values(&record.location, &|| false)?);

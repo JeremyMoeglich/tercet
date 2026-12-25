@@ -21,6 +21,8 @@ const SOON: Duration = Duration::from_millis(200);
 /// The most to hold up a reload for finding the old place, or a step for the
 /// next row.
 const RELOAD: Duration = Duration::from_secs(1);
+/// More rows than a screen has room for.
+const SCREEN: usize = 200;
 
 pub(super) struct Next {
     start: Instant,
@@ -28,7 +30,7 @@ pub(super) struct Next {
     filter: Option<String>,
     pub order: Option<Order>,
     view: Work<anyhow::Result<Arc<Sheet>>>,
-    goal: Goal,
+    pub goal: Goal,
 }
 
 pub(super) enum Goal {
@@ -56,8 +58,19 @@ pub(super) enum Goal {
 
 impl Goal {
     /// The same table is only shown in another way.
-    fn stays(&self) -> bool {
+    pub fn stays(&self) -> bool {
         matches!(self, Self::Sort | Self::Filter)
+    }
+
+    /// The last row it takes to show a place as it was. Without all of those
+    /// in view it would scroll up.
+    fn last(&self) -> usize {
+        match self {
+            Self::Place { at, offset, .. } => {
+                at.row.max((offset.1 / f64::from(LINE)) as usize + SCREEN)
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -136,6 +149,7 @@ impl Table {
             pager.seek(seek.or_else(|| self.selected(&next.goal, order)));
         }
         self.next = Some(next);
+        self.updated = true;
         if let Some(ctx) = ctx {
             ctx.request_repaint();
         }
@@ -244,13 +258,14 @@ impl Table {
         let failed = next.view.get().and_then(|view| view.as_ref().err());
         let failed = failed.map(|error| format!("{error:#}"));
         if let Some(error) = failed.or(next.view.error().map(Into::into)) {
+            let filters = matches!(next.goal, Goal::Filter);
+            self.next = None;
+            self.updated = true;
             // What is wrong with a condition belongs beside it.
-            if matches!(next.goal, Goal::Filter) {
+            if filters {
                 self.draft.error = Some(error);
-                self.next = None;
                 return None;
             }
-            self.next = None;
             return Some(Action::Missing(error));
         }
         let view = next.ready();
@@ -263,7 +278,7 @@ impl Table {
                 let record = matches!(goal, Goal::Record { .. });
                 pager.ready() || !record && next.slow() && pager.opened()
             }
-            (Some(Rows::Records(records)), Goal::Place { at, .. }) => records.reaches(at.row),
+            (Some(Rows::Records(records)), goal) => records.reaches(goal.last()),
             (view, _) => view.is_some(),
         };
         if !ready {
@@ -327,6 +342,7 @@ impl Table {
             && let Some(error) = pager.filter(|p| !p.opened()).and_then(|p| p.error())
         {
             self.draft.error = Some(error);
+            self.updated = true;
             return;
         }
         let changed = !Arc::ptr_eq(&view, &self.sheets[sheet]);
@@ -517,15 +533,18 @@ impl Table {
             } else if !pager.ready() {
                 return;
             }
-        } else if let Goal::Place { at, .. } = &mut next.goal {
+        } else {
             let stop = || stale.as_ref().is_none_or(|stale| stale());
             if let Rows::Records(records) = &view.rows {
-                records.wait_for(at.row, &stop);
-                if stale.is_none() && !records.reaches(at.row) {
+                let last = next.goal.last();
+                records.wait_for(last, &stop);
+                if stale.is_none() && !records.reaches(last) {
                     return;
                 }
             }
-            at.row = view.locate(location, &stop);
+            if let Goal::Place { at, .. } = &mut next.goal {
+                at.row = view.locate(location, &stop);
+            }
         }
         self.arrive();
         // All rows are back, and the selected one is somewhere among them.
@@ -617,6 +636,43 @@ mod tests {
             assert!(p.row < 400);
             assert!(row.id == old.id && row.cells == old.cells);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rows_that_are_still_filtered_survive_a_reload() -> anyhow::Result<()> {
+        let load = |last: &str| {
+            let rows = (1..=100).map(|i| format!("{i},x\n")).collect::<String>();
+            let text = format!("id,v\n{rows}{last}");
+            let mut inputs = [None, Some(Source::bytes(text.into_bytes()))];
+            let info = FileInfo::detect("data.csv", &inputs, 0);
+            Table::load(&mut inputs, info, 0, &|| false)
+        };
+        let ctx = Context::default();
+        let mut old = load("")?;
+        old.draft.typing = true;
+        old.draft.text = "id > 90".into();
+        old.filter(&ctx, Some("id > 90"));
+        let order = Order {
+            col: 0,
+            descending: true,
+        };
+        old.sort(&ctx, 0);
+        old.sort(&ctx, 0);
+        let place = old.take_location().unwrap();
+        // A value that is opened now is still read from the rows on screen.
+        assert!(old.location().filter.is_none());
+        let mut new = load("101,x\n")?;
+        new.restore(None, Some(&place), Some(Arc::new(|| false)));
+        new.keep_draft(&mut old);
+        let s = &new.sheets[0];
+        assert_eq!((s.filter.as_deref(), s.rows.len()), (Some("id > 90"), 12));
+        assert!(s.order == Some(order));
+        // The field gives up the keyboard, as it does without a reload.
+        assert_eq!(
+            (&*new.draft.text, new.draft.focus),
+            ("id > 90", Some(false))
+        );
         Ok(())
     }
 }
