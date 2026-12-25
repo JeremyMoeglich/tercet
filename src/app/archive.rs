@@ -260,19 +260,22 @@ impl Place {
         let dir = &listing.index;
         let n = dir.rows.len();
         let partial = dir.changed().is_some_and(|count| count != 0 && count < n);
+        let note = |ui: &mut Ui, text: &str| {
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.add(Label::new(label(text, DIM)).truncate())
+                    .on_hover_text(text);
+            });
+        };
         if let Some((a, b)) = dir.changed_root() {
             let text = format!("Folder renamed   {}  →  {}", one_line(a), one_line(b));
-            ui.add(Label::new(label(&text, DIM)).truncate())
-                .on_hover_text(text);
+            note(ui, &text);
         }
         if dir.encrypted && dir.changed().is_some() {
-            ui.label(label("Encrypted entries can’t be compared", DIM));
+            note(ui, "Encrypted entries can’t be compared");
         }
         if dir.duplicates {
-            ui.label(label(
-                "Duplicate paths · Showing the last entry for each path",
-                DIM,
-            ));
+            note(ui, "Duplicate paths · Showing the last entry for each path");
         }
         ui.add_space(6.);
         if reset

@@ -172,6 +172,25 @@ impl Drop for Owner {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn wl_copy(file: File, content: Content) -> Result<Child> {
+    let program = crate::process::on_path("wl-copy")
+        .context("Install wl-clipboard to copy pictures and large selections")?;
+    let mut copy = Command::new(program);
+    // It makes a copy to serve, which belongs in memory too.
+    if let Some(dir) = dirs::runtime_dir() {
+        copy.env("TMPDIR", dir);
+    }
+    let kind = match content {
+        Content::Text => "text/plain;charset=utf-8",
+        Content::Png => "image/png",
+    };
+    copy.args(["--foreground", "--type", kind])
+        .stdin(Stdio::from(file))
+        .spawn()
+        .context("Could not start wl-copy")
+}
+
 #[derive(Default)]
 pub struct Transfer {
     // What it does, and since when.
@@ -335,20 +354,7 @@ impl Transfer {
             #[cfg(target_os = "linux")]
             Ok(Prepared::Large(file, content)) => {
                 let result = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                    let mut copy = Command::new("wl-copy");
-                    // It makes a copy to serve, which belongs in memory too.
-                    if let Some(dir) = dirs::runtime_dir() {
-                        copy.env("TMPDIR", dir);
-                    }
-                    let kind = match content {
-                        Content::Text => "text/plain;charset=utf-8",
-                        Content::Png => "image/png",
-                    };
-                    copy.args(["--foreground", "--type", kind])
-                        .stdin(Stdio::from(file))
-                        .spawn()
-                        .context("Could not start wl-copy")
-                        .map(|child| self.owner = Some(Owner(child)))
+                    wl_copy(file, content).map(|child| self.owner = Some(Owner(child)))
                 } else {
                     crate::xclipboard::serve(file, content)
                 };
