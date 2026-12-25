@@ -131,21 +131,22 @@ impl Foil {
         )
         .into()
     }
+    /// A tab as tall as its strip. Hovering lights the area that selecting fills.
     pub fn tab(&self, ui: &mut Ui, title: &str, active: bool) -> Response {
         let backdrop = ui.painter().add(Shape::Noop);
-        let button = Button::new(label(title, if active { FG } else { DIM }))
-            .stroke(Stroke::NONE)
-            .min_size(vec2(0., 27.));
-        let response = ui.add(if active {
-            button.fill(Color32::TRANSPARENT)
-        } else {
-            button.frame_when_inactive(false)
-        });
+        let response = ui.add(
+            Button::new(label(title, if active { FG } else { DIM }))
+                .stroke(Stroke::NONE)
+                .fill(Color32::TRANSPARENT)
+                .min_size(vec2(0., ui.max_rect().height())),
+        );
+        let rect = response.rect;
         if active {
-            let bounds =
-                Rect::from_x_y_ranges(response.rect.shrink(2.).x_range(), ui.max_rect().y_range());
             ui.painter()
-                .set(backdrop, self.shape(Surface::TreeTab, bounds, 1.));
+                .set(backdrop, self.shape(Surface::TreeTab, rect, 1.));
+        } else if response.hovered() || response.has_focus() {
+            ui.painter()
+                .set(backdrop, Shape::rect_filled(rect, 0, HOVER));
         }
         response
     }

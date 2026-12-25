@@ -392,12 +392,12 @@ impl App {
     }
 
     fn tree_header(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.x = 4.;
-        ui.add_space(6.);
         let snapshot = self.session.snapshot();
         let full = if snapshot { "Snapshot" } else { "All files" };
         let tabs = self.session.has_comparison();
         if tabs {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space(7.);
             for (all, name) in [(false, "Changes"), (true, full)] {
                 let tab = self.foil.tab(ui, name, self.session.list.all() == all);
                 if all && snapshot {
@@ -423,22 +423,10 @@ impl App {
                 }
             }
         }
-        if snapshot
-            && let Some(root) = self.session.location.root()
-            && self
-                .icons
-                .button(ui, Icon::FolderOpen, "", false)
-                .on_hover_ui(|ui| {
-                    ui.label("Browse files on disk");
-                    ui.weak(root.display().to_string());
-                })
-                .clicked()
-        {
-            self.on_disk(ui.ctx());
-            return;
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(6.);
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().button_padding.x = 6.;
+            ui.add_space(7.);
             if (self.busy && !self.session.disk_list()) || self.session.list.filtering() {
                 let task = if self.session.list.applying_filter() {
                     "Filtering files"
@@ -455,9 +443,25 @@ impl App {
             {
                 self.refresh();
             }
+            if snapshot
+                && let Some(root) = self.session.location.root()
+                && self
+                    .icons
+                    .button(ui, Icon::FolderOpen, "", false)
+                    .on_hover_ui(|ui| {
+                        ui.label("Browse files on disk");
+                        ui.weak(root.display().to_string());
+                    })
+                    .clicked()
+            {
+                self.on_disk(ui.ctx());
+                return;
+            }
 
             if !tabs {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let size = vec2(ui.available_width(), 33.);
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                    ui.reset_style();
                     self.filter_field(ui)
                 });
                 return;
