@@ -8,6 +8,7 @@ mod index;
 mod source;
 mod spool;
 pub mod terminal;
+mod versions;
 use crate::{
     document::{Comparison, Mode, Text},
     format::FileInfo,
@@ -29,6 +30,7 @@ use std::{
     ops::Range,
     sync::{Arc, Mutex},
 };
+pub use versions::Versions;
 
 #[cfg(windows)]
 use crate::windows_file::FileExt;

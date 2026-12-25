@@ -165,8 +165,9 @@ for a comparison with the files on disk.
 
 ## Comparing the changed files with each other
 
-[Overlap](../src/overlap.rs) reads both sides of every changed file once,
-after each scan. It counts the changed lines with the page's own
+[Versions](../src/pages/versions.rs) reads either side of one changed file
+after the other. [Overlap](../src/overlap.rs) reads all of them once, after
+each scan. It counts the changed lines with the page's own
 [diff](../src/diff.rs) and hands the files to [moves](../src/moves.rs) and
 [repeats](../src/repeats.rs). Anything else that needs all the files at once
 belongs there. The first list of a comparison waits briefly for all but the

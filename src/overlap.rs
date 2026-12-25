@@ -4,9 +4,9 @@
 use crate::{
     document::Comparison,
     format,
-    git::{COMPARED, Change, Counts, Objects, Snapshot, Stats},
+    git::{COMPARED, Change, Counts, Snapshot, Stats},
     moves::{self, Links},
-    pages::Source,
+    pages::Versions,
     repeats::{self, Repeats},
 };
 use anyhow::Result;
@@ -104,7 +104,7 @@ impl File {
 
     // Both sides must be accounted for before calling a move.
     fn read(
-        mut blobs: Option<&mut Objects>,
+        versions: &mut Versions,
         s: &Snapshot,
         path: &str,
         change: &Change,
@@ -116,13 +116,12 @@ impl File {
                 continue;
             }
             let base = side == 0;
-            let path = s.path_on_side(path, base);
-            let source = if let (Some(blobs), Some(rev)) = (&mut blobs, s.revision(base)) {
-                blobs.read(rev, path, MAX_INPUT)?.map(Source::bytes)
-            } else {
-                Source::version(s, base, path, || false).ok()
+            let source = match versions.up_to(MAX_INPUT, base, path, &|| false) {
+                // A file on disk can be locked or gone. Git has all of them.
+                Err(_) if s.folder(base).is_some() => None,
+                source => source?,
             };
-            let Some(mut source) = source.filter(|s| s.size <= MAX_INPUT) else {
+            let Some(mut source) = source else {
                 return Ok(None);
             };
             if !format::is_text(source.sample()) {
@@ -163,14 +162,14 @@ fn read<'a, T: Send>(
     let next = AtomicUsize::new(0);
     let done = Mutex::new(vec![]);
     let run = || -> Result<()> {
-        let mut blobs = s.in_git().then(|| Objects::new(&s.root)).transpose()?;
+        let mut versions = Versions::new(s);
         let mut files = vec![];
         while !cancel() {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some((path, change)) = changes.get(i) else {
                 break;
             };
-            if let Some(file) = File::read(blobs.as_mut(), s, path, change)? {
+            if let Some(file) = File::read(&mut versions, s, path, change)? {
                 files.push((i, visit(path, change, file)));
             }
         }

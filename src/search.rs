@@ -5,7 +5,7 @@ use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
     language::{Language, Purpose},
-    pages::{ChangedLines, SMALL_FILE, Source},
+    pages::{ChangedLines, Source, Versions},
     tree::PathFilter,
 };
 use anyhow::{Result, ensure};
@@ -693,34 +693,6 @@ fn decoded(source: Result<Source>) -> Result<String> {
     Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
 
-// Many files of one comparison share a Git process.
-struct Versions<'a> {
-    snapshot: &'a Snapshot,
-    objects: Option<git::Objects>,
-}
-
-impl<'a> Versions<'a> {
-    fn new(snapshot: &'a Snapshot) -> Self {
-        let objects = None;
-        Self { snapshot, objects }
-    }
-
-    fn read(&mut self, base: bool, path: &str, cancel: &impl Fn() -> bool) -> Result<Source> {
-        let s = self.snapshot;
-        let file = s.path_on_side(path, base);
-        if let Some(rev) = s.revision(base) {
-            let objects = match &mut self.objects {
-                Some(objects) => objects,
-                None => self.objects.insert(git::Objects::new(&s.root)?),
-            };
-            if let Some(data) = objects.read(rev, file, SMALL_FILE)? {
-                return Ok(Source::bytes(data));
-            }
-        }
-        Source::version(s, base, file, cancel)
-    }
-}
-
 pub fn grep(
     s: &Snapshot,
     query: &str,
@@ -798,7 +770,7 @@ pub fn grep(
         }
     }
     let mut versions = Versions::new(s);
-    let mut current: Option<(&str, ChangedLines)> = None;
+    let mut current: Option<(&str, Option<ChangedLines>)> = None;
     let mut listed = (String::new(), true);
     let mut accept = |name: &str, line: usize| {
         if options.area == Area::All {
@@ -813,19 +785,16 @@ pub fn grep(
         let Some(&path) = paths.get(name) else {
             return Ok(false);
         };
-        if let Some((last, edits)) = &mut current
-            && *last == path
-        {
-            return edits.contains(line, &cancel);
-        }
-        let change = &s.changes[path];
-        if options.area == Area::ChangedFiles || matches!(change.kind, 'A' | 'D') {
+        if options.area == Area::ChangedFiles {
             return Ok(true);
         }
-        let old = versions.read(true, path, &cancel)?;
-        let new = versions.read(false, path, &cancel)?;
-        let edits = ChangedLines::new(old, new, usize::from(!base))?;
-        current.insert((path, edits)).1.contains(line, &cancel)
+        if current.as_ref().is_none_or(|(last, _)| *last != path) {
+            current = Some((path, versions.edits(base, path, &cancel)?));
+        }
+        match &mut current {
+            Some((_, Some(edits))) => edits.contains(line, &cancel),
+            _ => Ok(true),
+        }
     };
     let kind = options.kind;
     let highlight = verify.is_none().then_some(expr.as_str());
@@ -989,19 +958,6 @@ impl Compared<'_> {
         files.sort_by_cached_key(|&(name, _)| (Purpose::of(name), name));
         files
     }
-
-    fn edits(&self, name: &str, cancel: &dyn Fn() -> bool) -> Result<Option<ChangedLines>> {
-        let path = self.s.path_key(name, self.base).unwrap_or(name);
-        let change = self.s.changes.get(path);
-        let Some(change) = change.filter(|_| self.area == Area::ChangedLines) else {
-            return Ok(None);
-        };
-        if matches!(change.kind, 'A' | 'D') {
-            return Ok(None);
-        }
-        let read = |base| Source::version(self.s, base, self.s.path_on_side(path, base), cancel);
-        ChangedLines::new(read(true)?, read(false)?, usize::from(!self.base)).map(Some)
-    }
 }
 
 struct DiskSearch<'a> {
@@ -1011,12 +967,14 @@ struct DiskSearch<'a> {
     project: Project<'a>,
     kind: Kind,
     compared: Option<&'a Compared<'a>>,
+    // To tell which lines changed, if that matters.
+    versions: Option<Versions<'a>>,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl DiskSearch<'_> {
     fn file(
-        &self,
+        &mut self,
         path: &str,
         file: &Path,
         [start, line]: &mut [Vec<u8>; 2],
@@ -1057,10 +1015,15 @@ impl DiskSearch<'_> {
                 continue;
             };
             if let Some(span) = line_match(self.kind, &self.re, path, text) {
-                if let Some(compared) = self.compared {
+                if let Some(versions) = &mut self.versions
+                    && let Some(&Compared { s, base, .. }) = self.compared
+                {
                     let edits = match &mut edits {
                         Some(edits) => edits,
-                        None => edits.insert(compared.edits(path, self.cancel)?),
+                        None => {
+                            let path = s.path_key(path, base).unwrap_or(path);
+                            edits.insert(versions.edits(base, path, &self.cancel)?)
+                        }
                     };
                     if let Some(edits) = edits
                         && !edits.contains(n, &self.cancel)?
@@ -1092,7 +1055,7 @@ impl DiskSearch<'_> {
         Ok(())
     }
 
-    fn scan(&self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
+    fn scan(&mut self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
         let mut buffers = Default::default();
         let mut hits = Matches::new(self.kind);
         let mut error = None;
@@ -1161,12 +1124,15 @@ fn disk_matches(
         let reader = |_| {
             let (send, input) = mpsc::channel::<Vec<(String, PathBuf)>>();
             let (reply, output) = mpsc::channel();
-            let reader = DiskSearch {
+            let mut reader = DiskSearch {
                 re: re.clone(),
                 text: text.clone(),
                 kind: options.kind,
                 project,
                 compared,
+                versions: compared
+                    .filter(|c| c.area == Area::ChangedLines)
+                    .map(|c| Versions::new(c.s)),
                 cancel: &stopped,
             };
             scope.spawn(move || {
