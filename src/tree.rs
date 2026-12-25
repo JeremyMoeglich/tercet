@@ -1,6 +1,7 @@
 use crate::git::{Counts, Snapshot, Stats};
 use crate::{
     language::Purpose,
+    overlap::Remaining,
     repeats::{Group, Repeats},
 };
 use std::{
@@ -20,8 +21,8 @@ pub enum Order {
 }
 
 // The largest changes to code first. Files with no usable counts go last.
-pub fn by_size(path: &str, counts: Option<Counts>) -> impl Ord + use<> {
-    let size = counts.map(|c| (Purpose::of(path), Reverse(c.plus + c.minus)));
+pub fn by_size(path: &str, lines: Option<usize>) -> impl Ord + use<> {
+    let size = lines.map(|n| (Purpose::of(path), Reverse(n)));
     (size.is_none(), size)
 }
 
@@ -114,7 +115,7 @@ impl Filter {
         &self,
         s: &Snapshot,
         reviewed: &HashSet<String>,
-        stats: &Stats,
+        remaining: &Remaining,
         repeats: &Repeats,
         order: Order,
     ) -> Tree {
@@ -159,10 +160,10 @@ impl Filter {
             return tree;
         }
         tree.order = order;
-        if order == Order::Size && !stats.is_empty() {
+        if order == Order::Size && !remaining.is_empty() {
             // Ties keep path order.
             tree.files
-                .sort_by_cached_key(|p| by_size(p, stats.get(p.as_ref()).copied()));
+                .sort_by_cached_key(|p| by_size(p, remaining.get(p.as_ref()).copied()));
         }
         for (group, mut files) in repeats.0.iter().zip(groups) {
             if !files.is_empty() {
@@ -568,9 +569,9 @@ fn repeated_edits_are_listed_last_and_stay_folded() {
     }
     for path in s.changes.keys().filter(|p| *p != "z/own") {
         let sides: [&[u8]; 2] = [b"old_name", b"new_name"];
-        files.extend(crate::repeats::File::new(path, &modified, sides, None));
+        files.push(crate::repeats::File::new(path, &modified, sides, None));
     }
-    let repeats = Repeats::find(&files);
+    let repeats = Repeats::find(&files, &crate::repeats::Repeated::new(&files));
     for order in [Order::Folders, Order::Paths, Order::Size] {
         let tree = Filter::default().build(
             &s,
@@ -605,17 +606,17 @@ fn largest_first_lists_the_code_before_its_tests_and_data() {
         ("tests/walk.rs", Some(90)),
     ];
     let mut s = Snapshot::default();
-    let mut stats = Stats::default();
-    for (path, plus) in files {
+    let mut remaining = Remaining::default();
+    for (path, lines) in files {
         s.changes.insert(path.into(), Default::default());
-        if let Some(plus) = plus {
-            stats.insert(path.into(), Counts { plus, minus: 0 });
+        if let Some(lines) = lines {
+            remaining.insert(path.into(), lines);
         }
     }
     let tree = Filter::default().build(
         &s,
         &Default::default(),
-        &stats,
+        &remaining,
         &Default::default(),
         Order::Size,
     );

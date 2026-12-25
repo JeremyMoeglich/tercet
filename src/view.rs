@@ -11,7 +11,8 @@ use crate::{
     find::Place,
     links::Candidates,
     lsp::{Position, Target},
-    moves::{self, Link, Mark},
+    moves::Link,
+    overlap::{self, Mark, Overlap},
     preferences::Preferences,
     search::Hit,
     selection::{Selection, SelectionKind},
@@ -31,7 +32,7 @@ pub enum TextInput {
 
 /// What the text can lead to, other than paths and web links.
 pub struct Leads<'a> {
-    pub moves: Option<&'a Arc<[Link]>>,
+    pub overlap: Option<&'a Arc<Overlap>>,
     pub names: bool,
 }
 
@@ -502,7 +503,7 @@ impl View {
             w
         };
         let spaces = prefs.whitespace && !hex;
-        let links = leads.moves.map_or(&[][..], |links| links);
+        let overlap = leads.overlap.map(Arc::as_ref);
         let file_text = numbers
             && !hit
                 .change(snapshot)
@@ -585,16 +586,19 @@ impl View {
                     } else {
                         rect
                     };
-                    // Moved code is calm, so an edit made on the way stands out.
+                    // What was read elsewhere is calm, so that the rest stands out.
                     let (mark, link) = n.map_or((Mark::Same, None), |n| {
                         let line = t.number(side, n);
                         let diff = (self.mode == Mode::Compare).then_some(row.changed);
-                        let (mark, link) = moves::mark(links, side, line, diff);
+                        let (mark, link) = overlap::mark(overlap, side, line, diff);
                         (mark, link.map(|link| (link, line)))
                     });
+                    let known = mark == Mark::Known;
+                    // Its words were compared with a line that stayed here.
+                    let moved = link.is_some_and(|(l, n)| !l.edited_at(n));
                     let fill = match mark {
                         Mark::Same => (n.is_none() && row.changed).then_some(PANEL),
-                        Mark::Moved => Some(MOVED),
+                        Mark::Known => Some(KNOWN),
                         Mark::Changed => Some(DIFF[side].line),
                     };
                     if let Some(fill) = fill {
@@ -636,7 +640,7 @@ impl View {
                                 FontId::monospace(11.5),
                                 match mark {
                                     Mark::Same => GUTTER,
-                                    Mark::Moved => MOVE_INK,
+                                    Mark::Known => MOVE_INK,
                                     Mark::Changed => DIFF[side].number,
                                 },
                             );
@@ -949,7 +953,7 @@ impl View {
                             code.hline(a..=b, r.bottom() - 3., Stroke::new(1., ACCENT));
                         }
                     }
-                    let words = line.highlights.iter().filter(|_| mark == Mark::Changed);
+                    let words = line.highlights.iter().filter(|_| !moved);
                     for range in words {
                         let Some(span) = piece.local(range.clone()) else {
                             continue;
@@ -969,7 +973,7 @@ impl View {
                         code.rect_filled(
                             Rect::from_x_y_ranges(a..=b, r.y_range()),
                             2,
-                            DIFF[side].word,
+                            DIFF[side].word.gamma_multiply(if known { 0.5 } else { 1. }),
                         );
                     }
                     if marked[side] != Some((t.page, i)) {
@@ -1217,7 +1221,7 @@ impl View {
                 crate::minimap::Ink::Source(styles[1].as_deref())
             };
             self.overview
-                .paint(ui, content, (t, rows, leads.moves), ink, &flow, extent);
+                .paint(ui, content, (t, rows, leads.overlap), ink, &flow, extent);
         }
         self.paging
             .bar(ui, track, prefs.minimap.then_some(rail), extent, y);

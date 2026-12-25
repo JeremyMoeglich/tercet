@@ -103,7 +103,7 @@ impl App {
                 self.follow_commits(&s, since);
                 if self.session.location.preview() {
                     self.session.tracking.next = None;
-                    self.session.moves = None;
+                    self.session.counted = false;
                 }
                 self.apply_snapshot(ctx, s, changes, tree_changed, findings);
             }
@@ -112,13 +112,6 @@ impl App {
                     self.changes_reordered();
                 }
                 self.begin();
-            }
-            // A scan can produce several snapshots. The same review can
-            // already be displaying a newer one.
-            Event::Moves(snapshot, links) => {
-                if self.session.shows(&snapshot) {
-                    self.session.moves = Some(links);
-                }
             }
             Event::Marks(check) => {
                 if self.session.marks.checked(check) {

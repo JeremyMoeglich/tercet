@@ -1,13 +1,13 @@
 //! Many files of a large change often repeat one edit, such as a renamed
-//! import. Find those files, so the list can fold them into one row. A
-//! file belongs there only if the row can name everything it changes.
+//! import. A line recedes if nothing else happened to it, and a file where
+//! nothing else is left can fold into a row that names its edits.
 use crate::{
     document::Comparison,
     git::{Change, GITLINK, SYMLINK, Snapshot},
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     ops::Range,
     sync::Arc,
@@ -15,12 +15,13 @@ use std::{
 
 // Fewer files are as quick to read as the row that would replace them.
 const FILES: usize = 4;
+// In fewer files, an edit has to be made this often.
+const PLACES: usize = 10;
 // The name of a row stays something you can take in.
 const NAMES: usize = 4;
 const NAME: usize = 120;
-// Beyond these a file certainly has changes of its own.
+// A larger rewrite certainly isn't one of them.
 const TOKENS: usize = 4000;
-const EDITS: usize = 32;
 
 /// Removed text and what took its place. Either can be empty.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -103,6 +104,7 @@ fn ends(h: &Hunk) -> [usize; 2] {
 struct Token<'a> {
     text: &'a str,
     range: Range<usize>,
+    line: u32,
 }
 
 struct Side<'a> {
@@ -118,6 +120,7 @@ impl<'a> Side<'a> {
     fn new(text: &'a str) -> Self {
         let mut tokens = vec![];
         let mut at = 0;
+        let mut line = 0;
         while tokens.len() <= TOKENS
             && let Some(c) = text[at..].chars().next()
         {
@@ -131,8 +134,10 @@ impl<'a> Side<'a> {
                 tokens.push(Token {
                     text: &rest[..len],
                     range: at..at + len,
+                    line,
                 });
             }
+            line += u32::from(c == '\n');
             at += len;
         }
         Self { text, tokens }
@@ -143,6 +148,11 @@ impl<'a> Side<'a> {
         let start = i.checked_sub(1).map_or(0, |i| self.tokens[i].range.end);
         let next = self.tokens.get(i);
         &self.text[start..next.map_or(self.text.len(), |t| t.range.start)]
+    }
+
+    // Whether something separates a token from the one before.
+    fn stops(&self, i: usize, by: fn(char) -> bool) -> bool {
+        i == 0 || i == self.tokens.len() || self.space(i).contains(by)
     }
 
     fn slice(&self, r: &Range<usize>) -> &'a str {
@@ -263,8 +273,8 @@ fn settle(sides: &[Side; 2], h: &mut Hunk, within: Hunk) {
 
 // Take in the same surroundings on both sides, with any other hunk there, up
 // to where both meet the given space.
-fn widen(sides: &[Side; 2], hunks: &[Hunk], k: usize, stop: impl Fn(&str) -> bool) -> Hunk {
-    let stops = |at: [usize; 2]| stop(sides[0].space(at[0])) && stop(sides[1].space(at[1]));
+fn widen(sides: &[Side; 2], hunks: &[Hunk], k: usize, by: fn(char) -> bool) -> Hunk {
+    let stops = |at: [usize; 2]| sides[0].stops(at[0], by) && sides[1].stops(at[1], by);
     let mut start = starts(&hunks[k]);
     let mut above = hunks[..k].iter().rev().peekable();
     while start != [0; 2] && !stops(start) {
@@ -317,17 +327,35 @@ fn clear(sides: &[Side; 2], h: &Hunk) -> bool {
     telling && depth(edit[0]) == depth(edit[1]) && whole(0) && whole(1)
 }
 
+/// Lines of both sides that belong together. The next ones start after a line
+/// break in both.
+struct Piece {
+    lines: [Range<u32>; 2],
+    /// Everything that differs, or None if it can't all be named.
+    edits: Option<Vec<Edit>>,
+}
+
+fn newline(c: char) -> bool {
+    c == '\n'
+}
+
 /// Every edit between two texts, or None if they can't all be named.
 fn edits(old: &str, new: &str) -> Option<BTreeSet<Edit>> {
+    let mut found = BTreeSet::new();
+    for piece in pieces(old, new) {
+        found.extend(piece.edits?);
+    }
+    Some(found)
+}
+
+fn pieces(old: &str, new: &str) -> Vec<Piece> {
+    let diff = Comparison::Exact.diff(old.as_bytes(), new.as_bytes());
     let text = [old, new];
     let mut lines = text.map(|s| s.split_inclusive('\n'));
     let mut line = [0; 2];
     let mut at = [0; 2];
-    let mut found = BTreeSet::new();
-    for h in Comparison::Exact
-        .diff(old.as_bytes(), new.as_bytes())
-        .hunks()
-    {
+    let mut found = vec![];
+    for h in diff.hunks() {
         let rows = [h.before, h.after];
         let sides: [Side; 2] = std::array::from_fn(|i| {
             let mut skip = |to: u32| {
@@ -338,18 +366,18 @@ fn edits(old: &str, new: &str) -> Option<BTreeSet<Edit>> {
             };
             Side::new(&text[i][skip(rows[i].start)..skip(rows[i].end)])
         });
-        if !compare(&sides, &mut found)? || found.len() > EDITS {
-            return None;
-        }
+        found.append(&mut compare(&sides, rows));
     }
-    Some(found)
+    found
 }
 
-// Whether the hunk has an edit at all. Otherwise only its layout changed.
-fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
+fn compare(sides: &[Side; 2], rows: [Range<u32>; 2]) -> Vec<Piece> {
     let end = [0, 1].map(|i| sides[i].tokens.len());
     if end[0] + end[1] > TOKENS {
-        return None;
+        return vec![Piece {
+            lines: rows,
+            edits: None,
+        }];
     }
     let mut input = InternedInput::default();
     input.update_before(sides[0].tokens.iter().map(|t| t.text));
@@ -366,24 +394,64 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
             .map_or([0; 2], |k| ends(&hunks[k]).map(|n| n + 1));
         let to = (hunks.get(k + 1)).map_or(end, |h| starts(h).map(|n| n - 1));
         settle(sides, &mut hunks[k], [from[0]..to[0], from[1]..to[1]]);
-        if !undisturbed(sides, &hunks[k]) {
-            return None;
-        }
     }
-    // Everything in between stayed as it was.
+    let mut pieces = vec![];
+    let mut line = rows.each_ref().map(|r| r.start);
+    let mut start = [0; 2];
+    let mut first = 0;
+    // Blank lines belong to the edit before them, or else to what follows.
+    let mut close = |at: [usize; 2], next: usize, edited: bool, kept: bool| {
+        let to = [0, 1].map(|i| {
+            let above = sides[i].tokens[..at[i]].last();
+            let below = sides[i].tokens.get(at[i]);
+            if edited {
+                below.map_or(rows[i].end, |t| rows[i].start + t.line)
+            } else {
+                above.map_or(rows[i].start, |t| rows[i].start + t.line + 1)
+            }
+        });
+        let hunks = &hunks[std::mem::replace(&mut first, next)..next];
+        let start = std::mem::replace(&mut start, at);
+        let within = [start[0]..at[0], start[1]..at[1]];
+        let line = std::mem::replace(&mut line, to);
+        pieces.push(Piece {
+            lines: [line[0]..to[0], line[1]..to[1]],
+            edits: kept.then(|| named(sides, hunks, within)).flatten(),
+        });
+    };
+    let cut = |at: [usize; 2]| at != end && (0..2).all(|i| sides[i].stops(at[i], newline));
     let mut at = [0; 2];
-    let mut next = hunks.iter().peekable();
+    let mut next = 0;
+    // Whether everything between the edits stayed as it was.
+    let mut kept = true;
     loop {
-        if let Some(h) = next.next_if(|h| starts(h) == at) {
+        if let Some(h) = hunks.get(next).filter(|h| starts(h) == at) {
+            kept &= undisturbed(sides, h);
             at = ends(h);
-        } else if !spaced(sides, at) {
-            return None;
+            next += 1;
+            if cut(at) {
+                close(at, next, true, kept);
+                // The next line is only as good as its indentation.
+                let [a, b] = [0, 1].map(|i| sides[i].space(at[i]).rsplit('\n').next());
+                kept = a == b;
+            }
+        } else {
+            kept &= spaced(sides, at);
         }
         if at == end {
             break;
         }
         at = at.map(|n| n + 1);
+        if cut(at) {
+            close(at, next, false, std::mem::replace(&mut kept, true));
+        }
     }
+    close(end, next, true, kept);
+    pieces
+}
+
+// The edits within a piece, or None if they don't account for it.
+fn named(sides: &[Side; 2], hunks: &[Hunk], within: Hunk) -> Option<Vec<Edit>> {
     let mut named: Vec<Hunk> = vec![];
     for (k, h) in hunks.iter().enumerate() {
         // A list spread over several lines gains a comma at its end.
@@ -399,10 +467,10 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
         }
         let mut edit = h.clone();
         if !clear(sides, &edit) {
-            edit = widen(sides, &hunks, k, |space| !space.is_empty());
+            edit = widen(sides, hunks, k, char::is_whitespace);
         }
         if !clear(sides, &edit) {
-            edit = widen(sides, &hunks, k, |space| space.contains('\n'));
+            edit = widen(sides, hunks, k, newline);
         }
         // Wider edits speak for the ones they took in.
         while named.pop_if(|e| holds(&edit, e)).is_some() {}
@@ -410,50 +478,61 @@ fn compare(sides: &[Side; 2], found: &mut BTreeSet<Edit>) -> Option<bool> {
             named.push(edit);
         }
     }
-    for h in &named {
-        let edit = Edit([0, 1].map(|i| sides[i].text(&h[i])));
-        if !edit.0.iter().any(|s| telling(s)) || edit.0.iter().any(|s| s.len() > NAME) {
-            return None;
-        }
-        found.insert(edit);
+    if named.is_empty() {
+        // Only the layout changed, unless nothing did.
+        return (sides[0].slice(&within[0]) == sides[1].slice(&within[1])).then(Vec::new);
     }
-    Some(!named.is_empty())
+    let edits = named.iter().map(|h| {
+        let edit = Edit([0, 1].map(|i| sides[i].text(&h[i])));
+        let named = edit.0.iter().any(|s| telling(s)) && edit.0.iter().all(|s| s.len() <= NAME);
+        named.then_some(edit)
+    });
+    edits.collect()
 }
 
-/// One changed file and its edits.
+/// One changed file and what happened to its lines.
 pub struct File<'a> {
     path: &'a str,
     // What was read from disk. Marks belong to these contents.
     version: Option<u64>,
-    edits: BTreeSet<Edit>,
+    pieces: Vec<Piece>,
+    // Whether the pieces tell everything about the change.
+    whole: bool,
 }
 
 impl<'a> File<'a> {
-    pub fn new(
-        path: &'a str,
-        change: &Change,
-        sides: [&[u8]; 2],
-        version: Option<u64>,
-    ) -> Option<Self> {
+    pub fn new(path: &'a str, change: &Change, sides: [&[u8]; 2], version: Option<u64>) -> Self {
         let [old, new] = change.modes;
-        if !matches!(change.kind, 'M' | 'R') || old != new || matches!(new, SYMLINK | GITLINK) {
-            return None;
-        }
-        let mut found = BTreeSet::new();
-        if sides[0] != sides[1] {
-            let [Ok(old), Ok(new)] = sides.map(std::str::from_utf8) else {
-                return None;
-            };
-            found = edits(old, new)?;
-        }
-        if let Some(from) = &change.old {
-            found.extend(edits(from, path)?);
-        }
-        (!found.is_empty()).then_some(Self {
+        let mut file = Self {
             path,
             version,
-            edits: found,
-        })
+            pieces: vec![],
+            whole: old == new,
+        };
+        let link = matches!(new, SYMLINK | GITLINK);
+        if link || !matches!(change.kind, 'M' | 'R') {
+            file.whole = false;
+            return file;
+        }
+        if sides[0] != sides[1] {
+            if let [Ok(old), Ok(new)] = sides.map(std::str::from_utf8) {
+                file.pieces = pieces(old, new);
+            }
+            file.whole &= !file.pieces.is_empty();
+        }
+        // Its path is part of what changed.
+        if let Some(from) = &change.old {
+            let edits = edits(from, path).map(|e| e.into_iter().collect());
+            file.pieces.push(Piece {
+                lines: [0..0, 0..0],
+                edits,
+            });
+        }
+        file
+    }
+
+    fn edits(&self) -> impl Iterator<Item = &Edit> {
+        self.pieces.iter().flat_map(|p| p.edits.iter().flatten())
     }
 }
 
@@ -466,33 +545,61 @@ pub struct Group {
     files: BTreeMap<String, Option<u64>>,
 }
 
+/// The edits that are made in many places.
+pub struct Repeated(HashSet<Edit>);
+
+impl Repeated {
+    pub fn new(files: &[File]) -> Self {
+        // How many files have each one, and in how many places.
+        let mut uses: HashMap<Edit, [usize; 2]> = HashMap::new();
+        for file in files {
+            let mut seen = HashSet::new();
+            for edit in file.edits() {
+                let key = edit.key();
+                let [files, places] = uses.entry(key.clone()).or_default();
+                *files += usize::from(seen.insert(key));
+                *places += 1;
+            }
+        }
+        uses.retain(|_, [files, places]| *files >= FILES || *places >= PLACES);
+        Self(uses.into_keys().collect())
+    }
+
+    fn accounts_for(&self, piece: &Piece) -> bool {
+        let edits = piece.edits.as_ref();
+        edits.is_some_and(|e| e.iter().all(|e| self.0.contains(&e.key())))
+    }
+
+    /// The lines on each side to which nothing else happened, in order.
+    pub fn lines(&self, file: &File) -> [Vec<u32>; 2] {
+        [0, 1].map(|side| {
+            let pieces = file.pieces.iter().filter(|p| self.accounts_for(p));
+            pieces.flat_map(|p| p.lines[side].clone()).collect()
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Repeats(pub Vec<Arc<Group>>);
 
 impl Repeats {
-    pub fn find(files: &[File]) -> Self {
+    pub fn find(files: &[File], repeated: &Repeated) -> Self {
         let mut ids = HashMap::new();
-        let mut uses = vec![];
         // Files with the same edits stay together.
         let mut sets: BTreeMap<Vec<usize>, Vec<&File>> = BTreeMap::new();
-        for file in files {
-            let set: BTreeSet<usize> = file
-                .edits
-                .iter()
-                .map(|e| {
-                    let next = ids.len();
-                    *ids.entry(e.key()).or_insert(next)
-                })
-                .collect();
-            uses.resize(ids.len(), 0);
-            for &id in &set {
-                uses[id] += 1;
+        let whole = |f: &&File| f.whole && f.pieces.iter().all(|p| repeated.accounts_for(p));
+        for file in files.iter().filter(whole) {
+            let id = |e: &Edit| {
+                let next = ids.len();
+                *ids.entry(e.key()).or_insert(next)
+            };
+            let set: BTreeSet<usize> = file.edits().map(id).collect();
+            if (1..=NAMES).contains(&set.len()) {
+                sets.entry(set.into_iter().collect())
+                    .or_default()
+                    .push(file);
             }
-            sets.entry(set.into_iter().collect())
-                .or_default()
-                .push(file);
         }
-        sets.retain(|set, _| set.iter().all(|&id| uses[id] >= FILES));
         let mut left: Vec<_> = sets.into_iter().collect();
         let mut groups = vec![];
         while let Some(names) = names(&left) {
@@ -537,7 +644,10 @@ impl Repeats {
 impl Group {
     fn new(files: Vec<&File>) -> Self {
         let mut count: HashMap<&Edit, usize> = HashMap::new();
-        for edit in files.iter().flat_map(|f| &f.edits) {
+        for edit in files
+            .iter()
+            .flat_map(|f| f.edits().collect::<BTreeSet<_>>())
+        {
             *count.entry(edit).or_default() += 1;
         }
         let mut edits: Vec<_> = count.into_iter().map(|(e, n)| (e.clone(), n)).collect();
@@ -789,6 +899,32 @@ fn the_names_account_for_every_difference() {
     assert!(named > 5_000, "{named}");
 }
 
+// What a repeated edit leaves of a file is what remains to be read.
+#[test]
+fn a_line_recedes_if_nothing_else_happened_to_it() {
+    let old = "mod a;\nuse crate::Store;\nmod b;\nfn go(store: &Store) {\n    a();\n    store.run(1);\n    store.stop(1);\n}\n";
+    let new = "mod a;\n\nuse std::fmt;\nuse crate::Rows;\nmod b;\nfn go(rows: &Rows) {\n    a();\n    rows.run(1);\n    rows.stop(2);\n    rows.rest();\n}\n";
+    let change = Change {
+        kind: 'M',
+        ..Default::default()
+    };
+    let file = |old: &'static str, new: &'static str| {
+        File::new("a", &change, [old.as_bytes(), new.as_bytes()], None)
+    };
+    let mut files = vec![file(old, new)];
+    let lines = |files: &[File]| Repeated::new(files).lines(&files[0]);
+    files.extend((0..2).map(|_| file("&Store, store", "&Rows, rows")));
+    assert_eq!(lines(&files), [const { Vec::<u32>::new() }; 2]);
+    files.push(file("&Store, store", "&Rows, rows"));
+    assert_eq!(lines(&files), [[1, 3, 5], [3, 5, 7]]);
+    // Or if one file does it often enough.
+    let [old, new] = ["store.a();\n", "rows.a();\n"].map(|l| l.repeat(PLACES));
+    let sides = [old.as_bytes(), new.as_bytes()];
+    let files = [File::new("a", &change, sides, None)];
+    assert_eq!(lines(&files)[1].len(), PLACES);
+    assert!(Repeats::find(&files, &Repeated::new(&files)).0.is_empty());
+}
+
 #[test]
 fn only_files_with_nothing_else_are_grouped() {
     let change = |kind, old: Option<&str>| Change {
@@ -814,16 +950,20 @@ fn only_files_with_nothing_else_are_grouped() {
         ("rows/g.ts", &renamed, old, new),
         ("h.ts", &modified, "let other = 1;\n", "let another = 1;\n"),
     ];
-    let files = files.iter().filter_map(|(path, change, old, new)| {
+    let files = files.iter().map(|(path, change, old, new)| {
         File::new(path, change, [old.as_bytes(), new.as_bytes()], Some(7))
     });
     let files: Vec<_> = files.collect();
-    let found = Repeats::find(&files);
+    let found = Repeats::find(&files, &Repeated::new(&files));
     assert_eq!(found.0.len(), 1);
     assert_eq!(found.0[0].names, ["store → rows"]);
     let listed: Vec<_> = found.0[0].files.keys().map(String::as_str).collect();
     assert_eq!(listed, ["a.ts", "b.ts", "d.ts", "rows/g.ts"]);
-    assert!(Repeats::find(&files[..3]).0.is_empty());
+    assert!(
+        Repeats::find(&files[..3], &Repeated::new(&files[..3]))
+            .0
+            .is_empty()
+    );
 
     // A sign doesn't separate words, and a path isn't a separator.
     let key = |old, new| edits(old, new).unwrap().pop_first().unwrap().key();
@@ -832,7 +972,7 @@ fn only_files_with_nothing_else_are_grouped() {
     assert_eq!(key("a()", "a.go()"), key("a(b)", "a(b, go)"));
     // An image that moved along holds nothing else.
     let bytes: [&[u8]; 2] = [b"\xff\0"; 2];
-    let moved = File::new("rows/g.ts", &renamed, bytes, None).unwrap();
-    assert_eq!(moved.edits, edits("store/g.ts", "rows/g.ts").unwrap());
-    assert!(File::new("rows/g.ts", &renamed, [b"\xff\0", b"\xff\x01"], None).is_none());
+    let moved = File::new("rows/g.ts", &renamed, bytes, None);
+    assert!(moved.edits().eq(&edits("store/g.ts", "rows/g.ts").unwrap()));
+    assert!(!File::new("rows/g.ts", &renamed, [b"\xff\0", b"\xff\x01"], None).whole);
 }

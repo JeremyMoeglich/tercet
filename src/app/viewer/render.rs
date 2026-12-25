@@ -232,13 +232,12 @@ impl App {
             hit,
             self.session.s.as_deref(),
             Leads {
-                moves: super::links(
-                    self.session
-                        .moves
-                        .as_ref()
-                        .filter(|_| t.file_info.source_lines()),
+                overlap: super::overlap(
+                    &self.session.overlaps,
                     hit,
                     detected,
+                    t.file_info,
+                    self.session.s.as_deref(),
                 ),
                 names,
             },

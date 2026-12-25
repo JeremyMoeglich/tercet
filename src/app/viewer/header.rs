@@ -57,10 +57,12 @@ impl App {
             format,
             encoding,
         } = info;
-        let links = super::links(
-            self.session.moves.as_ref().filter(|_| file.source_lines()),
+        let overlap = super::overlap(
+            &self.session.overlaps,
             hit,
             format,
+            file,
+            self.session.s.as_deref(),
         );
         let mut follow = None;
         let mut up = None;
@@ -176,9 +178,9 @@ impl App {
                     self.saved_note(ui)
                 });
                 response.context_menu(|ui| {
-                    let links: Vec<_> = links
+                    let links: Vec<_> = overlap
                         .into_iter()
-                        .flat_map(|links| crate::moves::listed(links))
+                        .flat_map(|overlap| crate::moves::listed(&overlap.moves))
                         .collect();
                     if !links.is_empty() {
                         ui.menu_button(format!("Moved code ({})", links.len()), |ui| {

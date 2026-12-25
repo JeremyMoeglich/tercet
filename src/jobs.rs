@@ -12,7 +12,7 @@ use crate::{
         media::{Decoder, worker::Worker},
     },
     files::Files,
-    git::{self, Compare, Snapshot, Stats},
+    git::{self, Compare, Snapshot},
     history,
     json::schema,
     language::Language as Syntax,
@@ -20,7 +20,7 @@ use crate::{
     lsp::{self, Position, Target},
     marks,
     open::{self, Name, Opened},
-    overlap::Findings,
+    overlap::{Findings, Remaining},
     remote,
     repeats::Repeats,
     revisions::{Choice, History, Pick},
@@ -37,7 +37,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{
-        Arc, Weak,
+        Arc,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -84,7 +84,6 @@ pub enum Event {
     },
     // These always follow the snapshot they belong to.
     Compared(anyhow::Result<Findings>),
-    Moves(Weak<Snapshot>, crate::moves::Links),
     Disk(Changes),
     DiskWatch(Option<String>),
     Filtered(Tree, Vec<crate::tree::Row>),
@@ -152,7 +151,7 @@ pub struct Listing {
     pub filter: crate::tree::Filter,
     pub order: crate::tree::Order,
     pub expansion: crate::tree::Expansion,
-    pub stats: Arc<Stats>,
+    pub remaining: Arc<Remaining>,
     pub repeats: Arc<Repeats>,
     pub reviewed: HashSet<String>,
 }

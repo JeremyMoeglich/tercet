@@ -410,6 +410,12 @@ impl Remap {
         }
     }
 
+    /// Where a line of the newer version is now, unless it was deleted.
+    pub fn newer(&self, line: usize, after: &Text) -> Option<usize> {
+        let (to, deleted) = self.line(1, line, after.lines[1].len())?;
+        (!deleted).then_some(to)
+    }
+
     pub fn keep_colors(&self, new: &Text) {
         new.keep_colors(&self.original.text, &self.edits);
     }

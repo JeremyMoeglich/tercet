@@ -510,9 +510,9 @@ fn a_folder_is_marked_in_one_go_and_keeps_its_marks_when_the_check_is_cut_short(
     let compared = |path: &str| Some(crate::files::raw_version(path.as_bytes()));
     let edits = ["a", "b", "c", "d"].map(|path| {
         let sides: [&[u8]; 2] = [b"old_name", b"new_name"];
-        crate::repeats::File::new(path, &modified, sides, compared(path)).unwrap()
+        crate::repeats::File::new(path, &modified, sides, compared(path))
     });
-    let repeats = Repeats::find(&edits);
+    let repeats = Repeats::find(&edits, &crate::repeats::Repeated::new(&edits));
     let check = marks.set(&s, &files[..2], true, None, &repeats).unwrap();
     assert!(marks.checked(check.run(&s, &|| false)));
     assert!(marks.active.contains("a") && marks.changed("b"));

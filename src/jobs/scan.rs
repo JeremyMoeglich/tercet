@@ -39,8 +39,6 @@ struct Analysis {
     // The scan it belongs to, and its place among the analyses of that scan.
     tickets: [Ticket; 2],
     found: Sender<anyhow::Result<Findings>>,
-    // Disconnected once the scan has passed them on.
-    listed: Receiver<()>,
 }
 
 #[derive(Clone)]
@@ -55,34 +53,20 @@ impl Scanner {
         let (queue, rx) = mpsc::channel::<(Scan, Receiver<()>)>();
         let rx = Arc::new(Mutex::new(rx));
         let (analyze, work) = mpsc::channel::<Analysis>();
-        let send = emit.clone();
         thread::spawn(move || {
             for Analysis {
                 snapshot,
                 tickets,
                 found,
-                listed,
             } in work
             {
                 let stale = || tickets.iter().any(Ticket::stale);
                 if stale() {
                     continue;
                 }
-                let links = caught(|| {
-                    crate::overlap::find(&snapshot, stale, |findings| {
-                        // The window can't tell whose moves they are before
-                        // it has the snapshot.
-                        if found.send(findings).is_ok() {
-                            let _ = listed.recv();
-                        }
-                    })
-                })
-                .unwrap_or_else(|e| {
-                    let _ = found.send(Err(e));
-                    Default::default()
-                });
+                let findings = caught(|| crate::overlap::find(&snapshot, stale)).flatten();
                 if !stale() {
-                    send(None, Event::Moves(Arc::downgrade(&snapshot), links));
+                    let _ = found.send(findings);
                 }
             }
         });
@@ -247,12 +231,10 @@ impl Worker {
                         start.elapsed()
                     );
                     let (send, found) = mpsc::channel();
-                    let (out, listed) = mpsc::channel();
                     let _ = self.analyze.send(Analysis {
                         snapshot: s.clone(),
                         tickets: [id.clone(), analyses.start()],
                         found: send,
-                        listed,
                     });
                     let findings = previous
                         .is_none()
@@ -287,7 +269,6 @@ impl Worker {
                             if waiting && let Ok(findings) = found.recv() {
                                 emit(Event::Compared(findings));
                             }
-                            drop(out);
                         });
                         if let Some(cmp) = watched
                             && let Err(e) = Watch::sync(&mut watch, &s, cmp, started, &stale)
@@ -385,10 +366,10 @@ fn returning_does_not_wait_for_previous_work_or_skip_anything() {
     let (events, rx) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let gate = Mutex::new(gate);
-    let (moves, analyzed) = mpsc::channel();
+    let (compared, analyzed) = mpsc::channel();
     let mut scanner = Scanner::new(Arc::new(move |ticket, event| {
-        if let Event::Moves(snapshot, _) = &event {
-            let _ = moves.send(snapshot.clone());
+        if let Event::Compared(_) = &event {
+            let _ = compared.send(ticket.unwrap().id);
         }
         if let Event::Snapshot {
             snapshot,
@@ -418,12 +399,11 @@ fn returning_does_not_wait_for_previous_work_or_skip_anything() {
     assert!(changes.affects(&previous, &fresh, "file"));
     std::fs::write(root.join("new"), "new").unwrap();
     scanner.submit(location.clone(), Some(previous.clone()), Preview::default());
-    let (id, latest, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
+    let (id, _, _, tree_changed) = rx.recv_timeout(timeout).unwrap();
     assert_eq!(id, 3);
     assert!(tree_changed);
     // However many scans were replaced, the last one is analyzed.
-    let latest = Arc::downgrade(&latest);
-    while !analyzed.recv_timeout(timeout).unwrap().ptr_eq(&latest) {}
+    while analyzed.recv_timeout(timeout).unwrap() != 3 {}
 }
 
 #[test]
@@ -496,11 +476,8 @@ fn findings_follow_the_snapshot_they_belong_to() {
             });
         }
         Event::Compared(findings) => {
-            assert_eq!(findings.unwrap().stats.len(), 2);
-            let _ = events.send("counts");
-        }
-        Event::Moves(_, links) if !links.is_empty() => {
-            let _ = events.send("moves");
+            assert_eq!(findings.unwrap().overlaps.len(), 2);
+            let _ = events.send("findings");
         }
         Event::Done(_) => {
             let _ = done.send(());
@@ -514,8 +491,8 @@ fn findings_follow_the_snapshot_they_belong_to() {
         Preview::default(),
     );
     let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!([next(), next()], ["both", "moves"]);
+    assert_eq!(next(), "both");
     watching.recv_timeout(Duration::from_secs(10)).unwrap();
     std::fs::write(root.join("b.rs"), format!("mod others;\n{body}")).unwrap();
-    assert_eq!([next(), next(), next()], ["snapshot", "counts", "moves"]);
+    assert_eq!([next(), next()], ["snapshot", "findings"]);
 }

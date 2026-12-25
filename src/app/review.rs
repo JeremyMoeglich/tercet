@@ -433,7 +433,8 @@ fn a_review_goes_down_the_list_and_leaves_files_with_nothing_to_read_for_last() 
         stats.insert(path.into(), Counts { plus, minus: 0 });
     }
     let none = Default::default();
-    let tree = (r.list.filter()).build(&s, &none, &stats, &r.repeats, Order::Size);
+    let lines = stats.iter().map(|(path, c)| (path.clone(), c.plus));
+    let tree = (r.list.filter()).build(&s, &none, &lines.collect(), &r.repeats, Order::Size);
     r.list.receive(&Context::default(), tree, vec![]);
     r.stats = Arc::new(stats);
     r.s = Some(Arc::new(s));

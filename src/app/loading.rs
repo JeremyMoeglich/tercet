@@ -46,21 +46,23 @@ impl App {
     pub(super) fn compared(&mut self, findings: anyhow::Result<Findings>) -> bool {
         let r = &mut self.session;
         let first = !std::mem::replace(&mut r.counted, true);
-        let Findings { stats, repeats } = match findings {
-            Ok(findings) => findings,
+        let found = match findings {
+            Ok(found) => found,
             // The last ones are better than none.
             Err(e) => {
                 self.warn(format!("Line counts unavailable · {e:#}"));
                 return false;
             }
         };
-        let regroup = !repeats.same_files(&r.repeats);
-        let sort = self.preferences.order == tree::Order::Size && *r.stats != stats;
+        let regroup = !found.repeats.same_files(&r.repeats);
+        let sort = self.preferences.order == tree::Order::Size && *r.remaining != found.remaining;
         if sort && first && !r.list.all() {
             r.list.start_at_top();
         }
-        r.stats = Arc::new(stats);
-        r.repeats = Arc::new(repeats);
+        r.stats = Arc::new(found.stats);
+        r.remaining = Arc::new(found.remaining);
+        r.repeats = Arc::new(found.repeats);
+        r.overlaps = found.overlaps;
         regroup || sort
     }
 
@@ -415,6 +417,13 @@ impl App {
                     r.view.updates.clear();
                 }
                 r.view.track(t, &map);
+                let hit = r.current.as_ref();
+                if let (Some(old), Some(hit)) = (old, hit)
+                    && let Some(overlap) = r.overlaps.get_mut(&hit.path)
+                {
+                    let versions = [old.version, t.version];
+                    Arc::make_mut(overlap).follow(versions, |line| map.newer(line, t));
+                }
                 cleared = active && r.view.selection.is_none();
                 r.view.find.refresh();
             } else if same {

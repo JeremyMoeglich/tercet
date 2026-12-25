@@ -946,6 +946,7 @@ impl App {
                 let Some(Document::Text(text)) = r.doc.take() else {
                     unreachable!()
                 };
+                let read = text.version;
                 let before = if let Some(latest) = edit.concurrent
                     && r.route == Route::File
                     && r.change().is_some()
@@ -966,16 +967,16 @@ impl App {
                     Some((after + hidden, view.pin(&text, line + hidden)?))
                 });
                 let after = Arc::new(text.edited(&data, view.mode, edit.bom, version));
-                if before != after.lines[1].len() {
-                    let delta = after.lines[1].len() as isize - before as isize;
-                    let follow = |line: usize| {
-                        let shifted = line.saturating_add_signed(delta);
-                        if shifted >= head.0 {
-                            shifted
-                        } else {
-                            line.min(head.0)
-                        }
-                    };
+                let delta = after.lines[1].len() as isize - before as isize;
+                let follow = |line: usize| {
+                    let shifted = line.saturating_add_signed(delta);
+                    if shifted >= head.0 {
+                        shifted
+                    } else {
+                        line.min(head.0)
+                    }
+                };
+                if delta != 0 {
                     view.updates = std::mem::take(&mut view.updates)
                         .into_iter()
                         .map(|(line, column)| (follow(line), column))
@@ -994,6 +995,12 @@ impl App {
                 self.jobs
                     .highlight(&after, view.options.language_of(after.file_info));
                 r.doc = Some(Document::Text(after));
+                if let Some(h) = &r.current
+                    && let Some(overlap) = r.overlaps.get_mut(&h.path)
+                {
+                    let versions = [read, Some(version)];
+                    Arc::make_mut(overlap).follow(versions, |line| Some(follow(line)));
+                }
                 if let Some(h) = &r.current
                     && r.marks.edited(&h.path, version)
                 {

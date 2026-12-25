@@ -6,17 +6,18 @@ use crate::{
     format,
     git::{COMPARED, Change, Counts, Snapshot, Stats},
     marks,
-    moves::{self, Links},
+    moves::{self, Link},
     pages::Versions,
-    repeats::{self, Repeats},
+    repeats::{self, Repeated, Repeats},
 };
 use anyhow::Result;
 use imara_diff::Diff;
 use std::{
+    collections::HashMap,
     hash::RandomState,
     io::Read,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -25,20 +26,85 @@ use std::{
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINES: usize = 1_000_000;
 
-/// What is known as soon as the files have been read.
+/// What the files have to do with each other.
+#[derive(Default)]
 pub struct Findings {
     /// Counted with the diff on the page. Only a file with lines has counts.
     pub stats: Stats,
+    pub remaining: Remaining,
     pub repeats: Repeats,
+    pub overlaps: Overlaps,
 }
 
-/// Hands over the first findings while it goes on to look for moves, which
-/// takes longer. Finds nothing if Git can't be read.
-pub fn find(
-    s: &Snapshot,
-    cancel: impl Fn() -> bool + Sync,
-    found: impl FnOnce(Result<Findings>),
-) -> Links {
+/// How many of the changed lines neither moved nor only repeat an edit.
+pub type Remaining = HashMap<String, usize>;
+pub type Overlaps = HashMap<String, Arc<Overlap>>;
+
+/// Where the lines of one changed file come from, as far as that is known.
+#[derive(Clone, Default)]
+pub struct Overlap {
+    pub moves: Vec<Link>,
+    // Those on each side to which nothing happened but a repeated edit.
+    repeated: [Vec<u32>; 2],
+    // Whether the file was added or deleted.
+    whole: bool,
+    // What was read from disk.
+    version: Option<u64>,
+}
+
+impl Overlap {
+    /// Until an edited file is compared again, its lines stay what they were.
+    pub fn follow(
+        &mut self,
+        [before, after]: [Option<u64>; 2],
+        to: impl Fn(usize) -> Option<usize>,
+    ) {
+        if self.version.is_some() && self.version == before {
+            self.version = after;
+            let lines = self.repeated[1].iter();
+            let lines = lines.filter_map(|&n| Some(to(n as usize)? as u32));
+            self.repeated[1] = lines.collect();
+            // A block can change its place.
+            self.repeated[1].sort_unstable();
+        }
+    }
+}
+
+/// Ordered by how much of the reader's attention a line needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mark {
+    Same,
+    /// It changed, but was read elsewhere.
+    Known,
+    Changed,
+}
+
+/// `diff` tells whether the line changed, or is None for a file shown on its own.
+/// There, code that only changed its place within the file reads as any other.
+pub fn mark(
+    overlap: Option<&Overlap>,
+    side: usize,
+    line: usize,
+    diff: Option<bool>,
+) -> (Mark, Option<&Link>) {
+    let link = overlap.and_then(|o| moves::at(&o.moves, side, line));
+    let link = link.filter(|l| diff.unwrap_or(!l.within));
+    // Next to code from elsewhere, what is new in a new file stands out.
+    let whole = overlap.is_some_and(|o| o.whole && !o.moves.is_empty());
+    let changed = diff.unwrap_or(whole);
+    let repeated =
+        || overlap.is_some_and(|o| o.repeated[side].binary_search(&(line as u32)).is_ok());
+    let mark = match link {
+        Some(link) if !link.edited_at(line) => Mark::Known,
+        None if !changed => Mark::Same,
+        _ if repeated() => Mark::Known,
+        _ => Mark::Changed,
+    };
+    (mark, link)
+}
+
+/// Finds nothing if it is cancelled.
+pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> {
     let hash = RandomState::new();
     let lines = AtomicUsize::new(0);
     let files = read(s, &cancel, |path, change, file| {
@@ -50,35 +116,54 @@ pub fn find(
         let version = s.right.is_none();
         let version = version.then(|| marks::version(&file.bytes[1])).flatten();
         let sides = file.bytes.each_ref().map(Vec::as_slice);
-        let repeated = repeats::File::new(path, change, sides, version);
-        (file.counts().map(|c| (path.to_owned(), c)), moved, repeated)
-    });
-    if cancel() {
-        return Links::new();
+        let edits = repeats::File::new(path, change, sides, version);
+        let hunks: Vec<_> = file.diff.hunks().map(|h| [h.before, h.after]).collect();
+        ((path, change, version, file.counts(), hunks), moved, edits)
+    })?;
+    let (mut seen, mut moved, mut edits) = (vec![], vec![], vec![]);
+    for (file, lines, edited) in files {
+        seen.push(file);
+        moved.push(lines);
+        edits.push(edited);
     }
-    let files = match files {
-        Ok(files) => files,
-        Err(e) => {
-            found(Err(e));
-            return Links::new();
-        }
-    };
-    let mut stats = Stats::new();
-    let (mut moved, mut repeated) = (vec![], vec![]);
-    for (counts, file, edits) in files {
-        stats.extend(counts);
-        moved.push(file);
-        repeated.extend(edits);
-    }
-    found(Ok(Findings {
-        stats,
-        repeats: Repeats::find(&repeated),
-    }));
     // A move is only certain if no other file has the same code.
-    if lines.into_inner() > MAX_LINES {
-        return Links::new();
+    let mut links = if lines.into_inner() > MAX_LINES {
+        Default::default()
+    } else {
+        moves::find(&moved, &cancel)
+    };
+    if cancel() {
+        return Ok(Findings::default());
     }
-    moves::find(&moved, &cancel)
+    let repeated = Repeated::new(&edits);
+    let mut found = Findings {
+        repeats: Repeats::find(&edits, &repeated),
+        ..Default::default()
+    };
+    for ((path, change, version, counts, hunks), edits) in seen.into_iter().zip(&edits) {
+        let overlap = Overlap {
+            moves: links.remove(path).unwrap_or_default(),
+            repeated: repeated.lines(edits),
+            whole: matches!(change.kind, 'A' | 'D'),
+            version,
+        };
+        if let Some(counts) = counts {
+            let left = |&(side, line): &(usize, u32)| {
+                mark(Some(&overlap), side, line as usize, Some(true)).0 == Mark::Changed
+            };
+            let changed = hunks.into_iter().flat_map(|[before, after]| {
+                let lines = |side| move |line| (side, line);
+                before.map(lines(0)).chain(after.map(lines(1)))
+            });
+            let remaining = changed.filter(left).count();
+            found.remaining.insert(path.to_owned(), remaining);
+            found.stats.insert(path.to_owned(), counts);
+        }
+        if !overlap.moves.is_empty() || overlap.repeated.iter().any(|r| !r.is_empty()) {
+            found.overlaps.insert(path.to_owned(), Arc::new(overlap));
+        }
+    }
+    Ok(found)
 }
 
 /// Only how much each file changed.
@@ -200,4 +285,19 @@ fn read<'a, T: Send>(
     let mut files = done.into_inner().unwrap();
     files.sort_unstable_by_key(|f| f.0);
     Ok(files.into_iter().map(|f| f.1).collect())
+}
+
+#[test]
+fn repeated_lines_follow_an_edit_once() {
+    let mut overlap = Overlap {
+        repeated: [vec![1], vec![1, 4]],
+        version: Some(1),
+        ..Default::default()
+    };
+    let edit = |line| (line != 1).then_some(line + 2);
+    // The page and the comparison can each be the first to notice it.
+    for _ in 0..2 {
+        overlap.follow([Some(1), Some(2)], edit);
+        assert_eq!(overlap.repeated, [vec![1], vec![6]]);
+    }
 }

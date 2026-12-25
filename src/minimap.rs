@@ -2,7 +2,7 @@
 // moves on scroll. Small changes get a lane even between sampled lines.
 use crate::{
     document::{Row, Styles, Text},
-    moves::{self, Link, Mark},
+    overlap::{self, Mark, Overlap},
     pages::{Book, ROWS},
     scroll::Extent,
     theme::*,
@@ -17,7 +17,7 @@ pub struct Overview {
     mesh: Option<((Rect, f32), Arc<Mesh>)>,
     flow: Weak<Flow>,
     colored: bool,
-    moves: Option<Arc<[Link]>>,
+    overlap: Option<Arc<Overlap>>,
     marks_only: bool,
     tail: usize,
     book: Weak<Book>,
@@ -81,7 +81,7 @@ impl Overview {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        (text, rows, links): (&Text, &[Row], Option<&Arc<[Link]>>),
+        (text, rows, overlap): (&Text, &[Row], Option<&Arc<Overlap>>),
         ink: Ink<'_>,
         flow: &Arc<Flow>,
         extent: Extent,
@@ -108,16 +108,15 @@ impl Overview {
         } else {
             let key = Arc::downgrade(flow);
             let colored = styles.is_some_and(|s| s.complete());
-            let ends = |links: Option<&Arc<[Link]>>| links.map(Arc::as_ptr);
             if !self.flow.ptr_eq(&key)
                 || colored != self.colored
-                || ends(self.moves.as_ref()) != ends(links)
+                || self.overlap.as_ref().map(Arc::as_ptr) != overlap.map(Arc::as_ptr)
                 || self.count != 0
             {
                 *self = Self {
                     flow: key,
                     colored,
-                    moves: links.cloned(),
+                    overlap: overlap.cloned(),
                     marks_only,
                     ..Default::default()
                 };
@@ -143,15 +142,15 @@ impl Overview {
                 (step * 0.69).min(2.).max(pixel)
             };
             let mut changes = vec![[Mark::Same; 2]; n];
-            // The samples of a paged file know its changes but not its moves.
+            // The samples of a paged file know its changes but not where they come from.
             if !paged {
-                let links = links.map_or(&[][..], |links| links);
+                let overlap = overlap.map(Arc::as_ref);
                 let compare = !matches!(ink, Ink::Source(_));
                 for (i, row) in rows.iter().enumerate() {
                     let marks = [0, 1].map(|side| {
                         row.line(side).map_or(Mark::Same, |n| {
                             let diff = compare.then_some(row.changed);
-                            moves::mark(links, side, text.number(side, n), diff).0
+                            overlap::mark(overlap, side, text.number(side, n), diff).0
                         })
                     });
                     if marks == [Mark::Same; 2] {
@@ -192,7 +191,7 @@ impl Overview {
                                 pos2(lane + side as f32 * 3., y),
                                 vec2(2.5, step.max(2.)),
                             ),
-                            if changed[side] == Mark::Moved {
+                            if changed[side] == Mark::Known {
                                 MOVE_INK.gamma_multiply(0.6)
                             } else {
                                 DIFF[side].sign

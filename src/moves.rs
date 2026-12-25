@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-pub type Links = HashMap<String, Arc<[Link]>>;
+pub type Links = HashMap<String, Vec<Link>>;
 // Each line that isn't blank, with its counterpart unless it was edited.
 type Counterparts = Vec<(u32, Option<u32>)>;
 #[derive(Clone, Debug)]
@@ -86,31 +86,11 @@ pub fn listed(links: &[Link]) -> impl Iterator<Item = &Link> {
         .filter(|l| !l.within || l.side == 0 && !l.in_place)
 }
 
-fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
+pub fn at(links: &[Link], side: usize, line: usize) -> Option<&Link> {
     let n = links.partition_point(|l| (l.side, l.here.start) <= (side, line));
     links
         .get(n.checked_sub(1)?)
         .filter(|l| l.side == side && l.here.contains(&line))
-}
-
-/// Ordered by how much of the reader's attention a line needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mark {
-    Same,
-    Moved,
-    Changed,
-}
-
-/// `diff` tells whether the line changed, or is None for a file shown on its own.
-/// There, code that only changed its place within the file reads as any other.
-pub fn mark(links: &[Link], side: usize, line: usize, diff: Option<bool>) -> (Mark, Option<&Link>) {
-    let link = at(links, side, line).filter(|l| diff.unwrap_or(!l.within));
-    let mark = match link {
-        Some(link) if !link.edited_at(line) => Mark::Moved,
-        None if diff != Some(true) => Mark::Same,
-        _ => Mark::Changed,
-    };
-    (mark, link)
 }
 
 /// The lines of one changed file that a move could start or end at.
@@ -427,7 +407,7 @@ pub fn find(files: &[File], cancel: &impl Fn() -> bool) -> Links {
         .into_iter()
         .map(|(key, mut links)| {
             links.sort_by_key(|l| (l.side, l.here.start));
-            (key, links.into())
+            (key, links)
         })
         .collect()
 }

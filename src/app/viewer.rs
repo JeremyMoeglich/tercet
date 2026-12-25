@@ -10,7 +10,12 @@ pub(super) use details::git_info;
 use details::{file_details, file_notes};
 
 use super::*;
-use crate::{document::Navigation, format::FileInfo, language::Language};
+use crate::{
+    document::Navigation,
+    format::FileInfo,
+    language::Language,
+    overlap::{Overlap, Overlaps},
+};
 
 impl Session {
     pub(super) fn navigation(&self) -> Option<&dyn Navigation> {
@@ -156,14 +161,17 @@ struct DisplayInfo {
     encoding: &'static str,
 }
 
-fn links<'a>(
-    moves: Option<&'a crate::moves::Links>,
+fn overlap<'a>(
+    overlaps: &'a Overlaps,
     hit: &Hit,
     format: Format,
-) -> Option<&'a Arc<[crate::moves::Link]>> {
-    moves
-        .filter(|_| format == Format::Text)
-        .and_then(|m| m.get(&hit.path))
+    file: FileInfo,
+    snapshot: Option<&Snapshot>,
+) -> Option<&'a Arc<Overlap>> {
+    let text = format == Format::Text && file.source_lines();
+    // The same path on disk can hold other lines than the comparison.
+    let known = text && hit.in_comparison(snapshot);
+    overlaps.get(&hit.path).filter(|_| known)
 }
 
 // The view that the switch leads to, and what it does.

@@ -13,7 +13,7 @@ use std::{fs, path::Path};
 use tercet_repo::fixtures::*;
 
 const NAMES: Leads = Leads {
-    moves: None,
+    overlap: None,
     names: true,
 };
 
@@ -1127,7 +1127,7 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
     let tree = Filter::default().build(
         &s,
         &Default::default(),
-        &stats,
+        &Default::default(),
         &Default::default(),
         Default::default(),
     );
@@ -1140,7 +1140,7 @@ fn bulk_import_lists_paths_and_skips_generated_counts() -> Result<()> {
         .build(
             &s,
             &Default::default(),
-            &stats,
+            &Default::default(),
             &Default::default(),
             Default::default()
         )
@@ -1248,6 +1248,14 @@ fn routine(name: &str) -> String {
         "fn process_{name}() {{\n    let value = read_{name}();\n    check_{name}(value);\n    log_{name}(value);\n    store_{name}(value);\n}}\n"
     )
 }
+fn moves(s: &git::Snapshot) -> crate::moves::Links {
+    let found = crate::overlap::find(s, || false).unwrap().overlaps;
+    let moves = found
+        .iter()
+        .map(|(path, o)| (path.clone(), o.moves.clone()));
+    moves.filter(|(_, links)| !links.is_empty()).collect()
+}
+
 #[test]
 fn split_and_merge_across_revisions() -> Result<()> {
     let dir = init();
@@ -1287,8 +1295,8 @@ fn split_and_merge_across_revisions() -> Result<()> {
             },
         );
     }
-    let links = crate::overlap::find(s, || false, |_| {});
-    let at = |file, side, line| crate::moves::mark(&links[file], side, line, Some(true)).1;
+    let links = moves(s);
+    let at = |file, side, line| crate::moves::at(&links[file], side, line);
     assert_eq!(links["source.rs"].len(), 2);
     assert_eq!(links["one.rs"].len(), 2);
     let first = &links["source.rs"][0];
@@ -1309,7 +1317,17 @@ fn split_and_merge_across_revisions() -> Result<()> {
     assert_eq!(at("one.rs", 1, 9).unwrap().path, "other.rs");
     assert!(at("one.rs", 0, 9).is_none());
     assert!(at("one.rs", 1, 0).is_none());
-    assert!(crate::overlap::find(s, || true, |_| {}).is_empty());
+    let found = crate::overlap::find(s, || false)?;
+    // On its own, a file with moved code shows what else is in it.
+    let lines = 0..found.stats["one.rs"].plus;
+    let overlap = found.overlaps.get("one.rs").map(|o| o.as_ref());
+    let mark = |n| crate::overlap::mark(overlap, 1, n, None).0;
+    let left: Vec<_> = lines
+        .filter(|&n| mark(n) == crate::overlap::Mark::Changed)
+        .collect();
+    assert_eq!(left, [0, 3]);
+    assert_eq!(found.remaining["one.rs"], left.len());
+    assert!(crate::overlap::find(s, || true)?.stats.is_empty());
     Ok(())
 }
 
@@ -1338,7 +1356,7 @@ fn extraction_from_a_renamed_file_keeps_git_identity() -> Result<()> {
         }
         let s = git::index(root, &cmp)?;
         assert_eq!(s.changes["primary.rs"].kind, 'R');
-        let links = crate::overlap::find(&s, || false, |_| {});
+        let links = moves(&s);
         assert_eq!(links.len(), 2);
         let incoming = &links["secondary.rs"][0];
         assert_eq!(incoming.path, "colors.rs");
@@ -1364,7 +1382,7 @@ fn copies_and_ambiguous_origins_are_not_moves() -> Result<()> {
     fs::write(root.join("second.rs"), routine("unique"))?;
     fs::write(root.join("third.rs"), format!("{retained}{repeated}"))?;
     let s = git::index(root, &Compare::branch())?;
-    assert!(crate::overlap::find(&s, || false, |_| {}).is_empty());
+    assert!(moves(&s).is_empty());
     Ok(())
 }
 
@@ -1384,7 +1402,7 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     let new = format!("{kept}mod inner {{\n{inner}}}\n{edited}\n");
     fs::write(root.join("a.rs"), new)?;
     let s = git::index(root, &Compare::branch())?;
-    let links = &crate::overlap::find(&s, || false, |_| {})["a.rs"];
+    let links = &moves(&s)["a.rs"];
     let ends: Vec<_> = (links.iter())
         .map(|l| (l.side, l.here.start, l.there.start, l.in_place))
         .collect();
@@ -1437,7 +1455,7 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
         fs::write(root.join("a.py"), "")?;
         fs::write(root.join("b.py"), new)?;
         let s = git::index(root, &Compare::branch())?;
-        let links = crate::overlap::find(&s, || false, |_| {});
+        let links = moves(&s);
         let marked = ["a.py", "b.py"].map(|file| {
             let link = &links[file][0];
             let lines = link.here.clone();
@@ -1459,7 +1477,7 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
     );
     fs::write(root.join("b.rs"), new)?;
     let s = git::index(root, &Compare::branch())?;
-    let links = &crate::overlap::find(&s, || false, |_| {})["b.rs"];
+    let links = &moves(&s)["b.rs"];
     let moved: Vec<_> = links.iter().map(|l| (l.side, l.in_place)).collect();
     assert_eq!(moved, [(0, false), (0, true), (1, true), (1, false)]);
     Ok(())
@@ -1469,7 +1487,7 @@ fn moves_within_a_file_are_told_from_code_that_was_only_reindented() -> Result<(
 // else on the page may change or shift when the moves arrive after the diff.
 #[test]
 fn moved_code_is_calm_around_its_edits() -> Result<()> {
-    use crate::{document::Mode, moves::Links, search::Hit, theme::*, view::View};
+    use crate::{document::Mode, overlap::Overlaps, search::Hit, theme::*, view::View};
     use eframe::egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
     let dir = init();
     let root = dir.path();
@@ -1484,10 +1502,10 @@ fn moved_code_is_calm_around_its_edits() -> Result<()> {
         old.replace("log_alpha(value)", "log_alpha(value, now)"),
     )?;
     let snapshot = git::index(root, &Compare::branch())?;
-    let links = crate::overlap::find(&snapshot, || false, |_| {});
+    let found = crate::overlap::find(&snapshot, || false)?;
     let t = std::sync::Arc::new(Text::new(&old, &new, "rs"));
     for split in [false, true] {
-        let draw = |links: &Links| {
+        let draw = |found: &Overlaps| {
             let mut view = View {
                 mode: Mode::Compare,
                 split,
@@ -1504,7 +1522,7 @@ fn moved_code_is_calm_around_its_edits() -> Result<()> {
                     &Hit::file("source.rs"),
                     None,
                     Leads {
-                        moves: links.get("source.rs"),
+                        overlap: found.get("source.rs"),
                         names: true,
                     },
                     TextInput::Blocked,
@@ -1525,7 +1543,7 @@ fn moved_code_is_calm_around_its_edits() -> Result<()> {
             output.drop_without_applying_deltas();
             (colors, text)
         };
-        let (mut colors, mut text) = draw(&links);
+        let (mut colors, mut text) = draw(&found.overlaps);
         let labels: Vec<_> = text
             .extract_if(.., |(_, t)| t.starts_with("Moved "))
             .map(|(_, t)| t)
@@ -1533,15 +1551,15 @@ fn moved_code_is_calm_around_its_edits() -> Result<()> {
         assert_eq!(labels, ["Moved to destination.rs:3 · edited"]);
         let rows: Vec<_> = (colors.iter())
             .map(|(_, color)| *color)
-            .filter(|color| [MOVED, DIFF[0].line].contains(color))
+            .filter(|color| [KNOWN, DIFF[0].line].contains(color))
             .collect();
-        assert_eq!(rows, [MOVED, MOVED, MOVED, DIFF[0].line, MOVED, MOVED]);
+        assert_eq!(rows, [KNOWN, KNOWN, KNOWN, DIFF[0].line, KNOWN, KNOWN]);
         for (_, color) in &mut colors {
-            if *color == MOVED {
+            if *color == KNOWN {
                 *color = DIFF[0].line;
             }
         }
-        assert_eq!((colors, text), draw(&Links::new()));
+        assert_eq!((colors, text), draw(&Overlaps::new()));
     }
     Ok(())
 }

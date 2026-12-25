@@ -302,10 +302,10 @@ impl Session {
         filter.all = false;
         let small = s.changes.len() <= 512;
         let s = s.clone();
-        let stats = self.stats.clone();
+        let remaining = self.remaining.clone();
         let repeats = self.repeats.clone();
         let build =
-            move || Box::new(filter.build(&s, &Default::default(), &stats, &repeats, order));
+            move || Box::new(filter.build(&s, &Default::default(), &remaining, &repeats, order));
         self.list.changes = if small {
             Work::Ready(build())
         } else {
@@ -343,7 +343,7 @@ impl App {
                 filter: r.list.filter.clone(),
                 order: self.preferences.order,
                 expansion: r.list.expansions[r.list.folds()].clone(),
-                stats: r.stats.clone(),
+                remaining: r.remaining.clone(),
                 repeats: r.repeats.clone(),
                 reviewed: if r.list.filter.hides_reviewed() {
                     r.marks.active.clone()
@@ -529,15 +529,14 @@ mod tests {
 
     fn receive(list: &mut FileList, files: &[&str], order: Order) {
         let mut s = Snapshot::default();
-        let mut stats = Stats::default();
+        let mut lines = crate::overlap::Remaining::new();
         for (i, path) in files.iter().enumerate() {
             let path = format!("{path}.rs");
             s.changes.insert(path.clone(), Default::default());
-            let minus = files.len() - i;
-            stats.insert(path, crate::git::Counts { plus: 0, minus });
+            lines.insert(path, files.len() - i);
         }
         let none = Default::default();
-        let tree = (list.filter).build(&s, &none, &stats, &Default::default(), order);
+        let tree = (list.filter).build(&s, &none, &lines, &Default::default(), order);
         let rows = tree.rows(&list.expansions[0], false);
         list.receive(&Context::default(), tree, rows);
     }

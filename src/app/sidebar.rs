@@ -222,7 +222,7 @@ impl App {
                 let item = menu_value(ui, &mut order, choice, label);
                 if choice == Order::Size {
                     item.on_hover_text(
-                        "Sort by added and removed lines, code before tests before data",
+                        "Sort by what is left in red and green, code before tests before data",
                     );
                 }
             }
@@ -852,10 +852,9 @@ impl App {
             if end > limit + 20.
                 && self
                     .session
-                    .moves
-                    .as_ref()
-                    .and_then(|m| m.get(row.path.as_ref()))
-                    .is_some_and(|links| crate::moves::listed(links).next().is_some())
+                    .overlaps
+                    .get(row.path.as_ref())
+                    .is_some_and(|o| crate::moves::listed(&o.moves).next().is_some())
             {
                 self.icons.paint(
                     paint,
@@ -1090,8 +1089,8 @@ impl Session {
             info.push(format!("From   {}", one_line(old)));
         }
         info.extend(viewer::git_info(c));
-        if let Some(links) = self.moves.as_ref().and_then(|m| m.get(row.path.as_ref())) {
-            let mut links = crate::moves::listed(links);
+        if let Some(overlap) = self.overlaps.get(row.path.as_ref()) {
+            let mut links = crate::moves::listed(&overlap.moves);
             info.extend((links.by_ref().take(6)).map(|link| format!("Moved {}", link.label())));
             let more = links.count();
             if more > 0 {

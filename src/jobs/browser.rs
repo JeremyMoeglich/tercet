@@ -166,7 +166,7 @@ fn list(
     let tree = match &f.files {
         Files::Comparison(s) => f
             .filter
-            .build(s, &f.reviewed, &f.stats, &f.repeats, f.order),
+            .build(s, &f.reviewed, &f.remaining, &f.repeats, f.order),
         Files::Folder(root) => f.filter.folder(root, &f.expansion, cancel, visit),
     };
     let rows = tree.rows(&f.expansion, f.filter.all);

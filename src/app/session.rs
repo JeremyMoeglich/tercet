@@ -1,5 +1,8 @@
 use super::*;
-use crate::location::Place;
+use crate::{
+    location::Place,
+    overlap::{Overlaps, Remaining},
+};
 use std::collections::{HashSet, VecDeque};
 
 // A jump survives a refresh, but a sidebar press while loading must
@@ -52,7 +55,8 @@ pub(super) struct Session {
     pub stats: Arc<Stats>,
     // Or counting failed.
     pub counted: bool,
-    pub moves: Option<crate::moves::Links>,
+    pub remaining: Arc<Remaining>,
+    pub overlaps: Overlaps,
     pub repeats: Arc<crate::repeats::Repeats>,
     pub current: Option<Hit>,
     // Following a definition or search result need not move the comparison.
@@ -152,7 +156,8 @@ impl Session {
             marks: Default::default(),
             stats: Default::default(),
             counted: false,
-            moves: Default::default(),
+            remaining: Default::default(),
+            overlaps: Default::default(),
             repeats: Default::default(),
             current: None,
             route: Route::File,
@@ -184,10 +189,9 @@ impl Session {
         self.origin().place()
     }
 
-    // Counts finish with the scan. Move detection runs independently
-    // and may still be pending when the reader switches away.
+    // The files may still be compared when the reader switches away.
     pub fn preview_complete(&self) -> bool {
-        self.tracking.next.is_some() && self.moves.is_some()
+        self.tracking.next.is_some() && self.counted
     }
 
     // The full listing follows the right endpoint. A revision never
@@ -279,11 +283,6 @@ impl Session {
 
     pub fn disk(&self) -> bool {
         self.current.as_ref().is_some_and(|h| h.disk)
-    }
-
-    pub fn shows(&self, snapshot: &std::sync::Weak<Snapshot>) -> bool {
-        let shown = self.s.as_ref().map(Arc::downgrade);
-        shown.is_some_and(|s| s.ptr_eq(snapshot))
     }
 
     pub fn in_comparison(&self) -> bool {
@@ -555,7 +554,7 @@ mod tests {
         let tree = r.list.filter().build(
             &s,
             &Default::default(),
-            &r.stats,
+            &r.remaining,
             &r.repeats,
             Default::default(),
         );

@@ -123,7 +123,9 @@ impl Files {
                 (path, counts)
             })
             .collect();
-        list.sort_by_cached_key(|(path, counts)| tree::by_size(path, *counts));
+        list.sort_by_cached_key(|(path, counts)| {
+            tree::by_size(path, counts.map(|c| c.plus + c.minus))
+        });
         let mut total = Counts::default();
         for counts in list.iter().filter_map(|(_, counts)| *counts) {
             total.plus += counts.plus;

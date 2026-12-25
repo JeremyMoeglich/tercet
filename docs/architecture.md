@@ -175,11 +175,13 @@ for a comparison with the files on disk.
 after the other. [Overlap](../src/overlap.rs) reads all of them once, after
 each scan. It counts the changed lines with the page's own
 [diff](../src/diff.rs) and hands the files to [moves](../src/moves.rs) and
-[repeats](../src/repeats.rs). Anything else that needs all the files at once
-belongs there. The first list of a comparison waits briefly for all but the
-moves so that it doesn't rearrange itself. Later results replace the previous
-ones and never arrive before their snapshot. A repeated edit is a promise that
-a file holds nothing else, so when in doubt a file is left out.
+[repeats](../src/repeats.rs). From both it decides which lines are left to
+read, for the page, the minimap and the order by size. Anything else that needs
+all the files at once belongs there. The first list of a comparison waits
+briefly for it, so that nothing rearranges itself. Later results replace the
+previous ones and never arrive before their snapshot. A repeated edit is a
+promise that nothing else happened to a line, so when in doubt it keeps its
+color.
 
 ## Adding background work
 
