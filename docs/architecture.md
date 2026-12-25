@@ -140,7 +140,8 @@ or a list of uses makes that check again. A hover or a list of symbols is about
 one file and relies on the last check until that file is written. The window
 only knows whether there is a project to ask about. An empty answer is final
 for code. A name in prose is then [searched for](../src/jobs/language.rs) as in
-Go to file.
+Go to file. No server knows RPG, CL and DDS. [One rule](../src/ibm_i.rs) says
+what a line of these declares, for definitions, symbols and Go to file.
 
 [Usage](../src/usage.rs) parses the source around each reference to say what it
 does there, and never resolves anything itself. It also tells overloads of one

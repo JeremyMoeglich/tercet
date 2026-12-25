@@ -3,7 +3,7 @@ use crate::{
     language::Language,
 };
 use eframe::egui::{Id, Key, Modifiers, Pos2, Response};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Columns use the galley's character indices, including four spaces per tab.
@@ -639,10 +639,13 @@ impl Selection {
         };
         let mut b = a + g.len();
         if identifier(g) {
-            for part in raw[..a].graphemes(true).rev().take_while(|s| identifier(s)) {
+            let cell = language.cell(raw, a);
+            let before = raw[cell.start..a].graphemes(true).rev();
+            for part in before.take_while(|s| identifier(s)) {
                 a -= part.len();
             }
-            for part in raw[b..].graphemes(true).take_while(|s| identifier(s)) {
+            let after = raw[b..cell.end.max(b)].graphemes(true);
+            for part in after.take_while(|s| identifier(s)) {
                 b += part.len();
             }
         }
@@ -791,11 +794,20 @@ pub struct Excerpt {
 
 pub const SMALL_TEXT_LIMIT: usize = 16 * 1024;
 
+// Every byte stays where it is.
+fn fold(language: Language, text: &str) -> Cow<'_, str> {
+    match language.case_sensitive() {
+        true => text.into(),
+        false => text.to_ascii_lowercase().into(),
+    }
+}
+
 // Keep only the selected literal when scrolling its page out of memory.
 // Copy and Select all remain independent of this bounded, visual aid.
 #[derive(Default)]
 pub struct Occurrences {
     selection: Option<Selection>,
+    language: Language,
     query: String,
 }
 
@@ -803,18 +815,20 @@ impl Occurrences {
     pub fn update<'a>(
         &mut self,
         selection: Option<Selection>,
+        language: Language,
         page: impl Fn(usize) -> Option<&'a Text>,
     ) -> bool {
         let selection = selection.filter(|s| !s.empty() && s.whole.is_none());
-        if self.selection == selection {
+        if self.selection == selection && self.language == language {
             return false;
         }
         self.selection = selection;
+        self.language = language;
         self.query.clear();
         if let Some(s) = selection
             && let Some(text) = s.small_text(page, &mut [0; SMALL_TEXT_LIMIT])
         {
-            self.query.push_str(text);
+            self.query = fold(language, text).into_owned();
         }
         true
     }
@@ -872,7 +886,7 @@ impl Occurrences {
             (raw.as_str(), 0)
         };
         let (mut prev, mut column) = (0, 0);
-        for (at, hit) in text.match_indices(&self.query) {
+        for (at, hit) in fold(self.language, text).match_indices(&self.query) {
             let left = at.saturating_sub(offset);
             let right = (at + hit.len()).saturating_sub(offset).min(raw.len());
             if left >= right {
@@ -924,11 +938,19 @@ mod tests {
         assert_eq!(s.text(&t), "βeta");
         assert_eq!(s.range(&t, 1, 1), Some(4..8));
         let mut matches = Occurrences::default();
-        matches.update(Some(s), |_| Some(&t));
+        matches.update(Some(s), Language::PLAIN, |_| Some(&t));
         let mut spans = vec![];
         matches.ranges(&t, 0, 1, |_| None, &mut spans);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0], 4..8);
+        let t = Text::new("Total = TOTAL", "Total = TOTAL", "rs");
+        for (language, count) in [(Language::RPG, 2), (Language::PLAIN, 1)] {
+            let mut s = Selection::start(0, None, (0, 1));
+            s.word(language, "Total = TOTAL");
+            matches.update(Some(s), language, |_| Some(&t));
+            matches.ranges(&t, 0, 0, |_| None, &mut spans);
+            assert_eq!(spans.len(), count, "{language:?}");
+        }
     }
 }
 

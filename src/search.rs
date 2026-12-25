@@ -4,7 +4,9 @@ pub mod paths;
 use crate::{
     files::{self, Files, Walk},
     git::{self, Snapshot},
+    ibm_i,
     language::{Language, Purpose},
+    lsp::Position,
     pages::{ChangedLines, Source, Versions},
     tree::PathFilter,
 };
@@ -148,7 +150,7 @@ pub fn fuzzy(query: &str, case: CaseMatching, config: Config) -> impl FnMut(&str
 // "def f()" or "n" in "fn n()". Both readers verify the same syntax.
 fn declaration(word: &str) -> String {
     let w = regex::escape(word);
-    let keyword = r"fn|def|func|function\*?|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define|(?i:dcl-\w+|begsr)";
+    let keyword = r"fn|def|func|function\*?|class|type|struct|enum|trait|const|static|interface|let|var|mod|namespace|union|macro_rules!|#define";
     let named = format!(
         r"(?:^|[\]\s;){{}}/])(?:{keyword}|func\s*\([^)]*\))\s+(?:mut\s+)?({w})(?:[^\w$]|$)"
     );
@@ -164,25 +166,22 @@ fn declaration(word: &str) -> String {
 
 fn line_match(
     kind: Kind,
+    query: &str,
     re: &regex::bytes::Regex,
-    path: &str,
+    Reading { language, locals }: Reading,
     line: &[u8],
 ) -> Option<std::ops::Range<usize>> {
-    let Kind::Declaration(source) = kind else {
+    if !matches!(kind, Kind::Declaration(_)) {
         return re.find(line).map(|m| m.range());
-    };
+    }
+    if language.ibm_i() {
+        let line = std::str::from_utf8(line).ok()?;
+        let (kind, name) = ibm_i::declared(language, line)?;
+        let wanted = locals || kind.listed();
+        return (wanted && ibm_i::same(&line[name.clone()], query)).then_some(name);
+    }
     // Most lines in a folder scan need no capture storage.
     if !re.is_match(line) {
-        return None;
-    }
-    // Discard unrelated languages before the result limit. Generated
-    // bindings can otherwise hide every declaration in the caller's code.
-    let language = Language::detect(path, "");
-    let relevant = match source {
-        Some(source) => crate::lsp::compatible(source, language),
-        None => Purpose::of(path) != Purpose::Data,
-    };
-    if !relevant {
         return None;
     }
     let captures = re.captures(line)?;
@@ -196,14 +195,6 @@ fn line_match(
             .unwrap_or(prefix)
             .trim_start();
         if !matches!(kind, "def" | "class" | "type" | "") {
-            return None;
-        }
-    } else if matches!(language, Language::RPG | Language::CL) {
-        // Neither has the types and bindings of other languages. What looks
-        // like one is an assignment or a command.
-        let mut words = prefix.split_whitespace();
-        let kind = words.next()?.to_ascii_lowercase();
-        if words.next().is_some() || !kind.starts_with("dcl-") && kind != "begsr" {
             return None;
         }
     } else {
@@ -224,12 +215,9 @@ fn line_match(
     // Asked for by name alone, a local or a field only counts if it is a
     // function, as in `const save = () => {` inside a component.
     let first = prefix.split_whitespace().next().unwrap_or_default();
-    if source.is_none()
+    if !locals
         && line[0].is_ascii_whitespace()
-        && (matches!(
-            first.to_ascii_lowercase().as_str(),
-            "" | "let" | "var" | "dcl-s" | "dcl-c" | "dcl-subf" | "dcl-parm"
-        ) || first == "const" && language.0 != "Rust")
+        && (matches!(first, "" | "let" | "var") || first == "const" && language.0 != "Rust")
     {
         let rest = std::str::from_utf8(&line[name.end()..]).ok()?.trim();
         let value = rest.split_once('=').map_or("", |(_, value)| value.trim());
@@ -255,6 +243,14 @@ pub enum Kind {
     Declaration(Option<Language>),
 }
 
+// How to look for declarations in a file.
+#[derive(Clone, Copy)]
+struct Reading {
+    language: Language,
+    // Variables and fields count as well.
+    locals: bool,
+}
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
     #[default]
@@ -271,6 +267,8 @@ pub struct Options {
     pub area: Area,
     // The text of the sidebar filter when this search ran.
     pub paths: String,
+    // The files whose variables a program can use, by name.
+    pub included: Vec<String>,
 }
 
 impl Options {
@@ -590,6 +588,30 @@ impl Options {
         }))
     }
 
+    // Leave out files in unrelated languages before the result limit.
+    // Generated bindings can otherwise hide every declaration in the
+    // caller's code.
+    fn reading(&self, path: &str) -> Option<Reading> {
+        let Kind::Declaration(source) = self.kind else {
+            let language = Language::PLAIN;
+            return Some(Reading {
+                language,
+                locals: true,
+            });
+        };
+        let language = Language::detect(path, "");
+        let relevant = match source {
+            Some(source) => crate::lsp::compatible(source, language),
+            None => language.code(),
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = name.split('.').next().unwrap_or(name);
+        let included = || self.included.iter().any(|i| ibm_i::same(i, name));
+        let programs = language.ibm_i() && language != Language::DDS;
+        let locals = source.is_some() && (!programs || included());
+        relevant.then_some(Reading { language, locals })
+    }
+
     // What every match contains, as far as that is known.
     fn text(&self, query: &str) -> String {
         match self.kind {
@@ -609,7 +631,7 @@ impl Options {
             pattern = whole_word(&pattern);
         }
         Ok(regex::bytes::RegexBuilder::new(&pattern)
-            .case_insensitive(!self.case)
+            .case_insensitive(!self.case && !matches!(self.kind, Kind::Declaration(_)))
             .build()?)
     }
 }
@@ -643,16 +665,61 @@ pub fn definitions(
     let name = name.rsplit("::").next().unwrap();
     if name.starts_with(|c: char| c.is_ascii_digit())
         || name.is_empty()
-        || !name.chars().all(|c| Language::PLAIN.name_char(c))
+        || !name
+            .chars()
+            .all(|c| Language::PLAIN.name_char(c) || Language::RPG.name_char(c))
     {
         return Ok(vec![]);
     }
     let options = Options {
         kind: Kind::Declaration(None),
-        case: true,
+        // Each language decides about case. Git can only ignore that of ASCII.
+        case: !name.is_ascii(),
         ..Options::default()
     };
     content(source, name, base, &options, disk, |_| {}, cancel)
+}
+
+/// Where a name in source text is declared, as far as the text tells.
+pub fn declarations(
+    source: &Files,
+    at: &Position,
+    cancel: impl Fn() -> bool + Sync,
+) -> Result<Vec<Hit>> {
+    let mut options = Options::definition(at.language);
+    // A program hides what others declare.
+    if at.language.ibm_i()
+        && let Some(path) = files::display(&at.path)
+        && let mut versions = source.comparison().map(|s| Versions::new(s))
+        && let Ok(text) = contents(source, &mut versions, at.base, &path, &cancel)
+    {
+        let own = ibm_i::resolve(at.language, &text, &at.word, at.line);
+        if !own.is_empty() {
+            let hit = |symbol: ibm_i::Symbol| {
+                let mut hit = Hit {
+                    line: Some(symbol.line),
+                    base: at.base,
+                    disk: source.comparison().is_none(),
+                    ..Hit::file(&*path)
+                };
+                let line = text.lines().nth(symbol.line).unwrap_or_default();
+                excerpt(line.as_bytes(), symbol.name, &mut hit);
+                hit
+            };
+            return Ok(own.into_iter().map(hit).collect());
+        }
+        options.included = ibm_i::included(&text);
+    }
+    let disk = Default::default();
+    if at.prose {
+        return definitions(source, &at.word, at.base, &disk, cancel);
+    }
+    let mut hits = content(source, &at.word, at.base, &options, &disk, |_| {}, cancel)?;
+    // From a prototype, go on to the procedure.
+    if at.language.ibm_i() && hits.len() > 1 {
+        hits.retain(|hit| !at.at(hit));
+    }
+    Ok(hits)
 }
 
 /// The function or type around each hit, if the syntax of its file tells.
@@ -668,15 +735,10 @@ pub fn around(source: &Files, hits: &[Hit], cancel: impl Fn() -> bool) -> Vec<St
         if cancel() || !crate::usage::reads(language) {
             continue;
         }
-        let version = match &mut versions {
-            Some(versions) => versions.read(hits[group[0]].base, path, &cancel),
-            None => Source::disk(source.root(), path),
+        let base = hits[group[0]].base;
+        let Ok(text) = contents(source, &mut versions, base, path, &cancel) else {
+            continue;
         };
-        let small = version.and_then(|v| {
-            ensure!(v.size <= 16 << 20, "Too large");
-            Ok(v)
-        });
-        let Ok(text) = decoded(small) else { continue };
         if let Some(tree) = crate::usage::Source::parse_until(language, &text, &cancel) {
             for i in group {
                 let at = (hits[i].line.unwrap_or(0), hits[i].column);
@@ -685,6 +747,21 @@ pub fn around(source: &Files, hits: &[Hit], cancel: impl Fn() -> bool) -> Vec<St
         }
     }
     names
+}
+
+fn contents(
+    source: &Files,
+    versions: &mut Option<Versions>,
+    base: bool,
+    path: &str,
+    cancel: &impl Fn() -> bool,
+) -> Result<String> {
+    let version = match versions {
+        Some(versions) => versions.read(base, path, cancel)?,
+        None => Source::disk(source.root(), path)?,
+    };
+    ensure!(version.size <= 16 << 20, "Too large");
+    decoded(Ok(version))
 }
 
 fn decoded(source: Result<Source>) -> Result<String> {
@@ -724,7 +801,12 @@ pub fn grep(
     // so the matcher of every other search decides those.
     let (text, word) = match options.kind {
         Kind::Regex => (required(query), false),
-        Kind::Declaration(_) => (query.to_owned(), true),
+        // In columns, a name can touch what stands before it. A short one is
+        // part of too many others to look for those as well.
+        Kind::Declaration(source) => {
+            let columns = source.is_none_or(Language::ibm_i);
+            (query.to_owned(), !columns || query.len() < 3)
+        }
         Kind::Literal | Kind::Fuzzy => (expr.clone(), options.word),
     };
     let any = text.is_empty() || !options.case && !text.is_ascii();
@@ -809,6 +891,7 @@ pub fn grep(
         cancel()
     };
     let mut bytes = Vec::new();
+    let mut reading = (String::new(), None);
     grep.run(
         &s.root,
         paths.keys().copied(),
@@ -834,8 +917,12 @@ pub fn grep(
             };
             // Most lines Git passes on may turn out not to match.
             if let Some(re) = verify.as_ref().filter(|_| any || kind != Kind::Literal) {
+                if reading.0 != path {
+                    reading = (path.to_owned(), options.reading(path));
+                }
                 if let Some(text) = source_line(&mut r, &mut bytes, line, &|| false)?
-                    && let Some(span) = line_match(kind, re, path, text)
+                    && let Some(reading) = reading.1
+                    && let Some(span) = line_match(kind, query, re, reading, text)
                 {
                     let mut hit = hit();
                     excerpt(text, span, &mut hit);
@@ -866,6 +953,14 @@ fn finish(
         // Like a sorted list of files, whichever way the folder was read.
         let place = |hit: &Hit| (hit.ignored, Purpose::of(&hit.path), hit.path.clone());
         results.sort_by_cached_key(place);
+        // The line of a long RPG name is the same where the procedure ends.
+        if matches!(options.kind, Kind::Declaration(_)) {
+            results.dedup_by(|end, start| {
+                end.path == start.path
+                    && end.preview == start.preview
+                    && end.preview.ends_with("...")
+            });
+        }
     } else {
         let case = if options.case {
             CaseMatching::Respect
@@ -961,11 +1056,12 @@ impl Compared<'_> {
 }
 
 struct DiskSearch<'a> {
+    query: &'a str,
     re: regex::bytes::Regex,
     // Found in every file that has a match, but not only in those.
     text: regex::bytes::Regex,
     project: Project<'a>,
-    kind: Kind,
+    options: &'a Options,
     compared: Option<&'a Compared<'a>>,
     // To tell which lines changed, if that matters.
     versions: Option<Versions<'a>>,
@@ -992,6 +1088,9 @@ impl DiskSearch<'_> {
                 return Ok(());
             }
         }
+        let Some(reading) = self.options.reading(path) else {
+            return Ok(());
+        };
         let mut file = std::fs::File::open(file)?;
         start.clear();
         (&mut file).take(1 << 13).read_to_end(start)?;
@@ -1014,7 +1113,8 @@ impl DiskSearch<'_> {
             let Some(text) = source_line(&mut reader, line, n, self.cancel)? else {
                 continue;
             };
-            if let Some(span) = line_match(self.kind, &self.re, path, text) {
+            let kind = self.options.kind;
+            if let Some(span) = line_match(kind, self.query, &self.re, reading, text) {
                 if let Some(versions) = &mut self.versions
                     && let Some(&Compared { s, base, .. }) = self.compared
                 {
@@ -1057,7 +1157,7 @@ impl DiskSearch<'_> {
 
     fn scan(&mut self, files: &[(String, PathBuf)]) -> (Vec<Hit>, Option<String>) {
         let mut buffers = Default::default();
-        let mut hits = Matches::new(self.kind);
+        let mut hits = Matches::new(self.options.kind);
         let mut error = None;
         for (path, file) in files {
             if hits.full() || (self.cancel)() {
@@ -1125,9 +1225,10 @@ fn disk_matches(
             let (send, input) = mpsc::channel::<Vec<(String, PathBuf)>>();
             let (reply, output) = mpsc::channel();
             let mut reader = DiskSearch {
+                query,
                 re: re.clone(),
                 text: text.clone(),
-                kind: options.kind,
+                options,
                 project,
                 compared,
                 versions: compared
@@ -1182,7 +1283,7 @@ fn disk_matches(
         // The declarations of a name are those in the project's own code.
         let named = options.kind == Kind::Declaration(None);
         let mut submit = |path: &str, file: PathBuf| {
-            if named && Purpose::of(path) == Purpose::Data {
+            if options.reading(path).is_none() {
                 return Walk::Skip;
             }
             batch.push((path.to_owned(), file));

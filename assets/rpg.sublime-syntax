@@ -15,27 +15,7 @@ variables:
   sql: 'ALL|ALLOCATE|ALTER|AND|AS|ASC|BEGIN|BETWEEN|BY|CALL|CASE|CLOSE|COMMIT|CONNECT|CREATE|CROSS|CURRENT|CURSOR|DECLARE|DEFAULT|DELETE|DESC|DESCRIBE|DISTINCT|DROP|ELSE|END|EXCEPT|EXECUTE|EXISTS|FETCH|FIRST|FOR|FROM|FULL|GET|GROUP|HAVING|HOLD|IMMEDIATE|IN|INCLUDE|INDEX|INNER|INSERT|INTO|IS|ISOLATION|JOIN|KEY|LAST|LEFT|LIKE|LOCK|MERGE|NEXT|NOT|NULL|OF|ON|ONLY|OPEN|OPTION|OR|ORDER|OUTER|PREPARE|PRIMARY|PRIOR|READ|RIGHT|ROLLBACK|ROW|ROWS|SCROLL|SELECT|SET|TABLE|THEN|TO|UNION|UPDATE|USING|VALUES|VIEW|WHEN|WHENEVER|WHERE|WITH'
 
 contexts:
-  # A P line without an E in column 24 begins a procedure. One without a B ends
-  # it. A long name fills its line and leaves the letter to the next.
   main:
-    - match: '(?i)^(.{5})(P)(?!.{17}E) {0,14}({{ident}})'
-      captures:
-        1: comment.line.rpg
-        2: storage.type.rpg
-        3: entity.name.function.rpg
-      set: [procedure, definition]
-    - include: lines
-
-  procedure:
-    - match: '(?i)^(.{5})(P)(?!.{17}B) {0,14}({{ident}})?'
-      captures:
-        1: comment.line.rpg
-        2: storage.type.rpg
-        3: support.function.rpg
-      set: [main, definition]
-    - include: lines
-
-  lines:
     - match: '(?i)^\*\*FREE{{end}}'
       scope: keyword.control.rpg
       set: free
@@ -57,6 +37,12 @@ contexts:
         1: comment.line.rpg
         2: storage.type.rpg
       push: calculation
+    - match: '(?i)^(.{5})(P) {0,14}({{ident}})'
+      captures:
+        1: comment.line.rpg
+        2: storage.type.rpg
+        3: entity.name.function.rpg
+      push: definition
     - match: '(?i)^(.{5})(D)(?=.{17}DS) {0,14}({{ident}})'
       captures:
         1: comment.line.rpg

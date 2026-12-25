@@ -120,16 +120,13 @@ fn navigate(
     if pos.path.is_absolute() || cancel() {
         return Event::Results(Ok(vec![]), origin);
     }
-    let disk = Default::default();
-    let find =
-        |options| search::content(&files, &pos.word, pos.base, &options, &disk, |_| {}, cancel);
     let mut hits = match target {
-        // A name in another case is only the same to its own language.
-        Target::Definition if pos.prose && pos.language.case_sensitive() => {
-            search::definitions(&files, &pos.word, pos.base, &disk, cancel)
+        Target::Definition => search::declarations(&files, &pos, cancel),
+        Target::References => {
+            let word = search::Options::word(pos.language);
+            let disk = Default::default();
+            search::content(&files, &pos.word, pos.base, &word, &disk, |_| {}, cancel)
         }
-        Target::Definition => find(search::Options::definition(pos.language)),
-        Target::References => find(search::Options::word(pos.language)),
     };
     if let Ok(hits) = &mut hits
         && hits.len() > 1

@@ -165,6 +165,14 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
             "src/orders.rpgle",
             "**free\ntotal = 1;\nDCL-PROC total;\n  DCL-S total int(5);\n// dcl-proc total;\n  total = total(2);\n",
         ),
+        (
+            "src/total.rpgle",
+            "     PTOTAL            B\n     D order           S              9  0\n     DsumOfAllOrders...\n     D                 PR\n",
+        ),
+        (
+            "src/order.dds",
+            "     A          R ORDER\n     A            TOTAL          9S 2\n",
+        ),
         ("vendor/load.ts", "export function load() {}\n"),
     ] {
         fs::write(root.join(path), text)?;
@@ -190,7 +198,12 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
         assert_eq!(find("save")?, ["src/page.ts:9:16"]);
         assert_eq!(find("walk")?, ["src/page.ts:11:11"]);
         assert_eq!(find("SIZE")?, ["src/pages.rs:3:11"]);
-        assert_eq!(find("total")?, ["src/orders.rpgle:3:10"]);
+        // Names in columns can touch what stands before them.
+        let procedures = ["src/orders.rpgle:3:10", "src/total.rpgle:1:7"];
+        assert_eq!(find("total")?, procedures);
+        assert_eq!(find("Order")?, ["src/order.dds:1:19"]);
+        assert_eq!(find("sumofallorders")?, ["src/total.rpgle:3:7"]);
+        // Another program can use the fields of a table but no variables.
         let options = search::Options::definition(crate::language::Language::RPG);
         let hits = search::content(
             &source,
@@ -201,7 +214,8 @@ fn a_name_alone_finds_its_declarations_in_the_projects_code() -> Result<()> {
             |_| {},
             || false,
         )?;
-        assert_eq!(hits.len(), 2);
+        let places: Vec<_> = hits.iter().map(|h| h.location(None)).collect();
+        assert_eq!(places, [&["src/order.dds:2:19"][..], &procedures].concat());
         assert!(find("page.ts")?.is_empty());
         assert!(find("loa")?.is_empty());
     }

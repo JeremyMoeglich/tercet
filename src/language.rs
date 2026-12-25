@@ -23,6 +23,7 @@ static IBM_I: LazyLock<SyntaxSet> = LazyLock::new(|| {
     for grammar in [
         include_str!("../assets/rpg.sublime-syntax"),
         include_str!("../assets/cl.sublime-syntax"),
+        include_str!("../assets/dds.sublime-syntax"),
     ] {
         set.add(SyntaxDefinition::load_from_str(grammar, true, None).expect("valid grammar"));
     }
@@ -259,6 +260,7 @@ const JSON_EXTENSIONS: &[&str] = &[
 
 const RPG_EXTENSIONS: &[&str] = &["rpgle", "sqlrpgle", "rpgleinc", "rpg", "sqlrpg", "rpginc"];
 const CL_EXTENSIONS: &[&str] = &["clle", "clp"];
+const DDS_EXTENSIONS: &[&str] = &["dds", "dspf", "prtf", "pf", "lf"];
 
 impl Language {
     pub const PLAIN: Self = Self("Plain Text");
@@ -269,6 +271,8 @@ impl Language {
     pub const MARKDOWN: Self = Self("Markdown");
     pub const RPG: Self = Self("RPG");
     pub const CL: Self = Self("CL");
+    /// The tables, views, screens and printed pages of RPG and CL programs.
+    pub const DDS: Self = Self("DDS");
 
     pub fn detect(path: &str, head: &str) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -292,9 +296,8 @@ impl Language {
             "svg" => return Self::XML,
             ext if RPG_EXTENSIONS.contains(&ext) => return Self::RPG,
             ext if CL_EXTENSIONS.contains(&ext) => return Self::CL,
-            // The grammar for COBOL claims these descriptions of screens and
-            // tables, which have nothing in common with it.
-            "dds" => return Self::PLAIN,
+            // The grammar for COBOL claims some of these.
+            ext if DDS_EXTENSIONS.contains(&ext) => return Self::DDS,
             _ => {}
         }
         let ends = lower.match_indices('.').map(|(i, _)| &lower[i + 1..]);
@@ -379,14 +382,19 @@ impl Language {
             || c == '_'
             || match self.0 {
                 "Nix" => matches!(c, '-' | '\''),
-                "RPG" | "CL" => matches!(c, '#' | '@' | '$' | '£' | '§'),
+                "RPG" | "CL" | "DDS" => matches!(c, '#' | '@' | '$' | '£' | '§'),
                 _ => c == '$',
             }
     }
 
     /// Whether names that differ only in case are different names.
     pub fn case_sensitive(self) -> bool {
-        !matches!(self, Self::RPG | Self::CL)
+        !self.ibm_i()
+    }
+
+    /// These use each other's names.
+    pub fn ibm_i(self) -> bool {
+        matches!(self, Self::RPG | Self::CL | Self::DDS)
     }
 
     pub fn identifier(self, line: &str, index: usize) -> Option<(usize, String)> {
@@ -406,9 +414,14 @@ impl Language {
     }
 
     pub fn grammars(self) -> &'static SyntaxSet {
-        match self {
-            Self::RPG | Self::CL => &IBM_I,
-            _ => &SYNTAX,
+        if self.ibm_i() { &IBM_I } else { &SYNTAX }
+    }
+
+    /// Names outside of this are others, even without a space between them.
+    pub fn cell(self, line: &str, byte: usize) -> Range<usize> {
+        match self.ibm_i() {
+            true => crate::ibm_i::cell(self, line, byte),
+            false => 0..line.len(),
         }
     }
 
@@ -417,7 +430,8 @@ impl Language {
         let valid = |c| self.name_char(c);
         let start = line[..byte].trim_end_matches(valid).len();
         let end = line[byte..].find(|c| !valid(c));
-        start..end.map_or(line.len(), |i| byte + i)
+        let cell = self.cell(line, byte);
+        start.max(cell.start)..end.map_or(line.len(), |i| byte + i).min(cell.end)
     }
 
     pub fn syntax(self) -> &'static SyntaxReference {
@@ -438,7 +452,7 @@ impl Language {
                 .filter(|s| !s.hidden && !s.file_extensions.is_empty())
                 .map(Language::from_syntax)
                 .collect::<Vec<_>>();
-            list.extend([Language::RPG, Language::CL, Language("JSX")]);
+            list.extend([Language::RPG, Language::CL, Language::DDS, Language("JSX")]);
             list.sort_by_key(|l| l.0.to_lowercase());
             list.dedup();
             list
@@ -454,12 +468,13 @@ impl Language {
             "JSON" => JSON_EXTENSIONS,
             "RPG" => RPG_EXTENSIONS,
             "CL" => CL_EXTENSIONS,
+            "DDS" => DDS_EXTENSIONS,
             _ => &[],
         };
         // Don't read the grammars only to list languages.
-        let bundled: &[String] = match self {
-            Self::RPG | Self::CL => &[],
-            _ => &self.syntax().file_extensions,
+        let bundled: &[String] = match self.ibm_i() {
+            true => &[],
+            false => &self.syntax().file_extensions,
         };
         bundled
             .iter()
@@ -591,6 +606,21 @@ for in = 1 to 5;
     }
 
     #[test]
+    fn dds_goes_by_its_columns_and_continues_after_a_sign() {
+        let colors = token_colors(
+            "DDS",
+            "00010A          R CUSTOMER                  TEXT('One +\n     A                                      two')\n     A* R CITY\n     A N40        RATE           5S 2B  3  2EDTCDE(J)\n",
+        );
+        assert_eq!(colors("00010"), [theme::COMMENT]);
+        assert_eq!(colors(" CUSTOMER"), [theme::TYPE]);
+        assert!(colors("two").iter().all(|c| *c == theme::STRING));
+        assert_eq!(colors("S"), [theme::TYPE]);
+        for word in ["TEXT", "EDTCDE"] {
+            assert_eq!(colors(word), [theme::FUNCTION], "{word}");
+        }
+    }
+
+    #[test]
     fn patches_tell_added_from_removed_lines() {
         let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
         for (language, text) in [
@@ -638,7 +668,7 @@ for in = 1 to 5;
             (".envrc", "Shell Script"),
             ("QRPGLESRC/ORDERS.SQLRPGLE", "RPG"),
             ("start.clle", "CL"),
-            ("screen.dds", "Plain Text"),
+            ("screen.dds", "DDS"),
             ("unknown.zzz", "Plain Text"),
         ] {
             let lang = Language::detect(path, "");
@@ -670,6 +700,15 @@ for in = 1 to 5;
             Some((2, "tax-rate'".into()))
         );
         assert_eq!(Language("Rust").identifier("a-b", 1), None);
+        // Neither the letter of the line nor an operation is part of a name.
+        for (line, at) in [
+            ("     PNAME             B", 8),
+            ("     C                     MOVELNAME      SAVED", 33),
+            ("     C                     MOVELNAME      SAVED", 32),
+        ] {
+            let (_, name) = Language::RPG.identifier(line, at).unwrap();
+            assert_eq!(name, "NAME");
+        }
         for lang in Language::all() {
             assert!(
                 *lang == Language::PLAIN || lang.syntax().name != "Plain Text",

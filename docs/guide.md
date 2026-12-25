@@ -80,7 +80,7 @@ Tercet remembers how you like to read: Unified or Split, Side by side or Wipe, w
 
 ### Look up code and come back
 
-Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. This works in comments, strings, documents and Markdown previews as well, where it finds what [Ctrl+P](#find-files-and-text) would. Several definitions are listed with the type or function around each. If you go on reading with a key or a click before a slow answer arrives, it is dropped. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch, starting with the one you are in. A definition in a dependency opens read-only. A file opened on its own needs **Open worktree** or **Open folder** first.
+Press **F12** or Ctrl+click a name to follow its definition. On the definition itself, this lists [its uses](#find-what-uses-a-name), as **Shift+F12** does from anywhere. This works in comments, strings, documents and Markdown previews as well, where it finds what [Ctrl+P](#find-files-and-text) would. Several definitions are listed with the type or function around each. **Ctrl+Shift+O** lists the symbols declared in this file, the headings of a Markdown document or the files in a patch, starting with the one you are in. A definition in a dependency opens read-only. A file opened on its own needs **Open worktree** or **Open folder** first.
 
 Hold Ctrl over a web link or a path in any text to underline it, then click to open it, or use the right-click menu. A path is a link only if it exists. Relative paths start at the file's folder, then each folder above it up to the project or worktree. Positions such as `src/main.rs:12:5`, `src/main.rs:12-20`, `main.ts(12,5)`, `guide.md#L12` and Python's `", line 12` go to that line. A folder is selected in **All files** and a file outside the project opens read-only. A folder outside the project opens as a place of its own, and **Ctrl+Tab** returns. In an older revision, a path inside the project links only to what that revision contains. In code, a bare name such as `main.rs` needs a folder in front, as in `./main.rs`.
 
@@ -238,7 +238,7 @@ Public projects on github.com, gitlab.com and codeberg.org work with Git and cur
 
 ## Language servers
 
-Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. **Ctrl+Shift+L** opens the language and viewer picker. Automatic goes by the name, then by a `#!` line or contents that are JSON, JSON Lines, XML or SVG. This includes Nix, WGSL, RPG, CL and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. In Hex, **Ctrl+F** finds text and bytes wherever they are in the file, also across rows. Pairs of digits such as `7F 45 4C 46` or `7f454c46` find those bytes as well as that text. In a regular expression, `\xFF` is a byte. The view menu also has an encoding override.
+Syntax highlighting works offline. In a long file it starts with the lines on screen, judging by their indentation, and corrects them once it has read the file from the top. **Ctrl+Shift+L** opens the language and viewer picker. Automatic goes by the name, then by a `#!` line or contents that are JSON, JSON Lines, XML or SVG. This includes Nix, WGSL, RPG, CL, DDS and `.env` files. Pick **Plain Text** to turn highlighting off or **Hex** to inspect bytes. In Hex, **Ctrl+F** finds text and bytes wherever they are in the file, also across rows. Pairs of digits such as `7F 45 4C 46` or `7f454c46` find those bytes as well as that text. In a regular expression, `\xFF` is a byte. The view menu also has an encoding override.
 
 For type hovers, definitions and uses, install the appropriate server on PATH. Tercet also looks for programs in `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, which a desktop may leave out of PATH. Use servers and projects you trust. Tercet doesn't install servers or look for executables inside the reviewed project.
 
@@ -257,7 +257,7 @@ Tercet requests offline, locked Cargo metadata with build scripts, procedural ma
 
 To override discovery, set an absolute executable path, for example `TERCET_LSP_RUST_ANALYZER`, `TERCET_LSP_TSRS`, `TERCET_LSP_TYPESCRIPT_LANGUAGE_SERVER` or `TERCET_LSP_NIL`. Tercet can also reuse Zed installations of rust-analyzer, vtsls and basedpyright.
 
-A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as on disk. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches.
+A server reads the project on disk. In a commit, branch or snapshot it answers for each file that is the same there as on disk. Places in files that differ are marked **On disk** and open that way, and Back returns to the revision. Files that differ, the old side of a diff and files without a server use labelled text matches. In RPG, CL and DDS, F12 looks in the same procedure and program first.
 
 ## File viewers
 

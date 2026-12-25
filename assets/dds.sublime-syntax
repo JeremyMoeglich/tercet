@@ -1,0 +1,80 @@
+%YAML 1.2
+---
+# Data description specifications: the tables, views, screens and printed pages
+# of IBM i. The manuals count columns from 1, so column 19 has 18 characters
+# before it.
+name: DDS
+scope: source.dds
+
+variables:
+  ident: '[\p{L}_#@$£§][\p{L}\d_#@$£§]*'
+  name: '[\p{L}_#@$£§][\p{L}\d_#@$£§]{0,9}'
+
+contexts:
+  main:
+    - match: '^.{6}\*.*'
+      scope: comment.line.dds
+    # A sequence number, the A, the indicators and the type of the entry.
+    - match: '(?i)^(.{5})(A| (?=.{11}))(.{0,10})(?:(R)( {1,10}{{name}})|([A-Z ])(?: {1,10}{{name}})?)?'
+      captures:
+        1: comment.line.dds
+        2: storage.type.dds
+        3: storage.modifier.dds
+        4: storage.type.dds
+        5: entity.name.struct.dds
+        6: storage.type.dds
+      push: entry
+
+  entry:
+    - match: '(?=\n)'
+      pop: true
+    - include: margin
+    # A field that takes its type from another, the type and the usage.
+    - match: '(?i)(?<=^.{28})R|(?<=^.{37})[BHIMNOP]'
+      scope: storage.modifier.dds
+    - match: '(?i)(?<=^.{34})[A-Z]'
+      scope: support.type.dds
+    - match: '{{ident}}'
+      scope: support.function.dds
+    - include: values
+
+  values:
+    - include: margin
+    - match: '\('
+      scope: punctuation.section.dds
+      push:
+        - match: '\)'
+          scope: punctuation.section.dds
+          pop: true
+        - include: continued
+        - include: values
+    - match: '(?i)X?'''
+      scope: string.quoted.dds
+      push:
+        - meta_scope: string.quoted.dds
+        - match: ''''''
+          scope: constant.character.escape.dds
+        - match: ''''
+          pop: true
+        - include: continued
+    - include: continued
+    - match: '[*&]{{ident}}'
+      scope: constant.language.dds
+    - match: '{{ident}}'
+    - match: '\d+(?:[.,]\d+)?'
+      scope: constant.numeric.dds
+
+  # An entry that ends in + or - goes on in the next line, after its columns.
+  continued:
+    - match: '[-+]\s*$\n?'
+      scope: keyword.operator.dds
+    - match: '(?i)^(.{5})(A)(?= )'
+      captures:
+        1: comment.line.dds
+        2: storage.type.dds
+    - match: '(?=\n)'
+      pop: true
+
+  margin:
+    - match: '(?<=^.{80}).+'
+      scope: comment.line.dds

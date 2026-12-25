@@ -12,6 +12,7 @@ mod format;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod glibc;
 mod gutter;
+mod ibm_i;
 mod icons;
 mod jobs;
 mod json;

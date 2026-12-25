@@ -88,7 +88,9 @@ const NIX: &str = "nil";
 
 // Reuse the dialect groups for offline lookups (C/C++ and JS/TS).
 pub fn compatible(from: Language, to: Language) -> bool {
-    from == to || matches!((server(from), server(to)), (Some((a, _)), Some((b, _))) if a == b)
+    from == to
+        || from.ibm_i() && to.ibm_i()
+        || matches!((server(from), server(to)), (Some((a, _)), Some((b, _))) if a == b)
 }
 
 pub fn supported(language: Language) -> bool {

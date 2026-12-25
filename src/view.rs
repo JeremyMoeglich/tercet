@@ -1256,7 +1256,7 @@ impl View {
         }
         if self
             .occurrences
-            .update(self.selection, |p| page_at(p).map(|(t, ..)| t))
+            .update(self.selection, language, |p| page_at(p).map(|(t, ..)| t))
         {
             ui.ctx().request_repaint();
         }

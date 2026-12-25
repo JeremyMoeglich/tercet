@@ -3,6 +3,7 @@ use super::{Language, Question, Session};
 use crate::{
     document::Text,
     files::{self, Files},
+    ibm_i,
     symbols::{self, Symbol},
 };
 use anyhow::{Result, ensure};
@@ -209,6 +210,17 @@ fn declarations<'a>(
 ) -> Result<Vec<Symbol>> {
     if language.0 == "Diff" {
         return Ok(patched(lines));
+    }
+    if language.ibm_i() {
+        let lines: Vec<_> = lines.collect();
+        let symbols = ibm_i::symbols(language, &lines).into_iter();
+        let listed = symbols.filter(|s| s.kind.listed()).take(LIMIT);
+        let place = |s: ibm_i::Symbol| {
+            let (before, rest) = lines[s.line].split_at(s.name.start);
+            let column = before.encode_utf16().count();
+            Symbol::new(&rest[..s.name.len()], s.kind.word(), s.line, column)
+        };
+        return Ok(listed.map(place).collect());
     }
     let mut parse = ParseState::new(language.syntax());
     let mut stack = ScopeStack::new();
@@ -418,7 +430,7 @@ fn snapshot_symbols_are_declarations_with_whole_names() -> Result<()> {
         ),
         (
             "RPG",
-            "      * D DECOY         DS\n     D ORDER           DS\n     PTOTAL_OF_ALL...\n     P                 B\n     C     TAXES         BEGSR\n     PTOTAL_OF_ALL...\n     P                 E\n       dcl-proc ship;",
+            "      * D DECOY         DS\n     D ORDER           DS\n     PTOTAL_OF_ALL...\n     P                 B\n     C     TAXES         BEGSR\n     PTOTAL_OF_ALL...\n     P                 E\n       dcl-proc ship;\n  dcl-s x int(5);",
             "ORDER 1:7, TOTAL_OF_ALL 2:6, TAXES 4:11, ship 7:16",
         ),
         ("CL", "PGM PARM(&A)\n  SUBR SUBR(LOG)", "LOG 1:12"),
