@@ -108,6 +108,7 @@ fn start(opening: cli::Opening) -> Result<()> {
             file: request.file,
             source: request.source,
             project,
+            icons: std::thread::spawn(icons::Sheet::draw),
         }),
         None => Ok(()),
     }

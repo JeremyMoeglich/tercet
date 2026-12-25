@@ -113,14 +113,13 @@ fn icon_rect(center: Pos2, size: f32, ppp: f32) -> Rect {
     Rect::from_min_size(origin.to_pos2(), Vec2::splat(pixels / ppp))
 }
 
-pub struct Icons {
-    atlas: Texture,
-    pub checker: TextureHandle,
+/// All icons, drawn while the window is still being set up.
+pub struct Sheet {
+    atlas: Pixmap,
     types: FileTypes,
-    rows: usize,
 }
-impl Icons {
-    pub fn new(gpu: &RenderState, ctx: &Context) -> anyhow::Result<Self> {
+impl Sheet {
+    pub fn draw() -> anyhow::Result<Self> {
         let mut types: FileTypes = serde_json::from_str(include_str!("../assets/material.json"))?;
         let rows = (types.svgs.len() + ICONS.len()).div_ceil(COLS);
         let mut atlas =
@@ -142,18 +141,30 @@ impl Icons {
                 &mut atlas.as_mut(),
             );
         }
+        Ok(Self { atlas, types })
+    }
+}
+
+pub struct Icons {
+    atlas: Texture,
+    pub checker: TextureHandle,
+    types: FileTypes,
+    rows: usize,
+}
+impl Icons {
+    pub fn new(Sheet { atlas, types }: Sheet, gpu: &RenderState, ctx: &Context) -> Self {
         let [a, b] = [152, 202].map(Color32::from_gray);
         let checker = ctx.load_texture(
             "transparency",
             ColorImage::new([2, 2], vec![a, b, b, a]),
             TextureOptions::NEAREST_REPEAT,
         );
-        Ok(Self {
+        Self {
+            rows: (atlas.height() / TILE) as usize,
             atlas: Texture::new(gpu, atlas.width(), atlas.height(), atlas.data()),
             types,
-            rows,
             checker,
-        })
+        }
     }
     fn tile(&self, i: usize) -> Rect {
         let w = 1. / COLS as f32;

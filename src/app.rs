@@ -447,13 +447,15 @@ impl App {
             file,
             source,
             project,
+            icons,
         } = start;
         install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().unwrap();
         let info = gpu.adapter.get_info();
         eprintln!("{:?} · {}", info.backend, info.name);
         let foil = Foil::new(&gpu);
-        let icons = Icons::new(&gpu, &cc.egui_ctx)?;
+        let sheet = icons.join().expect("the icons can be drawn")?;
+        let icons = Icons::new(sheet, &gpu, &cc.egui_ctx);
         let loader = crate::document::media::Decoder::new(cc.egui_ctx.clone(), gpu);
         let frames = loader.frames();
         let jobs = Jobs::new(cc.egui_ctx.clone(), loader);

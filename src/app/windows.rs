@@ -19,6 +19,7 @@ pub struct Start {
     pub file: Option<Position>,
     pub source: Option<crate::remote::Source>,
     pub project: Option<crate::remote::Link>,
+    pub icons: std::thread::JoinHandle<anyhow::Result<crate::icons::Sheet>>,
 }
 
 #[derive(Default)]
