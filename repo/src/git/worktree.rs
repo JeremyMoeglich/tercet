@@ -195,7 +195,7 @@ impl Mainline {
         match (local, remote) {
             (Some(local), Some(remote))
                 if local.1 != remote.1
-                    && is_ancestor(root, &local.1, &remote.1, cancel).is_ok_and(|yes| yes) =>
+                    && is_ancestor(root, &local.1, &remote.1, cancel).unwrap_or(false) =>
             {
                 Some(remote)
             }

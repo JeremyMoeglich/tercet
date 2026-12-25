@@ -59,7 +59,9 @@ struct Failed(ExitStatus, String);
 
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.1.trim() {
+        // An option this Git doesn't know is followed by a page of help.
+        let (reason, _) = self.1.split_once("\nusage:").unwrap_or((&self.1, ""));
+        match reason.trim() {
             "" => write!(f, "Git failed ({})", self.0),
             reason => f.write_str(reason),
         }

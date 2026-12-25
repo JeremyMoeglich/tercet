@@ -96,7 +96,6 @@ impl std::fmt::Display for NotStarted {
         f.write_str(&self.0)
     }
 }
-impl std::error::Error for NotStarted {}
 
 /// Start a program, or name the one that is missing. Git, curl and the media
 /// tools all start here, so every view explains that the same way.
