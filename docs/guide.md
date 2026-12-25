@@ -186,7 +186,7 @@ Installing Tercet adds it to **Open with** and leaves your defaults alone. To ch
 
 Start with `/`, `~/` or `./` to open something by its path. The list shows what is in that folder. **Tab** completes the selected name and goes into a folder. **Enter** opens a file, or the worktree around a folder. **Shift+Enter** browses exactly that folder without Git. Type a dot to list hidden names.
 
-**Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward. The window you came from stays as it was. A file and the worktree around it count as separate places, so both can be open. If the other window is on [another display](#run-on-a-server), such as the desktop you left before connecting with SSH, the place moves to you instead. The other window keeps its position, and **Ctrl+Tab** there takes the place back.
+**Each place is open in one window at a time.** Opening a folder, file or review that another window is showing brings that window forward where you left it. A file and the worktree around it count as separate places. If the other window is on [another display](#run-on-a-server), such as the desktop you left before connecting with SSH, the place moves to you instead, and **Ctrl+Tab** over there takes it back.
 
 Each worktree remembers its last comparison. **Keep this comparison in the menu** adds a range or commit to the top of that worktree's comparison menu, and branches in it continue to advance. **Pin to recent places** keeps the worktree at the top of the list. Click × or middle-click to remove an entry. **Ctrl+Shift+T** reopens the last one removed.
 

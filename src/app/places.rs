@@ -342,21 +342,25 @@ impl App {
         how: Switch,
         file: Option<Position>,
     ) -> bool {
-        self.close();
         self.interrupt();
         self.save_marks();
         let leaving = matches!(how, Switch::Open | Switch::Recent);
         let place = location.place();
         if leaving && place != self.session.place() {
             match self.owner.claim(&place) {
-                Ok(true) => {}
+                Ok(true) => self.owner.answer(),
                 Ok(false) => {
+                    // The welcome screen is itself a picker.
+                    if !self.session.location.empty() {
+                        self.close();
+                    }
                     self.hand_over(location, file);
                     return false;
                 }
                 Err(e) => self.warn(format!("Could not reserve this place · {e}")),
             }
         }
+        self.close();
         if self.session.inspection.is_none()
             && self.session.location == location
             && (self.session.s.is_some() || !location.scanned())

@@ -103,6 +103,7 @@ impl App {
 
     pub(in crate::app) fn open_folder(&mut self, request: Folder) {
         if self.dialog.is_some() {
+            self.interrupt();
             self.picker.error.clear();
             self.picker.searching = true;
             self.picker.branches.get_or_insert_default();
@@ -140,6 +141,8 @@ impl App {
             Some(Choice::Forget(entry)) => self.forget(ctx, entry),
             Some(Choice::Folder(request)) => self.open_folder(request),
             Some(Choice::Undo) => self.undo_forget(ctx),
+            // What was typed stays when Esc only stops the wait.
+            None if dismiss && self.lookup.is_some() => self.interrupt(),
             None if dismiss => self.close(),
             None => {}
         }
@@ -255,8 +258,10 @@ impl App {
         let exact =
             !self.picker.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.picker.searching && picker_enter(ui, field());
-        if !self.picker.error.is_empty() {
-            ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
+        for (text, color) in [(&self.picker.news, FG), (&self.picker.error, MINUS)] {
+            if !text.is_empty() {
+                ui.add(Label::new(label(text, color)).wrap());
+            }
         }
         if let Some(link) = crate::remote::Link::read(&self.picker.list.query) {
             match link {

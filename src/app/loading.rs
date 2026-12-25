@@ -128,7 +128,8 @@ impl App {
             } else {
                 Mode::Current
             };
-            self.open_at(*hit, mode, jump);
+            // Whatever this comparison had open before was never the goal.
+            self.open_from(*hit, mode, jump, None, Route::File);
             self.session.leave_text();
         } else if self.session.current.is_none()
             && s.changes.is_empty()

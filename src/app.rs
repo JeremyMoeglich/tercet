@@ -332,6 +332,8 @@ struct Picker {
     // The last query had no results. Keep saying so while the next one runs.
     unmatched: bool,
     error: String,
+    // What happened to this window while the reader was away.
+    news: String,
     // Which side of a comparison a line or symbol is on.
     base: bool,
     listing: Arc<crate::search::paths::Listing>,
@@ -378,6 +380,8 @@ struct Visit {
 // Something the reader is waiting for without a picker.
 enum Lookup {
     Place,
+    // A place that another window has.
+    Handover(Box<windows::Handover>),
     Definition(String),
     // A possible path and what to do if nothing is there.
     Link(
@@ -430,7 +434,6 @@ pub struct App {
     preferences: Preferences,
     // As this window last saved or read them.
     saved: Preferences,
-    handover: Option<windows::Handover>,
 }
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Start) -> anyhow::Result<Self> {
@@ -487,7 +490,6 @@ impl App {
             drops: crate::drops::Drops::new(cc),
             saved: preferences.clone(),
             preferences,
-            handover: None,
             server_page: None,
             forgotten: None,
             place_button: Rect::NOTHING,
@@ -574,7 +576,8 @@ impl App {
         self.jobs.scan(r.location.clone(), previous, preview);
     }
     // Every request belongs to the open picker or to a lookup. Only one of
-    // them exists at a time, so neither can receive the other's result.
+    // them exists at a time, so neither can receive the other's result. The
+    // welcome screen stays during a handover, which has no result to receive.
     fn close(&mut self) {
         if self.dialog.take().is_some() {
             self.picker = Default::default();

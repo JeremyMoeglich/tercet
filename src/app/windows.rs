@@ -106,9 +106,12 @@ impl Owner {
             return Ok(false);
         };
         held.claim = Some(claim);
-        drop(held);
-        (self.sweep)();
         Ok(true)
+    }
+
+    // Another window may have asked for a place just as it was claimed.
+    pub fn answer(&self) {
+        (self.sweep)();
     }
 
     fn ask(&mut self, request: &mut Request) -> Result<Handoff> {
@@ -132,7 +135,7 @@ impl Owner {
 
 pub(super) struct Handover {
     location: Location,
-    request: Request,
+    pub request: Request,
     sent: Option<Handoff>,
 }
 
@@ -142,7 +145,7 @@ impl App {
         // other window keeps the comparison it is showing.
         let checkout = file.is_none() && matches!(location, Location::Checkout { .. });
         let view = checkout.then(|| location.clone());
-        self.handover = Some(Handover {
+        self.look_up(Lookup::Handover(Box::new(Handover {
             request: Request {
                 place: location.place(),
                 view,
@@ -153,13 +156,7 @@ impl App {
             },
             location,
             sent: None,
-        });
-    }
-
-    pub(super) fn hand_over_source(&mut self, source: crate::remote::Source) {
-        if let Some(handover) = &mut self.handover {
-            handover.request.source = Some(source);
-        }
+        })));
     }
 
     pub(super) fn exchange_places(&mut self, ctx: &Context) {
@@ -167,7 +164,8 @@ impl App {
         while let Ok(request) = self.owner.requests.try_recv() {
             self.requested(ctx, request);
         }
-        let Some(mut handover) = self.handover.take() else {
+        let asking = |(_, lookup): &mut (_, Lookup)| matches!(lookup, Lookup::Handover(_));
+        let Some((since, Lookup::Handover(mut handover))) = self.lookup.take_if(asking) else {
             return;
         };
         let name = handover.location.name();
@@ -176,16 +174,17 @@ impl App {
                 self.message(format!("{name} is open in another window"));
                 return;
             }
-            // It may have closed or moved on in the meantime. Don't take
-            // over from something the reader has opened since.
-            if self.dialog.is_none()
-                && let Ok(true) = self.owner.claim(&handover.request.place)
-            {
+            // It gave the place up, closed or moved on in the meantime.
+            if let Ok(true) = self.owner.claim(&handover.request.place) {
+                // Withdraw the request before this window answers any.
                 handover.sent = None;
                 let Handover {
                     location, request, ..
-                } = handover;
+                } = *handover;
                 self.open_place(ctx, location, Switch::Recent, request.file);
+                if let Some(source) = request.source {
+                    self.read_source(source, false);
+                }
                 return;
             }
             if sent.expired() {
@@ -203,7 +202,7 @@ impl App {
                 }
             }
         }
-        self.handover = Some(handover);
+        self.lookup = Some((since, Lookup::Handover(handover)));
         ctx.request_repaint_after(Duration::from_millis(12));
     }
 
@@ -239,30 +238,22 @@ impl App {
                 return;
             }
         }
-        if let Some(view) = &view
-            && *view != self.session.location
-        {
-            let checkout = matches!(view, Location::Checkout { .. });
-            self.compare_to(ctx, view.clone(), Switch::Compare);
-            if checkout {
-                self.edits = Default::default();
-                self.session.leave_text();
+        match (view, file) {
+            (Some(view), Some(file)) => self.open_in(ctx, view, file),
+            (None, Some(file)) => self.arrive(ctx, file),
+            (Some(view), None) if view != self.session.location => {
+                let checkout = matches!(view, Location::Checkout { .. });
+                self.compare_to(ctx, view, Switch::Compare);
+                if checkout {
+                    self.edits = Default::default();
+                    self.session.leave_text();
+                }
             }
+            _ => {}
         }
-        if let Some(file) = file {
-            if view.is_some() {
-                self.close();
-                self.open_position(file);
-            } else {
-                self.arrive(ctx, file);
-            }
-        } else if let Some(source) = source {
+        if let Some(source) = source {
             self.close();
-            if self.session.s.is_some() {
-                self.read_source(source, false);
-            } else {
-                self.focus_after_scan = Some(Focus::Source(source));
-            }
+            self.read_source(source, false);
         }
     }
 
@@ -275,7 +266,7 @@ impl App {
             .switch(&mut self.session, empty, &Switch::Recent);
         self.clear_session(ctx);
         let back = ctx.format_shortcut(&keys::PREVIOUS_PLACE);
-        self.picker.error = format!("{name} moved to another display · {back} brings it back");
+        self.picker.news = format!("{name} moved to another display · {back} brings it back");
     }
 
     // A file of the project being read opens in it.
@@ -300,15 +291,29 @@ impl App {
     // Open a file on disk in this place, leaving a snapshot for the
     // working files.
     pub(super) fn arrive(&mut self, ctx: &Context, file: Position) {
+        let r = &self.session;
+        let view = match r.location.root() {
+            Some(root) if r.snapshot() => {
+                let view = r.last_working_comparison(false).cloned();
+                Location::local(root.into(), Some(view.unwrap_or_else(Compare::branch)))
+            }
+            _ => r.location.clone(),
+        };
+        self.open_in(ctx, view, file);
+    }
+
+    fn open_in(&mut self, ctx: &Context, view: Location, file: Position) {
         self.close();
-        if self.session.snapshot()
-            && let Some(root) = self.session.location.root().map(Path::to_owned)
-        {
-            let view = self.session.last_working_comparison(false).cloned();
-            let view = Some(view.unwrap_or_else(Compare::branch));
-            self.compare_to(ctx, Location::local(root, view), Switch::Compare);
+        let crossing = view != self.session.location;
+        if crossing {
+            self.compare_to(ctx, view, Switch::Compare);
         }
         self.open_position(file);
+        if crossing {
+            // What this comparison last had open was never on screen. Back
+            // leads straight to where the reader was.
+            self.session.history.files.clear();
+        }
     }
 
     // Open a file in the comparison being shown, at its changes if it has

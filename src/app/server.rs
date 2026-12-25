@@ -212,17 +212,18 @@ impl App {
             self.read_source(source, s.right.as_ref() != Some(id));
             return;
         }
-        if !self.switch(ctx, Location::Remote { remote }, Switch::Open) {
-            self.hand_over_source(source);
-        } else if self.session.s.is_some() {
+        if self.switch(ctx, Location::Remote { remote }, Switch::Open) {
             self.read_source(source, false);
-        } else {
-            self.focus_after_scan = Some(Focus::Source(source));
+        } else if let Some((_, Lookup::Handover(handover))) = &mut self.lookup {
+            handover.request.source = Some(source);
         }
     }
 
     pub(super) fn read_source(&mut self, source: Source, base: bool) {
-        let Some(s) = &self.session.s else { return };
+        let Some(s) = &self.session.s else {
+            self.focus_after_scan = Some(Focus::Source(source));
+            return;
+        };
         if !base && source.folder(&s.files) {
             self.sidebar_hidden = false;
             self.session.filter.query.clear();

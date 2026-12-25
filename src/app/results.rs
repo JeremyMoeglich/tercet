@@ -764,7 +764,7 @@ impl App {
                     self.message(result.err().unwrap_or_else(|| none.into()));
                 }
             },
-            Some((_, Lookup::Link(..) | Lookup::Place)) | None => (),
+            Some((_, Lookup::Link(..) | Lookup::Place | Lookup::Handover(_))) | None => (),
         }
     }
 
