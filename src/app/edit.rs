@@ -970,13 +970,13 @@ impl App {
                     unreachable!()
                 };
                 let read = text.version;
-                let before = if let Some(latest) = edit.concurrent
+                let (outside, before) = if let Some(latest) = edit.concurrent
                     && r.route == Route::File
                     && r.change().is_some()
                 {
                     r.view.track_concurrent(&text, &latest)
                 } else {
-                    text.lines[1].len()
+                    (vec![], text.lines[1].len())
                 };
                 let view = &mut r.view;
                 let pin = edit.steady.and_then(|(line, after)| {
@@ -1027,7 +1027,10 @@ impl App {
                     && let Some(overlap) = r.overlaps.get_mut(&h.path)
                 {
                     let versions = [read, Some(version)];
-                    Arc::make_mut(overlap).follow(versions, |line| Some(follow(line)));
+                    Arc::make_mut(overlap).follow(versions, |line| {
+                        let (line, deleted) = crate::track::Remap::mapped(&outside, line, before)?;
+                        (!deleted).then(|| follow(line))
+                    });
                 }
                 if let Some(h) = &r.current
                     && r.marks.edited(&h.path, version)

@@ -55,16 +55,18 @@ pub struct Overlap {
 }
 
 impl Overlap {
+    /// Whether the lines are those of a page with these contents.
+    pub fn describes(&self, page: Option<u64>) -> bool {
+        self.version.zip(page).is_none_or(|(a, b)| a == b)
+    }
+
     /// The page can be ahead of the comparison or behind it. Hold on to what is
     /// known about its lines until both have the same.
-    pub fn wait_for(&mut self, shown: u64, old: Option<Arc<Self>>) {
-        if self.version.is_some_and(|v| v != shown) {
-            let old = old.filter(|o| o.version == Some(shown));
-            let old = old.map(Arc::unwrap_or_clone).unwrap_or(Self {
-                version: Some(shown),
-                ..Default::default()
-            });
-            let next = std::mem::replace(self, old);
+    pub fn wait_for(&mut self, page: Option<u64>, old: Option<Arc<Self>>) {
+        if !self.describes(page)
+            && let Some(old) = old.filter(|o| o.version == page)
+        {
+            let next = std::mem::replace(self, Arc::unwrap_or_clone(old));
             self.next = Some(Box::new(next));
         }
     }
@@ -77,7 +79,7 @@ impl Overlap {
     ) {
         if let Some(next) = self.next.take_if(|n| n.version == after) {
             *self = *next;
-        } else if self.version.is_some() && self.version == before {
+        } else if before != after && self.version.is_some() && self.version == before {
             self.version = after;
             let lines = self.repeated[1].iter();
             let lines = lines.filter_map(|&n| Some(to(n as usize)? as u32));
@@ -321,15 +323,13 @@ fn an_overlap_describes_the_page() {
     }
     // One that comes too late has other line numbers.
     let mut late = found(1, [&[1], &[1, 4]]);
-    late.wait_for(2, Some(page.into()));
+    late.wait_for(Some(2), Some(page.into()));
     assert_eq!(late.repeated, [vec![1], vec![6]]);
     // One that is ahead comes with the page it belongs to.
     let mut ahead = found(3, [&[1], &[8]]);
-    ahead.wait_for(2, Some(late.into()));
+    ahead.wait_for(Some(2), Some(late.into()));
     assert_eq!(ahead.repeated, [vec![1], vec![6]]);
     ahead.follow([Some(2), Some(3)], edit);
     assert_eq!(ahead.repeated, [vec![1], vec![8]]);
-    // Nothing is known about these contents.
-    ahead.wait_for(4, None);
-    assert!(ahead.repeated.iter().all(Vec::is_empty));
+    assert!(ahead.describes(Some(3)) && !ahead.describes(Some(4)));
 }

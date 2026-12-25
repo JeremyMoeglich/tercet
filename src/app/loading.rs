@@ -60,9 +60,9 @@ impl App {
             r.list.start_at_top();
         }
         if let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current)
-            && let (Some(shown), Some(new)) = (t.version, found.overlaps.get_mut(&hit.path))
+            && let Some(new) = found.overlaps.get_mut(&hit.path)
         {
-            Arc::make_mut(new).wait_for(shown, r.overlaps.remove(&hit.path));
+            Arc::make_mut(new).wait_for(t.version, r.overlaps.remove(&hit.path));
         }
         r.stats = Arc::new(found.stats);
         r.remaining = Arc::new(found.remaining);
@@ -396,10 +396,7 @@ impl App {
             && let Some(overlap) = r.overlaps.get_mut(&hit.path)
         {
             let versions = [old.and_then(|t| t.version), t.version];
-            Arc::make_mut(overlap).follow(versions, |line| match &remap {
-                Some(map) => map.newer(line, t),
-                None => Some(line),
-            });
+            Arc::make_mut(overlap).follow(versions, |line| remap.as_ref()?.newer(line, t));
         }
         let previous_block = std::mem::replace(&mut r.block, block);
         let mut stopped = None;

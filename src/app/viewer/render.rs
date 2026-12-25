@@ -238,7 +238,8 @@ impl App {
                     detected,
                     t.file_info,
                     self.session.s.as_deref(),
-                ),
+                )
+                .filter(|o| o.describes(t.version)),
                 names,
             },
             if !active {

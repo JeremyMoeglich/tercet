@@ -185,8 +185,9 @@ impl View {
     }
 
     // A retry can see a write before the watcher. Track those lines
-    // without building and laying out a second comparison.
-    pub fn track_concurrent(&mut self, before: &Text, fresh: &str) -> usize {
+    // without building and laying out a second comparison. Returns what the
+    // write changed and how many lines there are now.
+    pub fn track_concurrent(&mut self, before: &Text, fresh: &str) -> (Vec<Hunk>, usize) {
         let old = &before.lines[1];
         let mut disk = Text::default();
         crate::document::set_lines(&mut disk.lines[1], fresh);
@@ -195,7 +196,7 @@ impl View {
         let edits = edits(old, lines);
         self.mark_updates(old, lines, &edits);
         self.follow_folds(&edits, lines.len());
-        lines.len()
+        (edits, lines.len())
     }
 
     fn mark_updates(&mut self, old: &[Line], after: &[Line], edits: &[Hunk]) {
@@ -442,7 +443,7 @@ impl Remap {
         Self::mapped(&self.edits[side], line, len)
     }
 
-    fn mapped(edits: &[Hunk], line: usize, len: usize) -> Option<(usize, bool)> {
+    pub fn mapped(edits: &[Hunk], line: usize, len: usize) -> Option<(usize, bool)> {
         let last = len.checked_sub(1)?;
         let i = edits.partition_point(|h| h.before.start as usize <= line);
         let Some(h) = edits[..i].last() else {
