@@ -276,7 +276,8 @@ fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
     run(root, &["switch", "-qc", "side"]);
     fs::write(root.join("b"), "2\n")?;
     commit("side");
-    assert!(since(&first)?.is_empty());
+    assert_eq!(since(&first)?, [one("side", "b")]);
+    let side = scan()?;
     run(root, &["switch", "-q", "main"]);
     // A merge is one commit with everything it brought.
     run(root, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
@@ -284,11 +285,11 @@ fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
     commit("last");
     let rows = [one("last", "a"), one("merge", "b")];
     assert_eq!(since(&first)?, rows);
+    assert!(since(&side)?.is_empty());
 
-    run(root, &["switch", "-q", "--detach"]);
-    let detached = scan()?;
+    let last = scan()?;
     run(root, &["commit", "-q", "--amend", "-m", "amended"]);
-    assert_eq!(since(&detached)?, [one("amended", "a")]);
+    assert_eq!(since(&last)?, [one("amended", "a")]);
     Ok(())
 }
 

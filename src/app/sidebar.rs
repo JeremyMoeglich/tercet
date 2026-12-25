@@ -1268,6 +1268,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width() - 8.);
                     ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                     let (title, other) = self.session.empty_list();
                     ui.label(label(title, DIM));

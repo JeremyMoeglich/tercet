@@ -201,12 +201,10 @@ pub fn load(
     read(s, request, limit, &[], cancel)
 }
 
-/// The commits on this branch since an earlier look at it, the latest first
-/// and with the files in each.
+/// The commits made on top of an earlier look, the latest first and with the
+/// files in each. An amended one counts, but only on the same branch.
 pub fn arrived(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
-    // Changing to another branch commits nothing.
-    let branch = |s: &Snapshot| s.attached().then(|| s.branch.clone());
-    if old.head == new.head || branch(old) != branch(new) {
+    if old.head == new.head {
         return Ok(vec![]);
     }
     let range = Snapshot {
@@ -219,7 +217,20 @@ pub fn arrived(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Res
         ..Default::default()
     };
     let files = ["-m", "--first-parent", "--name-status"].map(str::to_owned);
-    Ok(read(&range, Request::Range, ARRIVED, &files, cancel)?.rows)
+    let rows = read(&range, Request::Range, ARRIVED, &files, cancel)?.rows;
+    // Commits that were waiting on another branch weren't made just now.
+    let on_top = rows.last().map(|c| &c.base) == old.head.as_ref();
+    Ok(if on_top || old.branch == new.branch {
+        rows
+    } else {
+        vec![]
+    })
+}
+
+// A commit goes by its subject everywhere, so it always has one.
+fn subject(text: &str) -> String {
+    let subject = Some(text).filter(|s| !s.is_empty());
+    subject.unwrap_or("(no subject)").into()
 }
 
 /// The subjects of those commits that are still in the repository.
@@ -238,7 +249,7 @@ pub fn subjects(root: &Path, ids: &[String]) -> Result<Vec<(String, String)>> {
     let log = git::run(&mut command, || false)?;
     let log = String::from_utf8_lossy(&log);
     let rows = log.split('\0').filter_map(|row| row.split_once('\n'));
-    Ok(rows.map(|(id, s)| (id.into(), s.into())).collect())
+    Ok(rows.map(|(id, s)| (id.into(), subject(s))).collect())
 }
 
 /// The commits that added or removed this text, ignoring case.
@@ -352,7 +363,7 @@ fn read(
             parent_count: parents.split_ascii_whitespace().count(),
             author: string(field()?),
             date: Date::read(&string(field()?)),
-            subject: string(field()?),
+            subject: subject(&string(field()?)),
             body: String::from_utf8_lossy(field()?).trim().into(),
             paths: vec![],
             line: None,

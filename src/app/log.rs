@@ -290,7 +290,7 @@ impl Session {
 
     // The whole message is a click away.
     pub(super) fn about_commit(&self, ui: &mut Ui) {
-        const LINES: usize = 24;
+        const LINES: usize = 12;
         let Some(commit) = self.s.as_ref().and_then(|s| s.commit.as_ref()) else {
             return;
         };

@@ -54,10 +54,10 @@ that same thread, and its drawing thread follows once it runs.
 
 [Review marks](../src/marks.rs) rely on this. Only the owner writes them, so
 they need no merging. When changes are committed, their marks are copied to
-the commit if it holds exactly what was marked. A session reads them again after its window has been
-elsewhere. The [commit list](../src/app/log.rs) reads those of every commit it
-lists to show which ones are done. Anything else saved for a place should
-follow the same rule. The list of [recent places](../src/app/places.rs)
+the commit if it holds exactly what was marked. A session reads them again
+after its window has been elsewhere. The [commit list](../src/app/log.rs) reads
+those of every commit it lists to show which ones are done. Anything else saved
+for a place should follow the same rule. The list of [recent places](../src/app/places.rs)
 belongs to every window and is merged under a lock. It knows a commit by its ID
 and asks Git for the subject.
 

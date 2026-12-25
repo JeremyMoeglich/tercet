@@ -662,12 +662,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Whether HEAD is a branch rather than a commit.
-    pub fn attached(&self) -> bool {
-        let detached = |id: &String| self.branch == worktree::detached(id);
-        !self.head.as_ref().is_some_and(detached)
-    }
-
     /// None if this side is read from disk.
     pub fn revision(&self, base: bool) -> Option<&str> {
         match &self.left {
