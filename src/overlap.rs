@@ -50,16 +50,34 @@ pub struct Overlap {
     moved: bool,
     // What was read from disk.
     version: Option<u64>,
+    // The same for other contents than the page has.
+    next: Option<Box<Overlap>>,
 }
 
 impl Overlap {
+    /// The page can be ahead of the comparison or behind it. Hold on to what is
+    /// known about its lines until both have the same.
+    pub fn wait_for(&mut self, shown: u64, old: Option<Arc<Self>>) {
+        if self.version.is_some_and(|v| v != shown) {
+            let old = old.filter(|o| o.version == Some(shown));
+            let old = old.map(Arc::unwrap_or_clone).unwrap_or(Self {
+                version: Some(shown),
+                ..Default::default()
+            });
+            let next = std::mem::replace(self, old);
+            self.next = Some(Box::new(next));
+        }
+    }
+
     /// Until an edited file is compared again, its lines stay what they were.
     pub fn follow(
         &mut self,
         [before, after]: [Option<u64>; 2],
         to: impl Fn(usize) -> Option<usize>,
     ) {
-        if self.version.is_some() && self.version == before {
+        if let Some(next) = self.next.take_if(|n| n.version == after) {
+            *self = *next;
+        } else if self.version.is_some() && self.version == before {
             self.version = after;
             let lines = self.repeated[1].iter();
             let lines = lines.filter_map(|&n| Some(to(n as usize)? as u32));
@@ -151,6 +169,7 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
             repeated: repeated.lines(edits),
             moved: whole.is_some_and(|c| moved * 2 > c.plus + c.minus),
             version,
+            next: None,
         };
         if let Some(counts) = counts {
             let left = |&(side, line): &(usize, u32)| {
@@ -164,9 +183,7 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
             found.remaining.insert(path.to_owned(), remaining);
             found.stats.insert(path.to_owned(), counts);
         }
-        if !overlap.links.is_empty() || overlap.repeated.iter().any(|r| !r.is_empty()) {
-            found.overlaps.insert(path.to_owned(), Arc::new(overlap));
-        }
+        found.overlaps.insert(path.to_owned(), Arc::new(overlap));
     }
     Ok(found)
 }
@@ -289,16 +306,30 @@ fn read<'a, T: Send>(
 }
 
 #[test]
-fn repeated_lines_follow_an_edit_once() {
-    let mut overlap = Overlap {
-        repeated: [vec![1], vec![1, 4]],
-        version: Some(1),
+fn an_overlap_describes_the_page() {
+    let found = |version, repeated: [&[u32]; 2]| Overlap {
+        repeated: repeated.map(<[u32]>::to_vec),
+        version: Some(version),
         ..Default::default()
     };
+    let mut page = found(1, [&[1], &[1, 4]]);
     let edit = |line| (line != 1).then_some(line + 2);
     // The page and the comparison can each be the first to notice it.
     for _ in 0..2 {
-        overlap.follow([Some(1), Some(2)], edit);
-        assert_eq!(overlap.repeated, [vec![1], vec![6]]);
+        page.follow([Some(1), Some(2)], edit);
+        assert_eq!(page.repeated, [vec![1], vec![6]]);
     }
+    // One that comes too late has other line numbers.
+    let mut late = found(1, [&[1], &[1, 4]]);
+    late.wait_for(2, Some(page.into()));
+    assert_eq!(late.repeated, [vec![1], vec![6]]);
+    // One that is ahead comes with the page it belongs to.
+    let mut ahead = found(3, [&[1], &[8]]);
+    ahead.wait_for(2, Some(late.into()));
+    assert_eq!(ahead.repeated, [vec![1], vec![6]]);
+    ahead.follow([Some(2), Some(3)], edit);
+    assert_eq!(ahead.repeated, [vec![1], vec![8]]);
+    // Nothing is known about these contents.
+    ahead.wait_for(4, None);
+    assert!(ahead.repeated.iter().all(Vec::is_empty));
 }

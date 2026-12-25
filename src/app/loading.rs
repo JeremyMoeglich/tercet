@@ -46,7 +46,7 @@ impl App {
     pub(super) fn compared(&mut self, findings: anyhow::Result<Findings>) -> bool {
         let r = &mut self.session;
         let first = !std::mem::replace(&mut r.counted, true);
-        let found = match findings {
+        let mut found = match findings {
             Ok(found) => found,
             // The last ones are better than none.
             Err(e) => {
@@ -58,6 +58,11 @@ impl App {
         let sort = self.preferences.order == tree::Order::Size && *r.remaining != found.remaining;
         if sort && first && !r.list.all() {
             r.list.start_at_top();
+        }
+        if let (Some(Document::Text(t)), Some(hit)) = (&r.doc, &r.current)
+            && let (Some(shown), Some(new)) = (t.version, found.overlaps.get_mut(&hit.path))
+        {
+            Arc::make_mut(new).wait_for(shown, r.overlaps.remove(&hit.path));
         }
         r.stats = Arc::new(found.stats);
         r.remaining = Arc::new(found.remaining);
@@ -387,6 +392,15 @@ impl App {
             land(&mut r.view, t, jump);
             return;
         }
+        if let (Some(t), Some(hit)) = (text, &r.current)
+            && let Some(overlap) = r.overlaps.get_mut(&hit.path)
+        {
+            let versions = [old.and_then(|t| t.version), t.version];
+            Arc::make_mut(overlap).follow(versions, |line| match &remap {
+                Some(map) => map.newer(line, t),
+                None => Some(line),
+            });
+        }
         let previous_block = std::mem::replace(&mut r.block, block);
         let mut stopped = None;
         let mut undo_changed = false;
@@ -418,13 +432,6 @@ impl App {
                     r.view.updates.clear();
                 }
                 r.view.track(t, &map);
-                let hit = r.current.as_ref();
-                if let (Some(old), Some(hit)) = (old, hit)
-                    && let Some(overlap) = r.overlaps.get_mut(&hit.path)
-                {
-                    let versions = [old.version, t.version];
-                    Arc::make_mut(overlap).follow(versions, |line| map.newer(line, t));
-                }
                 if typing && !active(&r.view) {
                     stopped = Some(edit::hint(&r.view, t));
                 }
