@@ -1373,6 +1373,17 @@ fn split_and_merge_across_revisions() -> Result<()> {
     assert_eq!(left, [0, 3]);
     assert_eq!(found.remaining["one.rs"], left.len());
     assert!(crate::overlap::find(s, || true)?.stats.is_empty());
+    // With little moved code in it, it reads as any other new file.
+    let more = format!("{b}{}{}", routine("new"), routine("newer"));
+    fs::write(root.join("two.rs"), more)?;
+    let found = crate::overlap::find(s, || false)?;
+    let marks = |file| {
+        let overlap = found.overlaps[file].as_ref();
+        [0, 9].map(|n| crate::overlap::mark(Some(overlap), 1, n, None).0)
+    };
+    use crate::overlap::Mark;
+    assert_eq!(marks("one.rs"), [Mark::Changed, Mark::Known]);
+    assert_eq!(marks("two.rs"), [Mark::Known, Mark::Same]);
     Ok(())
 }
 

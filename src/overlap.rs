@@ -46,8 +46,8 @@ pub struct Overlap {
     pub links: Vec<Link>,
     // Those on each side to which nothing happened but a repeated edit.
     repeated: [Vec<u32>; 2],
-    // Whether the file was added or deleted.
-    whole: bool,
+    // Whether the file was added or deleted and most of it moved.
+    moved: bool,
     // What was read from disk.
     version: Option<u64>,
 }
@@ -91,9 +91,8 @@ pub fn mark(
 ) -> (Mark, Option<&Link>) {
     let link = overlap.and_then(|o| moves::at(&o.links, side, line));
     let link = link.filter(|l| diff.unwrap_or(!l.within || l.kind == Kind::Copy));
-    // Next to code from elsewhere, what is new in a new file stands out.
-    let whole = overlap.is_some_and(|o| o.whole && o.links.iter().any(|l| l.kind != Kind::Copy));
-    let changed = diff.unwrap_or(whole);
+    // In a new file that mostly comes from elsewhere, what is new stands out.
+    let changed = diff.unwrap_or(overlap.is_some_and(|o| o.moved));
     let repeated =
         || overlap.is_some_and(|o| o.repeated[side].binary_search(&(line as u32)).is_ok());
     let mark = match link.filter(|l| l.kind != Kind::Copy) {
@@ -143,10 +142,14 @@ pub fn find(s: &Snapshot, cancel: impl Fn() -> bool + Sync) -> Result<Findings> 
         ..Default::default()
     };
     for ((path, change, version, counts, hunks), edits) in seen.into_iter().zip(&edits) {
+        let links = links.remove(path).unwrap_or_default();
+        let moved = links.iter().filter(|l| l.kind != Kind::Copy);
+        let moved: usize = moved.map(|l| l.here.len()).sum();
+        let whole = counts.filter(|_| matches!(change.kind, 'A' | 'D'));
         let overlap = Overlap {
-            links: links.remove(path).unwrap_or_default(),
+            links,
             repeated: repeated.lines(edits),
-            whole: matches!(change.kind, 'A' | 'D'),
+            moved: whole.is_some_and(|c| moved * 2 > c.plus + c.minus),
             version,
         };
         if let Some(counts) = counts {
