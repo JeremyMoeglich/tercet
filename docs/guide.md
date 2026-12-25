@@ -166,7 +166,7 @@ Agents can write to the rest of the file while you type, and undo keeps working.
 
 Only writable UTF-8 working files up to 2 MiB, 50,000 lines and 128 KiB per line can be edited. Bytes that aren’t UTF-8 show as � and make a file read-only, as do links, Git metadata and previews. The byte-order mark and line endings are preserved.
 
-Right-click a path for **Show in file manager**. **Open with default app** hands documents, media and archives on disk to the associated program. An older version, an archive entry or a database value has **Save a copy…** instead, also in **F1**. It writes the stored bytes where you choose. If Tercet is the default itself, another program listed for that type opens.
+Right-click a path for **Show in file manager**. **Open with default app** hands documents, media and archives on disk to the associated program. An older version, an archive entry or a database value has **Save a copy…** instead, which writes the stored bytes where you choose. While it is compared with the file on disk, the command is only in **F1**. If Tercet is the default itself, another program listed for that type opens.
 
 ## Open a file
 

@@ -341,25 +341,32 @@ impl Session {
                 && matches!(&self.doc, Some(Document::Text(t)) if self.view.active_side(t) == Some(0))
     }
 
-    /// Whether the older version is on screen without being a file on disk, or
-    /// else the newer one. The one being read comes first.
-    pub fn stored_base(&self) -> Option<bool> {
-        let hit = self.current.as_ref()?;
+    /// For each version on screen, whether it comes from somewhere other than
+    /// a file on disk.
+    pub fn stored(&self) -> [Option<bool>; 2] {
+        let Some(hit) = &self.current else {
+            return [None; 2];
+        };
         let change = self.change();
         let mode = self.entry_only().unwrap_or(self.view.mode);
         let shown = mode.sides(change.map_or('=', |c| c.kind));
-        let stored = |base: bool| {
-            let side = usize::from(!base);
-            let on_disk = hit.disk || self.s.as_ref().is_none_or(|s| s.folder(base).is_some());
-            shown[side]
-                && (self.archive.inside() || !on_disk)
+        [0, 1].map(|side| {
+            let exists = shown[side]
                 && change.is_none_or(|c| c.modes[side] != crate::git::GITLINK)
-        };
+                && !matches!(self.doc, Some(Document::Missing));
+            let folder = || (self.s.as_ref()).is_none_or(|s| s.folder(side == 0).is_some());
+            exists.then(|| self.archive.inside() || !(hit.disk || folder()))
+        })
+    }
+
+    /// Whether the version to save a copy of is the older one. The one being
+    /// read comes first.
+    pub fn stored_base(&self) -> Option<bool> {
+        let stored = self.stored();
         let first = self.active_base();
         [first, !first]
             .into_iter()
-            .find(|&base| stored(base))
-            .filter(|_| !matches!(self.doc, Some(Document::Missing)))
+            .find(|&base| stored[usize::from(!base)] == Some(true))
     }
 
     /// Reads what is open.

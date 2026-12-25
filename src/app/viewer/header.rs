@@ -196,7 +196,10 @@ impl App {
                         Action::CopyLocation,
                         Action::CopyFilePatch,
                     ] {
-                        if self.command_item(ui, a, None) {
+                        // Next to the file on disk, F1 is enough for the other.
+                        let beside =
+                            a == Action::SaveCopy && self.session.stored().contains(&Some(false));
+                        if !beside && self.command_item(ui, a, None) {
                             action = Some(a);
                         }
                     }

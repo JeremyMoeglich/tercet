@@ -1126,7 +1126,9 @@ impl Book {
         let removed = if old == new || count(&old) == 0 {
             0
         } else if let Some(parts) = self.removed.lock().unwrap().get(&(page, split)) {
-            parts.iter().map(|part| count(&old[part.clone()])).sum()
+            // A file on disk can have changed since.
+            let parts = parts.iter().filter_map(|part| old.get(part.clone()));
+            parts.map(&count).sum()
         } else {
             return Ok(None);
         };

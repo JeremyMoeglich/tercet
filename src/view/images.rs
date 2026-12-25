@@ -417,6 +417,7 @@ impl ImageView<'_> {
         let mut pics = self.images.pics.iter().flatten();
         Some(match difference.places.len() {
             0 if pics.any(|pic| pic.reduced().is_some()) => "looks the same".into(),
+            0 if difference.first => "same first frame".into(),
             0 => "same pixels".into(),
             _ if difference.faint => "differs faintly".into(),
             1 => "1 difference".into(),
@@ -760,6 +761,7 @@ fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
             pics: [Some(picture().into()), Some(picture().into())],
             file_info: Default::default(),
             media: Media::Image(Some(Difference {
+                first: false,
                 places,
                 faint: false,
             })),

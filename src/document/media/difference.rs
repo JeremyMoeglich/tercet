@@ -20,6 +20,8 @@ pub struct Difference {
     pub places: Vec<Rect>,
     /// There is nothing beyond what saving in a lossy format can cause.
     pub faint: bool,
+    /// Later frames were not compared.
+    pub first: bool,
 }
 
 impl Difference {
@@ -131,7 +133,11 @@ impl Scan {
             place.min = (place.min.to_vec2() * scale).to_pos2();
             place.max = (place.max.to_vec2() * scale).to_pos2();
         }
-        Difference { places, faint }
+        Difference {
+            places,
+            faint,
+            first: false,
+        }
     }
 }
 

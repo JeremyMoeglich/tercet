@@ -171,11 +171,10 @@ impl Decoder {
         });
         // Whatever keeps both from opening, such as a missing program, isn't
         // the fault of one of them.
-        if matches!(opened, [Some(Err(_)), Some(Err(_))])
-            && let [_, Some(Err(error))] = opened
-        {
-            return Err(error);
-        }
+        let opened = match opened {
+            [Some(Err(_)), Some(Err(error))] => return Err(error),
+            opened => opened,
+        };
         let mut pics = [None, None];
         for (i, side) in opened.into_iter().enumerate() {
             if let Some((data, picture)) = side.transpose().context(Side(i))? {
@@ -225,9 +224,14 @@ impl Decoder {
             pdf::Preview::open(&self.ctx, files, file_info)
                 .map(|pages| Document::Pdf(Box::new(pages)))
         } else {
+            let animated = files.iter().flatten().any(|data| raster::animated(data));
             let pics = self.pictures(files, cancel)?;
+            let mut difference = self.difference(&pics, cancel);
+            if let Some(difference) = &mut difference {
+                difference.first = animated;
+            }
             Ok(Document::Images(Pictures {
-                media: Media::Image(self.difference(&pics, cancel)),
+                media: Media::Image(difference),
                 pics,
                 file_info,
             }))

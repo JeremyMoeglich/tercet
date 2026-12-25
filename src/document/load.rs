@@ -370,7 +370,7 @@ pub fn open(
         }
         // An animated image plays like a video. Without FFmpeg, or when asked
         // for as an image, it shows its first frame.
-        if options.format == Format::Auto && media::raster::animated(&mut sources)? {
+        if options.format == Format::Auto && media::raster::playable(&mut sources)? {
             let player = media.video(sources, file_info, request.block, &cancelled);
             if player.is_ok() || cancelled() {
                 return player;

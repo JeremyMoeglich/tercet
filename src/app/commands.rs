@@ -590,7 +590,7 @@ impl App {
                     && let Some(base) = r.stored_base() =>
             {
                 let version = r.file_labels()[usize::from(!base)];
-                return format!("Save a copy from {version}…").into();
+                return format!("Save a copy ({version})…").into();
             }
             CopyFilePatch if !r.archive.path.is_empty() => "Copy archive patch",
             FileHistory if !r.archive.path.is_empty() => "Archive history",

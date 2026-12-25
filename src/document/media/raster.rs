@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{Vec2, vec2};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits,
-    codecs::gif::GifDecoder,
+    codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
 };
 use std::{
     io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
@@ -66,24 +66,37 @@ pub fn tga(b: &[u8]) -> bool {
         if [w, x] != [&0; 2] && [h, y] != [&0; 2])
 }
 
-/// Whether these are GIFs and one of them has a second frame.
-pub fn animated(sources: &mut [Option<Source>; 2]) -> Result<bool> {
-    let mut animated = false;
+/// Whether a GIF, PNG or WebP image has more than one frame.
+pub fn animated(data: &[u8]) -> bool {
+    let input = Cursor::new(data);
+    let animated = || -> Result<bool> {
+        Ok(match native(data) {
+            Some(ImageFormat::Gif) => {
+                let mut limits = Limits::no_limits();
+                limits.max_alloc = Some(MEMORY);
+                let mut decoder = GifDecoder::new(input)?;
+                decoder.set_limits(limits)?;
+                decoder.into_frames().nth(1).transpose()?.is_some()
+            }
+            Some(ImageFormat::Png) => PngDecoder::new(input)?.is_apng()?,
+            Some(ImageFormat::WebP) => WebPDecoder::new(input)?.has_animation(),
+            _ => false,
+        })
+    };
+    animated().unwrap_or(false)
+}
+
+/// Whether the video player can take over from here.
+pub fn playable(sources: &mut [Option<Source>; 2]) -> Result<bool> {
+    let mut playable = false;
     for source in sources.iter_mut().flatten() {
         if native(source.sample()) != Some(ImageFormat::Gif) {
             return Ok(false);
         }
         source.buffer()?;
-        let moves = || -> Result<bool> {
-            let mut limits = Limits::no_limits();
-            limits.max_alloc = Some(MEMORY);
-            let mut decoder = GifDecoder::new(Cursor::new(&source.prefix))?;
-            decoder.set_limits(limits)?;
-            Ok(decoder.into_frames().nth(1).transpose()?.is_some())
-        };
-        animated |= moves().unwrap_or(false);
+        playable |= animated(&source.prefix);
     }
-    Ok(animated)
+    Ok(playable)
 }
 
 pub struct Raster {
