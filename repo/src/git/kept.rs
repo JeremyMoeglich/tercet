@@ -3,8 +3,18 @@
 //! What two commits differ in never changes, so that list is kept, and the
 //! files that differ from HEAD are laid over it. Nothing here depends on the
 //! list before, so what a scan saw while files changed is gone with the next.
-use super::*;
-use std::collections::BTreeSet;
+use super::{
+    Change, GITLINK, INDEX, RENAMES, SYMLINK, diff, feed, git, nul, paths, raw, run, use_index,
+    worktree,
+};
+use crate::files::{git_paths, native};
+use crate::scratch::Scratch;
+use anyhow::{Result, bail, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 /// What a scan leaves for the next one of the same comparison.
 #[derive(Default)]
@@ -403,6 +413,7 @@ fn identify(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Compare, index, scan};
     use super::*;
     use crate::fixtures;
 

@@ -65,7 +65,7 @@ fn the_index_can_be_either_endpoint_without_touching_the_checkout() -> Result<()
         assert_eq!(s.files.iter().any(|p| p == "intent"), base);
         assert_eq!(s.changes.contains_key("intent"), base);
         assert_eq!(
-            git::contents(root, s.revision(base), "both")?,
+            git::contents(root, s.revision(base).unwrap(), "both")?,
             b"keep\nindexed\n"
         );
         assert_eq!(
@@ -2131,7 +2131,7 @@ fn disk_and_git_names_do_not_collide_with_escapes_or_replacement_characters() ->
         }
         assert_eq!(Source::disk(root, path)?.all()?, data.as_bytes());
         assert_eq!(
-            git::contents(root, s.revision(false), path)?,
+            git::contents(root, s.revision(false).unwrap(), path)?,
             data.as_bytes()
         );
     }

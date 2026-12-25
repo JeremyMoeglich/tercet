@@ -14,7 +14,7 @@ survive new features, with no promise of compatibility for outside callers.
    the user chose. Its place is the folder, file, hosted review or pair of
    paths, whichever comparison is showing. A comparison gets its full ref names
    where they are typed, so that every window knows it by the same ones. A
-   [Snapshot](../repo/src/git.rs) describes the result of a scan. A branch may
+   [Snapshot](../repo/src/git/snapshot.rs) describes the result of a scan. A branch may
    move between scans. Preserve the choice in history and use the resolved
    snapshot for reads. A very large list is [kept](../repo/src/git/kept.rs) as
    it is between two commits, and each scan lays the edited files over it. The

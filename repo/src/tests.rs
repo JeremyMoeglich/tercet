@@ -430,13 +430,13 @@ fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> R
     assert_eq!(s.changes.len(), 2);
     assert!(s.changes["deps.lock"].deferred);
     let id = s.right.as_deref().unwrap();
-    assert_eq!(git::contents(&root, Some(id), "file")?, b"two");
+    assert_eq!(git::contents(&root, id, "file")?, b"two");
     let counted = git::Objects::new(&root)?.read(id, "file", 100)?;
     assert_eq!(counted.unwrap(), b"two");
     for cmp in [&staged, &Compare::branch(), &Compare::commit("HEAD".into())] {
         assert!(git::index(&root, cmp).is_err());
     }
-    assert!(git::contents(&root, Some(git::INDEX), "file").is_err());
+    assert!(git::contents(&root, git::INDEX, "file").is_err());
     assert!(git::resolve(&root, "HEAD~0").is_err());
     assert_eq!(git::worktrees(&root, &|| false)?[0].branch, "main");
     // The branch can be checked out again from here.

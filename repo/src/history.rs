@@ -148,7 +148,7 @@ fn blame(
     let mut staged = None;
     if source == Some(git::INDEX) {
         c.arg("--contents=-");
-        staged = Some(git::contents(&s.root, source, current)?);
+        staged = Some(git::contents(&s.root, git::INDEX, current)?);
     } else if rev.is_none() && path != current {
         c.arg(native(&format!("--contents=./{current}")));
     }
