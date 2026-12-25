@@ -84,7 +84,7 @@ impl Picker {
                 }
             } else {
                 let title = if kind == Pick::Commit {
-                    "Show one commit"
+                    "One commit"
                 } else {
                     "Browse a snapshot"
                 };
