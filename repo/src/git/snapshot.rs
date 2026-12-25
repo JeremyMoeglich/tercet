@@ -3,6 +3,7 @@ use super::{
     Automatic, Compare, Conflict, INDEX, diff, exists, paths, raw, run, use_index, worktree_index,
 };
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use std::{
 pub const SYMLINK: u16 = 0o120000;
 pub const GITLINK: u16 = 0o160000;
 
-#[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Change {
     pub kind: char,
     pub old: Option<String>,
@@ -81,7 +82,7 @@ impl Change {
         self.kind != 'U' && !self.nested && !(hunk && (self.kind == 'T' || self.repository()))
     }
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub plus: usize,
     pub minus: usize,
@@ -90,7 +91,7 @@ pub type Stats = HashMap<String, Counts>;
 
 /// The older side of a comparison. A folder is read as it is on disk now and
 /// belongs to no repository, so nothing about it can be asked of Git.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Left {
     Revision(String),
     Folder(PathBuf),

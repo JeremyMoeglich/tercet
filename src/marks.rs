@@ -2,14 +2,14 @@
 //! version marked for each path, so reverting a change restores it. The
 //! window that owns the place saves them as they are made.
 use crate::{
-    git::{Change, Snapshot},
+    git::{Change, Compare, Snapshot},
     history::Commit,
     location::Location,
     pages::Source,
     repeats::Repeats,
     watch::Changes,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -208,6 +208,25 @@ impl Marks {
             }
         }
         next.save()
+    }
+
+    /// The same for each of these commits that has any of the marked files.
+    pub fn follow_all(
+        &self,
+        dir: &Path,
+        location: &Location,
+        root: &Path,
+        commits: &[Commit],
+    ) -> Result<()> {
+        for commit in commits.iter().filter(|c| self.any(&c.paths)) {
+            let Some(to) = location.commit(&commit.id) else {
+                continue;
+            };
+            crate::git::index(root, &Compare::commit(commit.id.clone()))
+                .and_then(|s| self.follow(dir, &to, &s))
+                .map_err(|e| anyhow!("Could not keep review marks for a commit · {e}"))?;
+        }
+        Ok(())
     }
 
     // Leave the file to whichever window has the place next.

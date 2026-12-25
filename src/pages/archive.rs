@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -17,7 +18,7 @@ use std::{
 const MAX_FILES: usize = 100_000;
 pub const MAX_DEPTH: usize = 6;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Zip,
     Tar,
@@ -63,7 +64,7 @@ impl std::fmt::Display for Kind {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub size: u64,
     pub locked: bool,
@@ -72,6 +73,7 @@ pub struct Item {
     checksum: u32,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Row {
     pub name: Arc<str>,
     pub items: [Option<Item>; 2],

@@ -75,6 +75,25 @@ elsewhere. Anything else saved for a place should follow the same rule. Recent
 places and preferences belong to every window. They are merged under a lock,
 and a window writes only what it changed.
 
+## Answering another computer
+
+`tercet --stdio` opens no window. A Tercet on another computer is meant to run it
+over SSH and write requests to it, which no window does yet.
+[Messages](../src/stdio/messages.rs) lists all of them. The
+[server](../src/stdio.rs) answers with the functions that the jobs of a window
+call, so that nothing is searched, compared or saved in a second way.
+
+- **Only what the reader gets to see is sent.** A list answers with its first
+  rows and stays open for the others, and so does a large file. Tests limit what
+  a search and a refresh may cost.
+- **Everything goes through one compressed stream**, which remembers the last
+  16 MB. Sending something again is as cheap as working out what changed in it.
+- **A request ends with exactly one last answer**, also when it is cancelled.
+  Until then, later requests can refer to what it found.
+- **It owns a place** while it keeps the review marks there, like a window on
+  another display.
+- Raise `PROTOCOL` with any change to a message or to a type inside one.
+
 ## Adding a viewer
 
 Keep parsing, local selection, search and drawing with the format. Add a row to

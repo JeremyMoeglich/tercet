@@ -12,6 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use imara_diff::Diff;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::RandomState,
@@ -41,7 +42,7 @@ pub type Remaining = HashMap<String, usize>;
 pub type Overlaps = HashMap<String, Arc<Overlap>>;
 
 /// Where the lines of one changed file come from, as far as that is known.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Overlap {
     pub links: Vec<Link>,
     // Those on each side to which nothing happened but a repeated edit.

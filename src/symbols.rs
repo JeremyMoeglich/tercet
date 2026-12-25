@@ -10,11 +10,13 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::Context;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Write},
     sync::{Arc, Weak},
 };
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Symbol {
     pub name: String,
     pub detail: String,

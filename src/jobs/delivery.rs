@@ -11,7 +11,7 @@ use std::{
 };
 
 // None is for events independent of a request, such as a confirmed checkout.
-pub(super) type Emit = Arc<dyn Fn(Option<&Ticket>, Event) + Send + Sync>;
+pub type Emit = Arc<dyn Fn(Option<&Ticket>, Event) + Send + Sync>;
 pub(super) struct Inbox(Receiver<(Option<Ticket>, Event)>);
 
 impl Inbox {

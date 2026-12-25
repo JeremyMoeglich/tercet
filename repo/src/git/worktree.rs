@@ -1,6 +1,7 @@
 //! Branch comparisons and worktree listings only read local Git state.
 use super::{Local, fields, git, is_ancestor, ref_label, run};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -206,7 +207,7 @@ impl Mainline {
 
 // Keep the chosen name with the scan that actually used it. Either
 // candidate can move the fork, including a fetch without a checkout.
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Automatic {
     pub view: super::Compare,
     pub refs: [Option<String>; 2],
@@ -260,7 +261,7 @@ pub(super) fn detached(id: &str) -> String {
     format!("detached · {}", ref_label(id))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Worktree {
     pub root: PathBuf,
     pub head: String,
@@ -308,6 +309,7 @@ pub fn worktrees(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<Worktree>
     Ok(result)
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct WorktreeLabel {
     pub project: String,
     pub branch: String,
@@ -347,7 +349,7 @@ pub fn project_branches(
     labels
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Checkouts {
     pub trees: Vec<Worktree>,
     pub branches: Vec<(String, String)>,
@@ -404,7 +406,7 @@ pub fn checkouts(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Checkouts> {
 
 // These are Git's XY codes. HEAD and incoming stay unambiguous when
 // rebase reverses the usual sense of “ours” and “theirs”.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Conflict {
     Unresolved,
     BothAdded,

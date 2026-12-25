@@ -6,6 +6,7 @@ use crate::{
     git::{Change, GITLINK, SYMLINK, Snapshot},
 };
 use imara_diff::{Algorithm, Diff, InternedInput};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
@@ -24,7 +25,7 @@ const NAME: usize = 120;
 const TOKENS: usize = 4000;
 
 /// Removed text and what took its place. Either can be empty.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Edit([Box<str>; 2]);
 
 impl fmt::Display for Edit {
@@ -574,7 +575,7 @@ impl<'a> File<'a> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     /// Each edit with the number of files that have it, most common first.
     pub edits: Vec<(Edit, usize)>,
@@ -617,7 +618,7 @@ impl Repeated {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Repeats(pub Vec<Arc<Group>>);
 
 impl Repeats {

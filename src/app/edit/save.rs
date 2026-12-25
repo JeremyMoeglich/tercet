@@ -131,7 +131,7 @@ fn exchange(_: &Path, _: &Path) -> Result<bool> {
 
 // The errors also explain why a file that was opened for reading can't be
 // edited.
-pub(super) fn open(root: &Path, relative: &Path) -> Result<(fs::File, fs::Metadata)> {
+pub fn open(root: &Path, relative: &Path) -> Result<(fs::File, fs::Metadata)> {
     match crate::files::inspect(root, relative, |_| {}) {
         Ok(ty) if ty.is_symlink() => bail!("Symbolic links are read-only"),
         Err(e) if e.kind() == ErrorKind::NotFound => bail!("File was deleted"),
@@ -160,7 +160,7 @@ pub(super) fn open(root: &Path, relative: &Path) -> Result<(fs::File, fs::Metada
 
 // Returns what is on disk instead when that isn't the old text, or the old
 // text again when something else happened to the file in the meantime.
-pub(super) fn replace(
+pub fn replace(
     root: &Path,
     relative: &Path,
     old: &str,

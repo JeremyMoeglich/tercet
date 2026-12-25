@@ -1,0 +1,585 @@
+//! What another computer can ask for, and the answers. Both ends run the same
+//! version, so most of this is what the window works with anyway.
+//!
+//! Each request has a number of its own choice. Any answers to it carry that
+//! number, and exactly one of them, the last, isn't open. A request that is
+//! cancelled gets its last answer right away. Paths in a place go by the names
+//! that `files::display` gives them, and lines and columns count from zero.
+use crate::{
+    app::Places,
+    checkout,
+    claim::Position,
+    document, find,
+    git::{self, Change, Compare, Counts},
+    history::{self, Commit},
+    jobs::Issue,
+    language::Language,
+    links,
+    location::Location,
+    lsp,
+    overlap::Overlap,
+    pages::archive,
+    remote,
+    repeats::Repeats,
+    revisions::{self, Pick},
+    search::{self, Hit, Origin},
+    symbols::Symbol,
+    usage,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::PathBuf,
+};
+
+/// Raise this with any change to what is sent.
+pub const PROTOCOL: u32 = 1;
+
+/// Follows `START` before anything else.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Hello {
+    pub protocol: u32,
+    pub version: String,
+    /// Such as `linux`, which tells how paths are written there.
+    pub system: String,
+    pub home: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Call {
+    pub id: u64,
+    /// An `Ask`. One that this version doesn't know only fails by itself.
+    pub ask: Box<RawValue>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reply {
+    /// Zero for what nobody asked for.
+    pub id: u64,
+    /// Whether more answers follow or can be asked for.
+    pub open: bool,
+    pub say: Say,
+}
+
+/// Which files a request is about.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub enum Scope {
+    /// Those of a comparison, as one of its last scans found them.
+    Scan { follow: u64, scan: u64 },
+    /// Those in a folder, as they are on disk now.
+    Folder(PathBuf),
+}
+
+/// One version of one file.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Named {
+    pub scope: Scope,
+    pub path: String,
+    /// The older version in a comparison.
+    #[serde(default)]
+    pub base: bool,
+    /// The way to a file inside an archive.
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+/// Where names on disk are looked up while a picker is open. A new number
+/// starts over, so that new files are found.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Picker {
+    pub id: u64,
+    /// The comparison that tells which files belong to the project.
+    pub over: Option<Scope>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Ask {
+    /// Stop the request with this number.
+    Cancel,
+    /// Nothing. The answer tells how long the way takes.
+    Ping,
+    /// Go on with an answer that stayed open: rows of a list or bytes of a file.
+    More {
+        of: u64,
+        from: u64,
+        count: usize,
+    },
+
+    // Choosing a place
+    /// What would follow `tercet` on the command line there.
+    Open {
+        args: Vec<String>,
+    },
+    /// The project that a single file belongs to.
+    Around {
+        file: PathBuf,
+        line: Option<usize>,
+        column: usize,
+    },
+    Recent,
+    /// The worktrees and branches of a repository.
+    Worktrees {
+        root: PathBuf,
+    },
+    /// What the projects and branches of these worktrees are called.
+    Projects {
+        roots: BTreeSet<PathBuf>,
+    },
+    /// One folder, or everything below it in a comparison.
+    List {
+        scope: Scope,
+        folder: String,
+        deep: bool,
+        limit: usize,
+    },
+
+    // Keeping up with it
+    /// Compare, and again after each change until this is cancelled.
+    Follow {
+        location: Location,
+        /// Take over the review marks of this place. A window that has it open
+        /// there gives it up.
+        marks: bool,
+    },
+    /// Tell when something in these folders changes until this is cancelled.
+    Observe {
+        root: PathBuf,
+        folders: BTreeSet<String>,
+    },
+    /// Mark files as reviewed the way they are in this scan.
+    Mark {
+        follow: u64,
+        scan: u64,
+        paths: Vec<String>,
+        on: bool,
+        /// Which version of the open file was on screen.
+        read: Option<(String, u64)>,
+    },
+
+    // Reading and writing files
+    /// The bytes of a file. If there are more than this many, it stays open.
+    Read {
+        file: Named,
+        limit: usize,
+        /// The version that needn't be sent again.
+        known: Option<u64>,
+    },
+    /// What is in an archive, in both versions if it changed.
+    Archive {
+        scope: Scope,
+        path: String,
+        members: Vec<String>,
+        limit: usize,
+    },
+    /// The decoded lines of a file that is too long to send. Stays open.
+    Text {
+        file: Named,
+        /// One of `format::ENCODINGS`.
+        encoding: usize,
+        count: usize,
+    },
+    /// Go on from what the last lines said is next, or from the start of a line.
+    Lines {
+        of: u64,
+        from: (usize, usize),
+        count: usize,
+    },
+    /// Every match in a text is counted, and those from this line on are listed.
+    Find {
+        of: u64,
+        pattern: find::Pattern,
+        from: usize,
+        limit: usize,
+    },
+    /// Which lines changed, for a file that is too long to compare elsewhere.
+    Edits {
+        scope: Scope,
+        path: String,
+        limit: usize,
+    },
+    /// Where moved and repeated lines of a changed file come from.
+    Overlap {
+        scope: Scope,
+        path: String,
+    },
+    /// A changed file or one hunk of it as a patch.
+    Patch {
+        scope: Scope,
+        path: String,
+        hunk: Option<(usize, usize)>,
+        limit: usize,
+    },
+    /// Whether Git commits this file with other line endings than it has on disk.
+    Converts {
+        root: PathBuf,
+        path: String,
+    },
+    /// Replace these bytes of the text by what comes with the message, unless
+    /// the file is no longer this version.
+    Save {
+        root: PathBuf,
+        path: String,
+        version: u64,
+        range: Range<usize>,
+    },
+
+    // Searching
+    /// Files by their name, and what is declared under it.
+    Names {
+        scope: Scope,
+        query: String,
+        /// Deleted files and the older names count as well.
+        changes: bool,
+        recent: Vec<String>,
+        picker: Picker,
+        limit: usize,
+    },
+    Search {
+        scope: Scope,
+        query: String,
+        base: bool,
+        options: search::Options,
+        picker: Picker,
+        limit: usize,
+    },
+    /// Where these places are after a change. A place comes with the number of
+    /// lines below it that belong to it.
+    Again {
+        scope: Scope,
+        places: Vec<(Hit, usize)>,
+    },
+    /// The file or folder that a path in some text leads to.
+    Link {
+        scope: Scope,
+        folders: Vec<PathBuf>,
+        candidates: links::Candidates,
+    },
+
+    // Asking a language server
+    /// Get one ready for a file that was just opened.
+    Prepare {
+        scope: Scope,
+        path: String,
+        language: Language,
+    },
+    Hover {
+        scope: Scope,
+        at: lsp::Position,
+    },
+    Definition {
+        scope: Scope,
+        at: lsp::Position,
+        limit: usize,
+    },
+    References {
+        scope: Scope,
+        at: lsp::Position,
+        limit: usize,
+    },
+    Outline {
+        scope: Scope,
+        path: String,
+        language: Language,
+        base: bool,
+    },
+
+    // Looking back
+    Log {
+        scope: Scope,
+        request: history::Request,
+        /// How many commits.
+        limit: usize,
+        /// First fetch more of a hosted review.
+        deepen: bool,
+    },
+    /// The commits that added or removed some text.
+    Mentions {
+        scope: Scope,
+        request: history::Request,
+        text: String,
+    },
+    /// The files that a commit changed, and how much.
+    Commit {
+        root: PathBuf,
+        base: String,
+        id: String,
+    },
+    Subjects {
+        root: PathBuf,
+        ids: Vec<String>,
+    },
+    /// What can be compared.
+    Revisions {
+        root: PathBuf,
+        compare: Compare,
+        pick: Pick,
+    },
+    /// Whether these can be, by their full names.
+    Check {
+        root: PathBuf,
+        compare: Compare,
+        pick: Pick,
+    },
+
+    // Hosted reviews and checking out
+    Remotes {
+        root: PathBuf,
+    },
+    Reviews {
+        project: remote::Project,
+        page: remote::Page,
+        number: usize,
+    },
+    /// What a hosted review stands for now, given what it was the last time.
+    Resolve {
+        remote: remote::Remote,
+        last: Option<remote::Resolved>,
+    },
+    /// Find out where this can be checked out. Nothing changes yet.
+    Checkout {
+        repo: PathBuf,
+        goal: checkout::Goal,
+        update: Option<remote::Resolved>,
+    },
+    /// Do it there.
+    Apply {
+        of: u64,
+        destination: checkout::Destination,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Say {
+    Done,
+    Cancelled,
+    /// What went wrong. If the answer is open, the rest goes on without it.
+    Failed(String),
+
+    Place(Box<Place>),
+    Recent(Places),
+    Worktrees(git::Checkouts),
+    /// What is changed in one of them.
+    Summary {
+        root: PathBuf,
+        text: String,
+    },
+    Projects(git::ProjectBranches),
+    List(Part<Item>),
+
+    Scan(Box<Scan>),
+    /// Follows its scan.
+    Compared {
+        scan: u64,
+        found: Result<Compared, String>,
+    },
+    /// The scan is over, with what went wrong.
+    Settled(Option<(Issue, String)>),
+    /// A hosted review is as it was.
+    Current,
+    /// What the hosted review stands for now.
+    Tip(Result<remote::Resolved, String>),
+    /// A worktree there that belongs to the same project.
+    Clone(Option<PathBuf>),
+    /// Whether the checked-out review is still checked out.
+    Matches(bool),
+    /// The branch that the worktree split from, and where.
+    Fork(Option<(String, String)>),
+    Marks {
+        active: BTreeSet<String>,
+        /// Changed since they were marked.
+        revised: BTreeSet<String>,
+    },
+    /// The place is open on another display now, which has its marks.
+    Moved,
+    /// Full paths, or None if anything may have changed. The first time this is
+    /// empty. Whatever is read from then on won't change unnoticed.
+    Changed(Option<BTreeSet<String>>),
+
+    /// There is no such file.
+    Missing,
+    File(File),
+    Bytes {
+        from: u64,
+        /// Once all of it has been read.
+        size: Option<u64>,
+    },
+    Archive {
+        kind: archive::Kind,
+        rows: Part<archive::Row>,
+    },
+    Lines(Lines),
+    /// By line, column and length.
+    Found {
+        total: usize,
+        places: Vec<(usize, usize, usize)>,
+    },
+    /// The lines of the older and the newer version.
+    Edits(Part<[Range<usize>; 2]>),
+    Overlap(Option<Overlap>),
+    Converts(bool),
+    Saved {
+        version: u64,
+    },
+    /// Nothing was saved. This is what the file says instead.
+    Differs {
+        version: u64,
+    },
+
+    Hits {
+        origin: Origin,
+        hits: Part<Hit>,
+        /// Whether the search is over.
+        complete: bool,
+    },
+    /// The function or type around each hit that was sent.
+    Within(Vec<String>),
+    /// What is declared under the name of a file search.
+    Definitions(Vec<Hit>),
+    Again(Vec<Option<(Hit, bool)>>),
+    Link(Option<links::Link>),
+
+    /// What a language server is busy with, until that is None.
+    Progress {
+        server: String,
+        status: Option<String>,
+    },
+    /// As the server has it, for the window to style.
+    Hover(serde_json::Value),
+    Uses {
+        /// Only the first time.
+        about: Option<About>,
+        uses: Part<lsp::Use>,
+    },
+    /// Without a server the symbols come from the text, which the other end has.
+    Outline(Option<Vec<Symbol>>),
+
+    Log {
+        page: history::Page,
+        /// The commits that are completely reviewed.
+        reviewed: BTreeSet<String>,
+    },
+    Commits(Vec<Commit>),
+    /// Without counts for a file that has no lines.
+    Commit(BTreeMap<String, (Change, Option<Counts>)>),
+    Subjects(Vec<(String, String)>),
+    Revisions(Box<revisions::History>),
+    Choice(revisions::Choice),
+
+    Remotes(Vec<(String, remote::Link)>),
+    Reviews(remote::Listing),
+    Checkout(Box<Checkout>),
+}
+
+/// Some rows of a list.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Part<T> {
+    pub from: usize,
+    pub total: usize,
+    pub rows: Vec<T>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Place {
+    /// An empty folder stands for none in particular.
+    pub location: Location,
+    /// Whether a comparison was named, or this is the last one.
+    pub chosen: bool,
+    pub file: Option<Position>,
+    /// What a link to a hosted file points at.
+    pub source: Option<remote::Source>,
+    /// A project whose reviews and branches to choose from.
+    pub project: Option<remote::Link>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Item {
+    pub name: String,
+    /// Also for a link to one.
+    pub folder: bool,
+    /// Where a symbolic link leads.
+    pub link: Option<String>,
+    pub ignored: bool,
+}
+
+/// A snapshot without its list of files, which `List` has.
+#[derive(Serialize, Deserialize)]
+pub struct Scan {
+    pub scan: u64,
+    pub root: PathBuf,
+    pub left: git::Left,
+    pub right: Option<String>,
+    pub head: Option<String>,
+    pub branch: String,
+    pub operation: String,
+    pub automatic: Option<git::Automatic>,
+    pub commit: Option<Commit>,
+    /// The project of a hosted review.
+    pub project: Option<remote::Project>,
+    pub partial: BTreeSet<String>,
+    /// How many there are, and whether they are others than before.
+    pub files: (usize, bool),
+    /// What is different from the scan before. None is no longer changed.
+    pub changes: BTreeMap<String, Option<Change>>,
+    pub statuses: BTreeMap<char, usize>,
+    pub deferred: usize,
+    pub bulk: bool,
+    pub exact: bool,
+    pub since: history::Since,
+    /// What was written to since the scan before. None if that may be anything.
+    pub touched: Option<BTreeSet<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Compared {
+    pub stats: BTreeMap<String, Counts>,
+    /// How many of the changed lines neither moved nor only repeat an edit.
+    pub remaining: BTreeMap<String, usize>,
+    pub repeats: Repeats,
+}
+
+/// The bytes come with the message.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct File {
+    /// What to call it on its own.
+    pub name: String,
+    /// Unknown until something compressed has been read to the end.
+    pub size: Option<u64>,
+    /// Only for a file that came in one piece.
+    pub version: Option<u64>,
+    /// It is the version that was known, which isn't sent again.
+    pub same: bool,
+    pub writable: bool,
+    pub link: Option<document::Link>,
+}
+
+/// The text comes with the message.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Lines {
+    /// The line and the column where it starts.
+    pub from: (usize, usize),
+    /// Where to go on, unless this is the end.
+    pub next: Option<(usize, usize)>,
+    /// How many lines there are, once all of them have been read.
+    pub total: Option<usize>,
+    pub encoding: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct About {
+    pub kind: usage::Kind,
+    pub members: Vec<usage::Member>,
+    pub owner: Option<(String, usize)>,
+    pub limited: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Checkout {
+    pub resolved: remote::Resolved,
+    pub choices: Vec<checkout::Choice>,
+    /// The worktree that has the branch already.
+    pub existing: Option<PathBuf>,
+    /// A folder for a new worktree.
+    pub suggested: PathBuf,
+}

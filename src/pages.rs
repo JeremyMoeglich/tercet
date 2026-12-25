@@ -15,7 +15,7 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use changes::align;
-pub use changes::{ChangedLines, current_changes};
+pub use changes::{ChangedLines, current_changes, edits};
 pub use compressed::{Compression, LIMIT as EXPANDED_LIMIT};
 pub use hex::hex_columns;
 use hex::hex_dump;
@@ -458,6 +458,14 @@ impl Book {
         let index = input.index();
         let complete = index.end == Some(Ok(()));
         complete.then_some(index.blocks.last()?.end() - index.blocks[0].offset)
+    }
+
+    /// How many lines one version has, once all of it has been read.
+    pub fn lines(&self, side: usize) -> Option<usize> {
+        let index = self.input(side)?.index();
+        index.end.as_ref()?;
+        let last = index.blocks.last();
+        Some(last.map_or(0, |block| block.at.0 + index.tail_rows))
     }
 
     pub fn output_size(&self, side: usize) -> Option<u64> {

@@ -16,6 +16,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use navigation::Target;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -31,9 +32,9 @@ use std::{
 };
 pub use symbols::Outline;
 use url::Url;
-pub use uses::Uses;
+pub use uses::{Use, Uses};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     pub language: Language,
     pub path: PathBuf,
@@ -1011,11 +1012,22 @@ impl Session {
         pos: &Position,
         cancel: impl Fn() -> bool,
     ) -> Result<eframe::egui::text::LayoutJob> {
+        let contents = self.describe(files, pos, cancel)?;
+        hover::render(&contents, pos.language).context("No hover")
+    }
+
+    /// The same as the server has it.
+    pub fn describe(
+        &mut self,
+        files: &Files,
+        pos: &Position,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Value> {
         let here = Question::Here;
         self.agree(files, &pos.path, pos.language, pos.base, here, &cancel)?;
         let server = self.document(files.root(), &pos.path, pos.language, false, &cancel)?;
-        let result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
-        hover::render(&result["contents"], pos.language).context("No hover")
+        let mut result = server.query("textDocument/hover", pos.line, pos.column, &cancel)?;
+        Ok(result["contents"].take())
     }
 }
 

@@ -19,9 +19,10 @@ use std::{
 
 type Sources = [Option<Source>; 2];
 
-/// Whether the file on screen is a link. The document that was read for it
-/// saves asking Git about every file of a revision.
-pub fn link(request: &Request, doc: Option<&Document>) -> Option<Link> {
+/// Whether a file is a link. The text of one is a single line without an end.
+/// Whoever read the file can tell, which saves asking Git about every file of a
+/// revision.
+pub fn link(request: &Request, single_line: impl FnOnce() -> bool) -> Option<Link> {
     let files = &request.files;
     let s = files.comparison();
     let change = s.and_then(|s| s.changes.get(&request.path));
@@ -37,14 +38,9 @@ pub fn link(request: &Request, doc: Option<&Document>) -> Option<Link> {
             file: crate::files::destination(&file),
         });
     }
-    let possible = match (change, doc) {
-        (Some(change), _) => change.modes[usize::from(!base)] == crate::git::SYMLINK,
-        // The text of a link is a single line without an end.
-        (None, Some(Document::Text(t))) => {
-            let one = |side: usize| t.lines[side].len() == 1 && t.missing_newline(side);
-            one(0) || one(1)
-        }
-        _ => false,
+    let possible = match change {
+        Some(change) => change.modes[usize::from(!base)] == crate::git::SYMLINK,
+        None => single_line(),
     };
     let target = crate::git::link(files.root(), s?.revision(base).filter(|_| possible)?, path)?;
     Some(Link { target, file: None })

@@ -32,6 +32,10 @@ impl Outline {
         }
     }
 
+    pub fn symbols(&self) -> Vec<Symbol> {
+        self.items.to_vec()
+    }
+
     pub fn len(&self) -> usize {
         self.matches.len()
     }

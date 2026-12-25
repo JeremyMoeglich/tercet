@@ -34,6 +34,7 @@ mod repeats;
 mod scroll;
 mod search;
 mod selection;
+mod stdio;
 mod symbols;
 mod table;
 mod text_menu;
@@ -74,8 +75,7 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     process::complete_path();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let prints = ["--inspect", "--help", "-h", "--version", "-V"];
-    let window = !args.iter().any(|arg| prints.iter().any(|flag| arg == flag));
+    let window = !cli::prints(&args);
     if !window {
         connect_terminal();
     }
@@ -119,11 +119,7 @@ fn reserve(
     location: &location::Location,
     request: &mut claim::Request,
 ) -> Result<Option<app::Held>> {
-    let dir = dirs::runtime_dir()
-        .or_else(dirs::cache_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tercet-windows");
-    let registry = match claim::Registry::open(dir, raise::displays()) {
+    let registry = match claim::Registry::open(config::windows(), raise::displays()) {
         Ok(registry) => registry,
         // Reading files is still useful without finding other windows.
         Err(e) => {
@@ -138,18 +134,9 @@ fn reserve(
     if claim.is_none() {
         raise::reach()?;
         request.token = raise::borrow();
-        let sent = registry.ask(request)?;
-        while claim.is_none() {
-            if sent.accepted() {
-                return Ok(None);
-            }
-            anyhow::ensure!(
-                !sent.expired(),
-                "{} is open in another window that isn’t responding.",
-                location.name()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(8));
-            claim = registry.claim(&request.place)?;
+        claim = registry.take(request, &location.name())?;
+        if claim.is_none() {
+            return Ok(None);
         }
     }
     Ok(Some((Some(registry), claim)))

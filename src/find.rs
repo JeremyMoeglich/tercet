@@ -14,8 +14,9 @@ use crate::{
 };
 use eframe::egui::*;
 use regex::RegexBuilder;
+use serde::{Deserialize, Serialize};
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Pattern {
     pub query: String,
     pub case: bool,

@@ -4,6 +4,7 @@
 // What didn't move can still be a copy, which takes many identical lines.
 use crate::language::Purpose;
 use imara_diff::{Diff, InternedInput};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
@@ -16,7 +17,7 @@ mod copies;
 pub type Links = HashMap<String, Vec<Link>>;
 // Each line that isn't blank, with its counterpart unless it was edited.
 type Counterparts = Vec<(u32, Option<u32>)>;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Move,
     /// Only the code around it changed how far it is indented.
@@ -24,7 +25,7 @@ pub enum Kind {
     /// It is new, and the same as other code that is still there.
     Copy,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Link {
     pub side: usize,
     pub here: Range<usize>,

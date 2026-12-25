@@ -19,7 +19,7 @@ pub struct Preview {
     pub worktrees: Vec<PathBuf>,
 }
 
-pub(super) struct Scanner {
+pub struct Scanner {
     pub generation: Generation,
     queue: Sender<(Scan, Receiver<()>)>,
     cancel: Option<Sender<()>>,

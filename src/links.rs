@@ -5,6 +5,7 @@ use crate::{
     files::{self, Files},
     search::Hit,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     ops::Range,
@@ -15,21 +16,21 @@ use url::Url;
 // Longer runs without a break are data.
 const REACH: usize = 4096;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {
     Url(Url),
     File(Hit),
     Folder(PathBuf),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Link {
     pub span: Range<usize>,
     pub target: Target,
 }
 
 /// Possible links at one point in a line, the most specific reading first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidates(Vec<(Range<usize>, String)>);
 
 /// Where the text came from, which decides what a path in it can mean.

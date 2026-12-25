@@ -3,7 +3,8 @@ mod delivery;
 mod language;
 mod reader;
 mod scan;
-pub use scan::Preview;
+pub use language::navigate;
+pub use scan::{Preview, Scanner};
 
 use crate::{
     checkout::{self, Destination, Goal, Plan},
@@ -33,6 +34,7 @@ use delivery::{Emit, Inbox};
 use eframe::egui;
 use language::Language;
 pub use reader::Loaded;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -44,6 +46,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Serialize, Deserialize)]
 pub enum Issue {
     Scan,
     Program,
@@ -313,18 +316,8 @@ impl Jobs {
     ) {
         let emit = self.send.clone();
         thread::spawn(move || {
-            let follow = |commit: &history::Commit| {
-                let Some(to) = location.commit(&commit.id) else {
-                    return Ok(());
-                };
-                let s = git::index(&root, &Compare::commit(commit.id.clone()))?;
-                marks.follow(&marks::dir(), &to, &s)
-            };
-            for commit in commits.iter().filter(|c| marks.any(&c.paths)) {
-                if let Err(e) = follow(commit) {
-                    let e = format!("Could not keep review marks for a commit · {e}");
-                    return emit(None, Event::Error(e));
-                }
+            if let Err(e) = marks.follow_all(&marks::dir(), &location, &root, &commits) {
+                emit(None, Event::Error(format!("{e:#}")));
             }
         });
     }

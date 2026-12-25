@@ -7,7 +7,7 @@ use eframe::egui::Event as Input;
 use imara_diff::Hunk;
 use std::{collections::VecDeque, ops::Range};
 mod indent;
-mod save;
+pub mod save;
 use save::replace;
 
 // The app routes edits, shortcuts and selection movement in different

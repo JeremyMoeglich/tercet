@@ -1,6 +1,7 @@
 //! Text interpretation is independent of the file's byte encoding and viewer.
 use crate::theme;
 use eframe::egui::Color32;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 use syntect::{
     highlighting::{HighlightState, Highlighter as Stylist, RangedHighlightIterator, Theme},
@@ -216,6 +217,26 @@ pub struct Language(pub &'static str);
 impl Default for Language {
     fn default() -> Self {
         Self::PLAIN
+    }
+}
+
+impl Serialize for Language {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(out)
+    }
+}
+
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(input)?;
+        let own = [Self::PLAIN, Self::TERMINAL];
+        let known = own.iter().chain(Self::all()).find(|l| l.0 == name);
+        // Some are only found by the name of a file.
+        let known = known.copied().or_else(|| {
+            let syntax = SYNTAX.syntaxes().iter().find(|s| s.name == name)?;
+            Some(Self::from_syntax(syntax))
+        });
+        known.ok_or_else(|| D::Error::custom(format!("Unknown language {name}")))
     }
 }
 

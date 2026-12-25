@@ -7,7 +7,7 @@ use crate::{
     location::{Location, Place},
     remote::Source,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -127,6 +127,23 @@ impl Registry {
             path,
             since: Instant::now(),
         })
+    }
+
+    /// Asks whoever has the place. None if they come forward with it instead of
+    /// giving it up.
+    pub fn take(&self, request: &mut Request, name: &str) -> Result<Option<Claim>> {
+        let sent = self.ask(request)?;
+        while !sent.accepted() {
+            ensure!(
+                !sent.expired(),
+                "{name} is open in another window that isn’t responding."
+            );
+            std::thread::sleep(Duration::from_millis(8));
+            if let Some(claim) = self.claim(&request.place)? {
+                return Ok(Some(claim));
+            }
+        }
+        Ok(None)
     }
 
     // Reading a request accepts it. One left behind by a window that gave

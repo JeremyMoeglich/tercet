@@ -1,0 +1,415 @@
+//! Keeps the other end up to date with a place. Each scan says only what is
+//! different from the one before.
+use super::{
+    Answer, Caller, Open,
+    messages::{Compared, Say, Scan},
+};
+use crate::{
+    app::Places,
+    claim::{Claim, Registry, Request, Watcher},
+    git::Snapshot,
+    history::Since,
+    jobs::{Event, Preview, Scanner},
+    location::Location,
+    marks::Marks,
+    overlap::Findings,
+    repeats::Repeats,
+    watch::{Changes, MAX_DIRS, Observer},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, SystemTime},
+};
+
+// A request can still be about the scan before the one that just arrived.
+const KEPT: usize = 3;
+// Reading a file again costs little if it is the same. Naming each of a
+// thousand doesn't.
+const NAMED: usize = 256;
+
+pub struct Follow {
+    location: Location,
+    call: Caller,
+    scanner: Mutex<Option<Scanner>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    scans: VecDeque<Scanned>,
+    // Until another window takes the place.
+    marks: Option<Kept>,
+}
+
+#[derive(Clone)]
+pub struct Scanned {
+    number: u64,
+    pub snapshot: Arc<Snapshot>,
+    pub findings: Option<Arc<Findings>>,
+}
+
+/// The review marks, which only the owner of a place writes.
+struct Kept {
+    marks: Marks,
+    windows: Registry,
+    claim: Claim,
+    _watcher: Option<Watcher>,
+    said: Option<[BTreeSet<String>; 2]>,
+}
+
+impl Kept {
+    /// What to say about them, if that is news.
+    fn news(&mut self, s: &Snapshot) -> Option<Say> {
+        if let Err(e) = self.marks.save() {
+            return Some(Say::Failed(format!("Could not save review marks · {e}")));
+        }
+        // They would be gone for a moment.
+        if self.marks.checking() {
+            return None;
+        }
+        let revised = s.changes.keys().filter(|p| self.marks.changed(p));
+        let revised: BTreeSet<_> = revised.cloned().collect();
+        let active: BTreeSet<_> = self.marks.active.iter().cloned().collect();
+        let now = [active, revised];
+        if self.said.as_ref() == Some(&now) {
+            return None;
+        }
+        let [active, revised] = self.said.insert(now).clone();
+        Some(Say::Marks { active, revised })
+    }
+}
+
+pub fn start(call: &Caller, location: Location, marks: bool) -> Result<Answer> {
+    ensure!(location.scanned(), "There is nothing to compare here");
+    let follow = Arc::new(Follow {
+        location: location.clone(),
+        call: call.clone(),
+        scanner: Default::default(),
+        state: Default::default(),
+    });
+    call.keep(Open::Follow(follow.clone()));
+    if marks && let Err(e) = follow.own() {
+        call.say(Say::Failed(format!("Review marks won’t be saved · {e}")));
+    }
+    let preview = Preview {
+        worktrees: Places::load().worktrees(),
+        ..Default::default()
+    };
+    let hearer = Arc::downgrade(&follow);
+    let mut scanner = Scanner::new(Arc::new(move |_, event| {
+        if let Some(follow) = hearer.upgrade() {
+            follow.hear(event);
+        }
+    }));
+    scanner.submit(location, None, preview);
+    *follow.scanner.lock().unwrap() = Some(scanner);
+    Ok(Answer::Open)
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        if let Some(scanner) = self.scanner.get_mut().unwrap() {
+            scanner.shutdown();
+        }
+    }
+}
+
+impl Follow {
+    pub fn location(&self) -> &Location {
+        &self.location
+    }
+
+    pub fn scan(&self, number: u64) -> Result<Scanned> {
+        self.state().scan(number).cloned()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    // The place moves here, as it does to a window on another display.
+    fn own(self: &Arc<Self>) -> Result<()> {
+        let windows = &self.call.server.here.windows;
+        let windows = windows.clone().context("Could not look for windows")?;
+        let place = self.location.place();
+        let mut request = Request {
+            place: place.clone(),
+            view: None,
+            file: None,
+            source: None,
+            token: None,
+            displays: vec![],
+        };
+        let claim = match windows.claim(&place)? {
+            None => windows.take(&mut request, &self.location.name())?,
+            claim => claim,
+        };
+        let Some(claim) = claim else {
+            self.call.say(Say::Moved);
+            return Ok(());
+        };
+        let hearer = Arc::downgrade(self);
+        let watcher = windows.watch(move || {
+            if let Some(follow) = hearer.upgrade() {
+                follow.give_up();
+            }
+        });
+        self.state().marks = Some(Kept {
+            marks: Marks::default(),
+            windows,
+            claim,
+            _watcher: watcher.inspect_err(|e| eprintln!("{e:#}")).ok(),
+            said: None,
+        });
+        // Someone may have asked before this was watching.
+        self.give_up();
+        Ok(())
+    }
+
+    // To a window whose reader is back at that computer, for example.
+    fn give_up(&self) {
+        let mut state = self.state();
+        let asked = |kept: &mut Kept| !kept.windows.requests(&kept.claim).is_empty();
+        let Some(kept) = state.marks.take_if(asked) else {
+            return;
+        };
+        drop(state);
+        // This may be the watcher's own thread, which can't wait for its end.
+        thread::spawn(move || drop(kept));
+        self.call.say(Say::Moved);
+    }
+
+    fn hear(self: &Arc<Self>, event: Event) {
+        self.call.say(match event {
+            Event::Snapshot {
+                snapshot,
+                changes,
+                findings,
+                since,
+                ..
+            } => {
+                self.scanned(snapshot, changes, since);
+                if let Some(found) = findings {
+                    self.compared(found);
+                }
+                return;
+            }
+            Event::Compared(found) => return self.compared(found),
+            Event::Done(issue) => Say::Settled(issue),
+            Event::Current => Say::Current,
+            Event::ServerTip(tip) => Say::Tip(tip),
+            Event::Clone(root) => Say::Clone(root),
+            Event::CheckoutMatches(matches) => Say::Matches(matches),
+            Event::DefaultBranch(fork) => Say::Fork(fork),
+            _ => return,
+        });
+    }
+
+    fn scanned(self: &Arc<Self>, s: Arc<Snapshot>, changes: Changes, since: Since) {
+        let mut state = self.state();
+        let last = state.scans.back().cloned();
+        let number = last.as_ref().map_or(1, |last| last.number + 1);
+        state.scans.push_back(Scanned {
+            number,
+            snapshot: s.clone(),
+            findings: None,
+        });
+        if state.scans.len() > KEPT {
+            state.scans.pop_front();
+        }
+        drop(state);
+
+        let old = last.map(|last| last.snapshot);
+        // The disk behind a fixed version isn't watched. Another version is
+        // the time to make up for that.
+        let same = old.as_ref().is_some_and(|old| old.right == s.right);
+        let written = if same { changes.clone() } else { Changes::All };
+        self.call.server.language.changed(s.root.clone(), written);
+        let scan = describe(number, old.as_deref(), &s, &changes, since);
+        let arrived = scan.since.arrived.clone();
+        self.call.say(Say::Scan(Box::new(scan)));
+
+        let mut state = self.state();
+        let Some(kept) = &mut state.marks else { return };
+        if let Err(e) = kept
+            .marks
+            .read(&self.call.server.here.marks, &self.location)
+        {
+            let e = format!("Review marks won’t be saved · {e}");
+            self.call.say(Say::Failed(e));
+        }
+        if !arrived.is_empty() {
+            // A commit of what was reviewed is reviewed as well.
+            let (marks, follow, root) = (kept.marks.clone(), self.clone(), s.root.clone());
+            thread::spawn(move || {
+                let dir = &follow.call.server.here.marks;
+                if let Err(e) = marks.follow_all(dir, &follow.location, &root, &arrived) {
+                    follow.call.say(Say::Failed(format!("{e:#}")));
+                }
+            });
+        }
+        let check = kept.marks.refresh(&s, &changes);
+        let news = kept.news(&s);
+        drop(state);
+        self.call.say_any(news);
+        if let Some(check) = check {
+            let follow = self.clone();
+            thread::spawn(move || {
+                let check = check.run(&s, &|| follow.call.stopped());
+                follow.checked(&s, check);
+            });
+        }
+    }
+
+    fn checked(&self, s: &Snapshot, check: crate::marks::Check) {
+        let mut state = self.state();
+        let Some(kept) = &mut state.marks else { return };
+        kept.marks.checked(check);
+        let news = kept.news(s);
+        drop(state);
+        self.call.say_any(news);
+    }
+
+    fn compared(&self, found: Result<Findings>) {
+        let mut state = self.state();
+        let Some(last) = state.scans.back_mut() else {
+            return;
+        };
+        let scan = last.number;
+        let found = found.map(|found| {
+            let compared = Compared {
+                stats: found.stats.iter().map(|(p, c)| (p.clone(), *c)).collect(),
+                remaining: found
+                    .remaining
+                    .iter()
+                    .map(|(p, n)| (p.clone(), *n))
+                    .collect(),
+                repeats: found.repeats.clone(),
+            };
+            last.findings = Some(Arc::new(found));
+            compared
+        });
+        drop(state);
+        let found = found.map_err(|e| format!("{e:#}"));
+        self.call.say(Say::Compared { scan, found });
+    }
+
+    /// Mark files as reviewed. One that has changed since the scan that the
+    /// reader saw is left out.
+    pub fn mark(
+        &self,
+        scan: u64,
+        mut paths: Vec<String>,
+        on: bool,
+        read: Option<(String, u64)>,
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Result<()> {
+        let mut state = self.state();
+        let seen = state.scan(scan)?.snapshot.clone();
+        let last = state.scans.back().context("Nothing to mark yet")?.clone();
+        let s = last.snapshot;
+        paths.retain(|p| seen.changes.get(p) == s.changes.get(p));
+        let kept = state.marks.as_mut();
+        let kept = kept.context("This place is open on another display")?;
+        let paths: Vec<Arc<str>> = paths.into_iter().map(Into::into).collect();
+        let read = read
+            .as_ref()
+            .map(|(path, version)| (path.as_str(), *version));
+        let none = Repeats::default();
+        let repeats = last.findings.as_ref().map_or(&none, |found| &found.repeats);
+        let check = kept.marks.set(&s, &paths, on, read, repeats);
+        let news = kept.news(&s);
+        drop(state);
+        self.call.say_any(news);
+        if let Some(check) = check {
+            self.checked(&s, check.run(&s, stopped));
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    fn scan(&self, number: u64) -> Result<&Scanned> {
+        let scan = self.scans.iter().find(|scan| scan.number == number);
+        scan.context("The files have changed since")
+    }
+}
+
+impl Caller {
+    fn say_any(&self, news: Option<Say>) {
+        if let Some(news) = news {
+            self.say(news);
+        }
+    }
+}
+
+fn describe(
+    scan: u64,
+    old: Option<&Snapshot>,
+    s: &Snapshot,
+    changes: &Changes,
+    since: Since,
+) -> Scan {
+    let before = |path: &str| old.and_then(|old| old.changes.get(path));
+    let now = s.changes.iter();
+    let now = now.filter(|(path, change)| before(path) != Some(change));
+    let now = now.map(|(path, change)| (path.clone(), Some(change.clone())));
+    let gone = old.into_iter().flat_map(|old| old.changes.keys());
+    let gone = gone.filter(|path| !s.changes.contains_key(*path));
+    let different: BTreeMap<_, _> = now.chain(gone.map(|path| (path.clone(), None))).collect();
+    Scan {
+        scan,
+        root: s.root.clone(),
+        left: s.left.clone(),
+        right: s.right.clone(),
+        head: s.head.clone(),
+        branch: s.branch.clone(),
+        operation: s.operation.clone(),
+        automatic: s.automatic.clone(),
+        commit: s.commit.clone(),
+        project: s.remote.as_ref().map(|remote| remote.project.clone()),
+        partial: s.partial.clone(),
+        files: (s.files.len(), old.is_none_or(|old| old.files != s.files)),
+        changes: different,
+        statuses: s.statuses.clone(),
+        deferred: s.deferred,
+        bulk: s.bulk,
+        exact: s.exact,
+        since,
+        touched: touched(changes),
+    }
+}
+
+// Git's own files say nothing that the scan doesn't.
+fn touched(changes: &Changes) -> Option<BTreeSet<String>> {
+    let Changes::Paths(paths) = changes else {
+        return None;
+    };
+    let paths = paths.keys();
+    let paths = paths.filter(|path| !path.components().any(|part| part.as_os_str() == ".git"));
+    let paths = paths.map(|path| Some(crate::files::display(path)?.into_owned()));
+    let paths: BTreeSet<_> = paths.collect::<Option<_>>()?;
+    (paths.len() <= NAMED).then_some(paths)
+}
+
+pub fn observe(call: &Caller, root: PathBuf, folders: BTreeSet<String>) -> Result<Answer> {
+    let start = SystemTime::now();
+    let mut observer = Observer::new()?;
+    let folders = folders.iter().take(MAX_DIRS);
+    let folders = folders.map(|folder| root.join(crate::files::relative(folder)));
+    observer.follow(folders.collect(), start)?;
+    call.say(Say::Changed(Some(BTreeSet::new())));
+    while !call.stopped() {
+        if let Some(changes) = observer.due() {
+            let paths = touched(&changes);
+            call.server.language.changed(root.clone(), changes);
+            call.say(Say::Changed(paths));
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+    Ok(Say::Done.into())
+}

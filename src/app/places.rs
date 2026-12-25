@@ -74,7 +74,7 @@ impl std::fmt::Display for Name {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub(super) struct Entry {
+pub struct Entry {
     #[serde(flatten)]
     location: Location,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -121,7 +121,7 @@ impl Entry {
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(super) struct Places(Vec<Entry>);
+pub struct Places(Vec<Entry>);
 
 impl Places {
     fn read(dir: &Path) -> Result<Self> {
@@ -240,11 +240,11 @@ impl Places {
             .collect()
     }
 
-    pub fn pinned(&self, session: &Session) -> bool {
+    pub(super) fn pinned(&self, session: &Session) -> bool {
         self.get(&session.place()).is_some_and(|e| e.pinned)
     }
 
-    pub fn saved(&self, session: &Session) -> &[Location] {
+    pub(super) fn saved(&self, session: &Session) -> &[Location] {
         self.get(&session.place())
             .map_or(&[], |entry| entry.saved.as_slice())
     }

@@ -167,7 +167,12 @@ impl Cache {
             None => crate::document::open(request, loader, cancel),
         };
         if request.page.is_none() {
-            request.link = crate::document::link(request, result.as_ref().ok());
+            request.link = crate::document::link(request, || {
+                let Ok(Document::Text(t)) = &result else {
+                    return false;
+                };
+                (0..2).any(|side| t.lines[side].len() == 1 && t.missing_newline(side))
+            });
         }
         let stale = ticket.clone();
         let stale: Stop = Arc::new(move || stale.stale());

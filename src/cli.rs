@@ -72,6 +72,12 @@ pub struct Opening {
     pub project: Option<remote::Link>,
 }
 
+/// Whether these ask for something on the standard output and no window.
+pub fn prints(args: &[OsString]) -> bool {
+    const FLAGS: [&str; 6] = ["--inspect", "--stdio", "--help", "-h", "--version", "-V"];
+    args.iter().any(|arg| FLAGS.iter().any(|flag| arg == flag))
+}
+
 /// Nothing is left to open after printing help or a summary.
 pub fn parse(args: Vec<OsString>) -> Result<Option<Opening>> {
     let mut o = Options::default();
@@ -84,6 +90,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Option<Opening>> {
             }
             Some("--help" | "-h") => {
                 println!("{HELP}");
+                return Ok(None);
+            }
+            Some("--stdio") => {
+                crate::stdio::run()?;
                 return Ok(None);
             }
             Some("--base") => o.base = Some(value(&mut args, "a base revision")?),

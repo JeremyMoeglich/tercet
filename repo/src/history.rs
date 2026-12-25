@@ -5,6 +5,7 @@ use crate::{
     git::{self, Snapshot},
 };
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::Path,
@@ -16,7 +17,7 @@ const ARRIVED: usize = 100;
 
 /// In local time, which Git knows. Within a week, the weekday says more than
 /// the date.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Date {
     pub full: String,
     recent: Option<String>,
@@ -60,7 +61,7 @@ pub fn usual_author<'a>(authors: impl Iterator<Item = &'a str>) -> Option<&'a st
     (4 * count >= 3 * total).then_some(author)
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub enum Request {
     #[default]
     Range,
@@ -82,14 +83,14 @@ impl Request {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Page {
     pub rows: Vec<Commit>,
     pub shallow: bool,
     pub more: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Commit {
     pub id: String,
     pub base: String,
@@ -202,7 +203,7 @@ pub fn load(
 }
 
 /// What became of the changes since an earlier look.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Since {
     /// The files that are no longer changed.
     pub left: Vec<String>,

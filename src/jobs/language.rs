@@ -90,7 +90,7 @@ pub(super) fn run(rx: Receiver<Language>, emit: Emit, repaint: egui::Context) {
 
 // Where a server can't answer, search the text of the version on screen. An
 // empty answer from a server stays empty, except about prose.
-fn navigate(
+pub fn navigate(
     session: &mut lsp::Session,
     files: Files,
     pos: Position,

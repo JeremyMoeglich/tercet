@@ -6,9 +6,10 @@ use crate::{
     remote::{self, Remote},
 };
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Goal {
     Branch(String),
     Hosted(Remote),
@@ -45,6 +46,7 @@ pub fn matches_project(root: &Path, remote: &Remote) -> Result<bool> {
         .any(|(_, link)| link.url == url))
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Choice {
     pub tree: Worktree,
     pub blocked: Option<String>,
@@ -59,7 +61,7 @@ pub struct Plan {
     pub choices: Vec<Choice>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Destination {
     Existing(Worktree),
     New(PathBuf),

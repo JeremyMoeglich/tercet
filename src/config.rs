@@ -12,6 +12,14 @@ pub fn dir() -> PathBuf {
         .join("tercet")
 }
 
+/// Where windows find each other. Nothing in it outlives a login.
+pub fn windows() -> PathBuf {
+    dirs::runtime_dir()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("tercet-windows")
+}
+
 // Replacing a file would also replace a lock on it. Hold a stable, empty
 // neighbor for the full read, change and write.
 pub fn lock(dir: &Path) -> Result<fs::File> {

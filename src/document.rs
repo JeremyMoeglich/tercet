@@ -12,6 +12,7 @@ use crate::{
 };
 pub use load::{link, open, stored};
 use media::Pictures;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -167,7 +168,7 @@ pub enum Jump {
 }
 
 /// Where a file leads that is a symbolic link.
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Link {
     /// As the link has it.
     pub target: String,

@@ -11,6 +11,7 @@ const LIMIT: usize = 20_000;
 const MEMBERS: usize = 200;
 pub(super) const BYTES: u64 = 64 << 20;
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Use {
     pub hit: Hit,
     // Unknown for a language whose syntax we don't read.

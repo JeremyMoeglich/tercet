@@ -48,7 +48,7 @@ pub enum Store<'a> {
     Checkout(&'a [&'a str]),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Resolved {
     pub comparison: Compare,
     pub review: Option<api::Review>,

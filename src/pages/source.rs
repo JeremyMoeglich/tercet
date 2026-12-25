@@ -245,13 +245,18 @@ impl Source {
     // small_text has retained the complete input. Only admit a lossless,
     // regular file, never a link target, decoded preview or Git object.
     pub fn writable(&self, decoded: &str) -> bool {
-        matches!(&self.input, Input::File(file, _) if crate::files::edit_metadata(file).is_ok())
+        self.replaceable()
             && !decoded.contains('\0')
             && self
                 .prefix
                 .strip_prefix(b"\xef\xbb\xbf")
                 .unwrap_or(&self.prefix)
                 == decoded.as_bytes()
+    }
+
+    /// Whether this is a file on disk that a save could replace.
+    pub fn replaceable(&self) -> bool {
+        matches!(&self.input, Input::File(file, _) if crate::files::edit_metadata(file).is_ok())
     }
 
     pub fn inner<'a>(&self, path: &'a str) -> &'a str {

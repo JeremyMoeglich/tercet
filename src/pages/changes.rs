@@ -109,7 +109,65 @@ fn aligned_cut(
 pub struct ChangedLines {
     side: usize,
     ranges: Vec<Range<usize>>,
-    rolling: Option<([Side; 2], [Window; 2])>,
+    rolling: Option<Rolling>,
+}
+
+/// Compares two files of any size, going on from page to page.
+struct Rolling {
+    inputs: [Side; 2],
+    windows: [Window; 2],
+}
+
+impl Rolling {
+    fn new([a, b]: [Source; 2]) -> Result<Self> {
+        let (left, right) = (a.encoding(0), b.encoding(0));
+        Ok(Self {
+            inputs: [Side::new(a, false, left)?, Side::new(b, false, right)?],
+            windows: Default::default(),
+        })
+    }
+
+    /// Reports the edits of the next page, or returns false at the end.
+    fn step(
+        &mut self,
+        cancel: &impl Fn() -> bool,
+        mut edit: impl FnMut([Range<usize>; 2]),
+    ) -> Result<bool> {
+        for (window, source) in self.windows.iter_mut().zip(&self.inputs) {
+            window.fill(source, cancel)?;
+        }
+        let [a, b] = &self.windows;
+        if a.data.is_empty() && b.data.is_empty() {
+            return Ok(false);
+        }
+        let (cut, _) = aligned_cut(&a.data, &b.data, Comparison::Exact, |at, count| {
+            let lines = |window: &Window, side: usize| {
+                let start = window.line + at[side];
+                start..start + count[side]
+            };
+            edit([lines(a, 0), lines(b, 1)]);
+        });
+        for (window, n) in self.windows.iter_mut().zip(cut) {
+            window.take(n);
+        }
+        Ok(true)
+    }
+}
+
+/// Which lines of both versions changed, however long they are.
+pub fn edits(sources: [Source; 2], cancel: &impl Fn() -> bool) -> Result<Vec<[Range<usize>; 2]>> {
+    let mut all: Vec<[Range<usize>; 2]> = vec![];
+    let mut rolling = Rolling::new(sources)?;
+    while rolling.step(cancel, |edit| match all.last_mut() {
+        // The end of a page can cut through one.
+        Some(last) if (0..2).all(|i| last[i].end == edit[i].start) => {
+            for (last, edit) in last.iter_mut().zip(edit) {
+                last.end = edit.end;
+            }
+        }
+        _ => all.push(edit),
+    })? {}
+    Ok(all)
 }
 
 impl ChangedLines {
@@ -128,10 +186,7 @@ impl ChangedLines {
             }
             None
         } else {
-            Some((
-                [Side::new(a, false, left)?, Side::new(b, false, right)?],
-                Default::default(),
-            ))
+            Some(Rolling::new([a, b])?)
         };
         Ok(Self {
             side,
@@ -142,33 +197,21 @@ impl ChangedLines {
 
     pub fn contains(&mut self, line: usize, cancel: &impl Fn() -> bool) -> Result<bool> {
         let side = self.side;
-        if let Some((inputs, windows)) = &mut self.rolling {
-            while line >= windows[side].line {
+        if let Some(rolling) = &mut self.rolling {
+            while line >= rolling.windows[side].line {
                 // Very long lines can span several blocks.
                 if self.ranges.last().is_some_and(|r| r.contains(&line)) {
                     return Ok(true);
                 }
-                for (window, source) in windows.iter_mut().zip(inputs.iter()) {
-                    window.fill(source, cancel)?;
-                }
-                if windows.iter().all(|w| w.data.is_empty()) {
+                let mut ranges = vec![];
+                let more = rolling.step(cancel, |edit| {
+                    let lines = edit[side].clone();
+                    ranges.extend((!lines.is_empty()).then_some(lines));
+                })?;
+                if !more {
                     return Ok(false);
                 }
-                self.ranges.clear();
-                let (cut, _) = aligned_cut(
-                    &windows[0].data,
-                    &windows[1].data,
-                    Comparison::Exact,
-                    |at, count| {
-                        let start = windows[side].line + at[side];
-                        if count[side] > 0 {
-                            self.ranges.push(start..start + count[side]);
-                        }
-                    },
-                );
-                for (window, n) in windows.iter_mut().zip(cut) {
-                    window.take(n);
-                }
+                self.ranges = ranges;
             }
         }
         let i = self.ranges.partition_point(|r| r.end <= line);

@@ -2,10 +2,11 @@
 //! the references. The syntax around each one tells a call from a mention and
 //! a write from a read, so nothing here resolves names or types.
 use crate::language::Language;
+use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 use tree_sitter::{Node, ParseOptions, Parser, Range, Tree};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Function,
     Type,
@@ -26,7 +27,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Role {
     Call,
     Construct,
@@ -37,6 +38,7 @@ pub enum Role {
     Import,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Member {
     pub name: String,
     pub kind: Kind,

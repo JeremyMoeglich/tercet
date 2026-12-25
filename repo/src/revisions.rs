@@ -5,9 +5,10 @@ use crate::{
     history::{Date, usual_author},
 };
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 pub enum Pick {
     Commit,
     Snapshot,
@@ -22,6 +23,7 @@ impl Pick {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum Choice {
     Commit(String),
     Start { name: String, oid: String },
@@ -46,7 +48,7 @@ impl Choice {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Worktree,
     Index,
@@ -56,7 +58,7 @@ pub enum Kind {
     Commit,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Node {
     pub lane: usize,
     pub color: usize,
@@ -73,6 +75,7 @@ impl Node {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Row {
     pub kind: Kind,
     pub name: String,
@@ -84,6 +87,8 @@ pub struct Row {
     pub node: Node,
     // A branch or tag row and the commit it names share one graph position.
     commit: Option<usize>,
+    // `choose` fills this in for whoever shows the rows.
+    #[serde(skip)]
     pub disabled: Option<&'static str>,
     pub split: Option<usize>,
 }
@@ -115,7 +120,7 @@ impl Row {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct History {
     pub rows: Vec<Row>,
     pub lanes: usize,
