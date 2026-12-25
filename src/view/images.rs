@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     document::media::{
         Frames, Media, Picture, Pictures,
-        difference::{Difference, order},
+        difference::{Difference, Place, order},
         svg,
         worker::Worker,
     },
@@ -161,6 +161,8 @@ pub struct ImageZoom {
     place: Option<Rect>,
     // Go there once the size of the pane is known.
     approach: bool,
+    // The middle of the space for both versions, within each of them.
+    middles: [Option<Vec2>; 2],
     copied: Flash,
 }
 
@@ -178,6 +180,7 @@ impl ImageZoom {
         places
             .unwrap_or_default()
             .iter()
+            .map(|place| &place.area)
             .filter(move |place| closer(place, size) > 1.)
     }
 
@@ -257,7 +260,7 @@ impl Panes {
         (room / size).min_elem() * ppp
     }
 
-    /// Where a picture is while it is this far from the middle.
+    /// Where something of this size is while it is this far from the middle.
     pub fn place(&self, side: usize, size: Vec2, scale: f32, pan: Vec2, ppp: f32) -> Rect {
         use emath::GuiRounding;
         // Keep 1:1 exact at fractional display scales, even on odd-sized panes.
@@ -337,30 +340,24 @@ pub fn problem(painter: &Painter, area: Rect, text: &str) {
     painter.galley(place.min, text, MINUS);
 }
 
-fn ink(difference: &Difference, side: usize) -> Color32 {
-    if difference.faint {
-        DIM
-    } else {
-        DIFF[side].sign
-    }
-}
-
-/// Outline where one version differs from the other.
+/// Outline where one version differs from the other. `room` is where both have
+/// space on screen.
 pub fn outline(
     painter: &Painter,
     difference: &Difference,
     side: usize,
-    image: Rect,
+    room: Rect,
     scale: f32,
     current: Option<Rect>,
 ) {
-    for place in &difference.places {
-        let corner = |at: Pos2| image.min + at.to_vec2() * scale;
+    for Place { area: place, faint } in &difference.places {
+        let corner = |at: Pos2| room.min + at.to_vec2() * scale;
         let area = Rect::from_min_max(corner(place.min), corner(place.max)).expand(3.);
         // Stay visible however small the place is on screen.
         let area = Rect::from_center_size(area.center(), area.size().max(Vec2::splat(12.)));
         let width = if current == Some(*place) { 2. } else { 1. };
-        frame(painter, area, width, ink(difference, side));
+        let ink = if *faint { DIM } else { DIFF[side].sign };
+        frame(painter, area, width, ink);
     }
 }
 
@@ -410,19 +407,23 @@ pub struct ImageView<'a> {
 }
 
 impl ImageView<'_> {
-    // Two pictures that were compared have the same dimensions, so the second
-    // caption has room for this instead.
     fn result(&self) -> Option<String> {
         let difference = self.images.difference()?;
-        let mut pics = self.images.pics.iter().flatten();
+        let pics = || self.images.pics.iter().flatten();
         Some(match difference.places.len() {
-            0 if pics.any(|pic| pic.reduced().is_some()) => "looks the same".into(),
-            0 if difference.first => "same first frame".into(),
+            0 if pics().any(|pic| pic.reduced().is_some()) => "looks the same".into(),
+            0 if pics().any(|pic| pic.animated) => "same first frame".into(),
+            0 if !self.same_size() => "otherwise the same".into(),
             0 => "same pixels".into(),
-            _ if difference.faint => "differs faintly".into(),
+            _ if difference.faint() => "differs faintly".into(),
             1 => "1 difference".into(),
             n => format!("{n} differences"),
         })
+    }
+
+    fn same_size(&self) -> bool {
+        let [a, b] = &self.images.pics;
+        a.as_ref().map(|pic| pic.size) == b.as_ref().map(|pic| pic.size)
     }
 
     fn bar(
@@ -456,12 +457,19 @@ impl ImageView<'_> {
             let name = self.names[i];
             let size = size_label(n);
             let end = both && i == 1;
-            let fact = result.as_ref().filter(|_| end).unwrap_or(&dimensions);
+            // Two of the same dimensions leave room for this instead.
+            let result = result.as_ref().filter(|_| end);
+            let fact = match result {
+                Some(result) if self.same_size() => result.clone(),
+                Some(result) => format!("{dimensions}    {result}"),
+                None => dimensions.clone(),
+            };
             let info = format!("{fact}    {size}");
             let title = format!("{name}    {info}");
-            let variants = [title.as_str(), &info, fact, &size];
+            let short = result.map_or(&*size, |result| result);
+            let variants = [title.as_str(), &info, &fact, short, &size];
             let mut detail = format!("{name}    {dimensions}   ·   {n} bytes");
-            if let Some(result) = result.as_ref().filter(|_| end) {
+            if let Some(result) = result {
                 detail += &format!("   ·   {result}");
             }
             if let Some(size) = pic.reduced() {
@@ -489,6 +497,7 @@ impl ImageView<'_> {
         frames: &mut Frames,
         icons: &Icons,
     ) -> anyhow::Result<Option<Arc<Picture>>> {
+        use emath::GuiRounding;
         if let Media::Video(player) = &mut self.images.media
             && !player.visual
         {
@@ -517,6 +526,18 @@ impl ImageView<'_> {
         }
         let fit = panes.fit(size, ppp);
         let zoom = &mut view.zoom;
+        // A version of another size leaves the rest where it is.
+        let middle = |i: usize| {
+            pics[i]
+                .is_some()
+                .then(|| size * 0.5 - self.images.corner(i))
+        };
+        let middles = [0, 1].map(middle);
+        let moved = (0..2).find_map(|i| Some(middles[i]? - zoom.middles[i]?));
+        zoom.middles = middles;
+        if let (Some(scale), Some(moved)) = (zoom.at.scale, moved) {
+            zoom.at.pan += moved * scale / ppp;
+        }
         if std::mem::take(&mut zoom.approach)
             && let Some(place) = zoom.place
         {
@@ -580,7 +601,10 @@ impl ImageView<'_> {
         );
         for (i, pic) in images.pics.iter().enumerate() {
             let Some(pic) = pic else { continue };
-            let image = panes.place(i, pic.size, scale, zoom.at.pan, ppp);
+            let room = panes.place(i, size, scale, zoom.at.pan, ppp);
+            let start = room.min + images.corner(i) * scale;
+            let extent = (pic.size * scale).max(Vec2::splat(1. / ppp));
+            let image = Rect::from_min_size(start, extent).round_to_pixels(ppp);
             let (cell, layer) = (panes.cell(i), ui.painter().with_clip_rect(panes.clip(i)));
             if images.transparent() {
                 let area = image.intersect(cell);
@@ -590,7 +614,7 @@ impl ImageView<'_> {
             }
             paint_picture(&layer, frames, i, pic, image, cell);
             if let Some(difference) = images.difference() {
-                outline(&layer, difference, i, image, scale, zoom.place);
+                outline(&layer, difference, i, room, scale, zoom.place);
             }
             zoom.copied.paint(&layer, i, image);
         }
@@ -752,19 +776,25 @@ fn image_zoom_keeps_the_source_point_under_the_pointer() {
 fn stepping_goes_on_from_the_last_place_after_the_file_changes() {
     use crate::document::media::Pixels;
     let place = |x: f32, y: f32, size: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(size));
-    let compare = |places| {
+    let compare = |areas: Vec<Rect>| {
+        let faint = false;
+        let places = areas
+            .into_iter()
+            .map(|area| Place { area, faint })
+            .collect();
         let picture = || Picture {
             size: Vec2::splat(100.),
             pixels: Pixels::Vector(Default::default(), [].into()),
+            lossy: false,
+            animated: false,
         };
         Pictures {
             pics: [Some(picture().into()), Some(picture().into())],
             file_info: Default::default(),
-            media: Media::Image(Some(Difference {
-                first: false,
+            media: Media::Image(Some(Arc::new(Difference {
+                corners: [Vec2::ZERO; 2],
                 places,
-                faint: false,
-            })),
+            }))),
         }
     };
     let (first, second, third) = (place(50., 0., 5.), place(0., 20., 5.), place(9., 60., 5.));

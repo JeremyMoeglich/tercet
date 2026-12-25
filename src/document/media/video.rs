@@ -432,6 +432,8 @@ impl Film {
             size: eframe::egui::vec2(info.width as f32, info.height as f32)
                 * (1920. / info.width.max(info.height) as f32),
             pixels: Pixels::Bitmap(bitmap.clone()),
+            lossy: true,
+            animated: false,
         });
         // A cloned descriptor shares a cursor. Finish reaping the previous
         // decoder before rewinding the same file for the next seek.

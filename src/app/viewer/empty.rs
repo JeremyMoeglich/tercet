@@ -31,16 +31,18 @@ impl App {
                     && r.entry_only().is_none()
             });
         let video = error.is::<crate::document::media::video::Problem>();
-        if error.is::<crate::document::Side>() {
+        let missing = error.downcast_ref::<crate::document::media::raster::Unreadable>();
+        if missing.is_some() || error.is::<crate::document::Side>() {
             let title = match format {
                 Format::JsonExplorer => "Cannot open JSON explorer",
                 Format::JsonFormatted => "Cannot format JSON",
                 _ if video => "Cannot play this file",
                 _ => "Cannot open file",
             };
-            let title = match failed {
-                Some(i) => format!("{} · {title}", labels[i]),
-                None => title.to_owned(),
+            let title = match (missing, failed) {
+                (Some(missing), _) => missing.to_string(),
+                (None, Some(i)) => format!("{} · {title}", labels[i]),
+                (None, None) => title.to_owned(),
             };
             ui.label(RichText::new(title).size(18.));
             let mut reason = error.root_cause().to_string();

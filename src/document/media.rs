@@ -1,5 +1,6 @@
 //! GPU-backed previews. Keep texture registration, playback and decoder
 //! lifetimes out of file selection and text loading.
+mod align;
 pub mod audio;
 pub mod difference;
 mod frame;
@@ -18,7 +19,10 @@ use anyhow::{Context, Result, ensure};
 use difference::Difference;
 use eframe::{egui, egui_wgpu::RenderState};
 pub use frame::{Bitmap, Frames, Texture, Textures};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
 
 pub struct Pictures {
     pub pics: [Option<Arc<Picture>>; 2],
@@ -26,8 +30,7 @@ pub struct Pictures {
     pub media: Media,
 }
 pub enum Media {
-    /// With how two of the same size compare.
-    Image(Option<Difference>),
+    Image(Option<Arc<Difference>>),
     Video(Box<video::Player>),
 }
 impl Pictures {
@@ -38,8 +41,16 @@ impl Pictures {
     }
     pub fn difference(&self) -> Option<&Difference> {
         match &self.media {
-            Media::Image(difference) => difference.as_ref(),
+            Media::Image(difference) => difference.as_deref(),
             _ => None,
+        }
+    }
+    /// Where a version starts within the size of both.
+    pub fn corner(&self, side: usize) -> egui::Vec2 {
+        match (self.difference(), &self.pics[side]) {
+            (Some(difference), _) => difference.corners[side],
+            (None, Some(pic)) => (self.size() - pic.size) / 2.,
+            _ => egui::Vec2::ZERO,
         }
     }
     /// Whether what is behind them can show through.
@@ -67,6 +78,10 @@ impl Pictures {
 pub struct Picture {
     pub size: egui::Vec2,
     pub pixels: Pixels,
+    /// The format changes what it stores.
+    pub lossy: bool,
+    /// The file has more frames than this one.
+    pub animated: bool,
 }
 
 impl Picture {
@@ -96,23 +111,28 @@ pub enum Pixels {
     Preview(svg::Preview),
 }
 
+type Compared = ([Weak<Picture>; 2], Option<Arc<Difference>>);
+
 // What was shown last or may come next. The exact bytes are the key across
 // revisions and edits on disk.
 #[derive(Default)]
-struct Cache(VecDeque<(Arc<[u8]>, Arc<Picture>)>);
+struct Cache {
+    pictures: VecDeque<(Arc<[u8]>, Arc<Picture>)>,
+    compared: VecDeque<Compared>,
+}
 
 impl Cache {
     fn find(&self, data: &[u8]) -> Option<Arc<Picture>> {
-        let (_, picture) = self.0.iter().find(|(key, _)| **key == *data)?;
+        let (_, picture) = self.pictures.iter().find(|(key, _)| **key == *data)?;
         Some(picture.clone())
     }
 
     fn keep(&mut self, data: Arc<[u8]>, picture: Arc<Picture>) {
-        self.0.retain(|(key, _)| *key != data);
-        self.0.push_front((data, picture));
-        self.0.truncate(16);
+        self.pictures.retain(|(key, _)| *key != data);
+        self.pictures.push_front((data, picture));
+        self.pictures.truncate(16);
         let mut total = 0;
-        self.0.retain(|(data, picture)| {
+        self.pictures.retain(|(data, picture)| {
             total += data.len()
                 + match &picture.pixels {
                     Pixels::Bitmap(bitmap) => (bitmap.size().x * bitmap.size().y) as usize * 4,
@@ -187,17 +207,42 @@ impl Decoder {
 
     // Pictures decoded earlier are only left on the graphics card, so both are
     // read back from there.
-    fn difference(&self, pics: &[Option<Arc<Picture>>; 2], cancel: Cancel) -> Option<Difference> {
+    fn difference(
+        &mut self,
+        pics: &[Option<Arc<Picture>>; 2],
+        cancel: Cancel,
+    ) -> Option<Arc<Difference>> {
         let [Some(before), Some(after)] = pics else {
             return None;
         };
         let (Pixels::Bitmap(a), Pixels::Bitmap(b)) = (&before.pixels, &after.pixels) else {
             return None;
         };
-        if before.size != after.size {
-            return None;
+        let pair = [before, after].map(Arc::downgrade);
+        let compared = &mut self.cache.compared;
+        let mut known = compared.iter();
+        if let Some((_, difference)) =
+            known.find(|(known, _)| (0..2).all(|i| pair[i].ptr_eq(&known[i])))
+        {
+            return difference.clone();
         }
-        Difference::between(&self.textures.gpu, [a, b], before.size, cancel)
+        let (gpu, bitmaps) = (&self.textures.gpu, [&**a, &**b]);
+        let lossy = before.lossy || after.lossy;
+        let same = before.size == after.size && a.size() == b.size();
+        let reduced = before.reduced().or(after.reduced()).is_some();
+        let difference = if same {
+            Difference::between(gpu, bitmaps, before.size, lossy, cancel)
+        } else if !reduced {
+            Difference::aligned(gpu, bitmaps, lossy, cancel)
+        } else {
+            None
+        };
+        let difference = difference.map(Arc::new);
+        if !cancel() {
+            compared.push_front((pair, difference.clone()));
+            compared.truncate(16);
+        }
+        difference
     }
 
     pub fn clear(&mut self) {
@@ -224,14 +269,9 @@ impl Decoder {
             pdf::Preview::open(&self.ctx, files, file_info)
                 .map(|pages| Document::Pdf(Box::new(pages)))
         } else {
-            let animated = files.iter().flatten().any(|data| raster::animated(data));
             let pics = self.pictures(files, cancel)?;
-            let mut difference = self.difference(&pics, cancel);
-            if let Some(difference) = &mut difference {
-                difference.first = animated;
-            }
             Ok(Document::Images(Pictures {
-                media: Media::Image(difference),
+                media: Media::Image(self.difference(&pics, cancel)),
                 pics,
                 file_info,
             }))
@@ -261,5 +301,7 @@ fn open(textures: &Textures, data: &Arc<[u8]>, cancel: Cancel) -> Result<Picture
     Ok(Picture {
         size: image.size,
         pixels: Pixels::Bitmap(Arc::new(bitmap)),
+        lossy: raster::lossy(data),
+        animated: raster::animated(data),
     })
 }

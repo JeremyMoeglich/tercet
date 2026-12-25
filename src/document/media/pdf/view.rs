@@ -228,13 +228,13 @@ impl Preview {
         };
         let mut places = found.places.iter();
         let next = if back {
-            places.rfind(|place| from_middle(place) < -half)
+            places.rfind(|place| from_middle(&place.area) < -half)
         } else {
-            places.find(|place| from_middle(place) > half)
+            places.find(|place| from_middle(&place.area) > half)
         };
         if let Some(place) = next {
-            self.zoom.pan.y -= from_middle(place);
-            self.reveal_sideways(place);
+            self.zoom.pan.y -= from_middle(&place.area);
+            self.reveal_sideways(&place.area);
             self.moved = true;
         }
         next.is_some()
@@ -272,6 +272,7 @@ impl Preview {
             return;
         };
         if let Some(place) = found.as_ref().and_then(|found| found.places.first()) {
+            let place = &place.area;
             let y = (place.center().y - row.size.y / 2.) * scale;
             if size.y > window.y && y + pan.y > window.y / 2. - MARGIN {
                 pan.y = -y;

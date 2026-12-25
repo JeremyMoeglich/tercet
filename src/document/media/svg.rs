@@ -71,7 +71,12 @@ pub(super) fn open(textures: &Textures, bytes: &Arc<[u8]>, edge: u32) -> Result<
             rendered: AtomicU32::new(edge),
         })
     };
-    Ok(Picture { size, pixels })
+    Ok(Picture {
+        size,
+        pixels,
+        lossy: false,
+        animated: false,
+    })
 }
 
 fn raster(textures: &Textures, pixels: tiny_skia::Pixmap) -> Bitmap {

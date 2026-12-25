@@ -28,7 +28,7 @@ survive new features, with no promise of compatibility for outside callers.
 2. **Read and position.** The app sends a [Request](../src/document.rs).
    The [reader](../src/jobs/reader.rs) owns page reuse, prefetch and the small
    text cache. Then it decodes the images that a step could open next. The
-   decoder keeps pictures by the exact bytes of the file.
+   decoder keeps pictures by the exact bytes of the file, and how they compare.
    [Document loading](../src/document/load.rs) chooses sources, unwraps
    archive members, reads single [values and rows](../src/table/entry.rs) of a table
    and dispatches to a decoder. The result carries the document, any position
@@ -119,8 +119,9 @@ nobody waits any more. On the window's thread, leave it for later.
 Keep specialized actions such as copying a JSON pointer local to that format.
 Text has its own paging and selection rules. Media shares a playback
 position across revisions. [Difference](../src/document/media/difference.rs)
-finds where two images differ while they are loaded. The view remembers which
-place it last went to, so a reload keeps it.
+finds where two images differ while they are loaded, and where one
+[lies](../src/document/media/align.rs) on the other if their sizes differ. The
+view remembers which place it last went to, so a reload keeps it.
 
 A [PDF](../src/document/media/pdf.rs) opens without its pages. Its viewer asks
 the [worker](../src/document/media/worker.rs) for those on screen in every

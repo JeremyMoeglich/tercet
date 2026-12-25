@@ -18,6 +18,16 @@ const MEMORY: u64 = 1 << 30;
 // A larger texture would crowd out everything else on a small GPU.
 const TEXELS: u64 = 1 << 27;
 
+/// An image in this format, without the program that reads it.
+#[derive(Debug)]
+pub struct Unreadable(&'static str);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} images need FFmpeg", self.0)
+    }
+}
+
 /// A format that only FFmpeg reads.
 struct Foreign {
     name: &'static str,
@@ -64,6 +74,15 @@ pub fn detect(b: &[u8]) -> bool {
 pub fn tga(b: &[u8]) -> bool {
     matches!(b, [_, 0 | 1, 1..=3 | 9..=11, _, _, _, _, _, _, _, _, _, w, x, h, y, 8 | 15 | 16 | 24 | 32, ..]
         if [w, x] != [&0; 2] && [h, y] != [&0; 2])
+}
+
+/// Whether saving a picture in this format changes it.
+pub fn lossy(data: &[u8]) -> bool {
+    match native(data) {
+        Some(ImageFormat::Jpeg) => true,
+        Some(ImageFormat::WebP) => !data.windows(4).take(64).any(|chunk| chunk == b"VP8L"),
+        _ => foreign(data).is_some(),
+    }
 }
 
 /// Whether a GIF, PNG or WebP image has more than one frame.
@@ -211,7 +230,8 @@ fn encode(light: f32) -> u8 {
 fn ffmpeg(data: &[u8], format: &Foreign, cancel: impl Fn() -> bool) -> Result<Pixels> {
     let name = format.name;
     let program = process::on_path("ffmpeg")
-        .with_context(|| format!("Install FFmpeg with ffmpeg on PATH to show {name} images"))?;
+        .context("Install it with ffmpeg on PATH")
+        .context(Unreadable(name))?;
     // FFmpeg needs a file it can seek in.
     let mut file = crate::pages::unnamed(data)?;
     let head = &data[..data.len().min(1 << 16)];

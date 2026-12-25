@@ -177,15 +177,21 @@ impl Bitmap {
         vec2(self.texture.width() as f32, self.texture.height() as f32)
     }
 
+    pub(super) fn pixels(&self, gpu: &RenderState, cancel: Cancel) -> Result<Vec<u8>> {
+        let row = 4 * self.texture.width() as usize;
+        let mut pixels = Vec::with_capacity(row * self.texture.height() as usize);
+        read(gpu, [self], cancel, |[rows], stride| {
+            for padded in rows.chunks(stride) {
+                pixels.extend_from_slice(&padded[..row]);
+            }
+        })?;
+        Ok(pixels)
+    }
+
     /// Read it back, with the color of each pixel independent of its alpha.
     pub fn image(&self, textures: &Textures, cancel: Cancel) -> Result<image::RgbaImage> {
         let (width, height) = (self.texture.width(), self.texture.height());
-        let mut pixels = Vec::with_capacity(4 * width as usize * height as usize);
-        read(&textures.gpu, [self], cancel, |[rows], stride| {
-            for row in rows.chunks(stride) {
-                pixels.extend_from_slice(&row[..4 * width as usize]);
-            }
-        })?;
+        let mut pixels = self.pixels(&textures.gpu, cancel)?;
         for [color @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
             if !matches!(alpha, 0 | 255) {
                 for channel in color {
