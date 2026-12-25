@@ -4,6 +4,7 @@
 //! files that differ from HEAD are laid over it. Nothing here depends on the
 //! list before, so what a scan saw while files changed is gone with the next.
 use super::*;
+use std::collections::BTreeSet;
 
 /// What a scan leaves for the next one of the same comparison.
 #[derive(Default)]
@@ -29,6 +30,9 @@ fn large(changes: &BTreeMap<String, Change>) -> bool {
     count('A') * count('D') > RENAMES * RENAMES
 }
 
+// Reading files up to this size takes no time.
+const LARGE: u64 = 1 << 20;
+
 // Whether to name these in a command. Windows bounds its length.
 fn few(paths: &[&str]) -> bool {
     paths.len() <= 512 && paths.iter().map(|p| p.len() + 3).sum::<usize>() <= 24000
@@ -52,7 +56,9 @@ impl Kept {
         index: &Scratch,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<BTreeMap<String, Change>>> {
-        let Some(head) = head.filter(|_| self.large && state.unmerged.is_empty()) else {
+        // The index differs from itself over time, unlike a commit.
+        let fixed = left != INDEX && state.unmerged.is_empty();
+        let Some(head) = head.filter(|_| self.large && fixed) else {
             return Ok(None);
         };
         let old = self.committed.take().filter(|c| c.left == left);
@@ -247,7 +253,10 @@ impl Sides<'_> {
         paths.sort_unstable();
         let mut fresh = self.list("--no-renames", &paths)?;
         if self.right.is_none() {
-            identify(self.root, &mut fresh, self.cancel)?;
+            let listed = list.iter().chain(&fresh).flat_map(File::of);
+            let deleted: HashSet<_> = listed.filter(|f| f.deleted).map(|f| f.id).collect();
+            let skip = unlike(self.root, &fresh, deleted, self.cancel)?;
+            identify(self.root, &mut fresh, &skip, self.cancel)?;
         }
         let (before, same): (Vec<_>, Vec<_>) = list
             .iter()
@@ -308,23 +317,73 @@ impl Sides<'_> {
     }
 }
 
-// Git doesn't name the contents of files on disk. Nothing is stored.
+// Git doesn't name the contents of a file that isn't as in the index.
+fn unnamed(change: &Change) -> bool {
+    change.kind == 'A' && change.blobs.bytes().all(|b| b == b'0')
+}
+
+/// The new files that are too large to read each time, and whose size already
+/// tells that they have the contents of no deleted file.
+fn unlike(
+    root: &Path,
+    changes: &BTreeMap<String, Change>,
+    deleted: HashSet<&str>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<HashSet<String>> {
+    let large = |(path, change): (&String, &Change)| {
+        let size = fs::symlink_metadata(root.join(native(path))).ok()?.len();
+        (unnamed(change) && change.modes[1] != GITLINK && size > LARGE)
+            .then(|| (path.clone(), size))
+    };
+    let mut large: HashMap<_, _> = changes.iter().filter_map(large).collect();
+    if large.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // These can turn a file into one of any size. Other rules only drop
+    // carriage returns.
+    let mut cmd = git(root);
+    cmd.args(["check-attr", "--stdin", "-z"]);
+    cmd.args(["filter", "ident", "working-tree-encoding"]);
+    let rules = feed(&mut cmd, nul(large.keys().map(String::as_str)), cancel)?;
+    let rules = git_paths(&rules)?;
+    let mut rules = rules.split_terminator('\0');
+    while let (Some(path), Some(_), Some(value)) = (rules.next(), rules.next(), rules.next()) {
+        if !matches!(value, "unspecified" | "unset") {
+            large.remove(path);
+        }
+    }
+    let mut cmd = git(root);
+    cmd.args(["cat-file", "--buffer", "--batch-check=%(objectsize)"]);
+    let ids: Vec<_> = deleted.into_iter().collect();
+    let sizes = feed(&mut cmd, ids.join("\n").into(), cancel)?;
+    let sizes = std::str::from_utf8(&sizes)?.lines().map(str::parse);
+    // Some may not be here, like the commit of a submodule.
+    let Ok(sizes) = sizes.collect::<Result<BTreeSet<u64>, _>>() else {
+        return Ok(HashSet::new());
+    };
+    large.retain(|_, size| sizes.range(*size / 2..=*size).next().is_none());
+    Ok(large.into_keys().collect())
+}
+
+// Find out the names of their contents, without storing anything.
 fn identify(
     root: &Path,
     changes: &mut BTreeMap<String, Change>,
+    skip: &HashSet<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<()> {
     let mut files = vec![];
-    for (path, change) in changes.iter_mut().filter(|(_, c)| c.kind == 'A') {
+    for (path, change) in changes.iter_mut().filter(|(_, c)| unnamed(c)) {
         change.blobs = Default::default();
         match change.modes[1] {
-            GITLINK => {}
+            GITLINK => bail!("Another commit than in the index"),
             SYMLINK => {
                 let target = fs::read_link(root.join(native(path)))?;
                 let target = target.as_os_str().as_encoded_bytes().to_vec();
                 let id = feed(git(root).args(["hash-object", "--stdin"]), target, cancel)?;
                 change.blobs = std::str::from_utf8(&id)?.trim_end().into();
             }
+            _ if skip.contains(path) => {}
             _ => files.push((path, change)),
         }
     }
@@ -492,15 +551,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_repeated_scan_lists_the_same_as_a_full_one() -> Result<()> {
-        // To look for longer, set more steps or another seed.
-        let number = |name| std::env::var(name).ok()?.parse().ok();
-        let mut random = Random(
-            number("TERCET_SEED")
-                .unwrap_or(6usize)
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15) as u64,
-        );
+    /// A branch where one folder was replaced with another.
+    fn large_repository() -> Result<tempfile::TempDir> {
         let dir = fixtures::init();
         let root = dir.path();
         fs::write(root.join(".gitattributes"), CONVERTED)?;
@@ -540,7 +592,20 @@ mod tests {
         }
         fixtures::commit(root);
         fixtures::run(root, &["tag", "start"]);
+        Ok(dir)
+    }
 
+    #[test]
+    fn a_repeated_scan_lists_the_same_as_a_full_one() -> Result<()> {
+        // To look for longer, set more steps or another seed.
+        let number = |name| std::env::var(name).ok()?.parse().ok();
+        let mut random = Random(
+            number("TERCET_SEED")
+                .unwrap_or(6usize)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15) as u64,
+        );
+        let dir = large_repository()?;
+        let root = dir.path();
         let compare = Compare::since("main");
         let mut kept = Kept::default();
         let mut log = vec![];
@@ -568,6 +633,74 @@ mod tests {
         }
         eprintln!("{} of {steps} scans were quick", kept.used);
         assert!(kept.used > steps / 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_scan_names_contents_like_git() -> Result<()> {
+        let dir = large_repository()?;
+        let root = dir.path();
+        let git = |args: &[&str]| fixtures::run(root, args);
+        let inner = root.join("inner");
+        fs::create_dir(&inner)?;
+        fixtures::run(&inner, &["init", "-q"]);
+        fs::write(inner.join("file"), "inner\n")?;
+        fixtures::commit(&inner);
+        fs::write(root.join("windows"), "one\r\ntwo\r\n")?;
+        let large = |line: &str| line.repeat(1 << 18);
+        fs::write(root.join("large"), large("large\n"))?;
+        git(&["switch", "-q", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "more"]);
+        git(&["checkout", "-q", "work"]);
+        git(&["merge", "-q", "-m", "merge", "main"]);
+        fs::write(root.join(".gitattributes"), "* text=auto\n")?;
+        git(&["commit", "-qam", "rules"]);
+
+        let compare = Compare::since("main");
+        let mut kept = Kept::default();
+        scan(root, &compare, &mut kept, &|| false)?;
+        assert!(kept.large);
+        git(&["mv", "windows", "both/renamed"]);
+        fs::rename(&inner, root.join("both/moved"))?;
+        git(&["add", "-A"]);
+        fs::remove_file(root.join("large"))?;
+        fs::write(root.join("both/large2"), large("large\r\n"))?;
+        fs::write(root.join("both/larger"), large("larger than any\n"))?;
+        for used in [1, 2] {
+            let again = scan(root, &compare, &mut kept, &|| false)?;
+            assert_eq!(again.changes["both/renamed"].kind, 'R');
+            assert_eq!(again.changes["both/moved"].kind, 'R');
+            assert_eq!(again.changes["both/large2"].kind, 'R');
+            assert_eq!(again.changes, index(root, &compare)?.changes);
+            assert_eq!(kept.used, used);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unstaged_changes_have_no_commit_to_keep() -> Result<()> {
+        let dir = large_repository()?;
+        let root = dir.path();
+        let git = |args: &[&str]| fixtures::run(root, args);
+        fs::remove_dir_all(root.join("new"))?;
+        fs::create_dir(root.join("newer"))?;
+        for i in 0..300 {
+            fs::write(root.join(format!("newer/g{i}")), format!("{i}\n"))?;
+        }
+        git(&["add", "-N", "newer"]);
+        let compare = Compare {
+            base: INDEX.into(),
+            ..Compare::since("main")
+        };
+        let mut kept = Kept::default();
+        for _ in 0..2 {
+            scan(root, &compare, &mut kept, &|| false)?;
+        }
+        assert!(kept.large);
+        git(&["checkout", "--", "new/f1"]);
+        let again = scan(root, &compare, &mut kept, &|| false)?;
+        assert_eq!(again.changes, index(root, &compare)?.changes);
         Ok(())
     }
 }
