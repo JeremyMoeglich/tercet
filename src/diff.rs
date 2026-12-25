@@ -128,6 +128,44 @@ pub fn align<T>(
     })
 }
 
+// Pair two sequences in order so that the weights of the pairs add up to the
+// most. `weigh` tells how well one item goes with each of the other side.
+// Items that weigh nothing together are never paired.
+pub fn match_up(
+    m: usize,
+    n: usize,
+    mut weigh: impl FnMut(usize, &mut [u32]),
+) -> Vec<[Option<usize>; 2]> {
+    let stride = n + 1;
+    let mut score = vec![0u32; (m + 1) * stride];
+    let mut weights = vec![0; n];
+    for i in 0..m {
+        weigh(i, &mut weights);
+        for (j, weight) in weights.iter().enumerate() {
+            let k = (i + 1) * stride + j + 1;
+            let paired = score[k - stride - 1] + weight;
+            score[k] = paired.max(score[k - 1]).max(score[k - stride]);
+        }
+    }
+    let mut pairs = Vec::with_capacity(m.max(n));
+    let (mut i, mut j) = (m, n);
+    while i != 0 || j != 0 {
+        let k = i * stride + j;
+        let (old, new) = if j > 0 && score[k] == score[k - 1] {
+            (false, true)
+        } else if i > 0 && score[k] == score[k - stride] {
+            (true, false)
+        } else {
+            (true, true)
+        };
+        i -= usize::from(old);
+        j -= usize::from(new);
+        pairs.push([old.then_some(i), new.then_some(j)]);
+    }
+    pairs.reverse();
+    pairs
+}
+
 pub(crate) type Highlights = Box<[Range<usize>]>;
 
 // Skip the current change whether the cursor is on it or between two.
@@ -374,42 +412,25 @@ impl Alignment<'_> {
             &bytes[..bytes.len().min(u128::BITS as usize)]
         }
         let right: Vec<_> = self.lines[1][r.clone()].iter().map(sample).collect();
-        let stride = n + 1;
-        let mut score = vec![0u32; (m + 1) * stride];
-        for i in 0..m {
+        let pairs = match_up(m, n, |i, weights| {
             let x = sample(&self.lines[0][l.start + i]);
             let mut masks = [0u128; 256];
             for (i, &byte) in x.iter().enumerate() {
                 masks[byte as usize] |= 1 << i;
             }
             let kept = self.kept.iter().find(|row| row.0 == l.start + i);
-            for (j, y) in right.iter().enumerate() {
-                let k = (i + 1) * stride + j + 1;
+            for (j, (y, weight)) in right.iter().zip(weights).enumerate() {
                 let affinity = affinity(&masks, x, y);
-                let mut paired = score[k - stride - 1] + 6 + affinity;
+                *weight = 6 + affinity;
                 // Pairing an unchanged line differently must gain a lot.
                 if kept.is_some_and(|row| row.1 == r.start + j) {
-                    paired += 8 + affinity;
+                    *weight += 8 + affinity;
                 }
-                score[k] = paired.max(score[k - 1]).max(score[k - stride]);
             }
+        });
+        for [a, b] in pairs {
+            self.push(a.map(|i| l.start + i), b.map(|j| r.start + j));
         }
-        let start = self.rows.len();
-        let (mut i, mut j) = (m, n);
-        while i != 0 || j != 0 {
-            let k = i * stride + j;
-            let (old, new) = if j > 0 && score[k] == score[k - 1] {
-                (false, true)
-            } else if i > 0 && score[k] == score[k - stride] {
-                (true, false)
-            } else {
-                (true, true)
-            };
-            i -= usize::from(old);
-            j -= usize::from(new);
-            self.push(old.then_some(l.start + i), new.then_some(r.start + j));
-        }
-        self.rows[start..].reverse();
     }
 }
 

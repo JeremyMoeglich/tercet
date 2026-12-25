@@ -107,7 +107,7 @@ pub(super) fn translate(
 }
 
 // Keep strings and comments opaque. Serde validates the resulting values,
-// so this scanner doesn't need to interpret escapes, numbers or keywords.
+// so this scanner doesn't need to interpret escapes or numbers.
 pub(super) fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         text = text.trim_start_matches([' ', '\n', '\r', '\t']);
@@ -129,9 +129,9 @@ pub(super) fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
             }
             b'/' if text.starts_with("//") => text.find(['\n', '\r']).unwrap_or(text.len()),
             b'/' if text.starts_with("/*") => text[2..].find("*/").map_or(text.len(), |i| i + 4),
-            b'0'..=b'9' | b'-' => bytes
+            b'0'..=b'9' | b'a'..=b'z' | b'-' => bytes
                 .iter()
-                .take_while(|b| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'-' | b'+'))
+                .take_while(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b))
                 .count(),
             _ => text.ceil_char_boundary(1),
         };
