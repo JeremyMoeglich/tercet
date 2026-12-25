@@ -774,6 +774,9 @@ impl App {
             }
             return;
         }
+        if !self.edits.settled() && !matches!(r.doc, Some(Document::Text(_))) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        }
         if let Some(Document::Table(table)) = &r.doc
             && ctx.input(|i| {
                 i.events
@@ -789,7 +792,8 @@ impl App {
                     format!("Table is read-only · {key} shows the source")
                 }
             };
-            self.message(text);
+            self.typed_nowhere(text);
+            self.edits.refuse();
             return;
         }
         if matches!(r.doc, Some(Document::Markdown(_)))
@@ -802,7 +806,8 @@ impl App {
                 })
             })
         {
-            self.message("Preview is read-only · Enter opens this place in Source".into());
+            self.typed_nowhere("Preview is read-only · Enter opens this place in Source".into());
+            self.edits.refuse();
             return;
         }
         if matches!(r.doc, Some(Document::Text(_))) {
@@ -810,6 +815,13 @@ impl App {
             if !actions.is_empty() {
                 self.apply_edits(ctx, actions);
             }
+        }
+    }
+
+    // What began this, such as a shortcut that isn't available, has said why.
+    fn typed_nowhere(&mut self, hint: String) {
+        if self.edits.settled() || self.notice.is_none() {
+            self.message(hint);
         }
     }
 
@@ -894,7 +906,8 @@ impl App {
         }
         if !t.editable {
             let reason = Self::read_only(ctx, r, t);
-            self.message(reason);
+            self.typed_nowhere(reason);
+            self.edits.refuse();
             return;
         }
         let (undo, redo) = match actions[0] {
@@ -917,11 +930,11 @@ impl App {
                     r.view.reveal_caret = true;
                     return;
                 }
+                let hint = hint(&r.view, t);
+                self.typed_nowhere(hint.into());
                 if !enter {
                     self.edits.refuse();
                 }
-                let hint = hint(&r.view, t);
-                self.message(hint.into());
                 return;
             }
         };

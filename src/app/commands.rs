@@ -417,10 +417,9 @@ impl App {
             // They open while the first list of files is still being read.
             StepResult(_) | Open(Paths | Content) => r.files(r.on_disk()).is_some() || self.busy,
             Open(Symbols) => {
-                self.loading.is_none()
-                    && (self.available(Whitespace) || matches!(r.doc, Some(Document::Markdown(_))))
+                self.available(Whitespace) || matches!(r.doc, Some(Document::Markdown(_)))
             }
-            Open(Line) => matches!(&r.doc, Some(Document::Text(_))) && self.loading.is_none(),
+            Open(Line) => matches!(&r.doc, Some(Document::Text(_))),
             EndInspection => self.session.inspection.is_some(),
             CopyFilePatch => r.change().is_some_and(|c| c.has_patch(false)),
             CopyHunk => {
@@ -512,8 +511,7 @@ impl App {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.is_hex())
             }
             Minimap => matches!(&r.doc, Some(Document::Text(_))),
-            ZoomIn | ZoomOut => true,
-            ResetZoom => self.preferences.zoom != 1.,
+            ZoomIn | ZoomOut | ResetZoom => true,
             StepChange(_) => self.can_step_change(),
             Collapse => {
                 r.view.mode == Mode::Compare
@@ -546,13 +544,46 @@ impl App {
         }
     }
 
-    // The way on from a file opened on its own is in the toolbar.
-    fn needs_project(&self, action: Action) -> bool {
+    // The reader has turned from the text to something that doesn't come. What
+    // they type for it must not end up in the file.
+    fn refuse(&mut self, action: Action) {
+        self.session.leave_text();
+        self.edits.refuse();
+        self.notice = None;
+        self.message(self.refusal(action));
+    }
+
+    fn refusal(&self, action: Action) -> String {
         let r = &self.session;
-        matches!(action, Symbol(_))
-            && self.loading.is_none()
-            && r.location.single_file().is_some()
-            && r.symbol().is_some()
+        let git = matches!(
+            action,
+            Open(Trees | Revisions(_) | Server) | Commits | FileHistory | LineOrigin
+        );
+        let project = match action {
+            Symbol(_) => r.symbol().is_some(),
+            Open(Paths | Content) | Filter | Sidebar | Locate => true,
+            StepResult(_) | StepFile(_) | Mark(_) | MarkRepeats => true,
+            StepChange(_) => r.location.pair().is_none(),
+            _ => git && r.worktree.is_some(),
+        };
+        if project && r.location.single_file().is_some() {
+            // The way on is in the toolbar.
+            return format!("This needs the project · {}", r.around());
+        }
+        if git && r.location.comparison().is_none() && !r.location.preview() {
+            return "This needs a Git repository".into();
+        }
+        match action {
+            Navigate(false) => "Nothing to go back to".into(),
+            Navigate(true) => "Nothing to go forward to".into(),
+            PreviousPlace => "No other place to return to".into(),
+            ReopenPlace => "No removed entry to reopen".into(),
+            _ if self.loading.is_some() || r.list.filtering() || r.s.is_none() && self.busy => {
+                "Still loading · Try again in a moment".into()
+            }
+            StepChange(_) => "No unreviewed changes".into(),
+            _ => format!("Not available here · {}", title(action)),
+        }
     }
 
     fn command_name(&self, action: Action, name: &'static str) -> Cow<'static, str> {
@@ -1165,7 +1196,8 @@ impl App {
 
     fn dispatch_shortcut(&mut self, ctx: &Context) {
         let finding = crate::find::typing(ctx);
-        if let Some((shortcut, action)) = ctx.input(|i| {
+        let mut refused = None;
+        let found = ctx.input(|i| {
             keys::presses(i).find_map(|(key, modifiers, repeat)| {
                 bindings(key, modifiers).find(|(shortcut, action)| {
                     if finding && keys::FIND_OPTIONS.contains(shortcut) {
@@ -1191,15 +1223,24 @@ impl App {
                     {
                         return false;
                     }
-                    self.available(*action) || self.needs_project(*action)
+                    let available = self.available(*action);
+                    if !available && self.dialog.is_none() {
+                        refused = Some(*action);
+                    }
+                    available
                 })
             })
-        }) && (!matches!(action, Symbol(_))
-            || (!Popup::is_any_open(ctx)
-                && (self.session.view.find.open || !ctx.egui_wants_keyboard_input())))
-            && ctx.input_mut(|i| keys::consume(i, shortcut))
-        {
-            self.run(ctx, action);
+        });
+        if let Some((shortcut, action)) = found {
+            if (!matches!(action, Symbol(_))
+                || (!Popup::is_any_open(ctx)
+                    && (self.session.view.find.open || !ctx.egui_wants_keyboard_input())))
+                && ctx.input_mut(|i| keys::consume(i, shortcut))
+            {
+                self.run(ctx, action);
+            }
+        } else if let Some(action) = refused {
+            self.refuse(action);
         }
     }
 }
