@@ -353,6 +353,9 @@ enum Focus {
     File(Box<Hit>, Option<Jump>),
     Position(crate::claim::Position),
     Source(crate::remote::Source),
+    // The same place in another version, which replaces this text as if the
+    // file had changed.
+    Reading(Box<Visit>, Option<Arc<crate::document::Text>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -426,6 +429,7 @@ pub struct App {
     loading: Option<(Instant, Loading)>,
     dialog: Option<Dialog>,
     picker: Picker,
+    subjects: places::Subjects,
     hover_rows: bool,
     parked: Option<Pos2>,
     places: places::Places,
@@ -489,6 +493,7 @@ impl App {
             loading: None,
             dialog: None,
             picker: Default::default(),
+            subjects: Default::default(),
             hover_rows: false,
             parked: None,
             places,
@@ -500,6 +505,7 @@ impl App {
             forgotten: None,
             place_button: Rect::NOTHING,
         };
+        a.name_commits();
         if a.session.location.empty() {
             a.clear_session(&cc.egui_ctx);
             if let Some(link) = project {

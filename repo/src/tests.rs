@@ -250,6 +250,64 @@ fn history_follows_local_and_committed_renames_to_the_initial_diff() -> Result<(
 }
 
 #[test]
+fn commits_made_since_a_scan_are_told_from_a_change_of_branch() -> Result<()> {
+    use crate::{
+        git::{Local, Snapshot},
+        history::arrived,
+    };
+    let t = init();
+    let root = t.path();
+    let scan = || git::index(root, &Local::All.comparison());
+    let since = |old: &Snapshot| -> Result<Vec<(String, Vec<String>)>> {
+        let rows = arrived(old, &*scan()?, || false)?;
+        Ok(rows.into_iter().map(|c| (c.subject, c.paths)).collect())
+    };
+    let commit = |message: &str| {
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", message]);
+    };
+    fs::write(root.join("a"), "1\n")?;
+    let unborn = scan()?;
+    commit("first");
+    let one = |subject: &str, path: &str| (subject.to_owned(), vec![path.to_owned()]);
+    assert_eq!(since(&unborn)?, [one("first", "a")]);
+
+    let first = scan()?;
+    run(root, &["switch", "-qc", "side"]);
+    fs::write(root.join("b"), "2\n")?;
+    commit("side");
+    assert!(since(&first)?.is_empty());
+    run(root, &["switch", "-q", "main"]);
+    // A merge is one commit with everything it brought.
+    run(root, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    fs::write(root.join("a"), "3\n")?;
+    commit("last");
+    let rows = [one("last", "a"), one("merge", "b")];
+    assert_eq!(since(&first)?, rows);
+
+    run(root, &["switch", "-q", "--detach"]);
+    let detached = scan()?;
+    run(root, &["commit", "-q", "--amend", "-m", "amended"]);
+    assert_eq!(since(&detached)?, [one("amended", "a")]);
+    Ok(())
+}
+
+#[test]
+fn a_message_ends_before_its_credits() {
+    let message = |body: &str| {
+        let commit = crate::history::Commit {
+            body: body.into(),
+            ..Default::default()
+        };
+        commit.message().to_owned()
+    };
+    assert_eq!(message("Co-Authored-By: A <a>\nco-authored-by: B <b>"), "");
+    let text = "Why.\n\nCo-authored-by: is a trailer\nof Git";
+    assert_eq!(message(text), text);
+    assert_eq!(message("Why.\n\nCo-Authored-By: A <a>\n"), "Why.");
+}
+
+#[test]
 fn changed_text_is_found_where_it_came_and_went() -> Result<()> {
     use crate::history::{Request, changed_text, load};
     let t = init();

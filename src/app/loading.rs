@@ -117,6 +117,12 @@ impl App {
             self.read_source(source, false);
         } else if let Some(Focus::Position(file)) = focus {
             self.open_position(file);
+        } else if let Some(Focus::Reading(visit, text)) = focus {
+            self.restore(*visit);
+            if let Some(text) = text {
+                self.session.doc = Some(Document::Text(text));
+                self.load(None);
+            }
         } else if let Some(Focus::File(hit, jump)) = focus
             && !self
                 .session

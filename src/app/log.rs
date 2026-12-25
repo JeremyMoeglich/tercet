@@ -17,6 +17,9 @@ const ROW_HEIGHT: f32 = 52.;
 const FILE_HEIGHT: f32 = 24.;
 const LIST_HEIGHT: f32 = 268.;
 const FOOTER: f32 = 51.;
+const WIDTH: f32 = 1000.;
+// Authors break their lines at 72 characters.
+const MESSAGE: f32 = 575.;
 const REVIEW: &str = "Description and commits";
 
 #[derive(Default)]
@@ -255,7 +258,6 @@ impl Log {
 #[derive(Clone)]
 pub(super) struct Inspection {
     pub original: Location,
-    subject: String,
     series: Option<Series>,
 }
 
@@ -283,12 +285,23 @@ impl Inspection {
 
 impl Session {
     pub(super) fn single_commit(&self) -> Option<&str> {
-        let id = self.s.as_ref()?.right.as_deref()?;
-        let single = match self.location.remote() {
-            Some(remote) => matches!(remote.target, Target::Commit(_)),
-            None => self.location.comparison()?.base == crate::git::PARENT,
+        Some(&self.s.as_ref()?.commit.as_ref()?.id)
+    }
+
+    // The whole message is a click away.
+    pub(super) fn about_commit(&self, ui: &mut Ui) {
+        const LINES: usize = 24;
+        let Some(commit) = self.s.as_ref().and_then(|s| s.commit.as_ref()) else {
+            return;
         };
-        single.then_some(id)
+        ui.set_max_width(MESSAGE);
+        ui.strong(&commit.subject);
+        ui.weak(format!("{}    ·    {}", commit.author, commit.date.full));
+        let message = commit.message();
+        let end = message.match_indices('\n').nth(LINES);
+        if !message.is_empty() {
+            ui.label(end.map_or(message.into(), |(i, _)| format!("{}\n…", &message[..i])));
+        }
     }
 
     // A snapshot, one commit or a local layer has no commit range to
@@ -420,7 +433,9 @@ impl App {
             Request::Range => "Commits in comparison".into(),
             Request::History => match s.history_tip(false) {
                 Some(id) if s.head.as_deref() != Some(id) => {
-                    format!("History through {}", crate::git::ref_label(id))
+                    let subject = s.commit.as_ref().map(|c| c.subject.as_str());
+                    let name = subject.unwrap_or_else(|| crate::git::ref_label(id));
+                    format!("History through {name}")
                 }
                 _ => format!("Commit history · {}", s.branch),
             },
@@ -489,11 +504,62 @@ impl App {
         true
     }
 
+    // Marks go along with changes that were committed.
+    pub(super) fn commits_arrived(&mut self, s: &Snapshot, mut commits: Vec<Commit>) {
+        let r = &mut self.session;
+        if let Some(commit) = &s.commit {
+            let subject = (commit.id.clone(), commit.subject.clone());
+            self.subjects.learn([subject]);
+        }
+        let before = r.s.as_ref().map(|s| &s.changes);
+        let gone = |path: &String| {
+            before.is_some_and(|b| b.contains_key(path)) && !s.changes.contains_key(path)
+        };
+        // An amended commit takes the place of the first attempt.
+        let amended = |a: &Commit, b: &Commit| a.base == b.base;
+        commits.retain(|c| c.paths.iter().any(gone) || r.commits.iter().any(|old| amended(c, old)));
+        if commits.is_empty() {
+            return;
+        }
+        let (marks, location) = (r.marks.clone(), r.location.clone());
+        self.jobs
+            .follow_marks(marks, location, s.root.clone(), commits.clone());
+        r.commits
+            .retain(|old| !commits.iter().any(|c| amended(c, old)));
+        r.commits.splice(0..0, commits);
+        r.commits.truncate(crate::history::INITIAL);
+    }
+
+    // From the change on screen to the same place in the commit it is in now.
+    pub(super) fn open_committed(&mut self, ctx: &Context) {
+        let r = &self.session;
+        let Some(commit) = r.next_committed().cloned() else {
+            return;
+        };
+        let visit = r.visit().filter(|_| r.committed().is_some());
+        let focus = visit.map(|mut visit| {
+            visit.route = Route::File;
+            visit.hit.disk = false;
+            visit.caret = Default::default();
+            let text = match &r.doc {
+                Some(Document::Text(t)) => Some(t.clone()),
+                _ => None,
+            };
+            Focus::Reading(Box::new(visit), text)
+        });
+        let series = Series {
+            query: String::new(),
+            limit: 0,
+            file: None,
+        };
+        self.enter_commit(ctx, commit.id, Some(commit.subject), focus, Some(series));
+    }
+
     pub(super) fn inspect(
         &mut self,
         ctx: &Context,
         id: String,
-        subject: String,
+        subject: Option<String>,
         focus: Option<(Hit, Option<Jump>)>,
     ) {
         let log = &self.picker.log;
@@ -521,17 +587,26 @@ impl App {
             }
             return;
         }
+        let focus = focus.map(|(hit, jump)| Focus::File(hit.into(), jump));
+        self.enter_commit(ctx, id, subject, focus, series);
+    }
+
+    fn enter_commit(
+        &mut self,
+        ctx: &Context,
+        id: String,
+        subject: Option<String>,
+        focus: Option<Focus>,
+        series: Option<Series>,
+    ) {
         let Some(location) = self.session.location.commit(&id) else {
             return;
         };
+        self.subjects.learn(subject.map(|subject| (id, subject)));
         let original = self.session.origin().clone();
         self.compare_to(ctx, location, Switch::Inspect);
-        self.session.inspection = Some(Inspection {
-            original,
-            subject,
-            series,
-        });
-        self.focus_after_scan = focus.map(|(hit, jump)| Focus::File(hit.into(), jump));
+        self.session.inspection = Some(Inspection { original, series });
+        self.focus_after_scan = focus;
         ctx.request_discard("Inspecting commit");
     }
 
@@ -539,16 +614,16 @@ impl App {
         let Some(i) = &self.session.inspection else {
             return;
         };
-        let destination = if let Some(remote) = i.original.remote() {
-            remote.label()
-        } else if compact
-            && i.original
-                .comparison()
-                .is_some_and(|c| c.live() && crate::git::branch_ref(&c.base))
-        {
-            "Branch changes".into()
-        } else {
-            i.original.label()
+        // Without a branch point, Branch changes shows something else.
+        let original = self.recent.iter().find(|r| r.location == i.original);
+        let view = original.map_or(i.original.comparison(), Session::comparison);
+        let destination = match (i.original.remote(), view) {
+            (Some(remote), _) => remote.label(),
+            (_, Some(c)) if compact && c.live() && crate::git::branch_ref(&c.base) => {
+                "Branch changes".into()
+            }
+            (_, Some(c)) if i.original.one_commit().is_none() => c.label(),
+            _ => self.subjects.label(&i.original),
         };
         let title = fit(
             ui,
@@ -560,43 +635,21 @@ impl App {
             .button(ui, Icon::ArrowLeft, &title, false)
             .on_hover_ui(|ui| {
                 ui.label(i.return_to());
-                ui.label(i.original.label());
+                ui.label(self.subjects.label(&i.original));
                 ui.weak(i.original.address().as_ref());
             })
             .clicked();
-        let location = &self.session.location;
-        let name = location
-            .comparison()
-            .map_or_else(|| location.label(), Compare::label);
         let button = self
             .icons
             .dropdown(
                 ui,
                 Icon::GitCommitHorizontal,
-                &name,
+                &self.subjects.label(&self.session.location),
                 matches!(self.dialog, Some(Dialog::Revisions(_))),
             )
-            .on_hover_ui(|ui| {
-                self.session.endpoints(ui, Mode::Compare);
-                ui.label("Commit details and comparison options");
-            });
-        let details = ui
-            .add(
-                Label::new(label(&i.subject, DIM))
-                    .truncate()
-                    .show_tooltip_when_elided(false)
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_ui(|ui| {
-                ui.label(&i.subject);
-                ui.weak("Show commit details");
-            })
-            .clicked();
+            .on_hover_ui(|ui| self.session.about_commit(ui));
         if back {
             self.end_inspection(ui.ctx());
-        } else if details {
-            self.run(ui.ctx(), commands::Action::CommitDetails);
         } else {
             self.comparison_popup(ui, &button);
         }
@@ -635,7 +688,7 @@ impl App {
                     || log.page.rows.len() > 1
                     || !self.picker.list.query.is_empty()
                     || shallow);
-            let width = (ctx.content_rect().width() - 92.).min(if filter { 880. } else { 620. });
+            let width = (ctx.content_rect().width() - 92.).min(if filter { WIDTH } else { 620. });
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -778,7 +831,7 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
                     ui.allocate_ui_with_layout(
-                        vec2(width * 0.48, height),
+                        vec2((width * 0.48).min(WIDTH - MESSAGE), height),
                         Layout::top_down(Align::Min),
                         |ui| {
                             let area = picker_list(
@@ -882,7 +935,7 @@ impl App {
                     let jump = (hit.mark.is_some()).then_some(Jump::Change { back: false });
                     (hit, jump)
                 });
-                open = Some((entry.id.clone(), entry.subject.clone(), focus));
+                open = Some((entry.id.clone(), Some(entry.subject.clone()), focus));
             }
             log.read_files(ctx, std::iter::once(self.picker.list.chosen).chain(visible));
         });
@@ -1032,21 +1085,13 @@ impl List<'_> {
         let show = |ui: &mut Ui| {
             ui.style_mut().interaction.selectable_labels = true;
             ui.label(RichText::new(&entry.subject).strong().size(16.));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                ui.label(label(
-                    format!("{}    ·    {}", entry.author, entry.date.full),
-                    DIM,
-                ));
-                let base = crate::git::ref_label(&entry.base);
-                let kind = match entry.parent_count {
-                    0 => "Initial commit".to_owned(),
-                    1 => format!("Parent {base}"),
-                    _ => format!("Merge · First parent {base}"),
-                };
-                ui.label(label(format!("    ·    {kind}"), DIM))
-                    .on_hover_text(&entry.base);
-            });
+            let kind = match entry.parent_count {
+                0 => "    ·    Initial commit",
+                1 => "",
+                _ => "    ·    Merge, compared with its first parent",
+            };
+            let about = format!("{}    ·    {}{kind}", entry.author, entry.date.full);
+            ui.label(label(about, DIM));
             if let (Some(line), Some(path)) = (entry.line, entry.paths.first())
                 && !matches!((&log.snapshot, &log.request),
                     (Some(s), Request::Line { path: asked, base, line: at })
@@ -1057,9 +1102,9 @@ impl List<'_> {
                     FG,
                 ));
             }
-            if !entry.body.is_empty() {
+            if !entry.message().is_empty() {
                 ui.add_space(5.);
-                ui.label(&entry.body);
+                ui.label(entry.message());
             }
             log.files(&entry.id)
                 .and_then(|files| self.files(ui, files, &entry.paths))

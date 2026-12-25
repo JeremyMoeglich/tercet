@@ -7,10 +7,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
+    path::Path,
     time::{Duration, SystemTime},
 };
 
 pub const INITIAL: usize = 500;
+const ARRIVED: usize = 100;
 
 /// In local time, which Git knows. Within a week, the weekday says more than
 /// the date.
@@ -102,6 +104,31 @@ pub struct Commit {
     pub line: Option<usize>,
 }
 
+impl Commit {
+    pub(crate) fn read(root: &Path, id: &str, cancel: &dyn Fn() -> bool) -> Result<Self> {
+        let s = Snapshot {
+            root: root.into(),
+            ..Default::default()
+        };
+        let page = load(&s, Request::Commit(id.into()), 1, cancel)?;
+        page.rows.into_iter().next().context("No such commit")
+    }
+
+    /// What the author says below the subject. Who else is credited at the
+    /// end says nothing about the change.
+    pub fn message(&self) -> &str {
+        let mut text = self.body.trim_end();
+        loop {
+            let (rest, last) = text.rsplit_once('\n').unwrap_or(("", text));
+            let credit = last.split(':').next().unwrap_or_default();
+            if !credit.eq_ignore_ascii_case("co-authored-by") {
+                return text;
+            }
+            text = rest.trim_end();
+        }
+    }
+}
+
 fn blame(
     s: &Snapshot,
     path: &str,
@@ -171,7 +198,47 @@ pub fn load(
     limit: usize,
     cancel: impl Fn() -> bool,
 ) -> Result<Page> {
-    read(s, request, limit, None, cancel)
+    read(s, request, limit, &[], cancel)
+}
+
+/// The commits on this branch since an earlier look at it, the latest first
+/// and with the files in each.
+pub fn arrived(old: &Snapshot, new: &Snapshot, cancel: impl Fn() -> bool) -> Result<Vec<Commit>> {
+    // Changing to another branch commits nothing.
+    let branch = |s: &Snapshot| s.attached().then(|| s.branch.clone());
+    if old.head == new.head || branch(old) != branch(new) {
+        return Ok(vec![]);
+    }
+    let range = Snapshot {
+        root: new.root.clone(),
+        left: git::Left::Revision(match &old.head {
+            Some(head) => head.clone(),
+            None => git::empty_tree(&new.root)?,
+        }),
+        right: new.head.clone(),
+        ..Default::default()
+    };
+    let files = ["-m", "--first-parent", "--name-status"].map(str::to_owned);
+    Ok(read(&range, Request::Range, ARRIVED, &files, cancel)?.rows)
+}
+
+/// The subjects of those commits that are still in the repository.
+pub fn subjects(root: &Path, ids: &[String]) -> Result<Vec<(String, String)>> {
+    let mut command = git::git(root);
+    command
+        .args([
+            "log",
+            "--no-walk",
+            "--ignore-missing",
+            "--no-show-signature",
+        ])
+        .args(["-z", "--format=%H%n%s"])
+        .args(ids)
+        .arg("--");
+    let log = git::run(&mut command, || false)?;
+    let log = String::from_utf8_lossy(&log);
+    let rows = log.split('\0').filter_map(|row| row.split_once('\n'));
+    Ok(rows.map(|(id, s)| (id.into(), s.into())).collect())
 }
 
 /// The commits that added or removed this text, ignoring case.
@@ -181,14 +248,16 @@ pub fn changed_text(
     text: &str,
     cancel: impl Fn() -> bool,
 ) -> Result<Vec<Commit>> {
-    Ok(read(s, request, INITIAL, Some(text), cancel)?.rows)
+    let find = ["--name-status".into(), "-i".into(), format!("-S{text}")];
+    Ok(read(s, request, INITIAL, &find, cancel)?.rows)
 }
 
 fn read(
     s: &Snapshot,
     request: Request,
     limit: usize,
-    text: Option<&str>,
+    // Which files to list with each commit, and which commits.
+    files: &[String],
     cancel: impl Fn() -> bool,
 ) -> Result<Page> {
     let mut command = git::git(&s.root);
@@ -204,11 +273,7 @@ fn read(
         Date::FORMAT,
         "--format=%H%x00%P%x00%an%x00%ad%x00%s%x00%b",
     ]);
-    if let Some(text) = text {
-        command
-            .args(["--name-status", "-i"])
-            .arg(format!("-S{text}"));
-    }
+    command.args(files);
     // One extra entry distinguishes a full page from the end of history.
     // Re-read from the tip on expansion so --follow carries renames across
     // the boundary.
@@ -316,7 +381,7 @@ fn read(
             entry.paths.extend(file.clone());
         }
         // Every file at the shallow boundary looks newly added.
-        if !shallow || (file.is_none() && text.is_none()) {
+        if !shallow || (file.is_none() && files.is_empty()) {
             if result.rows.len() == limit {
                 result.more = true;
                 break;

@@ -120,7 +120,9 @@ impl App {
                 changes,
                 tree_changed,
                 repeats,
+                commits,
             } => {
+                self.commits_arrived(&s, commits);
                 if self.session.location.preview() {
                     self.session.tracking.next = None;
                     self.session.moves = None;
@@ -253,6 +255,7 @@ impl App {
                     Err(e) => self.picker.error = e,
                 }
             }
+            Event::Subjects(subjects) => self.subjects.learn(subjects),
             Event::ProjectBranches(names) => {
                 self.picker.branches = Some(names);
                 self.picker.keys.reveal = !self.picker.list.query.is_empty();

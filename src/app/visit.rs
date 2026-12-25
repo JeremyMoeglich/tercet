@@ -676,7 +676,7 @@ impl App {
             if let Some(v) = visits.back() {
                 ui.label(label(v.archive.location(v, r.s.as_deref()), FG));
             } else if let Some(c) = comparison {
-                ui.label(c.location.label());
+                ui.label(self.subjects.label(&c.location));
             } else if let Some(i) = &self.session.inspection {
                 ui.label(i.return_to());
             }
@@ -687,7 +687,8 @@ impl App {
             button.context_menu(|ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 24.).min(450.));
                 if let Some(c) = comparison {
-                    if ui.add(Button::new(c.location.label()).truncate()).clicked() {
+                    let title = self.subjects.label(&c.location);
+                    if ui.add(Button::new(title).truncate()).clicked() {
                         steps = Some(visits.len() + 1);
                         ui.close();
                     }

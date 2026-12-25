@@ -20,6 +20,21 @@ pub(super) enum Switch {
     Compare,
 }
 
+/// What commits are called that a menu may have to name, by their ID.
+#[derive(Default)]
+pub(super) struct Subjects(std::collections::HashMap<String, String>);
+
+impl Subjects {
+    pub fn learn(&mut self, subjects: impl IntoIterator<Item = (String, String)>) {
+        self.0.extend(subjects);
+    }
+
+    pub fn label(&self, view: &Location) -> String {
+        let subject = view.one_commit().and_then(|id| self.0.get(id));
+        subject.cloned().unwrap_or_else(|| view.label())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Entry {
     #[serde(flatten)]
@@ -134,6 +149,19 @@ impl Places {
     fn displaced(&self, location: &Location) -> Option<&Location> {
         let previous = &self.worktree(location.comparison_root()?)?.location;
         (previous.comparison_root().is_some() && previous != location).then_some(previous)
+    }
+
+    // Commits by the repository that has them. The list only knows their IDs.
+    fn commits(&self) -> std::collections::BTreeMap<PathBuf, Vec<String>> {
+        let mut commits = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for view in self.0.iter().flat_map(Entry::views) {
+            if let Some(root) = view.comparison_root()
+                && let Some(id) = view.one_commit().filter(|id| crate::git::oid(id))
+            {
+                commits.entry(root.into()).or_default().push(id.into());
+            }
+        }
+        commits
     }
 
     pub fn projects(&self) -> impl Iterator<Item = &crate::remote::Project> {
@@ -489,6 +517,13 @@ impl App {
             self.switch(ctx, location, Switch::Recent);
         }
         ctx.request_discard("Switched place");
+    }
+
+    pub(super) fn name_commits(&self) {
+        let commits = self.places.commits();
+        if !commits.is_empty() {
+            self.jobs.subjects(commits);
+        }
     }
 
     pub(super) fn is_saved(&self) -> bool {

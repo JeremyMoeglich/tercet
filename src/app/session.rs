@@ -31,6 +31,8 @@ pub(super) struct Session {
     // The top of the worktree around a file opened on its own.
     pub worktree: Option<PathBuf>,
     pub inspection: Option<log::Inspection>,
+    // Those that came in while this was open, the latest first.
+    pub commits: Vec<crate::history::Commit>,
     pub tracking: checkout::Tracking,
     // Mainline ref and its actual common ancestor with the worktree.
     pub default_branch: Option<(String, String)>,
@@ -150,6 +152,7 @@ impl Session {
             location,
             worktree,
             inspection: None,
+            commits: vec![],
             tracking: Default::default(),
             default_branch: None,
             s: None,

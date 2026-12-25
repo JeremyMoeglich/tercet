@@ -25,6 +25,7 @@ impl<'a> Row<'a> {
         entry: &'a Entry,
         tree: Option<&'a crate::git::WorktreeLabel>,
         session: Option<&Session>,
+        view: String,
     ) -> Self {
         let location = &entry.location;
         let (name, target, detail) = if let Some(remote) = location.remote() {
@@ -43,11 +44,11 @@ impl<'a> Row<'a> {
                 Some(cmp) if cmp.live() && crate::git::branch_ref(&cmp.base) => {
                     format!("Since {}", crate::git::ref_label(&cmp.base))
                 }
-                _ => location.label(),
+                _ => view,
             };
             (tree.project.as_str().into(), tree.branch.clone(), detail)
         } else {
-            (location.name(), location.label(), String::new())
+            (location.name(), view, String::new())
         };
         Self {
             entry,
@@ -88,6 +89,7 @@ pub(super) fn field() -> Id {
 impl App {
     pub(in crate::app) fn load_places(&mut self) {
         self.places = Places::load();
+        self.name_commits();
         let roots: std::collections::BTreeSet<_> = self
             .places
             .0
@@ -311,7 +313,7 @@ impl App {
                         .chain(self.recent.iter())
                         .find(|r| s.matches(r))
                 });
-                Row::new(s, tree, session)
+                Row::new(s, tree, session, self.subjects.label(&s.location))
             })
             .filter(|row| row.matches(&words))
             .collect();
@@ -474,7 +476,7 @@ impl App {
                         "{}    {}\n{}\n{address}",
                         item.name,
                         item.target,
-                        entry.location.label()
+                        self.subjects.label(&entry.location)
                     ));
                 }
                 let action = |offset, icon, title| {

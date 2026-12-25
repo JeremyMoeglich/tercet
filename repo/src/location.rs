@@ -125,6 +125,20 @@ impl Location {
         Some(Self::local(root, Some(Compare::commit(id.into()))))
     }
 
+    /// The commit that this compares with its first parent.
+    pub fn one_commit(&self) -> Option<&str> {
+        match self {
+            Self::Remote { remote } => match &remote.target {
+                Target::Commit(id) => Some(id),
+                _ => None,
+            },
+            _ => {
+                let cmp = self.comparison()?;
+                (cmp.base == crate::git::PARENT).then_some(&cmp.target)
+            }
+        }
+    }
+
     pub fn place(&self) -> Place {
         match self {
             Self::Local { root, .. } | Self::Checkout { root, .. } => Place::Folder(root.clone()),

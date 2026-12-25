@@ -152,6 +152,7 @@ impl App {
             };
             ui.label(RichText::new(title).size(20.));
             ui.add_space(8.);
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             if let Some((name, action)) = &other
                 && button(ui, name, true).clicked()
             {

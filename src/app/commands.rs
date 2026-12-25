@@ -10,6 +10,7 @@ pub(super) enum Action {
     Refresh,
     Commits,
     CommitDetails,
+    Committed,
     OnServer,
     FileHistory,
     LineOrigin,
@@ -164,6 +165,7 @@ const COMMANDS: &[Command] = &[
     ("Check out for review…", None, Open(Checkout)),
     ("Commits in comparison", Some(keys::COMMITS), Commits),
     ("Show commit details", None, CommitDetails),
+    ("Show this change in its commit", None, Committed),
     ("Show one commit", None, Open(Revisions(Pick::Commit))),
     (
         "Browse snapshot at branch, tag or commit",
@@ -525,6 +527,7 @@ impl App {
             Saved(_) => true,
             Commits => r.in_git(),
             CommitDetails => r.single_commit().is_some(),
+            Committed => r.next_committed().is_some(),
             OnServer => r.location.remote().is_some(),
             Open(Checkout) => r.location.preview() && r.tracking.clone.is_some(),
             MainWorktree | Open(Log | Uses | Definition(_)) => false,
@@ -779,6 +782,7 @@ impl App {
                     self.open_log(crate::history::Request::Commit(id.into()));
                 }
             }
+            Committed => self.open_committed(ctx),
             OnServer => self.open_on_server(),
             EndInspection => self.end_inspection(ctx),
             FileHistory => {
@@ -880,8 +884,8 @@ impl App {
                     self.message(format!("Changed on disk at line {}", line + 1));
                 }
             }
-            Mark(advance) => self.mark_current(advance),
-            MarkRepeats => self.mark_repeats(),
+            Mark(advance) => self.mark_current(ctx, advance),
+            MarkRepeats => self.mark_repeats(ctx),
             MarkListed => self.mark_listed(),
             StepFile(back) => {
                 if let Some((depth, name)) = self.session.adjacent_member(back, false) {

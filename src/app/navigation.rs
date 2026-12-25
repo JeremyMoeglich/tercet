@@ -114,10 +114,12 @@ impl App {
         let location = &self.session.location;
         let hosted = location.remote().is_some();
         let cmp = self.session.comparison();
-        let comparison = cmp
-            .filter(|_| !hosted)
-            .map(Compare::label)
-            .unwrap_or_default();
+        let commit = self.session.s.as_ref().and_then(|s| s.commit.as_ref());
+        let comparison = match (cmp, commit) {
+            (_, Some(commit)) if !hosted => commit.subject.clone(),
+            (Some(cmp), _) if !hosted => cmp.label(),
+            _ => String::new(),
+        };
         let name = location.name();
         let comparison_width = measure(ui, &comparison);
         let room = ui.available_width();
@@ -219,11 +221,9 @@ impl App {
             return open;
         };
         let space = ui.available_width() - dropdown;
-        let title = if comparison_width <= space
-            || cmp.snapshot_only()
-            || cmp.automatic()
-            || cmp.base == crate::git::PARENT
-        {
+        let title = if commit.is_some() {
+            comparison.clone()
+        } else if comparison_width <= space || cmp.snapshot_only() || cmp.automatic() {
             fit(ui, &comparison, space)
         } else if crate::git::branch_ref(&cmp.target) && crate::git::branch_ref(&cmp.base) {
             fit_pair(
@@ -262,6 +262,9 @@ impl App {
                 popup,
             )
             .on_hover_ui(|ui| {
+                if commit.is_some() {
+                    return self.session.about_commit(ui);
+                }
                 ui.label(&comparison);
                 self.session.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Change start", keys::BASE));
@@ -390,7 +393,7 @@ impl App {
             let title = match view.remote() {
                 Some(_) if current => continue,
                 Some(remote) => format!("Back to {} · {}", remote.project.name(), remote.label()),
-                None => view.label(),
+                None => self.subjects.label(view),
             };
             let button = Button::new(fit(ui, &title, 326.)).selected(current);
             if ui.add(button).on_hover_text(title).clicked() {

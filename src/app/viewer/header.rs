@@ -341,6 +341,8 @@ impl App {
                         ui.weak("Continues through unreviewed files in Changes");
                     } else if let Some(next) = r.neighbor(false, Next::Unreviewed) {
                         ui.label(label(format!("Then open {next}"), DIM));
+                    } else if r.next_committed().is_some() {
+                        ui.weak("Continues in the commit");
                     }
                 }
             });
@@ -374,6 +376,24 @@ impl App {
             }
         }
         ui.separator();
+        let width = (ui.available_width() * 0.19).clamp(58., 164.);
+        if let Some(commit) = r.committed()
+            && ui.available_width() > 226.
+        {
+            let subject = cut(ui, &commit.subject, 1.6 * width, 13., ACCENT);
+            if ui
+                .add(Button::new(subject).frame_when_inactive(false))
+                .on_hover_ui(|ui| {
+                    ui.label("Show this change in its commit");
+                    ui.weak(&commit.subject);
+                })
+                .clicked()
+            {
+                action = Some(Committed);
+            }
+            ui.separator();
+            return action;
+        }
         let repeats = self.available(MarkRepeats);
         let caption = if advance == ShowUpdate {
             Some(match r.view.updates.len() {
@@ -390,11 +410,7 @@ impl App {
                     return format!("Line {}", n + 1);
                 }
                 let path = v.hit.path_on_side(r.s.as_deref(), v.hit.base);
-                fit(
-                    ui,
-                    hit.other_name(path),
-                    (ui.available_width() * 0.19).clamp(58., 164.),
-                )
+                fit(ui, hit.other_name(path), width)
             })
         };
         if let Some(caption) = caption
@@ -456,6 +472,7 @@ impl App {
         let version = match r.change().map(|c| c.kind) {
             _ if entry == Some(Mode::Current) => "New entry",
             _ if entry == Some(Mode::Previous) => "Deleted entry",
+            _ if r.committed().is_some() => "Committed",
             _ if matches!(r.route, Route::Gap(_)) => "No longer changed",
             _ if unchanged => "No changes",
             Some('A') if !r.snapshot_only() => "New file",

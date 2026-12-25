@@ -557,14 +557,11 @@ impl App {
         self.picker.revisions.checking = false;
         match result {
             Ok(Choice::Commit(id)) => {
-                let subject = self
-                    .picker
-                    .revisions
-                    .history
-                    .rows
+                let rows = &self.picker.revisions.history.rows;
+                let subject = rows
                     .iter()
                     .find(|row| row.oid == id && !row.subject.is_empty())
-                    .map_or_else(|| "Commit details…".into(), |row| row.subject.clone());
+                    .map(|row| row.subject.clone());
                 self.inspect(ctx, id, subject, None);
             }
             Ok(Choice::Start { name, oid }) => {

@@ -22,7 +22,7 @@ use std::{
 
 // Only hashes reach the disk. Nobody expects a viewer to keep parts of
 // the files they looked at.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Mark {
     change: u64,
     disk: Option<u64>,
@@ -79,7 +79,7 @@ pub fn reviewed(dir: &Path, location: &Location, commits: &[Commit]) -> HashSet<
     .collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Marks {
     pub active: HashSet<String>,
     saved: HashMap<String, Mark>,
@@ -106,23 +106,25 @@ pub fn dir() -> PathBuf {
         .join("tercet/marks")
 }
 
+// Never expand compressed data for a review mark. Above the limit, a write
+// invalidates the mark.
+fn digest(s: &Snapshot, path: &str, cancel: &dyn Fn() -> bool) -> Option<u64> {
+    const LIMIT: u64 = 8 << 20;
+    let mut src = Source::version(s, false, path, cancel).ok()?;
+    let whole = src.size <= LIMIT
+        && src.buffer_up_to(LIMIT).is_ok()
+        && src.size <= LIMIT
+        && src.prefix.len() as u64 == src.size;
+    whole.then(|| crate::files::raw_version(&src.prefix))
+}
+
 impl Check {
     pub fn run(mut self, s: &Snapshot, cancel: &dyn Fn() -> bool) -> Self {
-        for (path, digest) in &mut self.files {
+        for (path, found) in &mut self.files {
             if cancel() {
                 break;
             }
-            // Never expand compressed data for a review
-            // mark. Above the limit, a write invalidates the mark.
-            const LIMIT: u64 = 8 << 20;
-            if let Ok(mut src) = Source::version(s, false, path, cancel)
-                && src.size <= LIMIT
-                && src.buffer_up_to(LIMIT).is_ok()
-                && src.size <= LIMIT
-                && src.prefix.len() as u64 == src.size
-            {
-                *digest = Some(crate::files::raw_version(&src.prefix));
-            }
+            *found = digest(s, path, cancel);
         }
         self
     }
@@ -182,6 +184,28 @@ impl Marks {
         Ok(())
     }
 
+    /// Mark the files of a commit that holds exactly the changes marked here.
+    pub fn follow(&self, dir: &Path, commit: &Location, s: &Snapshot) -> Result<()> {
+        let mut next = Self::default();
+        next.read(dir, commit)?;
+        next.refresh(s, &Changes::All);
+        for (path, mark) in &self.saved {
+            let Some(change) = markable(s, path) else {
+                continue;
+            };
+            // Staged changes already name what gets committed.
+            let same = identity(change) == mark.change
+                || identity(&change.uncommitted()) == mark.change
+                    && mark.disk.is_some()
+                    && mark.disk == digest(s, path, &|| false);
+            if same {
+                let path = path.as_str().into();
+                next.set(s, &[path], true, None, &Repeats::default());
+            }
+        }
+        next.save()
+    }
+
     // Leave the file to whichever window has the place next.
     pub fn release(&mut self) {
         self.file = None;
@@ -191,6 +215,10 @@ impl Marks {
     /// Whether some marks may still turn out to hold.
     pub fn checking(&self) -> bool {
         self.checking.is_some()
+    }
+
+    pub fn any(&self, paths: &[String]) -> bool {
+        paths.iter().any(|path| self.saved.contains_key(path))
     }
 
     pub fn complete(&self) -> bool {
@@ -522,5 +550,54 @@ fn a_commit_is_reviewed_once_every_file_is_marked() -> Result<()> {
     marks.read(dir, &commit)?;
     marks.refresh(&s, &Changes::All);
     assert!(marks.complete());
+    Ok(())
+}
+
+#[test]
+fn marks_follow_their_changes_into_a_commit() -> Result<()> {
+    use crate::git::{Compare, INDEX, Local, index};
+    use tercet_repo::fixtures::{commit, init, run};
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    let none = Repeats::default();
+    for layer in [Local::All, Local::Staged] {
+        let repo = init();
+        let root = repo.path();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text);
+        for path in ["same", "gone", "later"] {
+            write(path, "old\n")?;
+        }
+        commit(root);
+        write("same", "new\n")?;
+        write("later", "new\n")?;
+        write("added", "new\n")?;
+        fs::remove_file(root.join("gone"))?;
+        run(root, &["add", "-A"]);
+        let cmp = layer.comparison();
+        let staged = cmp.target == INDEX;
+        let s = index(root, &cmp)?;
+        let files: Vec<Arc<str>> = s.changes.keys().map(|p| p.as_str().into()).collect();
+        let mut marks = Marks::default();
+        marks.refresh(&s, &Changes::All);
+        let check = marks.set(&s, &files, true, None, &none);
+        assert_eq!(check.is_none(), staged);
+        if let Some(check) = check {
+            marks.checked(check.run(&s, &|| false));
+        }
+        write("later", "newer\n")?;
+        commit(root);
+        let cmp = Compare::commit(crate::git::resolve(root, "HEAD")?);
+        let place = Location::local(root.into(), Some(cmp.clone()));
+        let s = index(root, &cmp)?;
+        marks.follow(dir, &place, &s)?;
+        let mut marks = Marks::default();
+        marks.read(dir, &place)?;
+        marks.refresh(&s, &Changes::All);
+        assert_eq!(
+            marks.active,
+            ["added", "gone", "same"].map(Into::into).into()
+        );
+        assert!(!marks.complete());
+    }
     Ok(())
 }

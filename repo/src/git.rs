@@ -573,6 +573,15 @@ impl Change {
         self.similarity == Some(100) && self.modes[0] == self.modes[1]
     }
 
+    /// The same change before it was committed. A file on disk has no object.
+    pub fn uncommitted(&self) -> Self {
+        let old = self.blobs.split(' ').next().filter(|_| self.kind != 'A');
+        Self {
+            blobs: old.unwrap_or_default().into(),
+            ..self.clone()
+        }
+    }
+
     // What a submodule went through, as a comparison inside it. On disk that
     // includes its uncommitted edits. A new one has no earlier commit.
     pub fn submodule(&self, live: bool) -> Option<Compare> {
@@ -639,6 +648,8 @@ pub struct Snapshot {
     pub branch: String,
     pub operation: String,
     pub automatic: Option<Automatic>,
+    /// What this shows, if it is one commit compared with its parent.
+    pub commit: Option<crate::history::Commit>,
     // These have an index version different from both HEAD and disk.
     pub partial: std::collections::BTreeSet<String>,
     pub changes: BTreeMap<String, Change>,
@@ -651,6 +662,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether HEAD is a branch rather than a commit.
+    pub fn attached(&self) -> bool {
+        let detached = |id: &String| self.branch == worktree::detached(id);
+        !self.head.as_ref().is_some_and(detached)
+    }
+
     /// None if this side is read from disk.
     pub fn revision(&self, base: bool) -> Option<&str> {
         match &self.left {
@@ -1274,6 +1291,11 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 files.retain(|p| !state.missing.contains(p));
             }
         }
+        let commit = right
+            .as_deref()
+            .filter(|_| compare.base == PARENT)
+            .map(|id| crate::history::Commit::read(root, id, cancel))
+            .transpose()?;
         ensure!(!cancel(), "Cancelled");
         // The untracked paths and index entries are each already sorted.
         files.sort();
@@ -1313,6 +1335,7 @@ pub fn scan(root: &Path, compare: &Compare, cancel: &(dyn Fn() -> bool + Sync)) 
                 branch,
                 operation: operation.label,
                 automatic,
+                commit,
                 partial: state.partial,
                 changes,
                 files,

@@ -80,6 +80,8 @@ pub enum Event {
         tree_changed: bool,
         // If they were found in time to list the files just once.
         repeats: Option<Repeats>,
+        // Made since the last one, the latest first.
+        commits: Vec<history::Commit>,
     },
     Repeats(Weak<Snapshot>, Repeats),
     Moves(Weak<Snapshot>, crate::moves::Links),
@@ -109,6 +111,8 @@ pub enum Event {
     Outline(Result<lsp::Outline, String>),
     Progress(String, Option<String>),
     ProjectBranches(git::ProjectBranches),
+    // Of commits by their ID.
+    Subjects(Vec<(String, String)>),
     Worktrees(Result<git::Checkouts, String>),
     Summary(PathBuf, String),
 }
@@ -330,6 +334,33 @@ impl Jobs {
         self.background(self.scan.generation.current(), move |cancel| {
             Event::Marks(check.run(&s, cancel))
         })
+    }
+
+    /// Take review marks along into the commits that hold the same changes,
+    /// wherever the reader goes in the meantime.
+    pub fn follow_marks(
+        &self,
+        marks: marks::Marks,
+        location: crate::location::Location,
+        root: PathBuf,
+        commits: Vec<history::Commit>,
+    ) {
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            let follow = |commit: &history::Commit| {
+                let Some(to) = location.commit(&commit.id) else {
+                    return Ok(());
+                };
+                let s = git::index(&root, &Compare::commit(commit.id.clone()))?;
+                marks.follow(&marks::dir(), &to, &s)
+            };
+            for commit in commits.iter().filter(|c| marks.any(&c.paths)) {
+                if let Err(e) = follow(commit) {
+                    let e = format!("Could not keep review marks for a commit · {e}");
+                    return emit(None, Event::Error(e));
+                }
+            }
+        });
     }
 
     /// Show a file, then decode the images that a step could open next.
@@ -645,6 +676,18 @@ impl Jobs {
             |branches| Event::ProjectBranches(branches.unwrap_or_default()),
             move |stale| Ok(git::project_branches(roots, stale)),
         );
+    }
+
+    /// What these commits are called, by the folder of their repository.
+    pub fn subjects(&self, commits: std::collections::BTreeMap<PathBuf, Vec<String>>) {
+        let emit = self.send.clone();
+        thread::spawn(move || {
+            for (root, ids) in commits {
+                if let Ok(subjects) = history::subjects(&root, &ids) {
+                    emit(None, Event::Subjects(subjects));
+                }
+            }
+        });
     }
 
     pub fn worktrees(&self, root: PathBuf) {

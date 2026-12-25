@@ -249,6 +249,10 @@ impl Worker {
                         tickets: [id.clone(), analyses.start()],
                         early: send,
                     });
+                    // Without them, only the way there is missing.
+                    let commits = previous
+                        .as_ref()
+                        .and_then(|old| history::arrived(old, &s, stale).ok());
                     let count = || match &mut pair {
                         Some(pair) => Ok(pair.count(&s, crate::diff::counts, &stale)),
                         None => git::scan_stats(&s, &stale),
@@ -274,6 +278,7 @@ impl Worker {
                             changes: if missed_edits { Changes::All } else { changes },
                             tree_changed,
                             repeats,
+                            commits: commits.unwrap_or_default(),
                         });
                         drop(early);
                         previous = Some(s.snapshot.clone());

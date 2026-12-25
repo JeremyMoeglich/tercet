@@ -94,13 +94,13 @@ After a lookup, press **Ctrl+Enter** or click the return arrow to go back withou
 
 **Ctrl+Shift+G** lists the commits in the comparison, or the history leading to the selected revision, with the files and lines each one changed. A check means you have reviewed all of its files. In a comparison, the oldest commit you haven't reviewed is selected. Press Enter to open it, or click one of its files to start there. The same keys bring the list back where you left it.
 
+When the change you are reading is committed, the commit appears beside **Committed** above the file. Click it, or press **Ctrl+Enter** once nothing else is left to review, to go on at the same place in the commit. Files you had marked keep their marks there if they were committed as they were.
+
 **Ctrl+Enter** on the last unreviewed file of a commit opens the list again with the next newer one selected. Press Enter or Ctrl+Enter to go on. Click the comparison name in the toolbar to return to it.
 
-The field above the list searches messages, authors, dates and the start of commit IDs. From three characters on it also finds commits that **added or removed** that text, which tells you when a function appeared or disappeared. These follow the other matches, name the file and open at the first changed line with the text. This part ignores case and searches the entire history, so it can take a few seconds in a large repository.
+The field above the list searches messages, authors, dates and the start of commit IDs. From three characters on it also finds commits that **added or removed** that text, which tells you when a function appeared or disappeared. These follow the other matches and open at the first such line. This part ignores case and searches the entire history, which can take a few seconds.
 
 **Ctrl+Shift+H** follows one file's history across renames in the same kind of list, with the lines changed in that file. **Alt+H** shows the origin of the current line.
-
-An author who wrote nearly every commit in a list is left out of its rows. The selected commit always names its author.
 
 ### Find what uses a name
 

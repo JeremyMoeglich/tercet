@@ -134,6 +134,20 @@ impl Session {
             && self.s.as_ref().is_some_and(|s| s.changes.is_empty())
     }
 
+    /// The commit that took the open file out of the changes.
+    pub(super) fn committed(&self) -> Option<&crate::history::Commit> {
+        let path = &self.current.as_ref()?.path;
+        let gap = matches!(self.route, Route::Gap(_));
+        self.commits.iter().find(|c| gap && c.paths.contains(path))
+    }
+
+    /// Where to go on reading what was committed.
+    pub(super) fn next_committed(&self) -> Option<&crate::history::Commit> {
+        let empty = self.s.as_ref().is_some_and(|s| s.changes.is_empty());
+        self.committed()
+            .or_else(|| self.commits.first().filter(|_| empty))
+    }
+
     // When the current file can't be marked, Advance still continues
     // through the other files, from the same position in Changes. An empty
     // commit has none and leads to the next one.
@@ -199,6 +213,12 @@ impl Session {
                 return (
                     title.into(),
                     Some(("Review staged changes".into(), Working(Local::Staged))),
+                );
+            }
+            if let Some(commit) = self.next_committed() {
+                return (
+                    "Committed as".into(),
+                    Some((commit.subject.clone(), Committed)),
                 );
             }
             let all = Some(("Uncommitted changes".into(), Working(Local::All)));
@@ -679,7 +699,7 @@ impl App {
         }
     }
 
-    pub(super) fn mark_current(&mut self, advance: bool) {
+    pub(super) fn mark_current(&mut self, ctx: &Context, advance: bool) {
         if !(advance && self.session.skip_mark()) {
             let Some(hit) = &self.session.current else {
                 return;
@@ -688,7 +708,7 @@ impl App {
             self.mark(&[hit.path.as_str().into()], on);
         }
         if advance {
-            self.advance();
+            self.advance(ctx);
         }
     }
 
@@ -699,11 +719,11 @@ impl App {
         }
     }
 
-    pub(super) fn mark_repeats(&mut self) {
+    pub(super) fn mark_repeats(&mut self, ctx: &Context) {
         if let Some((_, files)) = self.session.repeated() {
             let files = files.to_vec();
             self.mark(&files, true);
-            self.advance();
+            self.advance(ctx);
         }
     }
 
@@ -729,8 +749,13 @@ impl App {
         }
     }
 
-    fn advance(&mut self) {
-        if !self.step_file(false, Next::Unreviewed) && !self.next_commit() {
+    fn advance(&mut self, ctx: &Context) {
+        if self.step_file(false, Next::Unreviewed) || self.next_commit() {
+            return;
+        }
+        if self.session.next_committed().is_some() {
+            self.open_committed(ctx);
+        } else {
             self.message("No other unreviewed files".into());
         }
     }
@@ -1243,6 +1268,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(12.);
                 ui.vertical(|ui| {
+                    ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                     let (title, other) = self.session.empty_list();
                     ui.label(label(title, DIM));
                     ui.add_space(5.);

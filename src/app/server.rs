@@ -331,7 +331,8 @@ impl App {
         };
         let pr = self.session.pull_request();
         let current = !self.session.tracking.outdated(&self.session.location);
-        let target = remote.label();
+        let commit = self.session.s.as_ref().and_then(|s| s.commit.as_ref());
+        let target = commit.map_or_else(|| remote.label(), |c| c.subject.clone());
         let room = ui.available_width() - 70.;
         let name = if let Some(pr) = pr {
             let title = format!("{target}  {}", pr.title);
@@ -364,8 +365,12 @@ impl App {
                         ui.label(format!("Into {}", pr.branch));
                     }
                 }
+                if commit.is_some() {
+                    self.session.about_commit(ui);
+                } else {
+                    self.session.endpoints(ui, Mode::Compare);
+                }
                 ui.label(remote.url());
-                self.session.endpoints(ui, Mode::Compare);
                 ui.label(hint(ui, "Browse on server", keys::SERVER));
             });
         self.comparison_popup(ui, &browse);
