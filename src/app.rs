@@ -11,6 +11,7 @@ mod navigation;
 mod picker;
 mod places;
 mod results;
+mod review;
 mod server;
 mod session;
 mod sidebar;
@@ -42,8 +43,9 @@ use crate::{
 };
 use eframe::egui::{Frame, *};
 use places::Switch;
+use review::Next;
 use session::{Recent, Session};
-use sidebar::Next;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
