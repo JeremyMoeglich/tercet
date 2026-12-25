@@ -555,22 +555,24 @@ impl App {
 
     fn refusal(&self, action: Action) -> String {
         let r = &self.session;
-        let git = matches!(
-            action,
-            Open(Trees | Revisions(_) | Server) | Commits | FileHistory | LineOrigin
-        );
+        let git = match action {
+            Open(Trees | Revisions(_) | Server) | Commits | FileHistory | LineOrigin => {
+                r.location.comparison().is_none() && !r.location.preview()
+            }
+            StepChange(_) | Mark(_) | MarkRepeats => !r.location.scanned(),
+            _ => false,
+        };
         let project = match action {
             Symbol(_) => r.symbol().is_some(),
             Open(Paths | Content) | Filter | Sidebar | Locate => true,
-            StepResult(_) | StepFile(_) | Mark(_) | MarkRepeats => true,
-            StepChange(_) => r.location.pair().is_none(),
+            StepResult(_) | StepFile(_) => true,
             _ => git && r.worktree.is_some(),
         };
         if project && r.location.single_file().is_some() {
             // The way on is in the toolbar.
             return format!("This needs the project · {}", r.around());
         }
-        if git && r.location.comparison().is_none() && !r.location.preview() {
+        if git {
             return "This needs a Git repository".into();
         }
         match action {
@@ -1196,6 +1198,7 @@ impl App {
 
     fn dispatch_shortcut(&mut self, ctx: &Context) {
         let finding = crate::find::typing(ctx);
+        let field = ctx.egui_wants_keyboard_input();
         let mut refused = None;
         let found = ctx.input(|i| {
             keys::presses(i).find_map(|(key, modifiers, repeat)| {
@@ -1224,7 +1227,9 @@ impl App {
                         return false;
                     }
                     let available = self.available(*action);
-                    if !available && self.dialog.is_none() {
+                    // A field moves by a word or deletes one with these.
+                    let word = field && matches!(action, Navigate(_) | Open(Trees));
+                    if !available && self.dialog.is_none() && !word {
                         refused = Some(*action);
                     }
                     available
@@ -1233,8 +1238,7 @@ impl App {
         });
         if let Some((shortcut, action)) = found {
             if (!matches!(action, Symbol(_))
-                || (!Popup::is_any_open(ctx)
-                    && (self.session.view.find.open || !ctx.egui_wants_keyboard_input())))
+                || (!Popup::is_any_open(ctx) && (self.session.view.find.open || !field)))
                 && ctx.input_mut(|i| keys::consume(i, shortcut))
             {
                 self.run(ctx, action);
