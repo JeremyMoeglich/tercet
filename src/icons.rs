@@ -242,12 +242,7 @@ impl Icons {
     pub fn button(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
         let color = if active { ACCENT } else { FG };
         let image = self.image(icon, color);
-        let btn = if title.is_empty() {
-            Button::new(image)
-        } else {
-            Button::new((image, label(title, color)))
-        };
-        Self::control(ui, btn, active)
+        Self::control(ui, named(image, title, color), active)
     }
 
     /// A button that turns into its opposite in place, with room for both names.
@@ -265,7 +260,7 @@ impl Icons {
 
     pub fn dropdown(&self, ui: &mut Ui, icon: Icon, title: &str, active: bool) -> Response {
         let color = if active { ACCENT } else { FG };
-        let btn = Button::new((self.image(icon, color), label(title, color)))
+        let btn = named(self.image(icon, color), title, color)
             .truncate()
             .right_text(self.image(Icon::ChevronDown, color));
         Self::control(ui, btn, active)
@@ -278,6 +273,15 @@ impl Icons {
                 .frame_when_inactive(active)
                 .stroke(Stroke::NONE),
         )
+    }
+}
+
+// Where nothing is left of a name, the icon says as much alone.
+fn named<'a>(image: Image<'a>, title: &str, color: Color32) -> Button<'a> {
+    if matches!(title, "" | "…") {
+        Button::new(image)
+    } else {
+        Button::new((image, label(title, color)))
     }
 }
 

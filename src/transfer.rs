@@ -7,7 +7,7 @@ use crate::{
     },
     pages::Spool,
     selection::{SMALL_TEXT_LIMIT, Selection},
-    theme::{BORDER, DIM, MINUS, POPUP, button, label},
+    theme::{BORDER, DIM, MINUS, POPUP, button, label, picker_width},
     work::{Work, caught},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -339,7 +339,7 @@ impl Transfer {
             )
             .backdrop_color(Color32::from_black_alpha(40))
             .show(ctx, |ui| {
-                ui.set_width(410.);
+                ui.set_width(picker_width(ctx, 410.));
                 if let Some(error) = &self.error {
                     ui.heading("Transfer failed");
                     ui.label(label(error, MINUS));

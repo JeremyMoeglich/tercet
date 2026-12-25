@@ -133,7 +133,7 @@ impl App {
             )
         };
         let mut picked = None;
-        let width = (ctx.content_rect().width() - 32.).clamp(170., 328.);
+        let width = 328.;
         let height = (ctx.content_rect().bottom() - anchor.bottom() - 90.).clamp(54., 432.);
         // The click in the View menu can arrive in one frame with its
         // release. It opened this picker and cannot also dismiss it.

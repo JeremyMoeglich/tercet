@@ -1103,10 +1103,8 @@ impl App {
             }
             let r = &self.session;
             let listed = r.tree.files.len();
-            let count = |long: String, short: String| {
-                [long, short]
-                    .into_iter()
-                    .find(|text| measure(ui, text) <= ui.available_width())
+            let count = |variants: Vec<String>| {
+                (variants.into_iter()).find(|text| measure(ui, text) <= ui.available_width())
             };
             if !r.filter.all
                 && let Some(s) = &r.s
@@ -1114,8 +1112,11 @@ impl App {
             {
                 let reviewed = r.marks.active.len();
                 let total = s.changes.len();
-                let long = format!("{reviewed} of {total} reviewed");
-                let Some(text) = count(long, format!("{reviewed}/{total}")) else {
+                let Some(text) = count(vec![
+                    format!("{reviewed} of {total} reviewed"),
+                    format!("{reviewed}/{total}"),
+                    format!("{}%", reviewed * 100 / total.max(1)),
+                ]) else {
                     return;
                 };
                 let progress = ui.add(Label::new(label(text, PLUS)).sense(Sense::click()));
@@ -1137,7 +1138,7 @@ impl App {
                 } else {
                     format!("{listed} files")
                 };
-                if let Some(text) = count(long, listed.to_string()) {
+                if let Some(text) = count(vec![long, listed.to_string()]) {
                     ui.label(label(text, DIM)).on_hover_text("Files listed");
                 }
             }

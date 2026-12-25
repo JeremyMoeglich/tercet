@@ -697,7 +697,7 @@ impl App {
                     || log.page.rows.len() > 1
                     || !self.picker.list.query.is_empty()
                     || shallow);
-            let width = (ctx.content_rect().width() - 92.).min(if filter { WIDTH } else { 620. });
+            let width = picker_width(ctx, if history { WIDTH } else { 620. });
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -901,7 +901,9 @@ impl App {
                         {
                             ui.ctx().copy_text(entry.id.clone());
                         }
-                        if button(ui, "Copy message", false).clicked() {
+                        if ui.available_width() > 120.
+                            && button(ui, "Copy message", false).clicked()
+                        {
                             let text = format!("{}\n\n{}", entry.subject, entry.body);
                             ui.ctx().copy_text(text.trim_end().into());
                         }

@@ -55,6 +55,27 @@ impl Picker {
             }
         });
         let mut picker_tab = self.tab;
+        let mut tabs = |ui: &mut Ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (tab, name) in [
+                    (Tab::Tags, "Tags"),
+                    (Tab::Fetched, "Last fetched"),
+                    (Tab::Branches, "Local branches"),
+                    (Tab::Graph, "Graph"),
+                ] {
+                    let response = button(ui, name, picker_tab == tab);
+                    if response.clicked() {
+                        picker_tab = tab;
+                    }
+                    if tab == Tab::Fetched {
+                        response.on_hover_text(
+                            "Remote-tracking branches stored in this repository. No server request.",
+                        );
+                    }
+                }
+            });
+        };
+        let wide = ui.available_width() > 780.;
         ui.horizontal(|ui| {
             if kind == Pick::Range {
                 ui.label(RichText::new("Choose start").size(16.).strong());
@@ -74,7 +95,8 @@ impl Picker {
                         break;
                     }
                     let rev = crate::git::ref_label(rev);
-                    let name = fit(ui, rev, 109.);
+                    let room = ui.available_width() - measure(ui, title) - 40.;
+                    let name = fit(ui, rev, room.min(109.));
                     if button(ui, format!("{title}  {name}"), pick == kind)
                         .on_hover_text(hint(ui, &format!("{title} {rev}"), shortcut))
                         .clicked()
@@ -93,25 +115,17 @@ impl Picker {
             if !self.loaded || self.checking {
                 spinner(ui, 14.);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (tab, name) in [
-                    (Tab::Tags, "Tags"),
-                    (Tab::Fetched, "Last fetched"),
-                    (Tab::Branches, "Local branches"),
-                    (Tab::Graph, "Graph"),
-                ] {
-                    let response = button(ui, name, picker_tab == tab);
-                    if response.clicked() {
-                        picker_tab = tab;
-                    }
-                    if tab == Tab::Fetched {
-                        response.on_hover_text(
-                            "Remote-tracking branches stored in this repository. No server request.",
-                        );
-                    }
-                }
-            });
+            if wide {
+                tabs(ui);
+            }
         });
+        if !wide {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().button_padding.x = 5.;
+                tabs(ui);
+            });
+        }
         (next, picker_tab)
     }
 
@@ -617,8 +631,7 @@ impl App {
 
     pub(super) fn revision_picker(&mut self, ctx: &Context, pick: Pick) {
         let anchor = self.revision_button;
-        let width = (ctx.content_rect().width() - 60.).clamp(310., 860.);
-        let height = (ctx.content_rect().bottom() - anchor.bottom() - 155.).max(60.);
+        let width = picker_width(ctx, 860.);
         let opening = self.picker.focus;
         let menu = anchored(
             ctx,
@@ -626,7 +639,7 @@ impl App {
             anchor.with_min_x(anchor.left().min(ctx.content_rect().right() - width - 40.)),
             false,
             width,
-            |ui| self.revision_list(ui, pick, height),
+            |ui| self.revision_list(ui, pick),
         );
         if dismiss_picker(ctx, opening, anchor, &menu.response) {
             self.close();
@@ -645,7 +658,7 @@ impl App {
         }
     }
 
-    fn revision_list(&mut self, ui: &mut Ui, kind: Pick, height: f32) -> Option<Compare> {
+    fn revision_list(&mut self, ui: &mut Ui, kind: Pick) -> Option<Compare> {
         let mut cmp = self.range_input()?;
         let (next, picker_tab) = self.picker.revisions.header(ui, kind, &cmp);
         if kind != next {
@@ -674,6 +687,7 @@ impl App {
         if field.changed() || changed {
             self.reset_revisions();
         }
+        let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 72.).max(60.);
         let picker = &mut self.picker.revisions;
         let reset = std::mem::take(&mut picker.reset);
         if reset {

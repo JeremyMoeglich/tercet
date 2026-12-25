@@ -138,13 +138,9 @@ impl Zoom {
                     self.scale = Some(1.);
                     self.pan = Vec2::ZERO;
                 }
-                let (tip, fits) = if background.is_some() {
-                    ("Fit image · double-click", self.pan == Vec2::ZERO)
-                } else {
-                    ("Fit page · double-click", true)
-                };
+                let fits = background.is_none() || self.pan == Vec2::ZERO;
                 if button(ui, "Fit", fits && self.scale.is_none())
-                    .on_hover_text(tip)
+                    .on_hover_text("Fit in the window · double-click")
                     .clicked()
                 {
                     self.fit();
@@ -437,9 +433,10 @@ impl ImageView<'_> {
         bar: Rect,
         fit: f32,
     ) {
-        let center = pos2(bar.center().x.max(bar.left() + 138.), bar.center().y);
-        let controls = Rect::from_center_size(center, vec2(276., 28.));
-        let background = Some(&mut prefs.background);
+        let all = bar.width() > 276.;
+        let size = vec2(if all { 276. } else { 162. }, 28.);
+        let controls = Rect::from_center_size(bar.center(), size);
+        let background = all.then_some(&mut prefs.background);
         view.zoom.at.controls(ui, icons, controls, fit, background);
         let margin = bar.shrink2(vec2(12., 0.));
         let mut right = margin;

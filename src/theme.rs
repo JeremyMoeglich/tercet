@@ -207,6 +207,12 @@ pub fn measure_font(ui: &Ui, text: &str, font: FontId) -> f32 {
         .x
 }
 
+/// The width of a picker or dialog. Leaves room for its frame and for some of
+/// the window around it.
+pub fn picker_width(ctx: &Context, most: f32) -> f32 {
+    (ctx.content_rect().width() - 56.).min(most)
+}
+
 /// A file can have a line break in its name, which must not spill into the
 /// row below.
 pub fn one_line(name: &str) -> std::borrow::Cow<'_, str> {
@@ -255,8 +261,12 @@ pub fn fit_font(ui: &Ui, text: &str, width: f32, font: FontId) -> String {
     }
     let mut parts = text.grapheme_indices(true);
     let (mut start, mut end) = (0, text.len());
+    let room = width - measure_font(ui, "…", font.clone());
+    if room < 0. {
+        return String::new();
+    }
     ui.fonts_mut(|fonts| {
-        let room = width - fonts.glyph_width(&font, '…') - 2.;
+        let room = room - 2.;
         let (mut left, mut right) = (0., 0.);
         while let Some((pos, grapheme)) = if left <= right {
             parts.next()

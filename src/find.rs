@@ -754,6 +754,9 @@ impl Find {
                 // Reserve enough room for both numbers even when stepping backwards.
                 let count = position.map_or(0, |(_, count)| count);
                 let counter = measure(ui, &format!("{count} of {count}")) + 4.;
+                // Without room for the switches, only those that are on show.
+                // Their keys always work.
+                let roomy = ui.available_width() > 380.;
                 let button = if ui.available_width() < 660. {
                     ui.spacing_mut().button_padding.x = 5.;
                     28.
@@ -761,10 +764,18 @@ impl Find {
                     34.
                 };
                 ui.spacing_mut().item_spacing.x = 3.;
-                let controls = 6. * button + 8. * ui.spacing().item_spacing.x;
+                let p = &self.pattern;
+                let shown = [p.case, p.word, p.regex].map(|on| on || roomy);
+                let buttons = 3 + shown.iter().filter(|shown| **shown).count();
+                let controls = buttons as f32 * (button + ui.spacing().item_spacing.x)
+                    + 2. * ui.spacing().item_spacing.x;
                 let room = ui.available_width() - controls;
-                let counter = counter.max((room - 44.).min(100.));
-                let width = (room - counter).clamp(44., 360.);
+                let counter = if room < counter + 60. {
+                    0.
+                } else {
+                    counter.max((room - 60.).min(100.))
+                };
+                let width = (room - counter).min(360.);
                 let edit = TextEdit::singleline(&mut self.pattern.query)
                     .id(field())
                     .desired_width(width)
@@ -774,12 +785,15 @@ impl Find {
                 let focus = std::mem::take(&mut self.focus);
                 let res = crate::theme::search_field(ui, edit, focus);
                 let mut changed = res.changed();
-                for (on, toggle) in [
+                let toggles = [
                     (&mut self.pattern.case, Toggle::CASE),
                     (&mut self.pattern.word, Toggle::WORD),
                     (&mut self.pattern.regex, Toggle::REGEX),
-                ] {
-                    if toggle.show(ui, icons, on, res.has_focus()) {
+                ];
+                for ((on, toggle), shown) in toggles.into_iter().zip(shown) {
+                    let mut switched = res.has_focus() && toggle.typed(ui, on);
+                    switched |= shown && toggle.show(ui, icons, on);
+                    if switched {
                         changed = true;
                         res.request_focus();
                     }
@@ -897,15 +911,21 @@ impl Toggle {
     }
 
     /// Returns whether it was switched.
-    pub fn show(self, ui: &mut Ui, icons: &Icons, on: &mut bool, typing: bool) -> bool {
+    pub fn show(&self, ui: &mut Ui, icons: &Icons, on: &mut bool) -> bool {
         let key = ui.ctx().format_shortcut(&self.key);
         let clicked = icons
             .button(ui, self.icon, "", *on)
             .on_hover_text(format!("{}   {key}", self.name))
             .clicked();
-        let switched = clicked || typing && ui.input_mut(|i| keys::consume(i, self.key));
-        *on ^= switched;
-        switched
+        *on ^= clicked;
+        clicked
+    }
+
+    /// The same with its key.
+    pub fn typed(&self, ui: &Ui, on: &mut bool) -> bool {
+        let typed = ui.input_mut(|i| keys::consume(i, self.key));
+        *on ^= typed;
+        typed
     }
 }
 
@@ -932,6 +952,9 @@ impl Input {
         more: bool,
         error: Option<&str>,
     ) {
+        if self.counter.width() == 0. {
+            return;
+        }
         let status = match position {
             _ if error.is_some() => "Search failed".into(),
             None => "Searching…".into(),

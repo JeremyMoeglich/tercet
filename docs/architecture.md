@@ -71,13 +71,15 @@ them over before drawing if the preference has changed since.
 ## Keeping the page still
 
 Nothing on screen moves unless the reader moved it. What comes and goes on its
-own either lies over a corner, as messages and progress do, or takes its room
-at the bottom, as warnings, the bar of Find and the notes under the file list
-do. The rows in view of a file list keep their place, but a list at its top
-shows new files there unless the pointer is over it. The notes above a file
-are the exception. Text scrolls by their height, so they cover lines instead
-of pushing them down. Tooltips of a list open [beside](../src/theme.rs) the
-row, not over the next ones, and say only what the row doesn't.
+own lies over a corner, as messages and progress do, takes room at the bottom,
+as warnings, the bar of Find and the notes under the file list do, or stands
+between the path and the controls of the header. The rows in view of a file
+list keep their place, but a list at its top shows new files there unless the
+pointer is over it. The notes above a file are the exception. Text scrolls by
+their height, so they cover lines instead of pushing them down. Tooltips of a
+list open [beside](../src/theme.rs) the row, not over the next ones, and say
+only what the row doesn't. An error goes below the rows of a picker, which gets
+its width from [picker_width](../src/theme.rs) to fit any window.
 
 ## Adding a viewer
 

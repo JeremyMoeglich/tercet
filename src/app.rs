@@ -72,6 +72,7 @@ fn menu_at<T>(anchor: &Response, width: f32, contents: impl FnOnce(&mut Ui) -> T
     Popup::menu(anchor)
         .show(|ui| {
             let height = (ui.ctx().content_rect().bottom() - anchor.rect.bottom() - 18.).max(60.);
+            let width = picker_width(ui.ctx(), width);
             ui.set_width(width + 5.);
             let mut scroll = ScrollArea::vertical().max_height(height);
             if anchor.clicked() {
@@ -158,7 +159,7 @@ fn anchored<T>(
             if ui.is_sizing_pass() {
                 ui.ctx().request_discard("Place picker");
             }
-            ui.set_width(width);
+            ui.set_width(picker_width(ctx, width));
             draw(ui)
         })
         .expect("always open with a fixed anchor")
@@ -841,6 +842,7 @@ impl eframe::App for App {
         }
         self.warnings(ui);
         let mut corner = ui.available_rect_before_wrap();
+        let mut edge = None;
         let welcome = self.session.location.empty();
         if welcome {
             if self.dialog.is_none() {
@@ -858,24 +860,16 @@ impl eframe::App for App {
             if !self.sidebar_hidden && self.session.location.single_file().is_none() {
                 // A narrow window limits the sidebar without forgetting
                 // the width that was chosen.
-                let limit = (ui.available_width() * 0.5).clamp(220., 560.);
+                let limit = (ui.available_width() * 0.5).max(180.);
                 let panel = Panel::left("sidebar")
                     .resizable(false)
-                    .exact_size(self.preferences.sidebar.clamp(220., limit))
+                    .exact_size(self.preferences.sidebar.clamp(220., 560.).min(limit))
                     .frame(Frame::new().fill(PANEL))
                     .show(ui, |ui| self.sidebar(ui));
                 let end = panel.inner;
                 let panel = panel.response.rect;
                 corner = panel.with_max_y(end);
-                if let Some(x) = divider(
-                    ui,
-                    "sidebar-edge",
-                    panel.right() - 0.5,
-                    panel.y_range(),
-                    panel.left() + SIDEBAR,
-                ) {
-                    self.preferences.sidebar = (x - panel.left()).clamp(220., 560.);
-                }
+                edge = Some(panel);
             }
         }
         CentralPanel::no_frame()
@@ -885,6 +879,18 @@ impl eframe::App for App {
                     self.viewer(ui)
                 }
             });
+        // On top of the text, which would take the pointer on its side.
+        if let Some(panel) = edge
+            && let Some(x) = divider(
+                ui,
+                "sidebar-edge",
+                panel.right() - 0.5,
+                panel.y_range(),
+                panel.left() + SIDEBAR,
+            )
+        {
+            self.preferences.sidebar = (x - panel.left()).clamp(220., 560.);
+        }
         self.activity(ui, corner);
         if self.transfer.modal() {
             self.transfer.show(&ctx);

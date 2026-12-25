@@ -31,6 +31,15 @@ impl Session {
     }
 }
 
+// What the button of a review does now.
+struct ReviewButton {
+    action: Action,
+    icon: Icon,
+    color: Color32,
+    name: &'static str,
+    key: KeyboardShortcut,
+}
+
 impl App {
     pub(super) fn file_header(&mut self, ui: &mut Ui, hit: &Hit) -> Option<Format> {
         for side in [1, 0] {
@@ -68,7 +77,10 @@ impl App {
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
             ui.spacing_mut().item_spacing.x = 2.;
-            action = self.review_controls(ui, hit);
+            let button = self.review_button(hit);
+            if let Some(button) = &button {
+                action = self.review_controls(ui, hit, button);
+            }
             // Switching back and forth leaves the button under the pointer. The
             // menu can grow toward the path without moving its own text.
             if !missing
@@ -99,25 +111,8 @@ impl App {
             if !matches!(encoding, "" | "UTF-8") && ui.available_width() > 220. {
                 ui.label(label(encoding, ACCENT));
             }
-            if let Some(saved) = self.edits.saved {
-                let wait = Duration::from_millis(1450).saturating_sub(saved.elapsed());
-                if !wait.is_zero() && ui.available_width() > 142. {
-                    let (status, key, verb) = if self.edits.undone {
-                        ("Undone", keys::REDO, "redo")
-                    } else {
-                        ("Saved", keys::UNDO, "undo")
-                    };
-                    let help = format!("{} to {verb}", ui.ctx().format_shortcut(&key));
-                    let status = label(status, PLUS);
-                    if ui.available_width() > 395. {
-                        ui.label(label(help, DIM));
-                        ui.add_space(6.);
-                        ui.label(status);
-                    } else {
-                        ui.label(status).on_hover_text(help);
-                    }
-                    ui.ctx().request_repaint_after(wait);
-                }
+            if let Some(button) = &button {
+                action = self.review_note(ui, hit, button).or(action.take());
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(9.);
@@ -177,6 +172,9 @@ impl App {
                         .clicked();
                 }
                 climb = self.within_label(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.saved_note(ui)
+                });
                 response.context_menu(|ui| {
                     let links: Vec<_> = links
                         .into_iter()
@@ -272,18 +270,41 @@ impl App {
             .clicked()
     }
 
-    // Keep review actions against a fixed edge. The file type and its
-    // available versions can change under the pointer on every step.
-    fn review_controls(&self, ui: &mut Ui, hit: &Hit) -> Option<Action> {
+    // It comes with every pause in typing, so nothing may move for it.
+    fn saved_note(&self, ui: &mut Ui) {
+        let Some(saved) = self.edits.saved else {
+            return;
+        };
+        let wait = Duration::from_millis(1450).saturating_sub(saved.elapsed());
+        if wait.is_zero() {
+            return;
+        }
+        let (status, key, verb) = if self.edits.undone {
+            ("Undone", keys::REDO, "redo")
+        } else {
+            ("Saved", keys::UNDO, "undo")
+        };
+        let help = format!("{} to {verb}", ui.ctx().format_shortcut(&key));
+        let own = measure(ui, status) + 6.;
+        if ui.available_width() > own + measure(ui, &help) + 20. {
+            ui.label(label(help, DIM));
+            ui.add_space(6.);
+        }
+        if ui.available_width() > own {
+            ui.label(label(status, PLUS));
+        }
+        ui.ctx().request_repaint_after(wait);
+    }
+
+    // None for a file outside a review.
+    fn review_button(&self, hit: &Hit) -> Option<ReviewButton> {
         use Action::*;
         let r = &self.session;
         let interrupted = r.interrupted();
-        let entry = r.archive.inside();
-        let step = self.can_step_change();
         if interrupted.is_none() && !self.follows_changes() && !r.skip_mark() {
             return None;
         }
-        let (advance, icon, color, name) = if entry {
+        let (action, icon, color, name) = if r.archive.inside() {
             let name = if r.archive.entry.is_some() {
                 "Return to table"
             } else {
@@ -308,14 +329,38 @@ impl App {
         } else {
             (Mark(true), Icon::Check, FG, "Mark reviewed")
         };
-        // Same icon slot even while a refresh removes the current hunk,
-        // reports an outside edit, or steps into an archive member.
-        let key = if advance == Mark(false) {
+        let key = if action == Mark(false) {
             keys::REVIEWED
         } else {
             keys::ADVANCE
         };
+        Some(ReviewButton {
+            action,
+            icon,
+            color,
+            name,
+            key,
+        })
+    }
+
+    // Keep review actions against a fixed edge. The file type and its
+    // available versions can change under the pointer on every step.
+    fn review_controls(&self, ui: &mut Ui, hit: &Hit, button: &ReviewButton) -> Option<Action> {
+        use Action::*;
+        let r = &self.session;
+        let interrupted = r.interrupted();
+        let entry = r.archive.inside();
+        let step = self.can_step_change();
+        let &ReviewButton {
+            action: advance,
+            icon,
+            color,
+            name,
+            key,
+        } = button;
         let enabled = self.available(advance);
+        // Same icon slot even while a refresh removes the current hunk,
+        // reports an outside edit, or steps into an archive member.
         let control = |ui: &mut Ui, enabled, icon, color| {
             let button = Button::image(self.icons.image(icon, color))
                 .min_size(vec2(28., 27.))
@@ -381,54 +426,57 @@ impl App {
             }
         }
         ui.separator();
-        let width = (ui.available_width() * 0.19).clamp(58., 164.);
-        if let Some(commit) = r.committed()
-            && ui.available_width() > 226.
-        {
-            let subject = cut(ui, &commit.subject, 1.6 * width, 13., ACCENT);
-            if ui
+        action
+    }
+
+    // Says more about the review button. It comes and goes beside the path,
+    // where it moves no control.
+    fn review_note(&self, ui: &mut Ui, hit: &Hit, button: &ReviewButton) -> Option<Action> {
+        use Action::*;
+        let r = &self.session;
+        let interrupted = r.interrupted();
+        let room = (ui.available_width() * 0.25).clamp(58., 164.);
+        if let Some(commit) = r.committed() {
+            let subject = cut(ui, &commit.subject, 1.6 * room, 13., ACCENT);
+            if ui.available_width() < subject.size().x + 116. {
+                return None;
+            }
+            return ui
                 .add(Button::new(subject).frame_when_inactive(false))
                 .on_hover_ui(|ui| {
                     ui.label("Show this change in its commit");
                     ui.weak(&commit.subject);
                 })
                 .clicked()
-            {
-                action = Some(Committed);
-            }
-            ui.separator();
-            return action;
+                .then_some(Committed);
         }
-        let caption = if advance == ShowUpdate {
+        let caption = if button.action == ShowUpdate {
             Some(match r.view.updates.len() {
                 1 => "1 unseen edit".to_owned(),
                 n => format!("{n} unseen edits"),
             })
         } else {
-            interrupted.filter(|_| !entry).map(|v| {
+            interrupted.filter(|_| !r.archive.inside()).map(|v| {
                 if hit.path == v.hit.path
                     && let Some(n) = v.hit.line
                 {
                     return format!("Line {}", n + 1);
                 }
                 let path = v.hit.path_on_side(r.s.as_deref(), v.hit.base);
-                fit(ui, hit.other_name(path), width)
+                fit(ui, hit.other_name(path), room)
             })
-        };
-        if let Some(caption) = caption
-            && ui.available_width() > 226.
-        {
-            let button = Button::new(label(caption, ACCENT)).frame_when_inactive(false);
-            if ui
-                .add_enabled(enabled, button)
-                .on_hover_text(hint(ui, name, key))
-                .clicked()
-            {
-                action = Some(advance);
-            }
-            ui.separator();
+        }?;
+        if ui.available_width() < measure(ui, &caption) + 116. {
+            return None;
         }
-        action
+        let &ReviewButton {
+            action, name, key, ..
+        } = button;
+        let button = Button::new(label(caption, ACCENT)).frame_when_inactive(false);
+        ui.add_enabled(self.available(action), button)
+            .on_hover_text(hint(ui, name, key))
+            .clicked()
+            .then_some(action)
     }
 
     fn display_controls(
@@ -496,8 +544,9 @@ impl App {
         };
         let title = format!("{prefix} {version}");
         let title = title.trim_start();
-        let max_width = ui.available_width() - 94. - measure(ui, &prefix);
-        let version = label(fit(ui, version, max_width.max(60.)), FG);
+        // The path gets some room too, but not in place of the version.
+        let room = ui.available_width() - 36. - measure(ui, &prefix);
+        let version = label(fit(ui, version, (room - 58.).max(room.min(60.))), FG);
         // On its own, the version keeps its exact place without the prefix.
         let button = if prefix.is_empty() {
             Button::new(version)

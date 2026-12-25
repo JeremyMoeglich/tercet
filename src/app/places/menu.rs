@@ -120,7 +120,7 @@ impl App {
             let home = list_modal(ctx, Id::unique("welcome"))
                 .backdrop_color(Color32::TRANSPARENT)
                 .show(ctx, |ui| {
-                    ui.set_width(594.);
+                    ui.set_width(picker_width(ctx, 594.));
                     self.place_list(ui)
                 });
             (home.inner, ctx.input(|i| i.key_pressed(Key::Escape)))
@@ -168,14 +168,22 @@ impl App {
 
     fn place_actions(&self, ui: &mut Ui, home: bool) -> Option<Choice> {
         let mut pick = None;
+        let wide = ui.available_width() > 500.;
         ui.horizontal(|ui| {
             let worktrees = self.session.location.comparison().is_some()
                 && self.session.worktree_label().is_none();
+            let branches = if wide {
+                "Worktrees & branches…"
+            } else {
+                "Worktrees…"
+            };
             if !worktrees {
-                ui.label(RichText::new("Open").size(17.).strong());
+                if wide {
+                    ui.label(RichText::new("Open").size(17.).strong());
+                }
             } else if self
                 .icons
-                .button(ui, Icon::GitBranch, "Worktrees & branches…", false)
+                .button(ui, Icon::GitBranch, branches, false)
                 .on_hover_text(hint(ui, "Worktrees and local branches", keys::WORKTREES))
                 .clicked()
             {
@@ -186,10 +194,15 @@ impl App {
                 .location
                 .remote()
                 .map_or("Pull requests", |r| r.project.provider.review_name());
+            let title = if wide {
+                format!("{reviews} & branches…")
+            } else {
+                format!("{reviews}…")
+            };
             if self.available(commands::Action::Open(Dialog::Server))
                 && self
                     .icons
-                    .button(ui, Icon::Cloud, &format!("{reviews} & branches…"), false)
+                    .button(ui, Icon::Cloud, &title, false)
                     .on_hover_text(hint(ui, "Browse server branches and reviews", keys::SERVER))
                     .clicked()
             {
@@ -254,16 +267,26 @@ impl App {
     }
 
     fn place_list(&mut self, ui: &mut Ui) -> Option<Choice> {
+        let pick = self.place_choices(ui);
+        // Below the rows, which then stay under the pointer. A typed path
+        // shows it among its own.
+        let path = crate::open::is_path(self.picker.list.query.trim());
+        if !path && !self.picker.error.is_empty() {
+            ui.add_space(6.);
+            ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
+        }
+        pick
+    }
+
+    fn place_choices(&mut self, ui: &mut Ui) -> Option<Choice> {
         let home = self.session.location.empty();
         let mut pick = self.place_actions(ui, home);
         let reset = self.place_filter(ui);
         let exact =
             !self.picker.searching && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
         let enter = !self.picker.searching && picker_enter(ui, field());
-        for (text, color) in [(&self.picker.news, FG), (&self.picker.error, MINUS)] {
-            if !text.is_empty() {
-                ui.add(Label::new(label(text, color)).wrap());
-            }
+        if !self.picker.news.is_empty() {
+            ui.add(Label::new(label(&self.picker.news, FG)).wrap());
         }
         if let Some(link) = crate::remote::Link::read(&self.picker.list.query) {
             match link {

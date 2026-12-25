@@ -66,7 +66,7 @@ impl App {
         };
         ComboBox::from_id_salt("search-area")
             .selected_text(active)
-            .width(140.)
+            .width((ui.available_width() * 0.36).min(140.))
             .show_ui(ui, |ui| {
                 let item = menu_value(ui, area, Area::All, all);
                 if live && !state.base {
@@ -84,8 +84,14 @@ impl App {
     fn search_options(&mut self, ui: &mut Ui) -> bool {
         let state = &mut self.session.search;
         let options = &mut state.options;
-        let mut changed = Toggle::CASE.show(ui, &self.icons, &mut options.case, true);
-        changed |= Toggle::WORD.show(ui, &self.icons, &mut options.word, true);
+        let mut changed = false;
+        for (on, toggle) in [
+            (&mut options.case, Toggle::CASE),
+            (&mut options.word, Toggle::WORD),
+        ] {
+            changed |= toggle.typed(ui, on);
+            changed |= toggle.show(ui, &self.icons, on);
+        }
         let kind = &mut options.kind;
         if ui.input_mut(|i| keys::consume(i, keys::REGEX)) {
             *kind = match kind {
@@ -302,53 +308,25 @@ impl App {
         let uses = d == Dialog::Uses;
         let searches = uses || d == Dialog::Content;
         let contents = |ui: &mut Ui| {
-            let width = (ctx.content_rect().width() - 90.)
-                .clamp(360., if definitions { 480. } else { 700. });
+            let width = picker_width(ctx, if definitions { 480. } else { 700. });
             ui.set_width(width);
             let mut changed = false;
             ui.horizontal(|ui| {
                 ui.set_min_height(27.);
-                ui.label(RichText::new(title).size(17.).strong());
-                if uses || definitions {
-                    let (name, taken) = if uses {
-                        (&self.session.search.symbol, 330.)
-                    } else {
-                        (&self.picker.list.query, 230.)
-                    };
-                    let name = fit_font(ui, name, width - taken, FontId::proportional(17.));
-                    ui.label(RichText::new(name).size(17.).color(ACCENT));
-                }
-                // Keep widget IDs stable if a reply arrives while a menu is open.
-                let (_, pending) = ui.allocate_space(Vec2::splat(14.));
-                if self.picker.searching {
-                    paint_spinner(ui, pending);
-                }
-                if searches {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // The title takes the room that the controls leave.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if searches {
                         changed = self.search_place(ui);
-                    });
-                }
-                if d == Dialog::Paths {
-                    let source = if self.session.on_disk() {
-                        "On disk"
-                    } else if self.session.filter.all {
-                        self.session.side_labels()[1]
-                    } else {
-                        ""
-                    };
-                    if !source.is_empty() {
-                        ui.label(label(source, DIM));
                     }
-                }
-                if symbols {
                     // A preview has the headings of both versions on one page.
-                    if self.session.view.mode == Mode::Compare
+                    if symbols
+                        && self.session.view.mode == Mode::Compare
                         && matches!(self.session.doc, Some(Document::Text(_)))
                     {
                         let was = self.picker.base;
                         let [before, after] = self.session.side_labels();
-                        ui.selectable_value(&mut self.picker.base, true, before);
                         ui.selectable_value(&mut self.picker.base, false, after);
+                        ui.selectable_value(&mut self.picker.base, true, before);
                         if was != self.picker.base {
                             self.picker.list.chosen = 0;
                             self.picker.list.new_query = true;
@@ -356,11 +334,44 @@ impl App {
                             self.load_outline();
                         }
                     }
-                    if self.picker.outline.local {
-                        ui.label(label("From syntax", DIM))
-                            .on_hover_text("Inferred from the text of this version");
-                    }
-                }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let font = FontId::proportional(17.);
+                        if measure_font(ui, title, font.clone()) <= ui.available_width() {
+                            ui.label(RichText::new(title).size(17.).strong());
+                        }
+                        if uses || definitions {
+                            let name = if uses {
+                                &self.session.search.symbol
+                            } else {
+                                &self.picker.list.query
+                            };
+                            let name = fit_font(ui, name, ui.available_width() - 30., font);
+                            ui.label(RichText::new(name).size(17.).color(ACCENT));
+                        }
+                        // Keep widget IDs stable if a reply arrives while a menu is open.
+                        let (_, pending) = ui.allocate_space(Vec2::splat(14.));
+                        if self.picker.searching {
+                            paint_spinner(ui, pending);
+                        }
+                        if d == Dialog::Paths {
+                            let source = if self.session.on_disk() {
+                                "On disk"
+                            } else if self.session.filter.all {
+                                self.session.side_labels()[1]
+                            } else {
+                                ""
+                            };
+                            if !source.is_empty() {
+                                ui.label(label(source, DIM));
+                            }
+                        }
+                        let local = symbols && self.picker.outline.local;
+                        if local && measure(ui, "From syntax") <= ui.available_width() {
+                            ui.label(label("From syntax", DIM))
+                                .on_hover_text("Inferred from the text of this version");
+                        }
+                    });
+                });
             });
             let filtered = self.session.search_filtered() && d == Dialog::Content;
             if filtered {
@@ -536,22 +547,22 @@ impl App {
                                 pick = Some(Choice::Command(command.action));
                             }
                         }
+                        let key = command.shortcut.map(|key| ctx.format_shortcut(&key));
+                        let key = painter.text(
+                            rect.right_center() - vec2(12., 0.),
+                            Align2::RIGHT_CENTER,
+                            key.unwrap_or_default(),
+                            FontId::proportional(13.),
+                            ink.dim,
+                        );
+                        let start = rect.left_center() + vec2(10., 0.);
                         painter.text(
-                            rect.left_center() + vec2(10., 0.),
+                            start,
                             Align2::LEFT_CENTER,
-                            &command.name,
+                            fit_at(ui, &command.name, key.left() - start.x - 12., 14.),
                             FontId::proportional(14.),
                             if command.available { ink.fg } else { ink.dim },
                         );
-                        if let Some(key) = command.shortcut {
-                            painter.text(
-                                rect.right_center() - vec2(12., 0.),
-                                Align2::RIGHT_CENTER,
-                                ctx.format_shortcut(&key),
-                                FontId::proportional(13.),
-                                ink.dim,
-                            );
-                        }
                         continue;
                     }
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -763,7 +774,7 @@ impl App {
                         _ => "Enter   Open",
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(label(help, DIM));
+                        ui.add(Label::new(label(help, DIM)).truncate());
                     });
                 });
             }

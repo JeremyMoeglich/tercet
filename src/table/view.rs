@@ -497,7 +497,15 @@ impl Table {
                     let digits = |r: &Row| r.line().max(1).ilog10() as usize;
                     address += &" ".repeat(digits(last).saturating_sub(digits(&row)));
                 }
-                ui.label(label(address, ACCENT).monospace());
+                // Brings its digits down to the line of the value.
+                let lower = Margin {
+                    top: 2,
+                    ..Margin::ZERO
+                };
+                let address = label(address, ACCENT).monospace();
+                Frame::new()
+                    .inner_margin(lower)
+                    .show(ui, |ui| ui.label(address));
                 if let Some(c) = row.cell(col.index) {
                     let null = c.value.kind == Kind::Null;
                     let text = c.detail().replace(['\r', '\n', '\t'], " ");

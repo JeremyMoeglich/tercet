@@ -379,7 +379,7 @@ impl App {
     pub(super) fn server_picker(&mut self, ctx: &Context) {
         let mut close = false;
         let modal = list_modal(ctx, Id::unique("server")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 90.).min(690.));
+            ui.set_width(picker_width(ctx, 690.));
             ui.horizontal(|ui| {
                 let title = self.picker.server.project.as_ref().map_or_else(
                     || "Choose a server".into(),

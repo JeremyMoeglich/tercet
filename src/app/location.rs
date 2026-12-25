@@ -192,7 +192,7 @@ impl App {
         let hex = t.book.as_ref().filter(|b| b.hex);
         let mut jump = None;
         let modal = picker_modal(Id::unique("location")).show(ctx, |ui| {
-            ui.set_width(390.);
+            ui.set_width(picker_width(ctx, 390.));
             ui.horizontal(|ui| {
                 let title = if hex.is_some() {
                     "Go to byte"

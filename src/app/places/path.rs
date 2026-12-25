@@ -267,15 +267,15 @@ impl App {
                 }
             }
         });
-        if self.picker.error.is_empty()
-            && let Some(message) = self.picker.entered.empty(typed)
-        {
+        if !self.picker.error.is_empty() {
+            ui.add(Label::new(label(&self.picker.error, MINUS)).wrap());
+        } else if let Some(message) = self.picker.entered.empty(typed) {
             ui.add(Label::new(label(message, DIM)).truncate());
         }
         // Typing narrows the list without moving the window's edge.
         ui.add_space((top + height + 6. - ui.cursor().top()).max(0.));
         let help = "Tab   Complete      Shift+Enter   Browse this folder without Git";
-        ui.label(label(help, DIM));
+        ui.add(Label::new(label(help, DIM)).truncate());
         if let Some(text) = complete {
             self.enter_path(ui.ctx(), text);
             return None;

@@ -1541,6 +1541,48 @@ fn split_context_menu_keeps_the_selection_and_targets_the_clicked_symbol() {
 }
 
 #[test]
+fn text_that_find_lifts_comes_back_down_unless_the_reader_scrolled() {
+    use crate::{document::Mode, search::Hit, view::HEIGHT, view::View};
+    use eframe::egui::{Context, Pos2, RawInput, Rect, Vec2, vec2};
+    let text = std::sync::Arc::new(Text::single(&"line\n".repeat(99), "txt", 1));
+    let ctx = Context::default();
+    let mut view = View {
+        mode: Mode::Current,
+        scroll: vec2(0., 30. * HEIGHT),
+        ..Default::default()
+    };
+    let frame = |view: &mut View, height| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., height))),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let (hit, input) = (Hit::file("a.txt"), TextInput::Hover);
+            view.show(ui, &text, &hit, None, NAMES, input, &mut Default::default());
+        })
+        .drop_without_applying_deltas();
+        view.scroll.y / HEIGHT
+    };
+    view.offset = Some(view.scroll);
+    let (high, low) = (20. * HEIGHT, 18. * HEIGHT);
+    assert_eq!(frame(&mut view, high), 30.);
+    view.focus = Some(49);
+    frame(&mut view, high);
+    assert_eq!(frame(&mut view, low), 32.);
+    assert_eq!(frame(&mut view, low), 32.);
+    assert_eq!(frame(&mut view, high), 30.);
+    // The same, a row at a time and with a scroll in between.
+    frame(&mut view, high - HEIGHT);
+    assert_eq!(frame(&mut view, low), 32.);
+    assert_eq!(frame(&mut view, high - HEIGHT), 31.);
+    assert_eq!(frame(&mut view, high), 30.);
+    frame(&mut view, low);
+    view.offset = Some(view.scroll + HEIGHT * Vec2::Y);
+    frame(&mut view, low);
+    assert_eq!(frame(&mut view, high), 33.);
+}
+
+#[test]
 fn minimap_clicks_use_the_full_width_and_reflow_keeps_the_top_line() {
     use crate::{document::Mode, preferences::Preferences, search::Hit, view::View};
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};

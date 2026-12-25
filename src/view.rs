@@ -104,6 +104,8 @@ pub struct View {
     pub caret: Option<Rect>,
     // The top edge of the text in this file.
     pub edge: Option<f32>,
+    // Where a lower window left the text and where it was before.
+    pub lifted: Option<[f32; 2]>,
     pub occurrences: crate::selection::Occurrences,
 }
 impl View {
@@ -375,7 +377,22 @@ impl View {
         } else {
             self.anchor
         };
-        self.scroll = flow.position(anchor, &change, self.scroll.y, viewport.height());
+        let was = self.scroll.y;
+        self.scroll = flow.position(anchor, &change, was, viewport.height());
+        // Text that Find lifted comes down with it, unless the reader has
+        // scrolled since.
+        let grown = viewport.height() + shift - self.height;
+        let lifted = self.lifted.take();
+        let lifted = lifted.filter(|[at, _]| (at - was).abs() < 1.);
+        let mut home = lifted.map(|[_, home]| home);
+        if let Some(home) = home.filter(|_| grown > 0.) {
+            self.scroll.y = home.max(self.scroll.y - grown);
+        } else if grown < 0. && !anchor.jumping() {
+            home = home.or(Some(was));
+        }
+        self.lifted = home
+            .filter(|home| self.scroll.y > *home)
+            .map(|home| [self.scroll.y, home]);
         self.scroll.y = (self.scroll.y + shift).max(0.);
         if wrap {
             self.scroll.x = 0.;

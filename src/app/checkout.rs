@@ -167,7 +167,7 @@ impl App {
         let mut open = None;
         let mut retry = false;
         let modal = picker_modal(Id::unique("checkout")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 90.).min(665.));
+            ui.set_width(picker_width(ctx, 665.));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if hosted {

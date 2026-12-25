@@ -453,7 +453,9 @@ impl Explorer {
             ui.separator();
         }
         let mut only = self.changes_only;
-        if ui.checkbox(&mut only, label("Changes only", FG)).changed() {
+        if (only || ui.available_width() > 300.)
+            && ui.checkbox(&mut only, label("Changes only", FG)).changed()
+        {
             self.toggle_changes();
         }
     }
@@ -557,6 +559,7 @@ impl Explorer {
         }
         let mut pick = None;
         ui.horizontal(|ui| {
+            ui.set_min_height(27.);
             ui.spacing_mut().item_spacing.x = 2.;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.);
