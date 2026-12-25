@@ -226,8 +226,8 @@ impl Cache {
         }
         if request.page.is_none() && (jump.is_some() || request.block != 0)
             && let Some(book) = &text.book
-            // A step within this file would skip a change on the first page.
-            && !(matches!(jump, Some(Jump::Change { back: false })) && text.unified.iter().any(|row| row.changed))
+            // This would skip a change on the first page.
+            && !(matches!(jump, Some(Jump::Start | Jump::Change { back: false })) && text.unified.iter().any(|row| row.changed))
         {
             let page = seek(book, request.block, *jump, true, ticket)?;
             if page != text.page {
@@ -327,8 +327,39 @@ fn seek(
         ) => book.page_for(side, (line, column), cancel),
         Some(Jump::Gutter { line, .. }) => book.page_for(1, (line, 0), cancel),
         Some(Jump::Lines { side, first, .. }) => book.page_for(side, (first, 0), cancel),
+        Some(Jump::Start) => book.change_page(page, false, cancel),
         Some(Jump::Change { back }) => book.change_page(page, back, cancel),
         None if opening => book.available_page(page, cancel),
         _ => Ok(page),
     }
+}
+
+#[test]
+fn a_paged_file_opens_at_its_first_change() -> Result<()> {
+    use crate::{
+        pages::{ROWS, Source},
+        work::Generation,
+    };
+    let dir = tempfile::tempdir()?;
+    let lines = |edited: &[usize]| -> String {
+        (0..4 * ROWS)
+            .map(|i| format!("{}{i}\n", if edited.contains(&i) { "new " } else { "" }))
+            .collect()
+    };
+    std::fs::write(dir.path().join("old"), lines(&[]))?;
+    for (edited, page) in [(&[2 * ROWS + 9][..], 2), (&[9, 2 * ROWS + 9], 0), (&[], 0)] {
+        std::fs::write(dir.path().join("new"), lines(edited))?;
+        let source = |name| Source::disk(dir.path(), name).map(Some);
+        let sources = [source("old")?, source("new")?];
+        let (compare, exact) = (Mode::Compare, Default::default());
+        let book = Book::new(sources, compare, exact, false, 0, Default::default())?;
+        let mut text = Arc::new(book.page(0, || false)?);
+        let files = crate::files::Files::Folder(dir.path().into());
+        let mut request = Request::new(files, "new".into(), Mode::Compare);
+        request.jump = Some(Jump::Start);
+        let ticket = Generation::default().start();
+        Cache::default().position(&mut text, &mut request, &ticket)?;
+        assert_eq!(text.page, page);
+    }
+    Ok(())
 }
