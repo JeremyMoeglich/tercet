@@ -32,7 +32,8 @@ pub(super) struct Scanner {
 // you read are worse.
 const PATIENCE: Duration = Duration::from_millis(400);
 
-// Creating a worktree again takes several steps. Try again in between.
+// A worktree that is created again starts out without files. Give Git this
+// long to add them, and to finish if it can't be read yet.
 const RETRY: Duration = Duration::from_secs(1);
 
 struct Analysis {
@@ -349,11 +350,16 @@ impl Worker {
                 (_, Some(watch), Some(s)) => Some(watch.due(s)),
                 _ => None,
             };
-            let done = std::time::Instant::now();
+            let mut back = Instant::now();
             changes = loop {
                 match cancel.recv_timeout(Duration::from_millis(120)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if gone(&location) != lost && (!lost || done.elapsed() > RETRY) {
+                        if gone(&location) {
+                            if !lost {
+                                break Changes::All;
+                            }
+                            back = Instant::now();
+                        } else if lost && back.elapsed() > RETRY {
                             break Changes::All;
                         }
                         match due() {

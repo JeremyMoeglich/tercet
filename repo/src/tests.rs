@@ -355,6 +355,16 @@ fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> R
     assert!(git::contents(&root, Some(git::INDEX), "file").is_err());
     assert!(git::resolve(&root, "HEAD~0").is_err());
     assert_eq!(git::worktrees(&root, &|| false)?[0].branch, "main");
+    // The branch can be checked out again from here.
+    use crate::checkout::{Destination, Goal, Plan};
+    let goal = Goal::Branch("feat".into());
+    let plan = Plan::prepare(root.clone(), goal, vec![], None, || false)?;
+    let other = tempfile::tempdir()?;
+    let new = other.path().join("feat");
+    plan.apply(&Destination::New(new.clone()))?;
+    assert_eq!(git::index(&new, &staged)?.changes.len(), 0);
+    fs::remove_dir_all(new)?;
+    run(main, &["worktree", "prune"]);
 
     // Commits still arrive from other worktrees.
     let mut watch = None;

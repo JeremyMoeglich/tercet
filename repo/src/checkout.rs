@@ -70,9 +70,8 @@ fn same(a: &Worktree, b: &Worktree) -> bool {
 }
 
 fn common_dir(root: &Path) -> Result<PathBuf> {
-    Ok(root
-        .join(git::line(root, &["rev-parse", "--git-common-dir"])?)
-        .canonicalize()?)
+    let dir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    Ok(PathBuf::from(git::line(root, &dir)?).canonicalize()?)
 }
 
 fn available(tree: &Worktree, common: &Path) -> Result<()> {
@@ -323,7 +322,9 @@ impl Plan {
                             .is_ok_and(|root| parent.starts_with(root))),
                     "Choose a directory outside the existing worktrees"
                 );
-                let mut cmd = command(&self.repo);
+                // The worktree this was asked from may be gone.
+                let main = trees.first().context("No usable worktrees")?;
+                let mut cmd = command(&main.root);
                 cmd.args(["worktree", "add", "--quiet"]);
                 if branch.is_none() {
                     cmd.arg("--detach");
