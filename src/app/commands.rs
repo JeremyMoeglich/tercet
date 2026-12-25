@@ -351,6 +351,7 @@ impl App {
         let single = r.location.single_file().is_some();
 
         match action {
+            StepFile(_) if r.archive.entry.is_some() => true,
             // Two files have no list to search, arrange or work through.
             Filter
             | StepResult(_)
@@ -505,7 +506,7 @@ impl App {
             JsonPointer | JsonValue => matches!(&r.doc, Some(Document::Json(_))),
             Find => r.can_find() || matches!(&r.doc, Some(Document::Archive(_))),
             StepMatch(_) => r.can_find(),
-            FilterRows => matches!(&r.doc, Some(Document::Table(t)) if t.can_filter()),
+            FilterRows => matches!(&r.doc, Some(Document::Table(t)) if t.can_arrange()),
             IgnoreSpace => r.can_ignore_space() && self.available(Whitespace),
             Wrap | Whitespace => {
                 matches!(&r.doc, Some(Document::Text(t)) if !t.is_hex())
@@ -603,6 +604,8 @@ impl App {
             Split if r.pictures() => "Compare with wipe",
             Split if p.split => "Use unified diff",
             Collapse if p.collapse => "Show unchanged lines",
+            StepFile(true) if r.archive.entry.is_some() => "Previous row of table",
+            StepFile(false) if r.archive.entry.is_some() => "Next row of table",
             ResumeReview if r.archive.entry.is_some() => "Return to table",
             ResumeReview if !r.archive.path.is_empty() => "Return to archive",
             Mark(true) if r.skip_mark() => "Next unreviewed file",
@@ -735,7 +738,7 @@ impl App {
                     FileOnDisk(Desktop::Reveal) => "reveal explorer finder",
                     Open(Symbols) => "outline heading section",
                     SaveCopy => "save as export extract download",
-                    FilterRows => "where sql query condition database table",
+                    FilterRows => "where sql query condition database table csv",
                     Wrap => "wrap wrapping word enable disable",
                     IgnoreSpace => "ignore include comparison",
                     Minimap | Unreviewed => "show hide",
@@ -909,7 +912,8 @@ impl App {
             MarkRepeats => self.mark_repeats(ctx),
             MarkListed => self.mark_listed(),
             StepFile(back) => {
-                if let Some((depth, name)) = self.session.adjacent_member(back, false) {
+                if self.step_entry(back) {
+                } else if let Some((depth, name)) = self.session.adjacent_member(back, false) {
                     self.visit_member(Some(name), depth, Jump::Start);
                 } else {
                     self.step_file(back, Next::Listed);

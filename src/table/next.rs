@@ -18,7 +18,8 @@ use std::{
 /// Anything that takes longer gets a message, and rows are shown even if the
 /// selected one hasn't been found among them yet.
 const SOON: Duration = Duration::from_millis(200);
-/// The most to hold up a reload for finding the old place.
+/// The most to hold up a reload for finding the old place, or a step for the
+/// next row.
 const RELOAD: Duration = Duration::from_secs(1);
 
 pub(super) struct Next {
@@ -44,7 +45,10 @@ pub(super) enum Goal {
     /// same height, even if rows came or went above it.
     Place {
         at: Point,
-        line: Option<u32>,
+        /// Its row there.
+        place: usize,
+        seen: bool,
+        whole: bool,
         offset: (f32, f64),
         moved: bool,
     },
@@ -108,20 +112,17 @@ impl Table {
         seek: Option<Seek>,
     ) {
         let s = &self.sheets[sheet];
-        let whole = s.whole.as_ref().unwrap_or(s).clone();
-        let view = if s.rows.filter() == filter && s.order == order {
+        let whole = s.all().clone();
+        let view = if s.filter.as_deref() == filter && s.order == order {
             Work::Ready(Ok(s.clone()))
         } else if filter.is_none() && order.is_none() {
             Work::Ready(Ok(whole))
         } else if let Some(pager) = whole.rows.pager() {
             let pager = pager.view(&whole.fields, filter, order);
-            Work::Ready(Ok(whole.view(Rows::Paged(pager.into()), order)))
-        } else if order.is_some() {
-            // Whoever waits for the rows sorts them.
-            Work::Empty
+            Work::Ready(Ok(whole.view(Rows::Paged(pager.into()), filter, order)))
         } else {
-            // Only a query can filter.
-            Work::Ready(Ok(whole))
+            // Whoever waits for the rows arranges them.
+            Work::Empty
         };
         let next = Next {
             start: Instant::now(),
@@ -146,7 +147,7 @@ impl Table {
             Some(next) if next.sheet == sheet => (next.filter.as_deref(), next.order),
             _ => {
                 let s = &self.sheets[sheet];
-                (s.rows.filter(), s.order)
+                (s.filter.as_deref(), s.order)
             }
         }
     }
@@ -155,11 +156,6 @@ impl Table {
         let sheet = self.selection.sheet;
         let order = self.wanted(sheet).1;
         self.request(Some(ctx), sheet, condition, order, Goal::Filter, None);
-    }
-
-    pub fn can_sort(&self) -> bool {
-        // Both versions of a row stay together.
-        !self.compare || self.can_filter()
     }
 
     /// Ascending, then descending, then as the file has it.
@@ -238,14 +234,22 @@ impl Table {
             self.settle();
             return None;
         };
-        if let (Work::Empty, Some(order)) = (&next.view, next.order) {
-            let s = &self.sheets[next.sheet];
-            let whole = s.whole.as_ref().unwrap_or(s).clone();
-            next.view = Work::thread(ctx, move |cancel| whole.sorted(order, cancel));
+        if matches!(next.view, Work::Empty) {
+            let whole = self.sheets[next.sheet].all().clone();
+            let (filter, order) = (next.filter.clone(), next.order);
+            next.view = Work::thread(ctx, move |cancel| {
+                whole.arranged(filter.as_deref(), order, cancel)
+            });
         }
         let failed = next.view.get().and_then(|view| view.as_ref().err());
         let failed = failed.map(|error| format!("{error:#}"));
         if let Some(error) = failed.or(next.view.error().map(Into::into)) {
+            // What is wrong with a condition belongs beside it.
+            if matches!(next.goal, Goal::Filter) {
+                self.draft.error = Some(error);
+                self.next = None;
+                return None;
+            }
             self.next = None;
             return Some(Action::Missing(error));
         }
@@ -269,10 +273,11 @@ impl Table {
             return None;
         }
         if next.goal.stays() || next.returns() {
-            if let (Some(view), Goal::Place { at, .. }) = (view.cloned(), &mut next.goal)
+            if let (Some(view), Goal::Place { at, place, .. }) = (view.cloned(), &mut next.goal)
                 && view.rows.pager().is_none()
             {
-                at.row = view.position(at.row as u32 + 1);
+                let near = (*place).min(view.rows.len().saturating_sub(1));
+                at.row = view.position(at.row as u32 + 1).unwrap_or(near);
             }
             self.arrive();
             return None;
@@ -304,7 +309,7 @@ impl Table {
         // By now the reader can have scrolled on.
         self.reveal |= found.reveal && self.offset.1 <= 0.;
         self.selection.row = found.row;
-        self.anchor = self.selection;
+        self.anchor.row = found.row;
         self.updated = true;
     }
 
@@ -332,21 +337,25 @@ impl Table {
         let row = found.map_or(0, |found| found.row);
         let mut offset = (self.offset.0, 0.);
         let mut reveal = true;
+        let mut whole = next.goal.stays() && self.whole_row();
         let p = match next.goal {
             Goal::Sort | Goal::Filter => {
                 let old = self.selection;
-                reveal = found.map_or(view.order.is_none(), |found| found.reveal);
+                let sorts = matches!(next.goal, Goal::Sort);
+                reveal = found.map_or(!sorts || view.order.is_none(), |found| found.reveal);
                 if !changed {
                     offset = self.offset;
                 }
                 let row = if pager.is_some() {
                     row
-                } else if self.first() {
+                } else if sorts && self.first() {
                     old.row
                 } else {
                     let row = self.sheets[sheet].rows.get(old.row);
-                    row.map_or(0, |row| view.position(row.number))
+                    let row = row.and_then(|row| view.position(row.number));
+                    row.unwrap_or(view.pinned.end)
                 };
+                let row = row.min(view.rows.len().saturating_sub(1));
                 Point { row, ..old }
             }
             Goal::Row(p) => {
@@ -359,20 +368,21 @@ impl Table {
             }
             Goal::Place {
                 at,
-                line,
-                offset: place,
+                place,
+                seen,
+                whole: row_selected,
+                offset: before,
                 moved,
             } => {
-                (offset, reveal) = (place, moved);
+                (offset, reveal, whole) = (before, moved, row_selected);
+                self.seen = seen;
                 let at = match &view.rows {
                     Rows::Paged(_) => Point { row, ..at },
                     _ => at,
                 };
                 // The first rows stay in view for those who watch them.
-                if let Some(line) = line.filter(|_| offset.1 > 0.)
-                    && let Some(r) = view.rows.get(at.row)
-                {
-                    offset.1 += (f64::from(r.number) - f64::from(line)) * f64::from(LINE);
+                if seen && offset.1 > 0. {
+                    offset.1 += (at.row as f64 - place as f64) * f64::from(LINE);
                 }
                 at
             }
@@ -393,8 +403,49 @@ impl Table {
         }
         self.draft.error = None;
         self.place(p, false);
+        if whole {
+            self.anchor.col = self.sheets[sheet].columns.len() - 1;
+        }
         self.offset = offset;
         self.reveal = reveal;
+    }
+
+    /// Select the same place in the row before or after this one, if there is
+    /// one. Both versions of a row count as one. It stays at the same height.
+    pub fn step(&mut self, back: bool) -> bool {
+        let p = self.selection;
+        let s = &self.sheets[p.sheet];
+        let pair = s.rows.loaded().get(p.row);
+        let pair = pair.filter(|r| r.changed && r.paired).map(|r| r.side);
+        let next = if back {
+            (p.row - pair.unwrap_or(0)).checked_sub(1)
+        } else {
+            Some(p.row + pair.map_or(1, |side| 2 - side))
+        };
+        let Some(row) = next.filter(|row| *row >= s.pinned.end) else {
+            return false;
+        };
+        let end = Instant::now() + RELOAD;
+        let stop: Stop = Arc::new(move || Instant::now() > end);
+        let there = match &s.rows {
+            Rows::Loaded(rows) => row < rows.len(),
+            Rows::Paged(pager) => pager.fetch(row, &stop),
+            Rows::Records(records) => {
+                records.wait_for(row, &*stop);
+                row < records.len()
+            }
+        };
+        if !there {
+            return false;
+        }
+        let whole = self.whole_row();
+        self.select(Point { row, ..p }, false);
+        if whole {
+            self.anchor.col = self.sheets[p.sheet].columns.len() - 1;
+        }
+        let moved = row as f64 - p.row as f64;
+        self.offset.1 = (self.offset.1 + moved * f64::from(LINE)).max(0.);
+        true
     }
 
     /// Go back to a place, which may have moved. Without `stale` this is
@@ -404,9 +455,9 @@ impl Table {
         let Some(sheet) = sheet else { return };
         let s = &self.sheets[sheet];
         let pager = s.rows.pager();
-        let sorts = pager.is_some() || !self.compare;
-        let order = s.ordered(location).filter(|_| sorts);
-        let filter = location.filter.as_deref().filter(|_| pager.is_some());
+        let arranges = pager.is_some() || !self.compare;
+        let order = s.ordered(location).filter(|_| arranges);
+        let filter = location.filter.as_deref().filter(|_| arranges);
         let col = s.column(&location.spot, location.side);
         let at = Point {
             sheet,
@@ -415,27 +466,34 @@ impl Table {
         };
         let seek = pager.map(|pager| Seek {
             tests: pager.record(&location.id),
-            near: at.row,
+            near: location.place,
             reveal: location.seen,
         });
         let same = s
             .columns
             .get(at.col)
             .is_some_and(|c| c.index == location.spot.col);
-        // The number of a row in a sorted file says nothing about its place.
-        let numbered = !self.compare && (pager.is_some() || order.is_none());
         let goal = Goal::Place {
             at,
-            line: (location.seen && numbered).then_some(location.row),
+            place: location.place,
+            seen: location.seen,
+            whole: location.whole,
             offset: location.offset,
             moved: self.compare != location.compare || !same,
         };
         self.request(None, sheet, filter, order, goal, seek);
         let Some(next) = &mut self.next else { return };
-        if let (Work::Empty, Some(order), Some(stale)) = (&next.view, next.order, &stale) {
-            let s = &self.sheets[sheet];
-            let whole = s.whole.as_ref().unwrap_or(s);
-            next.view = Work::Ready(whole.sorted(order, &|| stale()));
+        let mut error = None;
+        if let (Work::Empty, Some(stale)) = (&next.view, &stale) {
+            let whole = self.sheets[sheet].all();
+            let filter = next.filter.as_deref();
+            let view = whole.arranged(filter, next.order, &|| stale());
+            // The condition can name a column that is gone.
+            let view = view.unwrap_or_else(|e| {
+                error = Some(format!("{e:#}"));
+                whole.clone()
+            });
+            next.view = Work::Ready(Ok(view));
         }
         let Some(view) = next.ready().cloned() else {
             return;
@@ -461,6 +519,9 @@ impl Table {
             at.row = view.locate(location, &stop);
         }
         self.arrive();
+        // All rows are back, and the selected one is somewhere among them.
+        self.reveal |= error.is_some();
+        self.draft.error = error;
     }
 }
 

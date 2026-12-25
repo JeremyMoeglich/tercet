@@ -1,10 +1,8 @@
 //! One order for the cells of every kind of table. In either direction,
 //! numbers come before text and empty cells come last. Case doesn't matter.
 //! Only delimited text has to guess what is a number.
-use super::{Kind, Row, Rows, Sheet};
-use anyhow::Result;
-use rusqlite::types::ValueRef;
-use std::{cmp::Ordering, sync::Arc};
+use rusqlite::types::{Value as Sql, ValueRef};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Order {
@@ -41,7 +39,7 @@ impl From<ValueRef<'_>> for Key {
 }
 
 impl Key {
-    fn number(n: f64) -> Self {
+    pub fn number(n: f64) -> Self {
         // There is only one zero.
         Self::Number(n + 0., n as i64)
     }
@@ -80,78 +78,93 @@ pub fn places(keys: Vec<Key>, descending: bool) -> Vec<u32> {
     keys.into_iter().map(|(_, place)| place).collect()
 }
 
-impl Sheet {
-    /// The same rows in this order, below those that serve as a heading.
-    pub(super) fn sorted(
-        self: &Arc<Self>,
-        order: Order,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Arc<Self>> {
-        let top = self.pinned.end;
-        let rows = match &self.rows {
-            Rows::Records(records) => Rows::Records(records.sort(order, top, cancel)?),
-            rows => {
-                let (heading, rows) = rows.loaded().split_at(top);
-                let key =
-                    |row: &Arc<Row>| match row.cell(order.col).map(|c| (&c.value, c.display())) {
-                        None | Some((_, "")) => Key::Empty,
-                        Some((value, text)) if value.kind == Kind::Number => {
-                            Key::number(text.parse().unwrap_or(f64::NAN))
-                        }
-                        Some((_, text)) => Key::from(ValueRef::Text(text.as_bytes())),
-                    };
-                let places = places(rows.iter().map(key).collect(), order.descending);
-                let rows = places.into_iter().map(|i| &rows[i as usize]);
-                Rows::Loaded(heading.iter().chain(rows).cloned().collect())
-            }
-        };
-        Ok(self.view(rows, Some(order)))
-    }
+/// How the cells of a column read. Text has no types, so what most of them look
+/// like decides for all. One address or version made up of digits keeps its
+/// place among the others.
+pub struct Reading {
+    numbers: bool,
+    addresses: bool,
+    /// What the first number counts, if that isn't a size.
+    unit: Box<str>,
+    decimal: char,
 }
 
-/// Text has no types. What most cells of a column look like decides how all
-/// of them compare, so that one address or version made up of digits doesn't
-/// leave its place among the others.
-pub fn keys(cells: &[Box<str>]) -> Vec<Key> {
-    let filled = || cells.iter().map(|c| c.trim()).filter(|c| !c.is_empty());
-    let mut amounts = filled().map(amount);
-    let common = amounts.find(|(number, _)| numeric(number));
-    let common = common.map_or("", |(_, unit)| unit);
-    let number = |text: &str| {
-        let (number, unit) = amount(text);
-        numeric(number) && (scale(unit).is_some() || unit == common)
-    };
-    let (mut all, mut numbers, mut addresses) = (0, 0, 0);
-    let (mut versions, mut letters) = (false, false);
-    for text in filled() {
-        let numeric = number(text);
-        let address = address(text);
-        all += 1;
-        numbers += usize::from(numeric);
-        addresses += usize::from(address.is_some());
-        versions |= !numeric && version(text);
-        // A word such as "bad" is no address.
-        letters |= !numeric && address.is_some() && text.starts_with(|c: char| c.is_ascii_digit());
+impl Reading {
+    pub fn of(cells: &[impl AsRef<str>]) -> Self {
+        let filled = || {
+            let cells = cells.iter().map(|c| c.as_ref().trim());
+            cells.filter(|c| !c.is_empty())
+        };
+        let common = filled().map(amount).find(|(number, _)| numeric(number));
+        let mut reading = Self {
+            numbers: true,
+            addresses: false,
+            unit: common.map_or("", |(_, unit)| unit).into(),
+            decimal: '.',
+        };
+        let (mut all, mut numbers, mut addresses) = (0, 0, 0);
+        let (mut names, mut letters) = (false, false);
+        for text in filled() {
+            let numeric = reading.number(text);
+            let address = address(text);
+            all += 1;
+            numbers += usize::from(numeric);
+            addresses += usize::from(address.is_some());
+            // A code such as 007 isn't the number 7, but sorts like it.
+            let code = text.len() > 1 && text.starts_with('0');
+            names |= code && text.bytes().all(|b| b.is_ascii_digit());
+            names |= !numeric && version(text);
+            // A word such as "bad" is no address.
+            letters |=
+                !numeric && address.is_some() && text.starts_with(|c: char| c.is_ascii_digit());
+        }
+        reading.addresses = letters && addresses > numbers && addresses * 2 >= all;
+        let amounts = filled().filter(|c| reading.number(c));
+        reading.decimal = decimal(amounts.map(|c| amount(c).0));
+        reading.numbers = !reading.addresses && !names && numbers * 2 >= all;
+        reading
     }
-    let addresses = letters && addresses > numbers && addresses * 2 >= all;
-    let numbers = !addresses && !versions && numbers * 2 >= all;
-    let decimal = decimal(filled().filter(|c| number(c)).map(|c| amount(c).0));
-    let key = |cell: &str| match cell.trim() {
-        "" => Key::Empty,
-        text if numbers && number(text) => match text.parse() {
-            Ok(n) => Key::from(ValueRef::Integer(n)),
-            Err(_) => {
-                let (number, unit) = amount(text);
-                Key::number(parse(number, decimal) * scale(unit).unwrap_or(1.))
-            }
-        },
-        text => match address(text).filter(|_| addresses) {
-            // These come before any other text.
-            Some(digits) => Key::Text([&[0], &*run(&digits.to_ascii_lowercase())].concat().into()),
-            None => Key::Text(natural(text)),
-        },
-    };
-    cells.iter().map(|cell| key(cell)).collect()
+
+    fn number(&self, text: &str) -> bool {
+        let (number, unit) = amount(text);
+        self.numbers && numeric(number) && (scale(unit).is_some() || unit == &*self.unit)
+    }
+
+    pub fn key(&self, cell: &str) -> Key {
+        match cell.trim() {
+            "" => Key::Empty,
+            text if self.number(text) => match text.parse() {
+                Ok(n) => Key::from(ValueRef::Integer(n)),
+                Err(_) => {
+                    let (number, unit) = amount(text);
+                    Key::number(parse(number, self.decimal) * scale(unit).unwrap_or(1.))
+                }
+            },
+            text => match address(text).filter(|_| self.addresses) {
+                // These come before any other text.
+                Some(digits) => {
+                    Key::Text([&[0], &*run(&digits.to_ascii_lowercase())].concat().into())
+                }
+                None => Key::Text(natural(text)),
+            },
+        }
+    }
+
+    /// The type of the column for SQLite.
+    pub fn affinity(&self) -> &'static str {
+        if self.numbers { "NUMERIC" } else { "TEXT" }
+    }
+
+    /// What a cell is for SQLite. An empty one is neither more nor less than
+    /// any number.
+    pub fn value(&self, cell: &str) -> Sql {
+        match self.numbers.then(|| self.key(cell)) {
+            Some(Key::Empty) => Sql::Null,
+            Some(Key::Number(n, whole)) if whole as f64 == n => Sql::Integer(whole),
+            Some(Key::Number(n, _)) => Sql::Real(n),
+            _ => Sql::Text(cell.to_owned()),
+        }
+    }
 }
 
 /// The digits of a hexadecimal number.
@@ -260,8 +273,9 @@ fn parse(text: &str, decimal: char) -> f64 {
 #[test]
 fn a_column_of_text_sorts_the_way_it_reads() {
     let sorted = |cells: &[&str], descending| {
-        let cells: Vec<Box<str>> = cells.iter().map(|c| (*c).into()).collect();
-        let places = places(keys(&cells), descending).into_iter();
+        let reading = Reading::of(cells);
+        let keys = cells.iter().map(|c| reading.key(c)).collect();
+        let places = places(keys, descending).into_iter();
         places
             .map(|i| cells[i as usize].to_string())
             .collect::<Vec<_>>()
@@ -281,6 +295,7 @@ fn a_column_of_text_sorts_the_way_it_reads() {
         (&["0x0", "0x9", "0x7da0", "0x10b00", "n/a"], 0),
         (&["1.2", "1.9.1", "1.10", "1.10.2", "2.0"], 0),
         (&["r2", "r10", "S1"], 0),
+        (&["0010", "20", "0100"], 0),
         (&["f_9", "f_1400010b0", "f_140001e00", "g"], 0),
     ];
     for (cells, numbers) in columns {

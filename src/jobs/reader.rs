@@ -6,6 +6,7 @@ use crate::{
     format::Options,
     git::Snapshot,
     pages::{Book, archive::Stack},
+    table::{Stop, Table},
     track::Remap,
     work::caught,
 };
@@ -20,6 +21,8 @@ pub struct Loaded {
     pub remap: Option<Box<Remap>>,
     pub jump: Option<Jump>,
     pub archives: Stack,
+    /// The table around the value that was read, at its place.
+    pub table: Option<Box<Table>>,
     pub bookmark: Option<Arc<Bookmark>>,
     // The page above when a paged file was read again. At its end, most
     // of the window can be showing that one.
@@ -34,6 +37,7 @@ impl Loaded {
             remap: None,
             jump: request.jump,
             archives: std::mem::take(&mut request.archives),
+            table: request.table.take(),
             bookmark: request.bookmark.take(),
             above: None,
             link: request.link.take(),
@@ -165,6 +169,11 @@ impl Cache {
         if request.page.is_none() {
             request.link = crate::document::link(request, result.as_ref().ok());
         }
+        let stale = ticket.clone();
+        let stale: Stop = Arc::new(move || stale.stale());
+        if let (Some(table), Some(entry)) = (&mut request.table, &request.entry) {
+            table.restore(None, Some(&entry.location), Some(stale.clone()));
+        }
         let linked = request.link.is_some();
         let mut remap = None;
         let mut above = None;
@@ -187,8 +196,6 @@ impl Cache {
                 self.texts.truncate(8);
             }
         }
-        let ticket = ticket.clone();
-        let stale = Arc::new(move || ticket.stale());
         doc.restore(request.jump, request.bookmark.as_deref(), Some(stale));
         if let Document::Pdf(pages) = &doc {
             pages.prepare(&loader.textures());

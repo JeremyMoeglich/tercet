@@ -136,7 +136,13 @@ fn read(
         Some(values) => values.read()?,
         None => {
             let name = request.members.last().map_or(&*request.path, AsRef::as_ref);
-            read_again(entry, name, outer(entry.options.format)?, cancelled)?
+            // The table is no longer open, or its file has changed since.
+            let mut sources = outer(entry.options.format)?;
+            let info = FileInfo::detect(name, &sources, 0);
+            let table = Table::load(&mut sources, info, entry.options.encoding, cancelled)
+                .context("Cannot show table")?;
+            let table = request.table.insert(Box::new(table));
+            table.values(&entry.location, cancelled)?.read()?
         }
     };
     read_entry(entry, values, request.mode, format, cancelled)
@@ -399,20 +405,6 @@ pub fn open(
     text(request, sources, file_info, format, kind, &cancelled)
 }
 
-// The table is no longer open, or its file has changed since.
-fn read_again(
-    entry: &Entry,
-    name: &str,
-    mut sources: Sources,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Sources> {
-    let info = FileInfo::detect(name, &sources, 0);
-    Table::load(&mut sources, info, entry.options.encoding, cancelled)
-        .context("Cannot show table")?
-        .values(&entry.location)?
-        .read()
-}
-
 // Whatever a value unpacks to stays in memory as well.
 fn read_entry(
     entry: &Entry,
@@ -430,7 +422,7 @@ fn read_entry(
         Mode::Compare => values.iter().any(Option::is_some),
         Mode::Current => values[1].is_some(),
     };
-    ensure!(shown, "This value no longer exists");
+    ensure!(shown, "This row has no value here");
     if format == Format::Compressed {
         return Ok(values);
     }

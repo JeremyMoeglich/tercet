@@ -1,20 +1,21 @@
-//! One value of a table, read on its own. The history keeps where it is and
-//! never what it says.
+//! One value of a table, read on its own, or a whole row as JSON. The history
+//! keeps where it is and never what it says.
 use super::{
-    Input, Kind, Location, Point, Row, Sheet, Table, database,
-    pager::Pager,
+    Input, Kind, Location, Point, Row, Sheet, Table, Value,
+    database::{self, Cut},
+    pager::{Pager, Rows},
     pixels,
     view::{letter, limited},
 };
 use crate::{document::Mode, format::Options, pages::Source};
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use rusqlite::types::Value as Sql;
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(PartialEq)]
 pub struct Entry {
-    /// The table around it, with this cell selected.
+    /// The table around it, with this cell or row selected.
     pub location: Arc<Location>,
     pub options: Options,
     pub name: String,
@@ -25,12 +26,19 @@ pub struct Entry {
 /// A value in each version to show. A table on its own has just the second.
 pub struct Values([Option<Part>; 2]);
 
+/// One value, or all of a row without a column.
 enum Part {
-    Shown(Arc<Row>, u16),
+    Shown {
+        sheet: Arc<Sheet>,
+        row: Arc<Row>,
+        at: usize,
+        col: Option<u16>,
+    },
     /// The rows of a database are cut short in memory.
     Stored {
+        sheet: Arc<Sheet>,
         pager: Arc<Pager>,
-        column: String,
+        col: Option<u16>,
         id: Box<[Sql]>,
         row: usize,
         /// Binary data that was compared has to be the same.
@@ -41,18 +49,52 @@ enum Part {
 impl Part {
     fn read(&self) -> Result<Option<Vec<u8>>> {
         match self {
-            Self::Shown(row, col) => {
+            Self::Shown {
+                sheet,
+                row,
+                at,
+                col: None,
+            } => {
+                let mut record = Err(anyhow!("This row no longer exists"));
+                let mut read = |_: usize, row: &Row| {
+                    record = Ok(Some(sheet.record(row)));
+                    Ok(())
+                };
+                match &sheet.rows {
+                    // Long cells are cut short on the page.
+                    rows @ Rows::Records(_) => {
+                        rows.each(*at..=*at, Cut::Whole, &|| false, &mut read)?
+                    }
+                    _ => read(*at, row)?,
+                }
+                record
+            }
+            Self::Shown {
+                row,
+                col: Some(col),
+                ..
+            } => {
                 let cell = row.cell(*col).filter(|c| c.value.kind != Kind::Null);
                 Ok(cell.map(|c| c.display().as_bytes().to_vec()))
             }
             Self::Stored {
+                sheet,
                 pager,
-                column,
+                col: None,
+                id,
+                row,
+                ..
+            } => Ok(Some(sheet.record(&pager.whole(id, *row)?))),
+            Self::Stored {
+                sheet,
+                pager,
+                col: Some(col),
                 id,
                 row,
                 checksum,
             } => {
-                let data = pager.value(column, id, *row)?;
+                let column = database::quote(&sheet.fields[usize::from(*col)].name);
+                let data = pager.value(&column, id, *row)?;
                 let same =
                     |sum: &String| data.as_deref().map(database::checksum).as_ref() == Some(sum);
                 ensure!(
@@ -108,12 +150,12 @@ impl Table {
         }
     }
 
-    /// The selected cell as something to open.
+    /// The selected row or cell as something to open.
     pub fn entry(&self, options: Options) -> Option<Entry> {
         let p = self.selection;
         let s = &self.sheets[p.sheet];
         let row = self.current()?;
-        let col = s.columns.get(p.col)?.index;
+        let col = self.opened(p)?;
         let Values(parts) = self.parts(s, p.row, &row, col);
         let only = match parts {
             _ if !self.compare => None,
@@ -123,9 +165,15 @@ impl Table {
         };
         let name = if self.schema(p.sheet) {
             format!("{}/{}.sql", s.name, row.cell(0)?.value.text)
-        } else if let Some(field) = s.fields.get(usize::from(col)) {
+        } else if self.kind.delimited() {
+            format!("line {}", row.line())
+        } else if s.fields.is_empty() {
+            let number = || format!("row {}", row.number);
+            let place = col.map_or_else(number, |col| s.address(&row, col));
+            format!("{}/{place}", s.name)
+        } else {
             let id = row.id.iter().map(|id| {
-                let value = database::value(id.into(), database::Cut::Preview);
+                let value = database::value(id.into(), Cut::Preview);
                 limited(&value.text, 40)
             });
             let id = id.collect::<Vec<_>>().join(", ");
@@ -134,9 +182,9 @@ impl Table {
             } else {
                 id
             };
-            format!("{}/{id}/{}", s.name, field.name)
-        } else {
-            format!("{}/{}", s.name, s.address(&row, col))
+            let field = col.map(|col| &s.fields[usize::from(col)].name);
+            let field = field.map(|name| format!("/{name}")).unwrap_or_default();
+            format!("{}/{id}{field}", s.name)
         };
         Some(Entry {
             location: Arc::new(self.location()),
@@ -146,29 +194,42 @@ impl Table {
         })
     }
 
+    /// The column to open a value from, or none for the whole row.
+    fn opened(&self, p: Point) -> Option<Option<u16>> {
+        let col = self.sheets[p.sheet].columns.get(p.col)?.index;
+        Some((!self.whole_row()).then_some(col))
+    }
+
     /// The values at a place, if that is what is selected.
     pub fn selected_values(&self, location: &Location) -> Option<Values> {
         let row = self.current()?;
         let p = self.selection;
         let s = &self.sheets[p.sheet];
-        let col = s.columns.get(p.col)?.index;
+        let col = self.opened(p)?;
         (self.location() == *location).then(|| self.parts(s, p.row, &row, col))
     }
 
     /// Look for the values in a table that has been read again.
-    pub fn values(&self, location: &Location) -> Result<Values> {
+    pub fn values(&self, location: &Location, stop: &dyn Fn() -> bool) -> Result<Values> {
         let sheet = self.sheets.iter().find(|s| s.name == location.sheet);
         let s = sheet.with_context(|| format!("{} no longer exists", location.sheet))?;
         let side = location.side;
         let col = s.column(&location.spot, side).map(|i| s.columns[i].index);
         // A database names its columns. Otherwise the heading is a guess.
         let same = |col: &u16| s.fields.is_empty() || s.heading(side, *col) == location.spot.field;
-        let col = col.filter(same).context("This column no longer exists")?;
+        let col = if location.whole {
+            None
+        } else {
+            Some(col.filter(same).context("This column no longer exists")?)
+        };
         let Some(pager) = s.rows.pager() else {
-            let row = s.locate(location, &|| true);
+            if let Rows::Records(records) = &s.rows {
+                records.wait_for(location.row as usize, stop);
+            }
+            let row = s.locate(location, stop);
             let found = s.rows.get(row).context("This row no longer exists")?;
             ensure!(
-                s.fields.is_empty() || s.holds(&found, location),
+                s.fields.is_empty() && !location.whole || s.holds(&found, location),
                 "This row no longer exists"
             );
             return Ok(self.parts(s, row, &found, col));
@@ -185,51 +246,85 @@ impl Table {
         Ok(Values::one(s.change.unwrap_or(1), Some(part)))
     }
 
-    fn parts(&self, s: &Sheet, at: usize, row: &Arc<Row>, col: u16) -> Values {
-        let cell = row.cell(col);
+    fn parts(&self, s: &Arc<Sheet>, at: usize, row: &Arc<Row>, col: Option<u16>) -> Values {
         if let Some(pager) = s.rows.pager() {
             let part = s.stored(pager.clone(), at, &row.id, col, None);
             return Values::one(s.change.unwrap_or(1), Some(part));
         }
+        let cell = |row: &Row| row.cell(col?).map(|c| (c.value.kind, c.value.text.clone()));
         let part = |row: &Arc<Row>, side: usize| {
-            let cell = row.cell(col)?;
-            let blob = cell.value.kind == Kind::Blob;
-            Some(match s.stored.as_ref().filter(|_| blob) {
-                Some(pagers) => {
-                    let sum = cell.value.text.rsplit(" · ").next();
-                    let at = row.number as usize - 1;
-                    s.stored(pagers[side].clone(), at, &row.id, col, sum.map(Into::into))
-                }
-                None => Part::Shown(row.clone(), col),
+            let cell = cell(row);
+            if col.is_some() && cell.is_none() {
+                return None;
+            }
+            let blob = cell.filter(|(kind, _)| *kind == Kind::Blob);
+            if let (Some((_, text)), Some(pagers)) = (blob, &s.stored) {
+                let sum = text.rsplit(" · ").next().map(Into::into);
+                let at = row.number as usize - 1;
+                return Some(s.stored(pagers[side].clone(), at, &row.id, col, sum));
+            }
+            let (sheet, row) = (s.clone(), row.clone());
+            Some(Part::Shown {
+                sheet,
+                row,
+                at,
+                col,
             })
         };
-        if row.changed && row.paired && cell.is_none_or(|c| c.change.is_some()) {
+        let changed = |col| row.cell(col).is_none_or(|c| c.change.is_some());
+        if row.changed && row.paired && col.is_none_or(changed) {
             let first = at - row.side;
             return Values([0, 1].map(|side| part(&s.rows.get(first + side)?, side)));
         }
         // A row that both versions share also has the columns only one has.
-        let field = s.fields.get(usize::from(col)).and_then(|f| f.side);
+        let field = col.and_then(|col| s.fields.get(usize::from(col))?.side);
         let side = field.filter(|_| !row.changed).unwrap_or(row.side);
-        Values::one(if self.compare { side } else { 1 }, part(row, side))
+        let side = if self.compare { side } else { 1 };
+        Values::one(side, part(row, side))
     }
 }
 
 impl Sheet {
     fn stored(
-        &self,
+        self: &Arc<Self>,
         pager: Arc<Pager>,
         row: usize,
         id: &[Sql],
-        col: u16,
+        col: Option<u16>,
         checksum: Option<String>,
     ) -> Part {
         Part::Stored {
+            sheet: self.clone(),
             pager,
-            column: database::quote(&self.fields[usize::from(col)].name),
+            col,
             id: id.into(),
             row,
             checksum,
         }
+    }
+
+    /// All of a row as JSON. Text stays text even if it looks like a number,
+    /// but an object or array that a cell holds becomes part of the record.
+    fn record(&self, row: &Row) -> Vec<u8> {
+        let names = self.names(row.side);
+        let mut out = String::from("{");
+        for cell in &row.cells {
+            let side = self.fields.get(usize::from(cell.col)).and_then(|f| f.side);
+            if side.is_some_and(|side| side != row.side) {
+                continue;
+            }
+            let i = self.columns.binary_search_by_key(&cell.col, |c| c.index);
+            // Later rows can have more fields than there are columns.
+            let name = i.map_or_else(|_| letter(cell.col), |i| names[i].clone());
+            if out.len() > 1 {
+                out.push(',');
+            }
+            out.push_str(&json(&name));
+            out.push(':');
+            out.push_str(&cell.value.json());
+        }
+        out.push('}');
+        out.into()
     }
 
     /// Whether a row is the record of an earlier place.
@@ -251,6 +346,32 @@ impl Sheet {
             || "—".into(),
             |col| format!("{}{}", letter(col), row.number),
         )
+    }
+}
+
+fn json(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+impl Value {
+    fn json(&self) -> String {
+        let text = self.text.trim();
+        let value = match self.kind {
+            Kind::Null => "null".into(),
+            Kind::Bool => text.to_lowercase(),
+            Kind::Number if serde_json::from_str::<serde_json::Number>(text).is_ok() => text.into(),
+            _ if text.starts_with(['{', '['])
+                && serde_json::from_str::<&serde_json::value::RawValue>(text).is_ok() =>
+            {
+                text.into()
+            }
+            _ => json(&self.text),
+        };
+        match &self.formula {
+            Some(formula) if self.text.is_empty() => json(formula),
+            Some(formula) => format!("{{\"formula\":{},\"value\":{value}}}", json(formula)),
+            None => value,
+        }
     }
 }
 
@@ -299,14 +420,17 @@ mod tests {
         assert_eq!((&*place.name, value), ("b/row 201/v", [None, text(201)]));
 
         conn.execute_batch("DELETE FROM a WHERE n < 100; UPDATE a SET v = v || 'x' WHERE n = 201")?;
-        let found = read(&open()?.values(&record.location)?);
+        let found = read(&open()?.values(&record.location, &|| false)?);
         assert_eq!(found[1].as_ref().map(Vec::len), Some(8004));
         // A view has nothing but the place to go by.
-        assert_eq!(read(&open()?.values(&place.location)?), [None, text(300)]);
+        assert_eq!(
+            read(&open()?.values(&place.location, &|| false)?),
+            [None, text(300)]
+        );
         conn.execute_batch("DELETE FROM a WHERE n = 201")?;
-        assert!(open()?.values(&record.location)?.read().is_err());
+        assert!(open()?.values(&record.location, &|| false)?.read().is_err());
         conn.execute_batch("ALTER TABLE a RENAME COLUMN v TO w")?;
-        assert!(open()?.values(&record.location).is_err());
+        assert!(open()?.values(&record.location, &|| false).is_err());
         Ok(())
     }
 
@@ -332,7 +456,7 @@ mod tests {
             table.select(Point { sheet: 1, row, col }, false);
             let entry = table.entry(Options::default()).unwrap();
             let values = table.selected_values(&entry.location).unwrap();
-            let again = table.values(&entry.location).unwrap();
+            let again = table.values(&entry.location, &|| false).unwrap();
             assert_eq!(read(&values), read(&again));
             (entry.only, read(&values).each_ref().map(last))
         };
@@ -342,6 +466,67 @@ mod tests {
         assert_eq!(look(1, 1), (Some(Mode::Current), [None, Some((3, b'e'))]));
         assert_eq!(look(2, 2), (Some(Mode::Previous), [a, None]));
         assert_eq!(look(3, 2), (Some(Mode::Current), [None, b]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_opens_with_the_names_of_its_columns_and_leads_to_the_next() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = Connection::open(dir.path().join("data"))?;
+        conn.execute_batch(
+            "CREATE TABLE a(k INTEGER PRIMARY KEY, v, b);
+             WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM i WHERE n < 600)
+             INSERT INTO a SELECT n, '[' || n || ']', x'07' FROM i;",
+        )?;
+        let mut table = load([None, Some(Source::disk(dir.path(), "data")?)]);
+        let whole = |table: &mut Table, sheet: usize, row: usize| {
+            table.select(Point { sheet, row, col: 0 }, false);
+            table.anchor.col = table.sheets[sheet].columns.len() - 1;
+        };
+        let record = |table: &Table| {
+            let entry = table.entry(Options::default()).unwrap();
+            let values = table.selected_values(&entry.location).unwrap();
+            let read = read(&values).map(|v| v.map(|v| String::from_utf8(v).unwrap()));
+            (entry.name, read)
+        };
+        // The last row of the first page.
+        whole(&mut table, 1, 255);
+        for k in 256..=257 {
+            let json = format!(r#"{{"k":{k},"v":[{k}],"b":"07 · 1 bytes"}}"#);
+            assert_eq!(record(&table), (format!("a/{k}"), [None, Some(json)]));
+            assert!(table.step(false));
+        }
+        whole(&mut table, 1, 599);
+        table.sheets[1]
+            .rows
+            .pager()
+            .unwrap()
+            .fetch(599, &(Arc::new(|| false) as super::super::Stop));
+        assert!(!table.step(false));
+
+        // Both versions of a row are one step, and the heading is none.
+        let mut table = load([
+            Some(Source::bytes(b"id,a\n1,x\n2,x\n3,x\n".to_vec())),
+            Some(Source::bytes(b"id,a\n1,x\n2,y\n3,x\n".to_vec())),
+        ]);
+        whole(&mut table, 0, 1);
+        assert!(!table.step(true) && table.step(false));
+        let json = |a: &str| Some(format!(r#"{{"id":"2","a":"{a}"}}"#));
+        assert_eq!(record(&table).1, [json("x"), json("y")]);
+        assert!(table.step(false));
+        assert_eq!(record(&table).0, "line 4");
+        assert!(table.step(true) && table.step(true) && !table.step(true));
+
+        let copied = |table: &Table| {
+            let (sheets, a, b) = (table.sheets.clone(), table.anchor, table.selection);
+            let mut out = vec![];
+            let cells = super::super::Cells { sheets, a, b };
+            cells.write(&mut out, || false).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(copied(&table), "id\ta\n1\tx");
+        whole(&mut table, 0, 0);
+        assert_eq!(copied(&table), "id\ta");
         Ok(())
     }
 }

@@ -4,7 +4,8 @@
 use super::{
     Row,
     database::{Cut, value},
-    order::{self, Order},
+    filter::Filter,
+    order::{Order, Reading, places},
     read::{Budget, MAX_COLS, SIZE},
 };
 use crate::{
@@ -17,6 +18,7 @@ use rusqlite::types::ValueRef;
 use std::{
     collections::VecDeque,
     io::{Cursor, Read, Write},
+    num::NonZeroU32,
     ops::RangeInclusive,
     sync::{Arc, Mutex},
     time::Duration,
@@ -29,9 +31,10 @@ const CHUNK: u64 = 256 << 10;
 const SAMPLE: u64 = 2 << 20;
 /// Blocks to keep. A window shows fewer rows than this.
 const SHOWN: usize = 128;
-/// Rows that are next to each other only in an order.
+/// Rows that are next to each other only on the page.
 const SORTED: usize = 32;
-/// An order needs all values of its column at once.
+/// An order needs all values of its column at once, and a filter the place of
+/// every row it leaves.
 const COLUMN: usize = 512 << 20;
 
 /// Where a field or record starts, by byte, record and line with UTF-16 column.
@@ -425,19 +428,13 @@ impl Indexer {
     }
 }
 
-/// Which record comes where.
-struct Sorted {
-    /// The start of each record and the end of the last one.
-    records: Vec<Place>,
-    order: Vec<u32>,
-}
-
 type Page = (usize, Vec<Arc<Row>>);
 
 pub struct Records {
     file: Arc<File>,
     side: usize,
-    sorted: Option<Sorted>,
+    /// The start and end of the records to show, unless those are all.
+    chosen: Option<Vec<(Place, u64)>>,
     shown: Mutex<VecDeque<Page>>,
 }
 
@@ -519,11 +516,11 @@ impl Records {
         Ok(Self::new(file, side, None))
     }
 
-    fn new(file: Arc<File>, side: usize, sorted: Option<Sorted>) -> Self {
+    fn new(file: Arc<File>, side: usize, chosen: Option<Vec<(Place, u64)>>) -> Self {
         Self {
             file,
             side,
-            sorted,
+            chosen,
             shown: Default::default(),
         }
     }
@@ -536,14 +533,14 @@ impl Records {
             let Some((from, to)) = block.filter(|(from, _)| i == 0 || from.offset < SAMPLE) else {
                 break;
             };
-            rows.extend(self.read(from, to, Cut::Preview)?);
+            rows.extend(self.read(from, to.offset, Cut::Preview)?);
         }
         rows.iter().try_for_each(|row| narrow(row))?;
         Ok(rows)
     }
 
-    fn read(&self, from: Place, to: Place, cut: Cut) -> Result<Vec<Arc<Row>>> {
-        let mut text = vec![0; (to.offset - from.offset) as usize];
+    fn read(&self, from: Place, to: u64, cut: Cut) -> Result<Vec<Arc<Row>>> {
+        let mut text = vec![0; (to - from.offset) as usize];
         self.file.store.read(&mut text, from.offset)?;
         let mut fields = Fields::new(&text, self.file.separator, from);
         let rows = std::iter::from_fn(|| fields.row(self.side, cut));
@@ -552,7 +549,7 @@ impl Records {
 
     /// Rows around this one, and which is the first of them.
     fn page(&self, row: usize, cut: Cut) -> Result<Option<Page>> {
-        let Some(sorted) = &self.sorted else {
+        let Some(chosen) = &self.chosen else {
             let block = {
                 let index = self.file.index.lock().unwrap();
                 let i = index.blocks.partition_point(|b| b.record <= row);
@@ -561,15 +558,14 @@ impl Records {
             let Some((from, to)) = block.filter(|(_, to)| row < to.record) else {
                 return Ok(None);
             };
-            return Ok(Some((from.record, self.read(from, to, cut)?)));
+            return Ok(Some((from.record, self.read(from, to.offset, cut)?)));
         };
         let first = row / SORTED * SORTED;
         let mut rows = vec![];
-        for &record in sorted.order.iter().skip(first).take(SORTED) {
-            let record = record as usize;
-            rows.extend(self.read(sorted.records[record], sorted.records[record + 1], cut)?);
+        for &(from, to) in chosen.iter().skip(first).take(SORTED) {
+            rows.extend(self.read(from, to, cut)?);
         }
-        Ok((row < sorted.order.len()).then_some((first, rows)))
+        Ok((row < chosen.len()).then_some((first, rows)))
     }
 
     /// Parsing a block takes less than drawing its rows.
@@ -660,8 +656,8 @@ impl Records {
     }
 
     pub fn len(&self) -> usize {
-        match &self.sorted {
-            Some(sorted) => sorted.order.len(),
+        match &self.chosen {
+            Some(chosen) => chosen.len(),
             None => self.file.index.lock().unwrap().known().record,
         }
     }
@@ -680,25 +676,21 @@ impl Records {
         self.file.index.lock().unwrap().error.clone()
     }
 
-    /// The rows of all records.
-    pub fn places(&self) -> Option<Vec<u32>> {
-        let order = &self.sorted.as_ref()?.order;
-        let mut rows = vec![0; order.len()];
-        for (row, record) in (0..).zip(order) {
-            rows[*record as usize] = row;
+    /// The row of each record that is shown, unless those are the same.
+    pub fn places(&self) -> Option<Vec<Option<NonZeroU32>>> {
+        let chosen = self.chosen.as_ref()?;
+        let mut rows = vec![None; self.file.index.lock().unwrap().known().record];
+        for (next, (place, _)) in (1..).zip(chosen) {
+            rows[place.record] = NonZeroU32::new(next);
         }
         Some(rows)
     }
 
-    /// The row of this record, or of the last one.
-    pub fn row_of(&self, record: usize) -> usize {
-        let record = record.min(self.len().saturating_sub(1));
-        match &self.sorted {
-            Some(sorted) => {
-                let place = sorted.order.iter().position(|r| *r as usize == record);
-                place.unwrap_or_default()
-            }
-            None => record,
+    /// The row of a record, if it is shown.
+    pub fn row_of(&self, record: usize) -> Option<usize> {
+        match &self.chosen {
+            Some(chosen) => chosen.iter().position(|(place, _)| place.record == record),
+            None => (record < self.len()).then_some(record),
         }
     }
 
@@ -712,39 +704,69 @@ impl Records {
             .checked_sub(1)?;
         let (from, to) = index.block(i)?;
         drop(index);
-        let rows = self.read(from, to, Cut::Preview).ok()?;
+        let rows = self.read(from, to.offset, Cut::Preview).ok()?;
         let points = |i: usize| &rows[i].source[self.side];
         let row = rows.partition_point(|r| r.source[self.side][0] <= at);
         let row = row.checked_sub(1)?;
         let col = points(row).partition_point(|p| *p <= at) - 1;
-        Some((self.row_of(from.record + row), col))
+        Some((self.row_of(from.record + row)?, col))
     }
 
-    /// The same records in another order, below those that stay on top.
-    pub fn sort(&self, order: Order, top: usize, cancel: &dyn Fn() -> bool) -> Result<Self> {
-        let (mut records, mut texts, mut size) = (vec![], Vec::<Box<str>>::new(), 0);
+    /// The records that pass, in this order, below those that stay on top.
+    pub fn arrange(
+        &self,
+        mut filter: Option<Filter>,
+        order: Option<Order>,
+        top: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        let (mut chosen, mut texts) = (Vec::<(Place, u64)>::new(), Vec::<Box<str>>::new());
+        let (mut size, mut text) = (0, Box::<str>::default());
         self.cells(None, cancel, &mut |field| {
+            let Place { offset, record, .. } = field.place;
             if field.col == 0 {
-                records.push(field.place);
-                texts.push(Default::default());
-                size += 64;
+                text = Box::default();
+                let last = chosen.last_mut();
+                if let Some((_, end)) = last.filter(|(last, _)| last.record + 1 == record) {
+                    *end = offset;
+                }
             }
-            if field.col == usize::from(order.col) {
-                size += field.text.len();
-                ensure!(size <= COLUMN, "This column is too large to sort");
-                texts[field.place.record] = String::from_utf8_lossy(field.text).into();
+            if order.is_some_and(|order| usize::from(order.col) == field.col) {
+                text = String::from_utf8_lossy(field.text).into();
+            }
+            if let Some(filter) = filter.as_mut().filter(|_| record >= top) {
+                if field.col < MAX_COLS {
+                    filter.set(field.col as u16, &String::from_utf8_lossy(field.text));
+                }
+                if field.last && !filter.passes()? {
+                    return Ok(());
+                }
+            }
+            if field.last {
+                size += 64 + text.len();
+                ensure!(size <= COLUMN, "Too large to sort or filter");
+                chosen.push((field.place, 0));
+                texts.push(std::mem::take(&mut text));
             }
             Ok(())
         })?;
-        records.push(self.file.index.lock().unwrap().known());
-        let keys = order::keys(&texts[top.min(texts.len())..]);
-        let below = order::places(keys, order.descending).into_iter();
-        let order = (0..top as u32).chain(below.map(|i| i + top as u32));
-        let order = order.collect();
-        let sorted = Some(Sorted { records, order });
-        Ok(Self::new(self.file.clone(), self.side, sorted))
+        let end = self.file.index.lock().unwrap().known();
+        if let Some((_, last)) = chosen.last_mut().filter(|(_, end)| *end == 0) {
+            *last = end.offset;
+        }
+        if let Some(order) = order {
+            let top = top.min(chosen.len());
+            let reading = Reading::of(&texts[top..]);
+            let keys = texts[top..].iter().map(|text| reading.key(text)).collect();
+            let below = places(keys, order.descending).into_iter();
+            let below: Vec<_> = below.map(|i| chosen[top + i as usize]).collect();
+            chosen.truncate(top);
+            chosen.extend(below);
+        }
+        Ok(Self::new(self.file.clone(), self.side, Some(chosen)))
     }
 }
+
 #[test]
 fn records_are_found_wherever_the_parser_ends_them() -> Result<()> {
     // Every short text of what makes a difference, in chunks of any size.

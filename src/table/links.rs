@@ -274,7 +274,7 @@ impl Table {
         let found = Work::thread(ctx, move |_| {
             for found in &mut uses {
                 let s = &sheets[found.sheet];
-                let s = s.whole.as_ref().unwrap_or(s);
+                let s = s.all();
                 found.count = match s.rows.pager() {
                     Some(pager) => {
                         let tests = found.wanted.tests(s);
@@ -307,7 +307,9 @@ impl Table {
         let col = found.wanted.0[0].0 as u16;
         let col = s.columns.partition_point(|c| c.index < col);
         let tests = found.wanted.0.iter();
-        let tests = tests.filter_map(|(i, value)| database::condition(&s.fields[*i].name, value));
+        let tests = tests.filter_map(|(i, value)| {
+            database::condition(&s.fields[*i].name, &database::sql(value)?)
+        });
         let tests = tests.collect::<Vec<_>>().join(" AND ");
         // A table with changes can't be filtered.
         let row = found.wanted.rows(s, found.side).next();
@@ -315,14 +317,5 @@ impl Table {
         let row = row.unwrap_or_default();
         let goal = Goal::Row(Point { sheet, row, col });
         self.request(Some(ctx), sheet, filter, None, goal, None);
-    }
-
-    /// The condition that the selected cell meets.
-    pub(super) fn condition(&self) -> Option<String> {
-        let s = &self.sheets[self.selection.sheet];
-        let col = s.columns.get(self.selection.col)?.index;
-        let row = self.current()?;
-        let value = &row.cell(col)?.value;
-        database::condition(&s.fields.get(usize::from(col))?.name, value)
     }
 }

@@ -28,7 +28,7 @@ survive new features, with no promise of compatibility for outside callers.
    text cache. Then it decodes the images that a step could open next. The
    decoder keeps pictures by the exact bytes of the file.
    [Document loading](../src/document/load.rs) chooses sources, unwraps
-   archive members, reads single [values](../src/table/entry.rs) of a table
+   archive members, reads single [values and rows](../src/table/entry.rs) of a table
    and dispatches to a decoder. The result carries the document, any position
    mapping and the bookmark used for the read.
    A refresh can finish after the reader moves again. [Apply the result](../src/app/loading.rs)
@@ -202,7 +202,8 @@ for whatever waits, so it costs that one result.
 
 Keep blocking I/O off the UI thread. Only the block of a
 [delimited file](../src/table/delimited.rs) that comes into view is read in
-place, which takes less than drawing it. A view that waits for one result holds
+place, which takes less than drawing it. [Filtering](../src/table/filter.rs)
+shows each of its rows to SQLite and keeps none. A view that waits for one result holds
 it as [Work](../src/work.rs), which is done in the current frame, in a small
 pool or on its own thread. Keep caches in memory, scoped to the source that
 makes them valid. New viewer state needs no entry in the recent places file.

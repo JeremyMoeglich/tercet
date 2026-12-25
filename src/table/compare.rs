@@ -235,6 +235,7 @@ impl Sheet {
             note: None,
             stored: None,
             stop: change.is_some(),
+            filter: None,
             order: None,
             whole: None,
         }

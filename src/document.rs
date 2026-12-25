@@ -8,7 +8,7 @@ use crate::{
     files::Files,
     format::{FileInfo, Options},
     pages::Book,
-    table::{Entry, Values},
+    table::{Entry, Table, Values},
 };
 pub use load::{link, open, stored};
 use media::Pictures;
@@ -187,6 +187,8 @@ pub struct Request {
     /// One value of a table, and what it says if that table is still open.
     pub entry: Option<Arc<Entry>>,
     pub values: Option<Values>,
+    /// Filled in by the reader if it had to open the table again.
+    pub table: Option<Box<Table>>,
     pub archives: crate::pages::archive::Stack,
     pub jump: Option<Jump>,
     pub ignore_space: bool,
@@ -214,6 +216,7 @@ impl Request {
             members: vec![],
             entry: None,
             values: None,
+            table: None,
             archives: Default::default(),
             jump: None,
             ignore_space: false,

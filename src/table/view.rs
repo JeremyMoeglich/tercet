@@ -244,9 +244,11 @@ pub(super) fn grouped(n: usize) -> String {
 
 impl Sheet {
     fn count(&self) -> String {
-        let n = grouped(self.rows.len());
-        let filtered = self.rows.filter().and(self.whole.as_ref());
-        let of = filtered.and_then(|s| s.rows.pager()?.total());
+        // The heading names the others.
+        let rows = |s: &Self| s.rows.len().saturating_sub(s.pinned.end);
+        let n = grouped(rows(self));
+        let filtered = self.filter.as_ref().and(self.whole.as_ref());
+        let of = filtered.and_then(|s| s.rows.pager().map_or(Some(rows(s)), |p| p.total()));
         let of = of
             .map(|n| format!(" of {}", grouped(n)))
             .unwrap_or_default();
@@ -259,6 +261,10 @@ impl Sheet {
             },
             Some(pager) if pager.capped() => format!("First {n} rows"),
             Some(pager) if pager.total().is_none() => format!("{n}+ rows"),
+            None if matches!(&self.rows, Rows::Records(records) if !records.complete()) => {
+                format!("{n}+ rows")
+            }
+            None if filtered.is_some() => format!("{n}{of} rows"),
             _ if n == "1" => "1 row".into(),
             _ => format!("{n} rows"),
         }
@@ -360,15 +366,12 @@ impl Table {
             Rows::Records(records) => records.error(),
             _ => None,
         };
-        if !self.compare && !sheeted && cut.is_none() {
-            return;
-        }
         let mut current = p.sheet;
         let mut draft = std::mem::take(&mut self.draft);
         if draft.sheet != p.sheet {
             draft = Draft {
                 sheet: p.sheet,
-                text: s.rows.filter().unwrap_or("").to_owned(),
+                text: s.filter.as_deref().unwrap_or("").to_owned(),
                 ..Default::default()
             };
         }
@@ -394,7 +397,7 @@ impl Table {
                                 let count = if self.compare {
                                     Some(edits.len()).filter(|n| *n > 0)
                                 } else {
-                                    s.whole.as_ref().unwrap_or(s).rows.pager().and_then(|p| p.total())
+                                    s.all().rows.pager().and_then(|p| p.total())
                                 };
                                 let title = match count {
                                     Some(n) => format!("{}   ·   {n}", s.name),
@@ -409,11 +412,11 @@ impl Table {
                 }
             }
             let mut error = cut.map(|error| format!("Cannot read all of it · {error}"));
-            if let Some(pager) = s.rows.pager() {
+            if self.can_arrange() {
                 filter = draft.show(ui, icons, active);
                 // Reading rows can still fail after the first of them.
-                error = draft.error.clone();
-                error = error.or_else(|| pager.error().filter(|_| s.whole.is_some()));
+                let failed = || s.rows.pager()?.error().filter(|_| s.whole.is_some());
+                error = draft.error.clone().or(error).or_else(failed);
             }
             let count = self.edits.len();
             let database = self.kind == Input::Database;
@@ -491,11 +494,12 @@ impl Table {
                     s.address(&row, col.index)
                 };
                 // The value stays in place as the row number grows.
-                if let Some(last) = s.rows.loaded().last()
-                    && s.fields.is_empty()
+                if s.fields.is_empty()
+                    && let rows = &s.all().rows
+                    && let Some(last) = rows.get(rows.len().saturating_sub(1))
                 {
                     let digits = |r: &Row| r.line().max(1).ilog10() as usize;
-                    address += &" ".repeat(digits(last).saturating_sub(digits(&row)));
+                    address += &" ".repeat(digits(&last).saturating_sub(digits(&row)));
                 }
                 // Brings its digits down to the line of the value.
                 let lower = Margin {
@@ -506,7 +510,9 @@ impl Table {
                 Frame::new()
                     .inner_margin(lower)
                     .show(ui, |ui| ui.label(address));
-                if let Some(c) = row.cell(col.index) {
+                if self.whole_row() {
+                    ui.add(Label::new(label("Enter opens the row", DIM)).truncate());
+                } else if let Some(c) = row.cell(col.index) {
                     let null = c.value.kind == Kind::Null;
                     let text = c.detail().replace(['\r', '\n', '\t'], " ");
                     let text = Label::new(label(text, if null { DIM } else { FG })).truncate();
@@ -644,7 +650,9 @@ impl Table {
     /// Go where the selected cell leads.
     fn enter(&mut self, ctx: &Context) -> Option<Action> {
         let p = self.selection;
-        if self.kind.delimited() {
+        if self.whole_row() {
+            self.current().map(|_| Action::Entry)
+        } else if self.kind.delimited() {
             Some(Action::Source)
         } else if self.has_link() {
             self.follow(ctx)
@@ -762,7 +770,7 @@ impl Table {
         // The rows of a heading sort when clicked, like the headings of a
         // database. Dragging still selects.
         let pinned = heading.y.contains(start.y - cells.rect.top());
-        if pinned && !s.pinned.is_empty() && !whole && !drag && self.can_sort() {
+        if pinned && !s.pinned.is_empty() && !whole && !drag && self.can_arrange() {
             let col = places.at(pos.x - left, self.offset.0);
             if cells.clicked()
                 && let Some(column) = s.columns.get(col)
@@ -816,7 +824,7 @@ impl Table {
         }
         self.reveal = false;
         ui.ctx().request_repaint();
-        !whole && (cells.double_clicked() || cells.clicked() && jump && self.leads(at))
+        cells.double_clicked() || !whole && cells.clicked() && jump && self.leads(at)
     }
 
     /// Whether a cell opens other rows.
@@ -943,7 +951,7 @@ impl Table {
         let mut clicked = None;
         let pos = self.selection;
         let seeking = self.sought().is_some();
-        let sorts = self.can_sort();
+        let sorts = self.can_arrange();
         let order = self.wanted(pos.sheet).1;
         let waiting = self
             .next
@@ -1072,7 +1080,7 @@ impl Table {
             }
             let rows = s.rows.loaded();
             if self.kind == Input::Workbook
-                && s.order.is_none()
+                && s.whole.is_none()
                 && r.number > 1
                 && (row == 0 || rows[row - 1].number + 1 < r.number)
             {

@@ -7,7 +7,7 @@ use super::{
     order::{self, Order},
 };
 use crate::work::caught;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui::Context;
 use rusqlite::{
     params_from_iter,
@@ -71,10 +71,6 @@ impl Rows {
             Self::Loaded(rows) => rows,
             Self::Paged(_) | Self::Records(_) => &[],
         }
-    }
-
-    pub fn filter(&self) -> Option<&str> {
-        self.pager()?.filter.as_deref()
     }
 
     pub fn pager(&self) -> Option<&Arc<Pager>> {
@@ -728,6 +724,20 @@ impl Pager {
         Ok(true)
     }
 
+    /// Whether there is such a row, which is in memory from then on.
+    pub fn fetch(self: &Arc<Self>, row: usize, stop: &Stop) -> bool {
+        if self.get(row).is_none() {
+            self.seek(Some(Seek {
+                tests: vec![],
+                near: row,
+                reveal: false,
+            }));
+            self.settle(stop);
+            self.seek(None);
+        }
+        self.get(row).is_some()
+    }
+
     /// Wait until everything that was asked for can be shown.
     pub fn settle(self: &Arc<Self>, stop: &Stop) {
         while !self.ready() && !stop() {
@@ -811,31 +821,57 @@ impl Pager {
     /// One whole value as it is stored, or none for NULL. The record says more
     /// than its place, which can be taken over by another.
     pub fn value(&self, column: &str, id: &[Sql], row: usize) -> Result<Option<Vec<u8>>> {
-        let tests = self.record(id);
-        let (sql, values) = if tests.is_empty() || id.contains(&Sql::Null) {
-            let tail = format!("LIMIT 1 OFFSET {row}");
-            (self.select(column, &[], true, &tail), vec![])
-        } else {
-            let (names, values): (Vec<_>, _) = tests.into_iter().unzip();
-            let tests: Vec<_> = names.iter().map(|name| format!("{name} = ?")).collect();
-            let tests = tests.join(" AND ");
-            let sql = format!("SELECT {column} FROM {} WHERE {tests} LIMIT 1", self.table);
-            (sql, values)
-        };
         let mut found = None;
-        self.query(&sql, &values, &self.patience(None), &mut |_, r| {
+        self.one(column, id, row, &mut |r| {
             let data = r.get_ref(0)?;
-            found = Some(match data {
+            found = match data {
                 ValueRef::Null => None,
                 ValueRef::Text(data) | ValueRef::Blob(data) => {
                     ensure!(data.len() as u64 <= MEMORY, "This value exceeds 256 MiB");
                     Some(data.to_vec())
                 }
                 _ => Some(value(data, Cut::Whole).text.into_string().into()),
-            });
+            };
             Ok(())
         })?;
-        found.context("This row no longer exists")
+        Ok(found)
+    }
+
+    /// The same for all of its values.
+    pub fn whole(&self, id: &[Sql], at: usize) -> Result<Row> {
+        let mut found = Row::new(0);
+        self.one(&self.columns, id, at, &mut |r| {
+            found = row(at, r, Cut::Text, 0)?;
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    fn one(
+        &self,
+        columns: &str,
+        id: &[Sql],
+        row: usize,
+        visit: &mut dyn FnMut(&rusqlite::Row) -> Result<()>,
+    ) -> Result<()> {
+        let tests = self.record(id);
+        let (sql, values) = if tests.is_empty() || id.contains(&Sql::Null) {
+            let tail = format!("LIMIT 1 OFFSET {row}");
+            (self.select(columns, &[], true, &tail), vec![])
+        } else {
+            let (names, values): (Vec<_>, _) = tests.into_iter().unzip();
+            let tests: Vec<_> = names.iter().map(|name| format!("{name} = ?")).collect();
+            let tests = tests.join(" AND ");
+            let sql = format!("SELECT {columns} FROM {} WHERE {tests} LIMIT 1", self.table);
+            (sql, values)
+        };
+        let mut found = false;
+        self.query(&sql, &values, &self.patience(None), &mut |_, r| {
+            found = true;
+            visit(r)
+        })?;
+        ensure!(found, "This row no longer exists");
+        Ok(())
     }
 
     /// Read the whole table once, for comparing it. The identity of each row

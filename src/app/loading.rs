@@ -328,8 +328,12 @@ impl App {
             bookmark,
             above,
             link,
+            table,
         } = file;
         self.session.link = link;
+        if table.is_some() {
+            self.session.table = table;
+        }
         // A live refresh may have started before the last move.
         if bookmark != self.session.bookmark {
             doc.restore(jump, self.session.bookmark.as_deref(), None);

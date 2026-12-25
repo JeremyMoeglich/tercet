@@ -473,7 +473,7 @@ impl App {
         };
         let start = matches!(r.pending.as_ref().map(|a| a.jump), None | Some(Jump::Start));
         let open = same
-            && self.loading.is_none()
+            && (self.loading.is_none() || r.archive.entry.is_some())
             && (start || visit.archive.entry.is_some())
             && (r.current.as_ref()).is_some_and(|h| h.external == visit.hit.external)
             && around(&r.archive, r.view.options) == around(&visit.archive, visit.options)

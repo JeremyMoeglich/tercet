@@ -69,6 +69,14 @@ impl std::fmt::Display for Stopped {
     }
 }
 
+/// What SQLite says is wrong, without the query around it.
+pub fn reason(error: rusqlite::Error) -> anyhow::Error {
+    match error {
+        rusqlite::Error::SqlInputError { msg, .. } => anyhow::anyhow!("{msg}"),
+        error => error.into(),
+    }
+}
+
 struct Item {
     name: String,
     kind: String,
@@ -95,21 +103,18 @@ fn plain(name: &str) -> String {
     }
 }
 
-/// The condition that a column has this value, unless only the start of it
-/// was read.
-pub fn condition(name: &str, value: &Value) -> Option<String> {
-    let literal = match value.kind {
-        Kind::Null => return Some(format!("{} IS NULL", plain(name))),
-        Kind::Number if value.text.ends_with("inf") => value.text.replace("inf", "9e999"),
-        _ => match sql(value)? {
-            Sql::Text(text) if text.contains('\0') => return None,
-            Sql::Text(text) => format!("'{}'", text.replace('\'', "''")),
-            Sql::Blob(data) => format!(
-                "X'{}'",
-                data.iter().map(|b| format!("{b:02X}")).collect::<String>()
-            ),
-            _ => value.text.to_string(),
-        },
+/// The condition that a column has this value.
+pub fn condition(name: &str, value: &Sql) -> Option<String> {
+    let literal = match value {
+        Sql::Null => return Some(format!("{} IS NULL", plain(name))),
+        Sql::Integer(n) => n.to_string(),
+        Sql::Real(n) => format!("{n:?}").replace("inf", "9e999"),
+        Sql::Text(text) if text.contains('\0') => return None,
+        Sql::Text(text) => format!("'{}'", text.replace('\'', "''")),
+        Sql::Blob(data) => format!(
+            "X'{}'",
+            data.iter().map(|b| format!("{b:02X}")).collect::<String>()
+        ),
     };
     Some(format!("{} = {literal}", plain(name)))
 }
@@ -190,8 +195,7 @@ impl Database {
         *self.limit.lock().unwrap() = limit.clone();
         let result = run(&conn);
         *self.limit.lock().unwrap() = Limit::default();
-        result.map_err(|error| match error.downcast_ref() {
-            Some(rusqlite::Error::SqlInputError { msg, .. }) => anyhow::anyhow!("{msg}"),
+        result.map_err(|error| match error.downcast_ref::<rusqlite::Error>() {
             Some(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
                 if limit.late() {
                     anyhow::anyhow!("This view takes too long to compute")
@@ -199,7 +203,7 @@ impl Database {
                     anyhow::anyhow!(Stopped)
                 }
             }
-            _ => error,
+            _ => error.downcast().map_or_else(|error| error, reason),
         })
     }
 
@@ -362,15 +366,15 @@ pub fn sql(value: &Value) -> Option<Sql> {
         Kind::Number => (text.parse().map(Sql::Integer))
             .or_else(|_| text.parse().map(Sql::Real))
             .ok(),
+        Kind::Null => Some(Sql::Null),
         Kind::Text if text.len() > PREVIEW && text.ends_with('…') => None,
-        Kind::Text => Some(Sql::Text(text.to_owned())),
+        Kind::Text | Kind::Date | Kind::Bool | Kind::Error => Some(Sql::Text(text.to_owned())),
         Kind::Blob => {
             let digits = text.split(" · ").next()?.as_bytes();
             let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
             let bytes = digits.chunks(2).map(byte);
             bytes.collect::<Option<_>>().map(Sql::Blob)
         }
-        _ => None,
     }
 }
 
@@ -812,7 +816,6 @@ mod tests {
         }
         let cut = super::value(ValueRef::Blob(&[7; 40]), Cut::Preview);
         assert_eq!(sql(&cut), None);
-        assert_eq!(condition("a", &cut), None);
     }
 
     #[test]
@@ -830,7 +833,8 @@ mod tests {
             conn.execute("DELETE FROM t", [])?;
             conn.execute("INSERT INTO t VALUES (?1, ?1, ?1)", [&value])?;
             for name in ["plain", "group", "a \"b"] {
-                let test = condition(name, &super::value((&value).into(), Cut::Preview)).unwrap();
+                let read = sql(&super::value((&value).into(), Cut::Preview)).unwrap();
+                let test = condition(name, &read).unwrap();
                 let sql = format!("SELECT count(*) FROM t WHERE {test}");
                 assert_eq!(conn.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 1);
             }

@@ -60,14 +60,15 @@ impl Session {
 
     pub(super) fn formatted_return(&self) -> bool {
         matches!(self.doc, Some(Document::Json(_)))
-            && self.history.files.back().is_some_and(|visit| {
-                visit.options.format == Format::JsonFormatted
-                    && visit.archive.same(&self.archive)
-                    && self
-                        .current
-                        .as_ref()
-                        .is_some_and(|file| file.path == visit.hit.path)
-            })
+            && (self.archive.entry.is_some()
+                || self.history.files.back().is_some_and(|visit| {
+                    visit.options.format == Format::JsonFormatted
+                        && visit.archive.same(&self.archive)
+                        && self
+                            .current
+                            .as_ref()
+                            .is_some_and(|file| file.path == visit.hit.path)
+                }))
     }
 
     // Later views of this file start from what was found in it.

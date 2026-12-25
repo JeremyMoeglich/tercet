@@ -4,6 +4,7 @@ mod compare;
 mod database;
 mod delimited;
 mod entry;
+mod filter;
 mod links;
 mod next;
 mod order;
@@ -195,16 +196,20 @@ struct Spot {
 #[derive(PartialEq)]
 pub struct Location {
     sheet: Arc<str>,
+    /// The number of the row, and where it is among those shown.
     row: u32,
+    place: usize,
     record: Option<Box<str>>,
     id: Box<[Sql]>,
     spot: Spot,
+    /// All of the row is selected.
+    whole: bool,
     compare: bool,
     side: usize,
     offset: (f32, f64),
     /// The selected row was in view.
     seen: bool,
-    filter: Option<Box<str>>,
+    filter: Option<Arc<str>>,
     /// A column, and whether the largest value comes first.
     order: Option<(Spot, bool)>,
 }
@@ -213,7 +218,7 @@ pub struct Location {
 pub enum Action {
     Source,
     Sheet(usize),
-    /// Open the value of the selected cell.
+    /// Open the selected row, or the value of a single cell.
     Entry,
     /// Show the rows that are ready now.
     Arrive,
@@ -290,6 +295,8 @@ struct Sheet {
     stored: Option<[Arc<Pager>; 2]>,
     /// The whole sheet counts as one change.
     stop: bool,
+    /// The condition that these rows meet.
+    filter: Option<Arc<str>>,
     order: Option<Order>,
     /// The same table with all rows in their own order.
     whole: Option<Arc<Sheet>>,
@@ -318,6 +325,7 @@ impl Sheet {
             note: None,
             stored: None,
             stop: false,
+            filter: None,
             order: None,
             whole: None,
         }
@@ -336,8 +344,13 @@ impl Sheet {
         })
     }
 
+    /// The same table with all rows in their own order.
+    fn all(self: &Arc<Self>) -> &Arc<Self> {
+        self.whole.as_ref().unwrap_or(self)
+    }
+
     /// Other rows of the same table.
-    fn view(self: &Arc<Self>, rows: Rows, order: Option<Order>) -> Arc<Self> {
+    fn view(self: &Arc<Self>, rows: Rows, filter: Option<&str>, order: Option<Order>) -> Arc<Self> {
         Arc::new(Self {
             name: self.name.clone(),
             rows,
@@ -350,6 +363,7 @@ impl Sheet {
             note: self.note.clone(),
             stored: None,
             stop: self.stop,
+            filter: filter.map(Into::into),
             order,
             whole: Some(self.clone()),
         })
@@ -371,18 +385,19 @@ impl Sheet {
     }
 
     /// Where a row is that is known by its number.
-    fn position(&self, number: u32) -> usize {
+    fn position(&self, number: u32) -> Option<usize> {
         if let Rows::Records(records) = &self.rows {
             return records.row_of((number as usize).saturating_sub(1));
         }
         let mut rows = self.rows.loaded().iter();
-        rows.position(|r| r.number == number).unwrap_or_default()
+        rows.position(|r| r.number == number)
     }
 
     /// The row at the old address, unless its record has moved.
     fn locate(&self, location: &Location, stop: &dyn Fn() -> bool) -> usize {
+        let near = location.place.min(self.rows.len().saturating_sub(1));
         if let Rows::Records(records) = &self.rows {
-            let row = self.position(location.row);
+            let row = self.position(location.row).unwrap_or(near);
             let Some(name) = location.record.as_deref() else {
                 return row;
             };
@@ -396,13 +411,14 @@ impl Sheet {
                 }
                 Ok(())
             });
-            return unique(found.into_iter()).map_or(row, |record| records.row_of(record));
+            let record = unique(found.into_iter());
+            return record.and_then(|r| records.row_of(r)).unwrap_or(row);
         }
         let rows = self.rows.loaded();
         let row = rows
             .iter()
             .position(|r| r.number == location.row && (!r.changed || r.side == location.side))
-            .unwrap_or_default();
+            .unwrap_or(near);
         let known = location.record.is_some() || !location.id.is_empty();
         if !known || rows.get(row).is_some_and(|r| self.holds(r, location)) {
             return row;
@@ -578,7 +594,12 @@ impl crate::document::Navigation for Table {
     }
 
     fn step_change(&mut self, back: bool, wrap: bool) -> bool {
-        if let Some(next) = crate::diff::next_change(&self.edits, Some(self.edit_key()), back) {
+        let mut from = self.edit_key();
+        if !back && self.whole_row() {
+            // All of its changes have been in view.
+            from.col = usize::MAX;
+        }
+        if let Some(next) = crate::diff::next_change(&self.edits, Some(from), back) {
             self.go(next);
             true
         } else {
@@ -590,7 +611,7 @@ impl crate::document::Navigation for Table {
         self.finder.has_matches()
     }
     fn handles_escape(&self, finding: bool) -> bool {
-        self.can_filter() && (self.draft.typing || !finding)
+        self.can_arrange() && (self.draft.typing || !finding)
     }
 }
 impl Table {
@@ -734,9 +755,20 @@ impl Table {
         }
         self.select(p, false);
     }
-    pub fn can_filter(&self) -> bool {
+    /// Whether the rows can be filtered and sorted.
+    pub fn can_arrange(&self) -> bool {
+        // Both versions of a row stay together.
         let sheet = &self.sheets[self.selection.sheet];
-        sheet.rows.pager().is_some()
+        !self.compare || sheet.rows.pager().is_some()
+    }
+
+    /// Whether a row is selected rather than its cells. Those of the schema
+    /// stand for something else.
+    fn whole_row(&self) -> bool {
+        let last = self.sheets[self.selection.sheet].columns.len();
+        let last = last.saturating_sub(1);
+        let cells = last == 0 || self.schema(self.selection.sheet);
+        !cells && between(self.selection.col, self.anchor.col) == (0..=last)
     }
 
     /// Type a condition, starting from the one that the selected cell meets.
@@ -806,14 +838,16 @@ impl Table {
         Location {
             sheet: s.name.clone(),
             row: r.as_ref().map_or(near as u32 + 1, |r| r.number),
+            place: near,
             record: r.as_ref().and_then(|r| r.label(s.key())).map(Into::into),
             id: r.as_ref().map_or_else(sought, |r| r.id.clone()),
             spot: spot(side, s.columns.get(p.col).map_or(0, |c| c.index)),
+            whole: self.whole_row(),
             side,
             compare: self.compare,
             offset: self.offset,
             seen: self.seen,
-            filter: s.rows.filter().map(Into::into),
+            filter: s.filter.clone(),
             order: s.order.map(|order| (spot(1, order.col), order.descending)),
         }
     }
@@ -908,28 +942,43 @@ impl Cells {
             rows.clone().count().saturating_mul(cols.clone().count()) <= 1_000_000,
             "Select at most a million cells to copy"
         );
-        let first = *rows.start();
-        let mut write = |i: usize, row: &Row| {
-            if i != first {
-                out.write_all(b"\n")?
+        let s = self.sheet();
+        let alone = self.a == self.b;
+        // Whole rows say what is in them.
+        let mut names = vec![];
+        if s.columns.len() > 1 && cols.clone().count() == s.columns.len() {
+            let below = (s.columns.iter()).filter(|_| *rows.start() >= s.pinned.end);
+            names.extend(below.map(|c| s.heading(1, c.index).unwrap_or_default()));
+        }
+        let mut first = names.iter().all(|name| name.is_empty());
+        if !first {
+            write_line(out, names.iter().map(|name| &**name), alone)?;
+        }
+        s.rows.each(rows, Cut::Whole, &cancel, &mut |_, row| {
+            if !std::mem::take(&mut first) {
+                out.write_all(b"\n")?;
             }
-            for c in cols.clone() {
-                if c != *cols.start() {
-                    out.write_all(b"\t")?
-                }
-                let v = self.value(row, c);
-                if self.a != self.b && v.contains(['\t', '\n', '\r', '"']) {
-                    write!(out, "\"{}\"", v.replace('"', "\"\""))?;
-                } else {
-                    out.write_all(v.as_bytes())?;
-                }
-            }
-            Ok(())
-        };
-        self.sheet()
-            .rows
-            .each(rows, Cut::Whole, &cancel, &mut write)
+            write_line(out, cols.clone().map(|c| self.value(row, c)), alone)
+        })
     }
+}
+
+fn write_line<'a>(
+    out: &mut impl std::io::Write,
+    cells: impl Iterator<Item = &'a str>,
+    alone: bool,
+) -> Result<()> {
+    for (i, v) in cells.enumerate() {
+        if i > 0 {
+            out.write_all(b"\t")?;
+        }
+        if !alone && v.contains(['\t', '\n', '\r', '"']) {
+            write!(out, "\"{}\"", v.replace('"', "\"\""))?;
+        } else {
+            out.write_all(v.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 fn between(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
@@ -1017,7 +1066,12 @@ fn search_stored(
                     let near = near.then_some(&re);
                     records.cells(near, cancel, &mut |field| {
                         let record = field.place.record;
-                        let row = places.as_ref().map_or(record, |p| p[record] as usize);
+                        let row = match places.as_ref().map(|places| places[record]) {
+                            None => record,
+                            Some(Some(row)) => row.get() as usize - 1,
+                            // This one isn't shown.
+                            Some(None) => return Ok(()),
+                        };
                         look(row, field.col, &String::from_utf8_lossy(field.text))
                     })
                 }

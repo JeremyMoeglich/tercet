@@ -587,7 +587,33 @@ impl App {
         self.restore_at(visit, Some(jump), None);
     }
 
-    /// Open the selected value of a table on its own.
+    /// Go on to the same value or all of the next row of a table.
+    pub(super) fn step_entry(&mut self, back: bool) -> bool {
+        let r = &mut self.session;
+        let Some(mut visit) = r.visit() else {
+            return false;
+        };
+        let (Some(entry), Some(table)) = (&visit.archive.entry, &mut r.table) else {
+            return false;
+        };
+        let options = entry.options;
+        if !table.step(back) {
+            return false;
+        }
+        let Some(next) = table.entry(options) else {
+            return false;
+        };
+        r.remember(visit.clone());
+        // Another record of the same kind can be read in the same way.
+        let (options, bookmark) = (visit.options, visit.bookmark.take());
+        visit.enter();
+        (visit.options, visit.bookmark) = (options, bookmark);
+        visit.archive.entry = Some(Arc::new(next));
+        self.restore_at(visit, Some(Jump::Start), None);
+        true
+    }
+
+    /// Open the selected row or value of a table on its own.
     pub(super) fn visit_entry(&mut self) {
         let r = &mut self.session;
         let Some(mut visit) = r.visit().filter(|visit| visit.archive.entry.is_none()) else {
