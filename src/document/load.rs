@@ -352,7 +352,7 @@ fn describe_entry(info: &mut FileInfo, name: &str, sources: &Sources, encoding: 
     let contents = FileInfo::detect("", sources, encoding);
     // A single letter is also the name of several languages.
     let letter = name.rsplit('/').next().is_some_and(|name| name.len() == 1);
-    if contents.language != Language::PLAIN || letter {
+    if contents.language != Language::PLAIN || contents.terminal || letter {
         *info = contents;
     }
     let small = sources.iter().flatten().all(|s| s.size <= 64 << 20);
