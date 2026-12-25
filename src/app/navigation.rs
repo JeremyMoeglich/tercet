@@ -395,8 +395,8 @@ impl App {
                 }
                 None => self.subjects.name(view),
             };
-            let room = 326. - measure(ui, &name.id);
-            let button = Button::new(fit(ui, &name.text, room))
+            let button = Button::new(&*name.text)
+                .truncate()
                 .shortcut_text(&*name.id)
                 .selected(current);
             if ui.add(button).on_hover_text(name.to_string()).clicked() {

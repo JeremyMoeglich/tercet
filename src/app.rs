@@ -70,13 +70,16 @@ fn hint(ui: &Ui, action: &str, shortcut: KeyboardShortcut) -> String {
 
 // Even a menu that fits in points can be taller than a zoomed window.
 // Each opening starts at the top. Leave the last shortcut clear of the scrollbar.
+// Without a minimum, egui keeps a menu that got longer at its previous size.
 fn menu_at<T>(anchor: &Response, width: f32, contents: impl FnOnce(&mut Ui) -> T) -> Option<T> {
     Popup::menu(anchor)
         .show(|ui| {
             let height = (ui.ctx().content_rect().bottom() - anchor.rect.bottom() - 18.).max(60.);
             let width = picker_width(ui.ctx(), width);
             ui.set_width(width + 5.);
-            let mut scroll = ScrollArea::vertical().max_height(height);
+            let mut scroll = ScrollArea::vertical()
+                .min_scrolled_height(height)
+                .max_height(height);
             if anchor.clicked() {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
