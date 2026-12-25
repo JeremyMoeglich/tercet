@@ -1000,9 +1000,24 @@ fn worktree_index(
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ]);
-    let paths = nul(new.iter().map(|p| p.as_str()));
-    let added = feed(&mut add, paths, cancel).is_ok();
-    Ok((dir, added))
+    let added = insist(cancel, || {
+        let there = |p: &&str| root.join(native(p)).symlink_metadata().is_ok();
+        let paths = nul(new.iter().map(|p| p.as_str()).filter(there));
+        feed(&mut add, paths, cancel)
+    });
+    Ok((dir, added.is_ok()))
+}
+
+// Git gives up on every file if one goes away while it is looking.
+fn insist<T>(cancel: &dyn Fn() -> bool, mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut result = read();
+    for _ in 0..3 {
+        if result.is_ok() || cancel() {
+            break;
+        }
+        result = read();
+    }
+    result
 }
 
 // Git gives up on every file of a batch when it cannot open one of them.
@@ -1652,13 +1667,11 @@ pub fn scan_stats(s: &Index, cancel: &dyn Fn() -> bool) -> Result<Stats> {
         };
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
-        let mut out = run(&mut c, cancel);
-        // Git gives up on every file if one goes away while it is looking.
-        let mut retries = if s.right.is_none() { 3 } else { 0 };
-        while out.is_err() && retries > 0 && !cancel() {
-            retries -= 1;
-            out = run(&mut c, cancel);
-        }
+        let out = if s.right.is_none() {
+            insist(cancel, || run(&mut c, cancel))
+        } else {
+            run(&mut c, cancel)
+        };
         for (path, counts) in numstat(&out?)? {
             // The checkout might have gained new changes since the scan.
             if let Some(counts) = counts
