@@ -437,6 +437,8 @@ impl Conflict {
 
 #[derive(Default)]
 pub(super) struct Status {
+    /// Every file that isn't the same as in HEAD.
+    pub dirty: HashSet<String>,
     pub new: Vec<String>,
     // Repositories inside this one that were never added to it.
     pub nested: Vec<String>,
@@ -462,6 +464,7 @@ pub(super) fn status(root: &Path, cancel: &dyn Fn() -> bool) -> Result<Status> {
     for row in listing.split_terminator('\0') {
         let path = row.get(3..).context("Missing status path")?;
         let xy = &row[..2];
+        state.dirty.insert(path.trim_end_matches('/').into());
         match (xy, Conflict::from_status(xy)) {
             // Git doesn't look inside another repository.
             ("??", _) => match path.strip_suffix('/') {
@@ -515,7 +518,7 @@ pub fn summary(w: &Worktree, choices: &Mainline, cancel: &dyn Fn() -> bool) -> R
         .comparison()
         .endpoints(root, false, None, &op, cancel)?;
     let state = status(root, cancel)?;
-    let listed = super::changes(root, &left, None, &state, cancel)?.changes;
+    let listed = super::changes(root, &left, None, &state, None, cancel)?.changes;
     // Staged and unstaged edits can cancel out and still be uncommitted.
     let hidden = state.partial.iter().filter(|p| !listed.contains_key(*p));
     let changes = listed.len() + hidden.count();

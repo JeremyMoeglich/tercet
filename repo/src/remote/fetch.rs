@@ -436,7 +436,7 @@ impl Remote {
         repo: Option<Arc<Repository>>,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<Arc<Snapshot>> {
-        let mut index = git::scan(root, cmp, cancel)?;
+        let mut index = git::scan(root, cmp, &mut Default::default(), cancel)?;
         let snapshot = Arc::get_mut(&mut index).unwrap();
         snapshot.branch = self.label();
         snapshot.remote = Some(Box::new(Fetched {

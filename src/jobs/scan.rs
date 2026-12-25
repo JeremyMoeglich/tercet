@@ -196,6 +196,7 @@ impl Worker {
         let mut watch: Option<Watch> = None;
         let mut pair = location.pair().map(|pair| pair::Scanner::new(pair.clone()));
         let analyses = Generation::default();
+        let mut kept = git::Kept::default();
         let mut missed_edits = false;
         let mut lost = false;
         let mut changes = Changes::All;
@@ -218,7 +219,7 @@ impl Worker {
                 Location::Local {
                     root,
                     comparison: Some(cmp),
-                } => git::scan(root, cmp, &stale).map(Some),
+                } => git::scan(root, cmp, &mut kept, &stale).map(Some),
                 Location::Pair(_) if let Some(pair) = &mut pair => pair.scan(&mut changes, &stale),
                 _ => return,
             };

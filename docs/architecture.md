@@ -16,7 +16,9 @@ survive new features, with no promise of compatibility for outside callers.
    where they are typed, so that every window knows it by the same ones. A
    [Snapshot](../repo/src/git.rs) describes the result of a scan. A branch may
    move between scans. Preserve the choice in history and use the resolved
-   snapshot for reads. The older side is a revision or a plain folder.
+   snapshot for reads. A very large list is [kept](../repo/src/git/kept.rs) as
+   it is between two commits, and each scan lays the edited files over it. The
+   older side is a revision or a plain folder.
    [Pair](../repo/src/pair.rs) compares two paths that no repository relates.
    Ask the snapshot what a side is before running Git on it. Git runs in the
    worktree, or in its repository once the worktree is gone. All files reads

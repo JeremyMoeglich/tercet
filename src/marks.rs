@@ -199,7 +199,7 @@ impl Marks {
             };
             // Staged changes already name what gets committed.
             let same = identity(change) == mark.change
-                || identity(&change.uncommitted()) == mark.change
+                || identity(&change.clone().uncommitted()) == mark.change
                     && mark.disk.is_some()
                     && mark.disk == digest(s, path, &|| false);
             if same {

@@ -1,5 +1,7 @@
 mod grep;
 pub use grep::Grep;
+mod kept;
+pub use kept::Kept;
 pub mod patch;
 mod worktree;
 pub use worktree::*;
@@ -582,12 +584,10 @@ impl Change {
     }
 
     /// The same change before it was committed. A file on disk has no object.
-    pub fn uncommitted(&self) -> Self {
+    pub fn uncommitted(mut self) -> Self {
         let old = self.blobs.split(' ').next().filter(|_| self.kind != 'A');
-        Self {
-            blobs: old.unwrap_or_default().into(),
-            ..self.clone()
-        }
+        self.blobs = old.unwrap_or_default().into();
+        self
     }
 
     // What a submodule went through, as a comparison inside it. On disk that
@@ -817,30 +817,35 @@ fn raw(data: &[u8], has_target: bool) -> Result<BTreeMap<String, Change>> {
             old = Some(path.to_owned());
             path = parts.next().context("Missing rename path")?;
         }
-        let blobs = match (has_target, kind) {
-            (false, 'A') => "",
-            (true, 'A') => after,
-            (false, _) | (_, 'D') => before,
+        let blobs = match kind {
+            'A' => after,
+            'D' => before,
             _ => ids,
         };
-        out.insert(
-            path.to_owned(),
-            Change {
-                kind,
-                old,
-                modes,
-                blobs: blobs.into(),
-                similarity: matches!(kind, 'R' | 'C')
-                    .then(|| status[1..].parse().ok())
-                    .flatten(),
-                conflict: (kind == 'U').then_some(Conflict::Unresolved),
-                deferred: false,
-                nested: false,
-            },
-        );
+        let change = Change {
+            kind,
+            old,
+            modes,
+            blobs: blobs.into(),
+            similarity: matches!(kind, 'R' | 'C')
+                .then(|| status[1..].parse().ok())
+                .flatten(),
+            conflict: (kind == 'U').then_some(Conflict::Unresolved),
+            deferred: false,
+            nested: false,
+        };
+        let change = if has_target {
+            change
+        } else {
+            change.uncommitted()
+        };
+        out.insert(path.to_owned(), change);
     }
     Ok(out)
 }
+
+// How many deleted and added files Git compares with each other.
+const RENAMES: usize = 250;
 
 // All diff consumers, including patch export, must use the same pair.
 fn diff_sides(c: &mut Command, left: &str, right: Option<&str>) {
@@ -863,7 +868,7 @@ fn diff(root: &Path, left: &str, right: Option<&str>, exact: bool, format: &[&st
         "--no-textconv",
         "-z",
         if exact { "-M100%" } else { "-M" },
-        "-l250",
+        &format!("-l{RENAMES}"),
         "--no-abbrev",
     ])
     .args(format);
@@ -1067,6 +1072,7 @@ fn changes(
     left: &str,
     right: Option<&str>,
     state: &worktree::Status,
+    mut kept: Option<(&mut Kept, Option<&str>)>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Diff> {
     let mut temp = None;
@@ -1094,12 +1100,26 @@ fn changes(
         }
         raw(&run(&mut cmd, cancel)?, right.is_some())
     };
-    // Similar files are found by reading them. A partial clone may lack
-    // old contents, but it always has their IDs.
-    let (mut changes, exact) = match list(false) {
-        Ok(changes) => (changes, false),
-        Err(e) if cancel() => return Err(e),
-        Err(_) => (list(true)?, true),
+    let listed = match (&mut kept, &temp) {
+        (Some((kept, head)), Some(index)) if !bulk => {
+            kept.changes(root, left, *head, state, index, cancel)?
+        }
+        _ => None,
+    };
+    let (mut changes, exact) = if let Some(changes) = listed {
+        (changes, false)
+    } else {
+        // Similar files are found by reading them. A partial clone may lack
+        // old contents, but it always has their IDs.
+        let (changes, exact) = match list(false) {
+            Ok(changes) => (changes, false),
+            Err(e) if cancel() => return Err(e),
+            Err(_) => (list(true)?, true),
+        };
+        if let Some((kept, _)) = kept {
+            kept.full_scan(&changes, exact || bulk);
+        }
+        (changes, exact)
     };
     for path in unlisted {
         changes
@@ -1136,12 +1156,14 @@ fn changes(
 }
 
 pub fn index(root: &Path, compare: &Compare) -> Result<Arc<Snapshot>> {
-    scan(root, compare, &|| false)
+    scan(root, compare, &mut Kept::default(), &|| false)
 }
 
+/// List a comparison. What is kept makes the next scan of the same one faster.
 pub fn scan(
     root: &Path,
     compare: &Compare,
+    kept: &mut Kept,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<Arc<Snapshot>> {
     ensure!(
@@ -1169,9 +1191,16 @@ pub fn scan(
                 )
             })
         });
-        let state = compare
-            .live()
-            .then(|| scope.spawn(|| worktree::status(root, cancel)));
+        let large = kept.large;
+        let state = compare.live().then(|| {
+            scope.spawn(move || {
+                // Git reads HEAD on its own. Know which commit that was.
+                let head = || large.then(|| head_ref(root)).flatten().map(|(id, _)| id);
+                let before = head();
+                let state = worktree::status(root, cancel)?;
+                anyhow::Ok((state, before.filter(|id| head().as_ref() == Some(id))))
+            })
+        });
         let operation = if compare.live() || compare.target == INDEX {
             Operation::read(root, cancel)
         } else {
@@ -1223,7 +1252,7 @@ pub fn scan(
                 compare.endpoints(root, false, head.as_deref(), &operation, cancel)?;
             (None, left, right)
         };
-        let state = state
+        let (state, compared) = state
             .map(|s| s.join().unwrap())
             .transpose()?
             .unwrap_or_default();
@@ -1256,7 +1285,14 @@ pub fn scan(
             mut changes,
             exact,
             bulk,
-        } = changes(root, &left, right.as_deref(), &state, cancel)?;
+        } = changes(
+            root,
+            &left,
+            right.as_deref(),
+            &state,
+            Some((kept, compared.as_deref())),
+            cancel,
+        )?;
         if let Some(tracked) = tracked {
             files.extend(tracked.join().unwrap()?);
             if !state.missing.is_empty() {
