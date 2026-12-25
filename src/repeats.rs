@@ -61,7 +61,12 @@ impl Edit {
         let brief = self.brief();
         let fold = |s: &str| {
             let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
-            let s = s.strip_prefix('.').unwrap_or(s).trim_start_matches(':');
+            // What a new name is reached through.
+            let s = if brief.0.iter().any(|s| s.is_empty()) {
+                s.strip_prefix('.').unwrap_or(s).trim_start_matches(':')
+            } else {
+                s
+            };
             let mut last = None;
             let mut rest = s.chars();
             let mut out = String::new();
@@ -219,7 +224,8 @@ fn undisturbed(sides: &[Side; 2], h: &Hunk) -> bool {
 }
 
 // The same insertion next to a repeated token can be placed in several
-// ways, "a, " or ", a". Settle on one, preferably from a space on.
+// ways, "a, " or ", a". Settle on one, preferably from a space on and not
+// from within a string.
 fn settle(sides: &[Side; 2], h: &mut Hunk, within: Hunk) {
     let i = usize::from(h[0].is_empty());
     if !h[1 - i].is_empty() {
@@ -240,7 +246,10 @@ fn settle(sides: &[Side; 2], h: &mut Hunk, within: Hunk) {
     }
     let rank = |r: &Range<usize>| {
         let space = sides[i].space(r.start);
-        (!space.is_empty()) as u8 + space.contains('\n') as u8
+        let quote = |t: &&Token| matches!(t.text, "\"" | "'" | "`");
+        let quotes = t[..r.start].iter().filter(quote).count();
+        let space = (!space.is_empty()) as u8 + space.contains('\n') as u8;
+        (space, quotes.is_multiple_of(2))
     };
     let mut best = h.clone();
     while h[i].end < within[i].end && t[h[i].start].text == t[h[i].end].text {
@@ -611,6 +620,7 @@ fn an_edit_is_named_in_full_or_not_at_all() {
     for (old, new, names) in [
         ("use a::store;\n", "use a::rows;\n", &["store → rows"][..]),
         ("f(id, row, x)\n", "f(id, x)\n", &["− row"]),
+        ("f('row', 'x')\n", "f('x')\n", &["− 'row'"]),
         ("f(\n    id,\n)\n", "f(\n    id,\n    now,\n)\n", &["+ now"]),
         // The formatter wrapped the longer line.
         (
@@ -740,8 +750,8 @@ fn the_names_account_for_every_difference() {
         reached[old.len()][new.len()]
     };
     let words = [
-        "go", "rows", "x", "1", "2", "null", "(", ")", ",", ";", "//", "|", "!", ".", " ", " ",
-        " ", "\n",
+        "go", "rows", "x", "\"", "'", "1", "2", "null", "(", ")", ",", ";", "//", "|", "!", ".",
+        " ", " ", " ", "\n",
     ];
     let mut seed = 77u32;
     let mut random = |n: usize| {
@@ -815,10 +825,11 @@ fn only_files_with_nothing_else_are_grouped() {
     assert_eq!(listed, ["a.ts", "b.ts", "d.ts", "rows/g.ts"]);
     assert!(Repeats::find(&files[..3]).0.is_empty());
 
-    // A sign doesn't separate words.
-    let signs = ["at(-1)", "at(1)"];
-    let keys = signs.map(|old| edits(old, "at(2)").unwrap().pop_first().unwrap().key());
-    assert_ne!(keys[0], keys[1]);
+    // A sign doesn't separate words, and a path isn't a separator.
+    let key = |old, new| edits(old, new).unwrap().pop_first().unwrap().key();
+    assert_ne!(key("at(-1)", "at(2)"), key("at(1)", "at(2)"));
+    assert_ne!(key("'./a'", "'@/lib/a'"), key("'/a'", "'@/lib/a'"));
+    assert_eq!(key("a()", "a.go()"), key("a(b)", "a(b, go)"));
     // An image that moved along holds nothing else.
     let bytes: [&[u8]; 2] = [b"\xff\0"; 2];
     let moved = File::new("rows/g.ts", &renamed, bytes, None).unwrap();

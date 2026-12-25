@@ -1544,7 +1544,7 @@ impl App {
             let mut job = text::LayoutJob::simple_singleline(names, font, color);
             job.wrap = text::TextWrapping::truncate_at_width(end - at(x + 18.).x);
             let galley = text.layout_job(job);
-            cut = galley.elided || group.names.len() < group.edits.len();
+            cut = galley.elided;
             galley
         } else {
             let shown = fit(ui, name, end - at(x + 18.).x);
@@ -1595,7 +1595,8 @@ impl App {
             if row.group.is_some() || !info.is_empty() {
                 beside(&res, r).show(|ui| {
                     if let Some(group) = &row.group {
-                        if cut {
+                        let full = group.edits.iter().map(|(e, _)| e.to_string());
+                        if cut || !full.eq(group.names.iter().cloned()) {
                             edits(ui, group);
                         }
                         ui.weak("Nothing else changes in these files");
@@ -1716,7 +1717,10 @@ impl Session {
         let mut info = Vec::new();
         if row.folder && !self.filter.all {
             let (known, counts) = self.tree.counts(row, &self.stats);
-            info.push(line_summary(row.files.len(), known, counts));
+            // Files that only moved have no lines to count.
+            if row.group.is_none() || counts != Counts::default() {
+                info.push(line_summary(row.files.len(), known, counts));
+            }
         }
         if row.ignored {
             info.push("Ignored by Git".into());
