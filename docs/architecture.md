@@ -98,7 +98,7 @@ A table stays open while one of its values is on screen. What the reader
 already has in memory is also [paged](../src/pages.rs) from memory.
 
 What only stands between the bytes and their text belongs to the
-[source](../src/pages.rs). Compression and [terminal output](../src/pages/terminal.rs)
+[source](../src/pages/source.rs). Compression and [terminal output](../src/pages/terminal.rs)
 are undone while it is read, so paging, Find, selection and comparison work
 on the result without knowing. It also decides when a symbolic link stands for
 the file it leads to. Only a link that changed in Git is read as its own text.

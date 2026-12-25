@@ -3,7 +3,7 @@
 use super::{
     Input, SMALL_FILE, Source,
     compressed::{LIMIT, Limited},
-    spool,
+    source::spool,
 };
 use crate::{document::Side, format::FileInfo, keys::ListKeys, work::Work};
 use anyhow::{Context, Result, ensure};
