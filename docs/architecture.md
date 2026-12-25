@@ -123,6 +123,10 @@ A text search runs again after a change. A list of uses is only
 [followed](../src/search/follow.rs), because asking again would lose what is
 left to do as soon as the definition has a new name.
 
+[Paths](../src/search/paths.rs) ranks files for Go to file, and
+[search](../src/search.rs) looks through their text. What is on disk is read
+directly. Only revisions and the index are searched by Git.
+
 [Links](../src/links.rs) is the only place that reads a path with a position
 from text, for links on screen, Go to file and the command line. Teach a new
 spelling there.
@@ -131,10 +135,10 @@ spelling there.
 
 [Overlap](../src/overlap.rs) reads all changed files once after each scan and
 hands them to [moves](../src/moves.rs), which finds copies too, and
-[repeats](../src/repeats.rs). From these it decides which lines are left to read, for the page, the minimap and the
-order by size. Anything else that needs all the files at once belongs there. A
-line recedes only if nothing else happened to it. When in doubt it keeps its
-color.
+[repeats](../src/repeats.rs). From these it decides which lines are left to
+read, for the page, the minimap and the order by size. Anything else that needs
+all the files at once belongs there. A line recedes only if nothing else
+happened to it. When in doubt it keeps its color.
 
 ## Adding background work
 
