@@ -155,6 +155,20 @@ fn input(e: &Input) -> Option<Action> {
     }
 }
 
+// Where Enter puts a caret to type.
+fn mark(view: &View, t: &Text) -> Option<crate::selection::Selection> {
+    let mark = view.reading_caret(t)?;
+    mark.edit_points(t).is_some().then_some(mark)
+}
+
+pub(super) fn hint(view: &View, t: &Text) -> &'static str {
+    if mark(view, t).is_some() {
+        "Click or press Enter to type"
+    } else {
+        "Click in the file to type"
+    }
+}
+
 struct Edit {
     concurrent: Option<String>,
     data: Option<(String, u64)>,
@@ -891,13 +905,10 @@ impl App {
             Some(selection) => selection.editable_range(t, shift),
             None if self.lookup.is_some() => return,
             None => {
-                let mark = r.view.reading_caret(t);
-                let typing = mark.is_some_and(|s| s.edit_points(t).is_some());
                 let enter = matches!(actions[0], Action::Newline);
-                if let Some(mark) = mark
-                    && typing
-                    && enter
+                if enter
                     && self.edits.settled()
+                    && let Some(mark) = mark(&r.view, t)
                 {
                     r.view.stand(mark, t.page);
                     r.view.reveal_caret = true;
@@ -906,11 +917,7 @@ impl App {
                 if !enter {
                     self.edits.refuse();
                 }
-                let hint = if typing {
-                    "Click or press Enter to type"
-                } else {
-                    "Click in the file to type"
-                };
+                let hint = hint(&r.view, t);
                 self.message(hint.into());
                 return;
             }

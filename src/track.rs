@@ -339,12 +339,20 @@ impl View {
             }
             Some(s)
         });
-        let selection = selection.filter(|s| {
-            s.edit_target(after).is_none_or(|target| {
+        let selection = selection.and_then(|mut s| {
+            let same = s.edit_target(after).is_none_or(|target| {
                 self.selection
                     .and_then(|old| old.edit_target(before))
                     .is_some_and(|original| original.eq(target))
-            })
+            });
+            if !same {
+                // A caret keeps its place, for Enter to go on typing there.
+                if !s.empty() {
+                    return None;
+                }
+                s.kind = SelectionKind::Reading;
+            }
+            Some(s)
         });
         self.focus = self.focus.and_then(|row| {
             if self.selection.is_some_and(|s| s.head_page != before.page) {
@@ -948,7 +956,37 @@ mod tests {
             };
             view.reading.side = 1;
             reload(&mut view, &old, &new);
-            assert!(view.selection.is_none());
+            // Only a bare caret keeps its place, and typing there has to be
+            // asked for.
+            let place = Selection::reading(0, None, (1, 1));
+            assert_eq!(view.selection, selection.empty().then_some(place));
+        }
+    }
+
+    #[test]
+    fn a_caret_keeps_its_column_when_lines_next_to_it_change() {
+        let writable = |data: &str| {
+            let mut t = Text::single(data, "txt", 1);
+            t.allow_input(Mode::Current);
+            Arc::new(t)
+        };
+        let mut view = View {
+            selection: Some(Selection::caret(0, None, (1, 2))),
+            focus: Some(1),
+            ..Default::default()
+        };
+        view.reading = Flow::default().pin(vec2(0., 0.), 1, 1, 2);
+        let mut old = writable("one\nabhello\nthree\n");
+        for (new, row, column) in [
+            ("one\nnew\nabhello\nthree\n", 2, 2),
+            ("one\nnew\nabhello\n3\n", 2, 2),
+            ("\tabhello\n3\n", 0, 6),
+        ] {
+            old = reload(&mut view, &old, &writable(new));
+            view.reading = view.anchor;
+            let place = Selection::reading(0, None, (row, column));
+            assert_eq!(view.selection, Some(place));
+            assert_eq!(view.focus, Some(row));
         }
     }
 
