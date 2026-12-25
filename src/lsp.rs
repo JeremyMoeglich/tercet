@@ -697,6 +697,8 @@ struct Checked {
     version: Arc<Snapshot>,
     at: SystemTime,
     unlike: HashMap<String, Option<Stamp>>,
+    // Whether more was written that no server has been told about.
+    missed: bool,
 }
 
 impl Checked {
@@ -705,6 +707,7 @@ impl Checked {
             version: version.clone(),
             at: SystemTime::now(),
             unlike: HashMap::new(),
+            missed: false,
         };
         for name in version.unlike_disk(cancel)? {
             let stamp = new.stamp(&name);
@@ -801,6 +804,11 @@ impl Session {
             return Ok(());
         }
         let Changes::Paths(paths) = changes else {
+            // The next check finds what was missed since the last one.
+            if let Some(checked) = &mut self.checked {
+                checked.missed = true;
+                return Ok(());
+            }
             // The watcher may have missed arbitrary changes. Rust Analyzer
             // watches its own workspace. clangd can reparse on demand.
             // One that is still starting hasn't read anything yet.
@@ -878,6 +886,9 @@ impl Session {
             }
             let same = (self.checked.as_ref()).is_some_and(|c| !c.unlike.contains_key(&*name));
             ensure!(same, "This version is not on disk");
+        } else if self.checked.take_if(|c| c.missed).is_some() {
+            // Working files have no version to check against.
+            self.changed(files.root(), Changes::All)?;
         }
         Ok(())
     }
@@ -885,6 +896,11 @@ impl Session {
     // Nothing watches the disk behind a fixed version. What was written there
     // since the last check only shows against the version checked then.
     fn check(&mut self, s: &Arc<Snapshot>, cancel: &impl Fn() -> bool) -> Result<()> {
+        // What was staged then is gone once something else is.
+        let moved = |c: &mut Checked| c.version.indexed() && !Arc::ptr_eq(&c.version, s);
+        if self.checked.take_if(moved).is_some() {
+            self.changed(&s.root, Changes::All)?;
+        }
         let last = self.checked.as_ref().map_or(s, |c| &c.version).clone();
         let now = Checked::new(&last, cancel)?;
         let paths = now.written_since(self.checked.as_ref());
@@ -969,6 +985,7 @@ impl Session {
         cancel: impl Fn() -> bool,
     ) -> Result<()> {
         ensure!(unasked(files, language), "Nobody asked yet");
+        self.agree(files, path, language, false, Question::Here, &cancel)?;
         self.document(files.root(), path, language, true, &cancel)
             .map(|_| ())
     }

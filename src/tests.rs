@@ -860,7 +860,7 @@ fn ts_definition_across_modules() -> Result<()> {
 
 #[test]
 #[ignore = "uses locally installed typescript language server"]
-fn ts_hears_what_changed_between_two_commits() -> Result<()> {
+fn ts_hears_what_changed_between_two_versions() -> Result<()> {
     let dir = init();
     let root = dir.path();
     let write = |ty: &str| {
@@ -890,32 +890,29 @@ fn ts_hears_what_changed_between_two_commits() -> Result<()> {
         word: "sum".into(),
         ..pos.clone()
     };
+    let shows = |client: &mut lsp::Session, files, ty| -> Result<()> {
+        let hint = client.hover(files, &pos, || false)?.text;
+        assert!(hint.contains(ty), "{hint}");
+        Ok(())
+    };
+    // The window says this whenever it shows another version.
+    let another = |client: &mut lsp::Session| client.changed(root, crate::watch::Changes::All);
     write("number")?;
     let first = at_head()?;
     let mut client = lsp::Session::new(std::sync::Arc::new(|_, _| {}));
     assert!(!client.lookup(&first, &sum, || false)?[0].disk);
-    assert!(
-        client
-            .hover(&first, &pos, || false)?
-            .text
-            .contains("number")
-    );
+    shows(&mut client, &first, "number")?;
     write("string")?;
     let second = at_head()?;
-    assert!(
-        client
-            .hover(&second, &pos, || false)?
-            .text
-            .contains("string")
-    );
+    another(&mut client)?;
+    // The server stays, so a hover needs no new question before it.
+    shows(&mut client, &second, "string")?;
     write("boolean")?;
     assert!(client.lookup(&second, &sum, || false)?[0].disk);
-    assert!(
-        client
-            .hover(&second, &pos, || false)?
-            .text
-            .contains("boolean")
-    );
+    shows(&mut client, &second, "boolean")?;
+    write("bigint")?;
+    another(&mut client)?;
+    shows(&mut client, &Files::Folder(root.into()), "bigint")?;
     Ok(())
 }
 
