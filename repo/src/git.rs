@@ -36,7 +36,9 @@ fn remember_home(root: &Path) -> Option<()> {
 /// Whether this is no longer a worktree. A build that was still running can
 /// leave a folder behind, where Git would answer for a repository around it.
 pub fn gone(root: &Path) -> bool {
-    matches!(root.join(".git").try_exists(), Ok(false))
+    // A hosted review is read from a bare repository, which has no `.git`.
+    let bare = || root.join("HEAD").is_file() && root.join("objects").is_dir();
+    matches!(root.join(".git").try_exists(), Ok(false)) && !bare()
 }
 
 // What to ask instead of a worktree that is gone.

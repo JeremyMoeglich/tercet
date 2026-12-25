@@ -386,6 +386,16 @@ fn diverged_branch_and_worktree() -> Result<()> {
     Ok(())
 }
 #[test]
+fn a_bare_repository_shows_its_commits() -> Result<()> {
+    let t = sample();
+    let bare = t.path().join("ignored/bare");
+    let (from, to) = (t.path().to_str().unwrap(), bare.to_str().unwrap());
+    run(t.path(), &["clone", "-q", "--bare", from, to]);
+    let s = git::index(&bare, &Compare::commit("feature".into()))?;
+    assert!(s.changes.contains_key("src/lib.rs"));
+    Ok(())
+}
+#[test]
 fn a_deleted_worktree_leaves_its_commits_but_never_shows_another_checkout() -> Result<()> {
     let t = init();
     let main = t.path();
