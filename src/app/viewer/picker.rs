@@ -25,6 +25,9 @@ fn choices(file: FileInfo, options: Options, query: &str) -> Vec<Options> {
     if file.format != Format::Text {
         add(file.format, None);
     }
+    if file.terminal {
+        add(Format::Terminal, None);
+    }
     add(Format::Text, Some(file.language));
     if file.language == Language::MARKDOWN {
         add(Format::Markdown, None);

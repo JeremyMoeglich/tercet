@@ -809,13 +809,16 @@ impl App {
         }
     }
 
-    fn read_only(r: &Session, t: &Text) -> String {
+    fn read_only(ctx: &Context, r: &Session, t: &Text) -> String {
         if !r.local() {
-            "This revision is read-only · Edit files in a working tree"
+            "This version is read-only · Only files on disk can be edited"
         } else if t.file_info.member {
             "Archive entries and table cells are read-only"
         } else if t.book.is_some() {
             "Paged files are read-only"
+        } else if r.view.options.terminal(t.file_info) {
+            let key = ctx.format_shortcut(&keys::SWITCH_VIEW);
+            return format!("Preview is read-only · {key} shows the source");
         } else if r.view.options.format == Format::JsonFormatted {
             "Formatted preview is read-only · Switch to JSON source to edit"
         } else if r.view.mode == Mode::Previous {
@@ -873,7 +876,7 @@ impl App {
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
         }
         if !t.editable {
-            let reason = Self::read_only(r, t);
+            let reason = Self::read_only(ctx, r, t);
             self.message(reason);
             return;
         }

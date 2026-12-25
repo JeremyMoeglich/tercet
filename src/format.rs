@@ -73,11 +73,13 @@ formats! {
     JsonFormatted: "Formatted JSON", "Formatted", ListTree, "", [],
         ["pretty", "pretty print", "format", "json format"];
     Markdown: "Markdown preview", "Preview", FileText, "", [], ["md", "rendered", "readme"];
+    /// Text in the colors that a program printed.
+    Terminal: "Terminal output", "Preview", FileText, "", ["ansi"], ["escape codes", "colors"];
 }
 
 impl Format {
     pub fn is_text(self) -> bool {
-        matches!(self, Self::Text | Self::JsonFormatted)
+        matches!(self, Self::Text | Self::JsonFormatted | Self::Terminal)
     }
     pub fn has_encoding(self) -> bool {
         self.is_text() || matches!(self, Self::JsonExplorer | Self::Markdown)
@@ -183,6 +185,8 @@ pub struct FileInfo {
     pub language: Language,
     /// Either version can be read and searched by line.
     pub lines: bool,
+    /// It holds codes that color it in a terminal.
+    pub terminal: bool,
     /// This entry names a repository that is checked out here.
     pub repository: bool,
     /// Git ends the lines on disk differently, so that isn't a change.
@@ -247,31 +251,31 @@ impl FileInfo {
                 format = Format::Text;
             }
         }
+        let table = table::Input::detect(path, format);
+        let codes = |s: &Source| {
+            let text = s.encoding(encoding).decode(s.sample()).0;
+            text.contains("\x1b[")
+        };
+        let terminal = format == Format::Text && language.output() && inputs().any(codes);
         // Colors can hide a change, so a comparison starts with the codes.
-        let mut present = sources.iter().flatten();
-        if format == Format::Text
-            && language.output()
-            && let (Some(only), None) = (present.next(), present.next())
-            && only.size <= OUTPUT
-            && (only.encoding(encoding).decode(only.sample()).0).contains("\x1b[")
-        {
-            language = Language::TERMINAL;
+        if terminal && sources.iter().any(Option::is_none) && inputs().all(|s| s.size <= OUTPUT) {
+            format = Format::Terminal;
         }
         let database = |s: &Source| s.prefix.starts_with(table::MAGIC);
         Self {
             bytes,
             packed,
             member: false,
+            terminal,
             repository: false,
             converted: false,
-            table: table::Input::detect(path, format).or_else(|| {
+            table: table.or_else(|| {
                 (inputs().next().is_some() && inputs().all(database))
                     .then_some(table::Input::Database)
             }),
             format,
             language,
-            lines: format == Format::Text
-                || sources.iter().flatten().any(|s| has_lines(s.sample())),
+            lines: format.is_text() || sources.iter().flatten().any(|s| has_lines(s.sample())),
         }
     }
 
@@ -321,7 +325,8 @@ impl Options {
     // format.
     pub fn settle(mut self, detected: FileInfo) -> Self {
         self.format = match self.format {
-            Format::Lines if detected.lines => Format::Text,
+            // Terminal output has the same ones.
+            Format::Lines if detected.lines && detected.format != Format::Terminal => Format::Text,
             Format::Lines => Format::Auto,
             Format::Auto if detected.format == Format::JsonFormatted => detected.format,
             format => format,
@@ -336,11 +341,14 @@ impl Options {
         }
     }
     pub fn language_of(self, detected: FileInfo) -> Language {
+        if self.terminal(detected) {
+            return Language::TERMINAL;
+        }
         self.language.unwrap_or(detected.language)
     }
     /// Whether to show what the text looked like in a terminal.
     pub fn terminal(self, detected: FileInfo) -> bool {
-        self.resolve(detected) == Format::Text && self.language_of(detected) == Language::TERMINAL
+        self.resolve(detected) == Format::Terminal
     }
 }
 
@@ -436,6 +444,7 @@ mod tests {
             };
             options.resolve(detect("input", [None, Some(data)]))
         };
+        assert_eq!(at(b"\x1b[32mok\x1b[m\n"), Format::Terminal);
         assert_eq!(at(b"<svg></svg>"), Format::Text);
         assert_eq!(at(b"\x01\x02\x03\n"), Format::Text);
         assert_eq!(at(b"\x7fELF\0\n\xb5\x91\n"), Format::Hex);

@@ -452,7 +452,7 @@ impl App {
         let mode = r.view.mode;
         let [before, after] = r.file_labels();
         let (first, second, paired) = match info.format {
-            Format::Text | Format::JsonFormatted | Format::Hex => {
+            Format::Text | Format::JsonFormatted | Format::Terminal | Format::Hex => {
                 ("Unified", "Split", self.preferences.split)
             }
             Format::Image | Format::Pdf | Format::Video => {

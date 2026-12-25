@@ -262,7 +262,7 @@ mod tests {
     use super::*;
     use crate::{
         document::{Mode, Text},
-        format::FileInfo,
+        format::{FileInfo, Format},
         language::Language,
         pages::{Book, ROWS, SMALL_FILE},
     };
@@ -313,7 +313,7 @@ mod tests {
         data.push_str("\x1b[0mlast\n");
         let source = [None, Some(Source::bytes(data.into_bytes()))];
         let info = FileInfo::detect("build.log", &source, 0);
-        assert_eq!(info.language, Language::TERMINAL);
+        assert_eq!(info.format, Format::Terminal);
         let source = source.map(|s| s.map(|s| s.terminal(UTF_8)));
         let compare = Default::default();
         let book = Book::new(source, Mode::Current, compare, false, 0, info)?;

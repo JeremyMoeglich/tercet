@@ -273,9 +273,9 @@ Click a link or a web address to follow it. Headings, web pages and files in the
 
 ### Terminal output and patches
 
-A log that a program wrote for a terminal shows its colors instead of the escape codes. A progress bar that rewrote its line appears once, as it ended. Find, links and copying see the plain text. This is a read-only view. Pick **Plain Text** to see and edit what the file really contains.
+A log that a program wrote for a terminal shows its colors instead of the escape codes. A progress bar that rewrote its line appears once, as it ended. Find, links and copying see the plain text. Press **Alt+P** to see and edit the source.
 
-A comparison starts with the codes, because a change of color alone would be invisible without them. So does a file over 64 MiB. Search for `ansi` in the picker to see either as **Terminal output**. Search across files also reads the codes.
+A comparison starts with the source, because the preview hides a change of color alone. So does a file over 64 MiB. Search across files also reads the codes.
 
 Patches and `diff` code blocks color added and removed lines.
 

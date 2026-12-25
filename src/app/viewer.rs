@@ -83,10 +83,10 @@ impl Session {
         let (file, format, encoding) = match &self.doc {
             Some(Document::Text(t)) if t.is_hex() => (t.file_info, Format::Hex, ""),
             Some(Document::Text(t)) => {
-                let format = if options.format == Format::JsonFormatted {
-                    Format::JsonFormatted
-                } else {
-                    Format::Text
+                let format = match options.format {
+                    Format::JsonFormatted => Format::JsonFormatted,
+                    _ if options.terminal(t.file_info) => Format::Terminal,
+                    _ => Format::Text,
                 };
                 (t.file_info, format, t.encoding)
             }
@@ -207,6 +207,14 @@ fn alternative(session: &Session, info: DisplayInfo, options: Options) -> Option
         (Format::Text, _) if source == Language::MARKDOWN => {
             Some(("Preview the page", Format::Markdown, None))
         }
+        (Format::Terminal, _) => Some((
+            "Show this place in the source",
+            Format::Text,
+            Some(file.language),
+        )),
+        (Format::Text, _) if file.terminal => {
+            Some(("Preview the terminal output", Format::Terminal, None))
+        }
         (Format::Hex, Format::Pdf) => Some(("View PDF pages", Format::Pdf, None)),
         _ => None,
     }
@@ -303,8 +311,8 @@ impl App {
             }
             // Without its codes, a line has other columns.
             Document::Text(t)
-                if view.options.resolve(t.file_info) == Format::Text
-                    && target == Format::Text
+                if view.options.resolve(t.file_info).is_text()
+                    && text
                     && view.options.terminal(t.file_info) != options.terminal(t.file_info) =>
             {
                 let moved = view.selection.is_some() || view.scroll != Vec2::ZERO;
@@ -410,5 +418,40 @@ impl App {
 impl Session {
     pub(super) fn can_ignore_space(&self) -> bool {
         self.view.mode != Mode::Previous && self.only().is_none() && self.change().is_some()
+    }
+}
+
+#[test]
+fn a_preview_leads_to_the_source_and_back() {
+    use crate::pages::Source;
+    let session = Session::new(Location::worktree("shop".into()));
+    let there = |path: &str, sides: [Option<&str>; 2], options: Options| {
+        let sources = sides.map(|s| Some(Source::bytes(s?.into())));
+        let file = FileInfo::detect(path, &sources, 0);
+        let info = DisplayInfo {
+            file,
+            format: options.resolve(file),
+            encoding: "UTF-8",
+        };
+        let (_, format, language) = alternative(&session, info, options).unwrap();
+        Options {
+            format,
+            language,
+            ..options
+        }
+    };
+    let log = "\x1b[32mok\x1b[m\n";
+    // A comparison starts with the source.
+    for (path, sides, first) in [
+        ("a.log", [None, Some(log)], Format::Text),
+        ("a.log", [Some("ok"), Some(log)], Format::Terminal),
+        ("a.csv", [None, Some("a,b")], Format::Text),
+        ("a.svg", [None, Some("<svg/>")], Format::Text),
+        ("a.md", [None, Some("# A")], Format::Markdown),
+    ] {
+        let switched = there(path, sides, Options::default());
+        assert_eq!(switched.format, first, "{path}");
+        let back = there(path, sides, switched);
+        assert_eq!(first == Format::Text, back.format != Format::Text, "{path}");
     }
 }

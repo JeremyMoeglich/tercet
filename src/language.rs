@@ -262,7 +262,7 @@ const CL_EXTENSIONS: &[&str] = &["clle", "clp"];
 
 impl Language {
     pub const PLAIN: Self = Self("Plain Text");
-    /// Plain text with the colors that a program printed.
+    /// Colored by the program that printed it.
     pub const TERMINAL: Self = Self("Terminal output");
     pub const XML: Self = Self("XML");
     pub const JSON: Self = Self("JSON");
@@ -438,12 +438,7 @@ impl Language {
                 .filter(|s| !s.hidden && !s.file_extensions.is_empty())
                 .map(Language::from_syntax)
                 .collect::<Vec<_>>();
-            list.extend([
-                Language::RPG,
-                Language::CL,
-                Language("JSX"),
-                Language::TERMINAL,
-            ]);
+            list.extend([Language::RPG, Language::CL, Language("JSX")]);
             list.sort_by_key(|l| l.0.to_lowercase());
             list.dedup();
             list
@@ -455,7 +450,6 @@ impl Language {
         let extra: &[&str] = match self.0 {
             "JavaScript" => &["cjs", "mjs"],
             "JSX" => &["jsx"],
-            "Terminal output" => &["ansi"],
             "Shell Script" => &[".envrc"],
             "JSON" => JSON_EXTENSIONS,
             "RPG" => RPG_EXTENSIONS,
@@ -678,8 +672,7 @@ for in = 1 to 5;
         assert_eq!(Language("Rust").identifier("a-b", 1), None);
         for lang in Language::all() {
             assert!(
-                matches!(*lang, Language::PLAIN | Language::TERMINAL)
-                    || lang.syntax().name != "Plain Text",
+                *lang == Language::PLAIN || lang.syntax().name != "Plain Text",
                 "{lang:?}"
             );
         }
