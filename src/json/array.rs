@@ -5,9 +5,8 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use imara_diff::{Hunk, InternedInput};
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use serde_json::value::RawValue;
-use std::hash::{BuildHasher, RandomState};
 
 pub(super) fn scalar_id(key: &str) -> bool {
     matches!(key.as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9'))
@@ -53,18 +52,21 @@ impl std::hash::Hash for Content<'_> {
     }
 }
 
-// The keys and values of a record in no order, to weigh it against others.
+// The keys and values of a record, numbered and in no order, to weigh it
+// against others.
 struct Record<'a> {
     id: Option<&'a str>,
-    words: Vec<u64>,
+    words: Vec<usize>,
 }
 
 impl<'a> Record<'a> {
-    fn new(item: &'a RawValue, hash: &RandomState) -> Self {
-        let mut words = input::tokens(item.get())
-            .filter(|token| !"{}[]:,".contains(token))
-            .map(|token| hash.hash_one(token))
-            .collect::<Vec<_>>();
+    fn new(item: &'a RawValue, counts: &mut IndexMap<&'a str, usize>) -> Self {
+        let mut words = Vec::new();
+        for token in input::tokens(item.get()).filter(|t| !"{}[]:,".contains(t)) {
+            let word = counts.entry(token);
+            words.push(word.index());
+            *word.or_default() += 1;
+        }
         words.sort_unstable();
         Self {
             id: id(item),
@@ -72,41 +74,49 @@ impl<'a> Record<'a> {
         }
     }
 
-    // How much of the two is the same, in percent. Records of one kind share
-    // their keys, about half of the words, so less than that says nothing.
-    fn likeness(&self, other: &Self) -> u32 {
+    // Two records go together if more than half of their words are the same.
+    // Records of one kind share their keys, so what is rare counts for more.
+    fn likeness(&self, other: &Self, rarity: &[u32]) -> u32 {
         if self.id.zip(other.id).is_some_and(|(a, b)| a != b) {
             return 0;
         }
-        let (mut i, mut j, mut shared) = (0, 0, 0);
+        let (mut i, mut j, mut shared, mut weight) = (0, 0, 0, 1);
         while let (Some(a), Some(b)) = (self.words.get(i), other.words.get(j)) {
-            shared += usize::from(a == b);
+            if a == b {
+                shared += 1;
+                weight += rarity[*a];
+            }
             (i, j) = (i + usize::from(a <= b), j + usize::from(b <= a));
         }
-        let percent = 200 * shared / (self.words.len() + other.words.len()).max(1);
-        if percent > 50 { percent as u32 } else { 0 }
+        let alike = shared * 4 > self.words.len() + other.words.len();
+        if alike { weight } else { 0 }
     }
 }
 
 // Split a run of changed records at those that are still recognizable.
 fn split(hunk: Hunk, [before, after]: [&[&RawValue]; 2], budget: &mut usize) -> Vec<Hunk> {
-    let hash = RandomState::new();
-    let ranges = [&hunk.before, &hunk.after].map(|r| r.start as usize..r.end as usize);
-    let [old, new] = [&before[ranges[0].clone()], &after[ranges[1].clone()]].map(|items| {
-        items
-            .iter()
-            .map(|v| Record::new(v, &hash))
-            .collect::<Vec<_>>()
+    let before = &before[hunk.before.start as usize..hunk.before.end as usize];
+    let after = &after[hunk.after.start as usize..hunk.after.end as usize];
+    if !(2..*budget).contains(&(before.len() * after.len())) {
+        return vec![hunk];
+    }
+    let mut counts = IndexMap::new();
+    let [old, new] = [before, after].map(|items| {
+        let records = items.iter().map(|v| Record::new(v, &mut counts));
+        records.collect::<Vec<_>>()
     });
     let words = |records: &[Record]| records.iter().map(|r| r.words.len() + 4).sum::<usize>();
-    let work = words(&old).saturating_mul(new.len()) + words(&new).saturating_mul(old.len());
-    if old.len() * new.len() <= 1 || work > *budget {
+    let work = words(&old) * new.len() + words(&new) * old.len();
+    if work > *budget {
         return vec![hunk];
     }
     *budget -= work;
+    let total = (old.len() + new.len()) as f32;
+    let rarity = counts.values().map(|&n| (total / n as f32).log2() * 4.0);
+    let rarity: Vec<_> = rarity.map(|bits| bits as u32).collect();
     let pairs = crate::diff::match_up(old.len(), new.len(), |i, weights| {
         for (weight, new) in weights.iter_mut().zip(&new) {
-            *weight = old[i].likeness(new);
+            *weight = old[i].likeness(new, &rarity);
         }
     });
     let mut hunks = Vec::new();

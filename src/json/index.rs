@@ -901,6 +901,25 @@ mod tests {
             pairs(&format!("[{bad},{old}]"), &format!("[{new},{{\"a\":1}}]"))?,
             [removed[0], removed[1], [None, Some(1)]]
         );
+        // What all records share doesn't hide which of them is which.
+        let list = |records: [&str; 3]| {
+            let shared = r#","by":"me","ok":true}"#;
+            records
+                .map(|r| format!(r#"{{"name":{r}{shared}"#))
+                .join("\n")
+        };
+        assert_eq!(
+            pairs(
+                &list([r#""a","v":1"#, r#""b","v":2"#, r#""c","v":3"#]),
+                &list([r#""d","v":4"#, r#""a","v":5"#, r#""c","v":6"#])
+            )?,
+            [
+                [None, Some(0)],
+                [Some(0), Some(1)],
+                [Some(1), None],
+                [Some(2), Some(2)]
+            ]
+        );
         // An equal number without any likeness pairs by position.
         assert_eq!(
             pairs(r#"[{"a":1},{"a":2}]"#, r#"[{"a":3},{"a":4}]"#)?,
