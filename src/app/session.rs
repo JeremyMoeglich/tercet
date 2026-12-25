@@ -264,14 +264,21 @@ impl Session {
         }
     }
 
-    // Where a file is on disk. The older of two folders still has the files
-    // that are missing in the newer one.
+    // The folder on disk that a file or folder is in. The older of two still
+    // has what is missing in the newer one.
     pub fn folder(&self, path: &str, base: bool) -> Option<&Path> {
-        self.s
-            .as_ref()
-            .filter(|s| base || s.changes.get(path).is_some_and(|c| c.kind == 'D'))
-            .and_then(|s| s.folder(true))
-            .or_else(|| self.location.root())
+        let newer = self.location.root();
+        let older = self.s.as_ref().and_then(|s| {
+            let folder = s.folder(true)?;
+            let older = base
+                || match s.changes.get(path) {
+                    Some(change) => change.kind == 'D',
+                    // Only files are compared. Ask the disk about a folder.
+                    None => !newer?.join(crate::files::relative(path)).exists(),
+                };
+            older.then_some(folder)
+        });
+        older.or(newer)
     }
 
     // Whether Git can say more about this comparison.
@@ -581,6 +588,34 @@ mod tests {
             &Switch::Open,
         );
         assert_eq!(active.filter.query, "tests");
+    }
+
+    #[test]
+    fn the_older_folder_has_what_the_newer_one_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let [before, after] = ["a", "b"].map(|name| dir.path().join(name));
+        for folder in [before.join("gone"), before.join("both"), after.join("both")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut r = Session::new(Location::Pair(crate::pair::Pair {
+            before: before.clone(),
+            after: after.clone(),
+            folders: true,
+        }));
+        let gone = crate::git::Change {
+            kind: 'D',
+            ..Default::default()
+        };
+        r.s = Some(Arc::new(Snapshot {
+            left: crate::git::Left::Folder(before.clone()),
+            changes: BTreeMap::from([("gone/file".into(), gone)]),
+            ..Default::default()
+        }));
+        for (path, root) in [("gone", &before), ("gone/file", &before), ("both", &after)] {
+            assert_eq!(r.folder(path, false), Some(root.as_path()));
+        }
+        std::fs::create_dir(after.join("gone")).unwrap();
+        assert_eq!(r.folder("gone", false), Some(after.as_path()));
     }
 
     #[test]

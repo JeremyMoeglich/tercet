@@ -1597,6 +1597,7 @@ impl Session {
         reviewed: Option<bool>,
     ) -> Option<Action> {
         let local = !self.snapshot();
+        let root = self.folder(&row.path, false).filter(|_| local);
         let mut selected = None;
         ui.set_min_width(180.);
         let mut action = |ui: &mut Ui, title: &str, a: Action| {
@@ -1618,7 +1619,8 @@ impl Session {
             ui.separator();
         }
         if row.folder {
-            if local {
+            let relative = crate::files::relative(&row.path);
+            if root.is_some_and(|root| root.join(relative).is_dir()) {
                 action(ui, "Open this folder separately", Action::OpenFolder);
             }
             // Neither goes through links.
@@ -1669,7 +1671,6 @@ impl Session {
         if ch.is_some_and(|c| c.has_patch(false)) {
             action(ui, "Copy file patch", Action::Patch);
         }
-        let root = self.folder(&row.path, false).filter(|_| local);
         for (name, key, absolute) in [
             ("Copy relative path", Some(row.path.as_ref()), false),
             ("Copy absolute path", root.map(|_| row.path.as_ref()), true),

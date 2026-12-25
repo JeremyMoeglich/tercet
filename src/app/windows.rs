@@ -388,7 +388,7 @@ impl App {
     // comparison says about it, or its own last comparison.
     pub(super) fn open_inside(&mut self, ctx: &Context, path: &str) {
         let r = &self.session;
-        let Some(root) = r.location.root() else {
+        let Some(root) = r.folder(path, false) else {
             return;
         };
         let folder = root.join(crate::files::relative(path));
