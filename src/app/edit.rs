@@ -259,15 +259,17 @@ impl Outside {
         Self(touched.collect())
     }
 
-    // How far a range has moved, unless something in it changed.
-    fn offset(&self, range: Range<usize>) -> Option<isize> {
-        let above = self.0.partition_point(|t| t.last < range.start);
-        let clear = self.0.get(above).is_none_or(|t| range.end < t.first);
+    // How far a range has moved, unless something changed in it or closer
+    // to it than the gap.
+    fn offset(&self, range: Range<usize>, gap: usize) -> Option<isize> {
+        let above = self.0.partition_point(|t| t.last + gap <= range.start);
+        let next = self.0.get(above);
+        let clear = next.is_none_or(|t| range.end + gap <= t.first);
         clear.then(|| self.0[..above].iter().map(|t| t.delta).sum())
     }
 
-    // Before the watcher has caught up, only merge if the entire
-    // target plus three lines on either side are unchanged.
+    // Before the watcher has caught up, only merge if the entire target
+    // plus three lines on either side are unchanged. The gap is the third.
     fn merge(
         &self,
         old: &str,
@@ -277,11 +279,11 @@ impl Outside {
     ) -> Result<isize> {
         let left = old[..target.start]
             .rmatch_indices('\n')
-            .nth(3)
+            .nth(2)
             .map_or(0, |(i, _)| i + 1);
         let right = old[target.end..]
             .match_indices('\n')
-            .nth(3)
+            .nth(2)
             .map_or(old.len(), |(i, _)| target.end + i + 1);
         // Between two changes nothing else tells apart lines that occur twice.
         let lines = &old[left..right];
@@ -289,7 +291,7 @@ impl Outside {
         let between = self.0.first().is_some_and(|t| t.last < left)
             && self.0.last().is_some_and(|t| t.first > right);
         let offset = self
-            .offset(left..right)
+            .offset(left..right, 1)
             .filter(|_| !between || unique(old) && unique(latest))
             .context("File changed on disk")?;
         let start = target
@@ -308,7 +310,10 @@ impl Outside {
     // on either side at the first step touching an outside edit.
     fn follow(&mut self, change: &mut Change, redo: bool) -> bool {
         let (before, after) = change.sides(redo);
-        let Some(offset) = self.offset(change.at..change.at + before.len()) else {
+        // Text that is still there can go whatever happened next to it. Where
+        // some was removed, another program may have put it back.
+        let gap = before.is_empty() as usize;
+        let Some(offset) = self.offset(change.at..change.at + before.len(), gap) else {
             return false;
         };
         let delta = after.len() as isize - before.len() as isize;
@@ -1050,7 +1055,8 @@ mod tests {
     fn typing_and_undo_survive_changes_above_and_below() {
         let lines = |r: Range<usize>| r.map(|n| format!("{n}\n")).collect::<String>();
         let old = lines(0..40);
-        let latest = format!("use new;\n{}30.5\n{}", lines(1..31), lines(31..40));
+        let [above, near, below] = [1..16, 17..24, 25..40].map(lines);
+        let latest = format!("use new;\n{above}x\n{near}y\n{below}");
         let at = old.find("20\n").unwrap();
         let mut typed = old.clone();
         typed.insert(at, 'x');
@@ -1059,7 +1065,9 @@ mod tests {
             .unwrap();
         assert_eq!(typed, latest.replace("\n20\n", "\nx20\n"));
 
-        // The last step added a line above the first one.
+        // The last step added a line above the first one. The line next to
+        // the first one can change as well.
+        let latest = latest.replace("\n19\n", "\nz\n");
         let step = |text: &str, added: &str| Change {
             at: old.find(text).unwrap(),
             removed: String::new(),
