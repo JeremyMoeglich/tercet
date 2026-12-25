@@ -662,7 +662,7 @@ impl Table {
             let enc = s.encoding(encoding);
             // A stream has no known end. Read one byte past the table
             // budget at most, leaving the rest available to the pager.
-            s.buffer_up_to(read::SIZE)?;
+            s.buffer_up_to(read::SIZE).context(Side(side))?;
             let bytes = &s.prefix;
             ensure!(bytes.len() as u64 <= read::SIZE, "Input exceeds 32 MiB");
             let data = if workbook {

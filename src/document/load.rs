@@ -617,7 +617,7 @@ fn explorer(
         if let Some(src) = src {
             let enc = src.encoding(encoding_index);
             encoding = enc.name();
-            let bytes = src.all()?;
+            let bytes = src.all().context(Side(i))?;
             data[i] = Some(enc.decode_with_bom_removal(&bytes).0.into_owned());
         }
     }

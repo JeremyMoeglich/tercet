@@ -27,7 +27,12 @@ impl Window {
         ensure!(!cancel(), "Cancelled");
         let mut lines = self.data.iter().filter(|&&b| b == b'\n').count();
         while lines < 2 * ROWS && self.data.len() < 1024 * 1024 {
-            let Some(Block { offset, len, .. }) = side.next(self.next, cancel)? else {
+            let next = match side.next(self.next, cancel) {
+                // An incomplete version ends where it breaks off.
+                Err(_) if self.next > 0 && side.error().is_some() => None,
+                next => next?,
+            };
+            let Some(Block { offset, len, .. }) = next else {
                 break;
             };
             if self.next == 0 {
@@ -249,11 +254,7 @@ fn publish_aligned(input: &[Side; 2], outputs: &[Output; 2], comparison: Compari
     let mut at_boundary = false;
     loop {
         for (window, side) in windows.iter_mut().zip(input) {
-            let filled = window.fill(side, &|| !outputs[0].wanted());
-            // An incomplete version ends where it breaks off.
-            if window.next == 0 || side.error().is_none() {
-                filled?;
-            }
+            window.fill(side, &|| !outputs[0].wanted())?;
         }
         if windows.iter().all(|w| w.data.is_empty()) {
             let error = input.iter().find_map(Side::error);

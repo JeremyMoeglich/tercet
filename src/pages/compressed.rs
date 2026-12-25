@@ -168,10 +168,12 @@ impl Source {
     }
 
     pub fn buffer_up_to(&mut self, max: u64) -> Result<()> {
-        self.input
-            .by_ref()
-            .take((max + 1).saturating_sub(self.prefix.len() as u64))
-            .read_to_end(&mut self.prefix)?;
+        let left = (max + 1).saturating_sub(self.prefix.len() as u64);
+        let read = self.input.by_ref().take(left).read_to_end(&mut self.prefix);
+        match self.packed {
+            Some((method, _)) => read.context(method)?,
+            None => read?,
+        };
         self.size = self.size.max(self.prefix.len() as u64);
         Ok(())
     }

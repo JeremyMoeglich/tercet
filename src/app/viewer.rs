@@ -242,10 +242,11 @@ fn recovery(
     failed: Format,
     options: Options,
 ) -> Option<Alternative> {
-    if error.is::<crate::pages::Compression>() {
-        return Some(("Show compressed bytes", Format::Compressed, None));
-    }
-    let file = file?;
+    let Some(file) = file else {
+        // Nothing of it could be unpacked.
+        let packed = error.is::<crate::pages::Compression>();
+        return packed.then_some(("Show compressed bytes", Format::Compressed, None));
+    };
     match failed {
         Format::Text => None,
         Format::Hex if options.format != Format::Auto => None,
